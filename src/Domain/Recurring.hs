@@ -43,9 +43,9 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (Day, UTCTime, fromGregorian, gregorianMonthLength)
 import Domain.Budget (Assignment (..), CategoryMonth (cmAssigned, cmCategory), MonthlyBudget (mbCategoryMonths))
-import Domain.Category (Category, catId, isArchivedCategory)
+import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (..))
-import Domain.Transaction (Categorization (Categorized), Transaction (..), TransactionLine (..))
+import Domain.Transaction (Categorization (Categorized), Transaction, TransactionLine (..))
 import Domain.Types
   ( CategoryId
   , Cents
@@ -56,8 +56,6 @@ import Domain.Types
   , cents
   , dayToYearMonth
   , splitEvenly
-  , ymMonth
-  , ymYear
   , zeroCents
   )
 import Domain.Validation (nonEmptyName)
@@ -189,8 +187,8 @@ isArchivedRecurringRule r = isJust r.archivedAt
 -- month instead of being an invalid 'Day'. Reused by Track F.
 clampDayInMonth :: YearMonth -> Int -> Day
 clampDayInMonth ym expectedDay =
-  let y = fromIntegral (ymYear ym)
-      m = ymMonth ym
+  let y = fromIntegral ym.year
+      m = ym.month
       clamped = min (max 1 expectedDay) (gregorianMonthLength y m)
   in fromGregorian y m clamped
 
@@ -208,8 +206,8 @@ cadencePeriodMonths CadenceAnnual    = 12
 isDueInMonth :: RecurringRule -> YearMonth -> Bool
 isDueInMonth r ym = case (r.cadence, r.anchorMonth) of
   (CadenceMonthly, _)        -> True
-  (CadenceQuarterly, Just a) -> (ymMonth ym - a) `mod` 3 == 0
-  (CadenceAnnual, Just a)    -> ymMonth ym == a
+  (CadenceQuarterly, Just a) -> (ym.month - a) `mod` 3 == 0
+  (CadenceAnnual, Just a)    -> ym.month == a
   _                          -> False
 
 -- | The exact, remainder-safe sinking-fund accrual for @ym@: an
@@ -229,7 +227,7 @@ monthlyAccrualForMonth r ym
       CadenceAnnual    -> cycleSlice 12 (fromMaybe 1 r.anchorMonth)
   where
     cycleSlice n anchor =
-      let idx = (ymMonth ym - anchor - 1) `mod` n
+      let idx = (ym.month - anchor - 1) `mod` n
           parts = toList (splitEvenly r.amount n)
       in fromMaybe zeroCents (listToMaybe (drop idx parts))
 
@@ -307,13 +305,13 @@ isPaidInMonth ym txs r = any txMatches txs
   where
     needle = Text.toCaseFold r.payeeMatch
     txMatches tx =
-      dayToYearMonth (txDate tx) == ym
-        && needle `Text.isInfixOf` Text.toCaseFold (txPayee tx)
+      dayToYearMonth tx.date == ym
+        && needle `Text.isInfixOf` Text.toCaseFold tx.payee
         && hasMatchingOutflowLine tx
-    hasMatchingOutflowLine tx = case txCategorization tx of
+    hasMatchingOutflowLine tx = case tx.categorization of
       Categorized ls -> any lineMatches (toList ls)
       _              -> False
-    lineMatches tl = tlCategory tl == r.categoryId && tlAmount tl < zeroCents
+    lineMatches tl = tl.categoryId == r.categoryId && tl.amount < zeroCents
 
 -- | Evaluates every active rule for @ym@: per-category accrual
 -- requirements are pooled across *all* active rules sharing a category
@@ -375,7 +373,7 @@ computeFundingPlan :: YearMonth -> FundMode -> [RecurringRule] -> [Category] -> 
 computeFundingPlan ym mode rules cats assigns =
   Map.filterWithKey (\cid req -> Map.findWithDefault zeroCents cid existingAssigned < req) requiredByCat
   where
-    activeCatIds = Set.fromList [catId c | c <- cats, not (isArchivedCategory c)]
+    activeCatIds = Set.fromList [c.id | c <- cats, not (isArchivedCategory c)]
     matchingRules =
       [ r
       | r <- rules

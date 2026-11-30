@@ -57,8 +57,8 @@ import Domain.Budget
   , rolloverMonths
   )
 import Domain.Category
-  ( Category (catGroupId, catId, catName)
-  , CategoryGroup (cgId, cgName)
+  ( Category
+  , CategoryGroup
   , isArchivedCategory
   )
 import Domain.Types
@@ -126,7 +126,7 @@ assignHandler hx form = do
         Nothing -> withError conn csrf hx ym "Invalid amount."
         Just amt -> do
           categories <- Db.listCategories conn
-          case find ((== cid) . catId) categories of
+          case find ((== cid) . (.id)) categories of
             Nothing -> withError conn csrf hx ym "Unknown category."
             Just cat
               | isArchivedCategory cat -> withError conn csrf hx ym "Cannot assign money to an archived category."
@@ -153,7 +153,7 @@ renderFragment conn csrf hx ym err = withReadSnapshot conn $ do
   categories <- Db.listCategories conn
   assignments <- Db.listAllAssignments conn
   txs <- Db.listAllTransactions conn
-  let categoryIds = map catId categories
+  let categoryIds = map (.id) categories
       months = monthsThrough ym assignments txs
       budgets = rolloverMonths accounts categoryIds months assignments txs
       viewedBudget = budgetFor ym budgets
@@ -218,18 +218,18 @@ budgetTable csrf ym groups categories categoryMonths =
       , let visibleRows = filter (isVisible categories) (rowsForGroup g)
       , not (null visibleRows)
       ]
-    rowsForGroup g = [cm | cm <- categoryMonths, groupIdOf (cmCategory cm) == Just (cgId g)]
-    groupIdOf cid = catGroupId <$> find ((== cid) . catId) categories
+    rowsForGroup g = [cm | cm <- categoryMonths, groupIdOf (cmCategory cm) == Just g.id]
+    groupIdOf cid = (.groupId) <$> find ((== cid) . (.id)) categories
 
     groupSection :: (CategoryGroup, [CategoryMonth]) -> Html ()
     groupSection (g, rows) = do
-      tr_ [class_ "group-header"] (th_ [colspan_ "5"] (toHtml (cgName g)))
+      tr_ [class_ "group-header"] (th_ [colspan_ "5"] (toHtml g.name))
       mapM_ (categoryMonthRow csrf ym categories) rows
 
 isVisible :: [Category] -> CategoryMonth -> Bool
 isVisible categories cm = not (archived && allZero)
   where
-    archived = maybe False isArchivedCategory (find ((== cmCategory cm) . catId) categories)
+    archived = maybe False isArchivedCategory (find ((== cmCategory cm) . (.id)) categories)
     allZero = cmCarriedIn cm == zeroCents && cmAssigned cm == zeroCents && cmActivity cm == zeroCents
 
 categoryMonthRow :: CsrfToken -> YearMonth -> [Category] -> CategoryMonth -> Html ()
@@ -304,8 +304,8 @@ dataInitialValue_ :: Text -> Attribute
 dataInitialValue_ = makeAttribute "data-initial-value"
 
 categoryNameFor :: [Category] -> CategoryId -> Text
-categoryNameFor categories cid = case filter ((== cid) . catId) categories of
-  (c : _) -> catName c
+categoryNameFor categories cid = case filter ((== cid) . (.id)) categories of
+  (c : _) -> c.name
   []      -> "—"
 
 categoryIdText :: CategoryId -> Text

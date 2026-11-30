@@ -41,7 +41,7 @@ import qualified Db.Recurring as Db
 import qualified Db.Transaction as Db
 import Db.Tx (withReadSnapshot)
 import Domain.Budget (budgetFor, monthsThrough, rolloverMonths)
-import Domain.Category (Category, catId, catName, isArchivedCategory)
+import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (..))
 import Domain.Recurring
   ( FundMode (FundAll, FundFixedOnly)
@@ -137,7 +137,7 @@ renderPage conn csrf ym fundedParam err = withReadSnapshot conn $ do
   assignments <- Db.listAllAssignments conn
   txs <- Db.listAllTransactions conn
   rules <- Db.listRecurringRules conn
-  let categoryIds = map catId categories
+  let categoryIds = map (.id) categories
       months = monthsThrough ym assignments txs
       budgets = rolloverMonths accounts categoryIds months assignments txs
       mb = budgetFor ym budgets
@@ -234,7 +234,7 @@ parseRecurringForm
   -> Either Text (Text, Text, CategoryId, Cents, RecurringCadence, Int, Maybe Int, Bool)
 parseRecurringForm categories form = do
   cid <- maybe (Left "Unknown category.") Right (parseCategoryId (rfCategoryId form))
-  cat <- maybe (Left "Unknown category.") Right (find ((== cid) . catId) categories)
+  cat <- maybe (Left "Unknown category.") Right (find ((== cid) . (.id)) categories)
   when (isArchivedCategory cat) (Left "Cannot target an archived category.")
   amt <- maybe (Left "Invalid amount.") Right (parsePositiveEuros (rfAmount form))
   cadence <- maybe (Left "Invalid cadence.") Right (cadenceFromText (rfCadence form))
@@ -354,11 +354,11 @@ activeCategories :: [Category] -> [Category]
 activeCategories = filter (not . isArchivedCategory)
 
 categoryOption :: Category -> Html ()
-categoryOption cat = option_ [value_ (categoryIdText (catId cat))] (toHtml (catName cat))
+categoryOption cat = option_ [value_ (categoryIdText cat.id)] (toHtml cat.name)
 
 categoryOptionSelected :: CategoryId -> Category -> Html ()
 categoryOptionSelected selectedCid cat =
-  option_ (value_ (categoryIdText (catId cat)) : [selected_ "" | catId cat == selectedCid]) (toHtml (catName cat))
+  option_ (value_ (categoryIdText cat.id) : [selected_ "" | cat.id == selectedCid]) (toHtml cat.name)
 
 cadenceSelect :: Maybe RecurringCadence -> Html ()
 cadenceSelect selected =
@@ -490,7 +490,7 @@ monthAbbrev m = fromMaybe "?" (lookup m table)
     table = zip [1 .. 12] ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 categoryNameFor :: [Category] -> CategoryId -> Text
-categoryNameFor categories cid = maybe "—" catName (find ((== cid) . catId) categories)
+categoryNameFor categories cid = maybe "—" (.name) (find ((== cid) . (.id)) categories)
 
 categoryIdText :: CategoryId -> Text
 categoryIdText (CategoryId i) = Text.pack (show i)

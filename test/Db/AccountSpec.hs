@@ -2,7 +2,7 @@ module Db.AccountSpec (spec) where
 
 import Db.Account (archiveAccount, getAccount, insertAccount, listAccounts, unarchiveAccount)
 import Db.Setup (expectRight, withTestDb)
-import Domain.Account (Account (accArchivedAt, accId, accName, accType), isArchived)
+import Domain.Account (isArchived)
 import Domain.Error (DomainError (EmptyName))
 import Domain.Types (AccountType (Cash, Checking, Tracking))
 import Test.Hspec
@@ -18,10 +18,10 @@ spec = around withTestDb $
 
     it "round-trips a valid account" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
-      accName acc `shouldBe` "Checking Account"
-      accType acc `shouldBe` Checking
+      acc.name `shouldBe` "Checking Account"
+      acc.accountType `shouldBe` Checking
       isArchived acc `shouldBe` False
-      found <- getAccount conn (accId acc)
+      found <- getAccount conn acc.id
       found `shouldBe` Just acc
 
     it "listAccounts returns all accounts, sorted by id" $ \conn -> do
@@ -32,25 +32,25 @@ spec = around withTestDb $
 
     it "archiveAccount sets archived_at, which persists on re-fetch" $ \conn -> do
       acc <- insertAccount conn "Old Account" Cash "" >>= expectRight
-      archiveAccount conn (accId acc)
-      maybeArchived <- getAccount conn (accId acc)
+      archiveAccount conn acc.id
+      maybeArchived <- getAccount conn acc.id
       case maybeArchived of
         Just archived -> isArchived archived `shouldBe` True
         Nothing -> expectationFailure "account disappeared after archiveAccount"
 
     it "archiveAccount is idempotent: archiving twice doesn't move the timestamp" $ \conn -> do
       acc <- insertAccount conn "Old Account" Cash "" >>= expectRight
-      archiveAccount conn (accId acc)
-      firstArchive <- getAccount conn (accId acc)
-      archiveAccount conn (accId acc)
-      secondArchive <- getAccount conn (accId acc)
-      fmap accArchivedAt secondArchive `shouldBe` fmap accArchivedAt firstArchive
+      archiveAccount conn acc.id
+      firstArchive <- getAccount conn acc.id
+      archiveAccount conn acc.id
+      secondArchive <- getAccount conn acc.id
+      fmap (.archivedAt) secondArchive `shouldBe` fmap (.archivedAt) firstArchive
 
     it "unarchiveAccount clears archived_at" $ \conn -> do
       acc <- insertAccount conn "Old Account" Cash "" >>= expectRight
-      archiveAccount conn (accId acc)
-      unarchiveAccount conn (accId acc)
-      maybeActive <- getAccount conn (accId acc)
+      archiveAccount conn acc.id
+      unarchiveAccount conn acc.id
+      maybeActive <- getAccount conn acc.id
       case maybeActive of
         Just active -> isArchived active `shouldBe` False
         Nothing -> expectationFailure "account disappeared after unarchiveAccount"

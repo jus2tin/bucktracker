@@ -33,8 +33,8 @@ import Domain.Budget
   , rolloverMonths
   )
 import Domain.Category
-  ( Category (catGroupId, catId, catName)
-  , CategoryGroup (cgId, cgName)
+  ( Category
+  , CategoryGroup
   , isArchivedCategory
   , isArchivedGroup
   )
@@ -105,7 +105,7 @@ archiveCategoryGroupHandler hx rawId = do
   withConn $ \conn -> do
     let gid = CategoryGroupId rawId
     categories <- Db.listCategories conn
-    if any (\c -> catGroupId c == gid && not (isArchivedCategory c)) categories
+    if any (\c -> c.groupId == gid && not (isArchivedCategory c)) categories
       then withError conn csrf hx "Cannot archive a group that still has active categories."
       else do
         Db.archiveCategoryGroup conn gid
@@ -125,7 +125,7 @@ createCategoryHandler hx form = do
     Nothing -> withError conn csrf hx "Unknown category group."
     Just gid -> do
       groups <- Db.listCategoryGroups conn
-      if any ((== gid) . cgId) groups
+      if any ((== gid) . (.id)) groups
         then do
           result <- Db.insertCategory conn gid (categoryName form)
           case result of
@@ -150,7 +150,7 @@ archiveCategoryHandler hx rawId = do
   withConn $ \conn -> do
     let cid = CategoryId rawId
     categories <- Db.listCategories conn
-    case find ((== cid) . catId) categories of
+    case find ((== cid) . (.id)) categories of
       Nothing -> renderFragment conn csrf hx Nothing
       Just _ -> do
         nonZero <- hasNonZeroBalanceFromNowOn conn cid
@@ -185,7 +185,7 @@ hasNonZeroBalanceFromNowOn conn cid = withReadSnapshot conn $ do
   categories <- Db.listCategories conn
   assignments <- Db.listAllAssignments conn
   txs <- Db.listAllTransactions conn
-  let categoryIds = map catId categories
+  let categoryIds = map (.id) categories
       months = monthsThrough ym assignments txs
       budgets = rolloverMonths accounts categoryIds months assignments txs
       fromNowOn = filter ((>= ym) . mbMonth) budgets
@@ -247,7 +247,7 @@ categoryGroupsTable csrf groups =
 
 categoryGroupRow :: CsrfToken -> CategoryGroup -> Html ()
 categoryGroupRow csrf cg = tr_ $ do
-  td_ (toHtml (cgName cg))
+  td_ (toHtml cg.name)
   td_ (toHtml (statusText (isArchivedGroup cg)))
   td_ (archiveGroupToggleButton csrf cg)
 
@@ -256,13 +256,13 @@ categoryGroupRow csrf cg = tr_ $ do
 archiveGroupToggleButton :: CsrfToken -> CategoryGroup -> Html ()
 archiveGroupToggleButton csrf cg
   | isArchivedGroup cg =
-      let routePath = "/category-groups/" <> categoryGroupIdText (cgId cg) <> "/unarchive"
+      let routePath = "/category-groups/" <> categoryGroupIdText cg.id <> "/unarchive"
       in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
              [type_ "submit", class_ "secondary outline btn-sm", hxPost_ routePath, hxTarget_ "#categories-content", hxSwap_ "outerHTML"]
              "Unarchive"
   | otherwise =
-      let routePath = "/category-groups/" <> categoryGroupIdText (cgId cg) <> "/archive"
+      let routePath = "/category-groups/" <> categoryGroupIdText cg.id <> "/archive"
       in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
              [ type_ "submit"
@@ -283,7 +283,7 @@ newCategoryForm csrf groups =
       button_ [type_ "submit"] "Add category"
 
 groupOption :: CategoryGroup -> Html ()
-groupOption cg = option_ [value_ (categoryGroupIdText (cgId cg))] (toHtml (cgName cg))
+groupOption cg = option_ [value_ (categoryGroupIdText cg.id)] (toHtml cg.name)
 
 categoriesTable :: CsrfToken -> [CategoryGroup] -> [Category] -> Html ()
 categoriesTable csrf groups categories =
@@ -294,14 +294,14 @@ categoriesTable csrf groups categories =
 
 categoryRow :: CsrfToken -> [CategoryGroup] -> Category -> Html ()
 categoryRow csrf groups cat = tr_ $ do
-  td_ (toHtml (catName cat))
-  td_ (toHtml (groupNameFor groups (catGroupId cat)))
+  td_ (toHtml cat.name)
+  td_ (toHtml (groupNameFor groups cat.groupId))
   td_ (toHtml (statusText (isArchivedCategory cat)))
   td_ (archiveCategoryToggleButton csrf cat)
 
 groupNameFor :: [CategoryGroup] -> CategoryGroupId -> Text
-groupNameFor groups gid = case filter ((== gid) . cgId) groups of
-  (cg : _) -> cgName cg
+groupNameFor groups gid = case filter ((== gid) . (.id)) groups of
+  (cg : _) -> cg.name
   []       -> "—"
 
 -- | Toggles between "Archive" and "Unarchive" — see
@@ -309,13 +309,13 @@ groupNameFor groups gid = case filter ((== gid) . cgId) groups of
 archiveCategoryToggleButton :: CsrfToken -> Category -> Html ()
 archiveCategoryToggleButton csrf cat
   | isArchivedCategory cat =
-      let routePath = "/categories/" <> categoryIdText (catId cat) <> "/unarchive"
+      let routePath = "/categories/" <> categoryIdText cat.id <> "/unarchive"
       in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
              [type_ "submit", class_ "secondary outline btn-sm", hxPost_ routePath, hxTarget_ "#categories-content", hxSwap_ "outerHTML"]
              "Unarchive"
   | otherwise =
-      let routePath = "/categories/" <> categoryIdText (catId cat) <> "/archive"
+      let routePath = "/categories/" <> categoryIdText cat.id <> "/archive"
       in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
              [ type_ "submit"

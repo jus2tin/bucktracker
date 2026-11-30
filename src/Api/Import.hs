@@ -67,8 +67,8 @@ import qualified Db.Account as Db
 import qualified Db.Category as Db
 import Db.Import (CommitAction (..), CommitRowInput (..), classifyDuplicates, commitImportBatch)
 import qualified Db.Pool as Pool
-import Domain.Account (Account, accIban, accId, accName, isArchived, isOnBudget, sameBudgetStatus)
-import Domain.Category (Category, catId, catName, isArchivedCategory)
+import Domain.Account (Account, isArchived, isOnBudget, sameBudgetStatus)
+import Domain.Category (Category, isArchivedCategory)
 import Domain.Import
   ( DuplicateStatus (..)
   , ImportParseError (..)
@@ -167,7 +167,7 @@ uploadForm csrf accounts parseErr = do
       button_ [type_ "submit"] "Preview import"
   where
     accountOption :: Account -> Html ()
-    accountOption acc = option_ [value_ (idText (accId acc))] (toHtml (accName acc))
+    accountOption acc = option_ [value_ (idText acc.id)] (toHtml acc.name)
 
 parseErrorMessage :: ImportParseError -> Text
 parseErrorMessage err = case err of
@@ -225,7 +225,7 @@ looksLikeXml bytes = "<?xml" `LBS8.isPrefixOf` trimmed || "<Document" `LBS8.isPr
 -- statement onto Checking by mistake), per §4.1.
 ibanConflict :: Account -> ParsedStatement -> Maybe Text
 ibanConflict acc stmt = do
-  accountIban <- accIban acc
+  accountIban <- acc.iban
   let normalize = case psFormat stmt of
         FormatCamt053 -> normalizeAccountId
         FormatAbnAmroTab -> normalizeAccountDigits
@@ -233,12 +233,12 @@ ibanConflict acc stmt = do
     then Nothing
     else
       Just
-        (accName acc <> " is linked to a different IBAN than this statement (" <> psAccountRef stmt <> "). Nothing was imported.")
+        (acc.name <> " is linked to a different IBAN than this statement (" <> psAccountRef stmt <> "). Nothing was imported.")
 
 previewTable :: CsrfToken -> Account -> [Account] -> [Category] -> [(ImportedRow, DuplicateStatus)] -> Html ()
 previewTable csrf targetAccount otherAccounts categories classified =
   csrfForm_ csrf [method_ "post", action_ "/import/commit", xData_ "importPreview()"] $ do
-    input_ [type_ "hidden", name_ "targetAccountId", value_ (idText (accId targetAccount))]
+    input_ [type_ "hidden", name_ "targetAccountId", value_ (idText targetAccount.id)]
     input_ [type_ "hidden", name_ "rowCount", value_ (Text.pack (show (length submittable)))]
     div_ [class_ "table-wrapper"] $
       table_ $ do
@@ -302,7 +302,7 @@ previewTable csrf targetAccount otherAccounts categories classified =
     actionSelect i row = select_ [name_ (fieldName i "action"), dataPayee_ (irSuggestedPayee row), xOn_ "change" "applyToSamePayee($event)"] $ do
       case matchingAccount row of
         Just other ->
-          option_ [value_ ("transfer:" <> idText (accId other)), selected_ ""] (toHtml ("Transfer -> " <> accName other))
+          option_ [value_ ("transfer:" <> idText other.id), selected_ ""] (toHtml ("Transfer -> " <> other.name))
         Nothing -> mempty
       let noTransferMatch = isNothing (matchingAccount row)
       if irAmount row > zeroCents
@@ -313,7 +313,7 @@ previewTable csrf targetAccount otherAccounts categories classified =
       mapM_ categoryOption categories
 
     categoryOption :: Category -> Html ()
-    categoryOption cat = option_ [value_ ("category:" <> categoryIdText (catId cat))] (toHtml (catName cat))
+    categoryOption cat = option_ [value_ ("category:" <> categoryIdText cat.id)] (toHtml cat.name)
 
     -- | AUDIT-14: a counterparty-IBAN match only pre-selects
     -- "Transfer -> ..." when the other account is genuinely a usable
@@ -327,7 +327,7 @@ previewTable csrf targetAccount otherAccounts categories classified =
       iban <- irCounterpartyIban row
       let normalized = normalizeAccountId iban
       find
-        (\acc -> accIban acc == Just normalized && accId acc /= accId targetAccount && not (isArchived acc) && sameBudgetStatus acc targetAccount)
+        (\acc -> acc.iban == Just normalized && acc.id /= targetAccount.id && not (isArchived acc) && sameBudgetStatus acc targetAccount)
         otherAccounts
 
     hiddenAnd :: Text -> Text -> Html () -> Html ()
@@ -376,7 +376,7 @@ handleCommit env req conn = do
       | rowCount < 0 || rowCount > maxCommitRows -> pure invalidSubmission
       | Just targetAccount <- lookupAccount aid accounts, not (isArchived targetAccount) -> do
           let inputs = [r | i <- [0 .. rowCount - 1], Just r <- [resolveCommitRow targetAccount accounts categories params i]]
-          (imported, skipped) <- commitImportBatch conn (accId targetAccount) inputs
+          (imported, skipped) <- commitImportBatch conn targetAccount.id inputs
           pure
             ( htmlResponse
                 (wrapPage env req Nothing (Just (summaryText imported skipped)) (uploadForm (appCsrfToken env) accounts Nothing))
@@ -416,13 +416,13 @@ resolveCommitRow targetAccount accounts categories params i = do
       | actionText == "inflow" = Just CommitInflow
       | Just catIdText <- Text.stripPrefix "category:" actionText = do
           cid <- CategoryId <$> parseInt64Text catIdText
-          cat <- find ((== cid) . catId) categories
+          cat <- find ((== cid) . (.id)) categories
           guard (not (isArchivedCategory cat))
           pure (CommitCategory cid)
       | Just otherIdText <- Text.stripPrefix "transfer:" actionText = do
           otherId <- parseAccountIdText otherIdText
           otherAcc <- lookupAccount otherId accounts
-          guard (otherId /= accId targetAccount && not (isArchived otherAcc) && sameBudgetStatus otherAcc targetAccount)
+          guard (otherId /= targetAccount.id && not (isArchived otherAcc) && sameBudgetStatus otherAcc targetAccount)
           -- Only ever carries a real id when "Domain.Import"'s own
           -- duplicate classification already matched this exact row
           -- against an existing transaction on *this* account during
@@ -460,4 +460,4 @@ parseInt64Text t = case TextRead.decimal t of
   _ -> Nothing
 
 lookupAccount :: AccountId -> [Account] -> Maybe Account
-lookupAccount aid = find ((== aid) . accId)
+lookupAccount aid = find ((== aid) . (.id))

@@ -16,17 +16,17 @@ spec = do
     it "accepts every non-empty name" $
       property $ \ty ->
         case mkAccount (AccountId 1) "Checking Account" ty "" of
-          Right acc -> accName acc == "Checking Account" && accType acc == ty
+          Right acc -> acc.name == "Checking Account" && acc.accountType == ty
           Left _    -> False
 
-    it "leaves accIban Nothing when given a blank IBAN" $
+    it "leaves the IBAN Nothing when given a blank IBAN" $
       case mkAccount (AccountId 1) "Checking" Checking "" of
-        Right acc -> accIban acc `shouldBe` Nothing
+        Right acc -> acc.iban `shouldBe` Nothing
         Left _    -> expectationFailure "mkAccount with a valid name should succeed"
 
     it "normalizes a human-typed IBAN (spaces, lowercase) the same as the bank's compact form" $
       case mkAccount (AccountId 1) "Checking" Checking "nl91 abna 0417 164300" of
-        Right acc -> accIban acc `shouldBe` Just "NL91ABNA0417164300"
+        Right acc -> acc.iban `shouldBe` Just "NL91ABNA0417164300"
         Left _    -> expectationFailure "mkAccount with a valid name should succeed"
 
   describe "isOnBudget" $

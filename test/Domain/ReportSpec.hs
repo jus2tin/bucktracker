@@ -2,12 +2,12 @@ module Domain.ReportSpec (spec) where
 
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Time (fromGregorian)
-import Domain.Account (Account, accId, isOnBudget, mkAccount)
-import Domain.Category (CategoryGroup, catId, mkCategory, unsafeReconstructCategoryGroup)
+import Domain.Account (Account, isOnBudget, mkAccount)
+import Domain.Category (CategoryGroup, mkCategory, unsafeReconstructCategoryGroup)
 import Domain.Gen
 import Domain.Report
 import Domain.Transaction
-  ( Transaction (..)
+  ( Transaction
   , TransactionLine (..)
   , mkInflowTransaction
   , mkSpendingTransaction
@@ -34,7 +34,7 @@ genTransferCase w (a, b) = do
   day <- genDayIn (wMonth w)
   status <- arbitrary
   amt <- cents <$> choose (1, 100000000)
-  case mkTransferPair (TransferId 999999) (TransactionId 999998, accId a) (TransactionId 999999, accId b) day status amt of
+  case mkTransferPair (TransferId 999999) (TransactionId 999998, a.id) (TransactionId 999999, b.id) day status amt of
     Right legs -> pure legs
     Left _     -> genTransferCase w (a, b)
 
@@ -64,9 +64,9 @@ spec = do
       forAll genMultiMonthWorld $ \w ->
         let points = buildNetWorthSeries (mmwAccounts w) (mmwMonths w) (mmwTransactions w)
             balanceThrough aid month =
-              mconcat [ transactionAmount tx | tx <- mmwTransactions w, txAccount tx == aid, dayToYearMonth (txDate tx) <= month ]
+              mconcat [ transactionAmount tx | tx <- mmwTransactions w, tx.accountId == aid, dayToYearMonth tx.date <= month ]
         in conjoin
-             [ nwpNetWorth pt === mconcat [ balanceThrough (accId a) (nwpMonth pt) | a <- mmwAccounts w ]
+             [ nwpNetWorth pt === mconcat [ balanceThrough a.id (nwpMonth pt) | a <- mmwAccounts w ]
              | pt <- points
              ]
 
@@ -98,7 +98,7 @@ spec = do
       case mkAccount (AccountId 1) "Old Bank" Checking "" of
         Right acc ->
           let archived = acc -- 'isArchived' isn't even consulted by buildNetWorthSeries; nothing to flip
-              inflow = mkInflowTransaction (TransactionId 1) (accId archived) (fromGregorian 2026 1 10) "Salary" Cleared (cents 100000) Nothing
+              inflow = mkInflowTransaction (TransactionId 1) archived.id (fromGregorian 2026 1 10) "Salary" Cleared (cents 100000) Nothing
           in case (mkYearMonth 2026 1, mkYearMonth 2026 6) of
                (Right jan, Right june) ->
                  let points = buildNetWorthSeries [archived] [jan, june] [inflow]
@@ -112,8 +112,8 @@ spec = do
         (Right acc, Right cat) ->
           case mkYearMonth 2026 11 of
             Right november ->
-              let linesNE = TransactionLine (catId cat) (cents (-10000)) :| [TransactionLine (catId cat) (cents 4000)]
-                  tx = mkSpendingTransaction (TransactionId 1) (accId acc) (fromGregorian 2026 11 15) "Store" Cleared linesNE Nothing
+              let linesNE = TransactionLine cat.id (cents (-10000)) :| [TransactionLine cat.id (cents 4000)]
+                  tx = mkSpendingTransaction (TransactionId 1) acc.id (fromGregorian 2026 11 15) "Store" Cleared linesNE Nothing
                   breakdown = buildSpendingBreakdown [acc] [cat] [testGroup] november [tx]
                   allCats = concatMap gsCategories breakdown
               in map csNetSpent allCats `shouldBe` [cents 6000]
@@ -125,8 +125,8 @@ spec = do
         (Right acc, Right cat) ->
           case mkYearMonth 2026 11 of
             Right november ->
-              let line amt = TransactionLine (catId cat) amt :| []
-                  tx = mkSpendingTransaction (TransactionId 1) (accId acc) (fromGregorian 2026 11 15) "Refund" Cleared (line (cents 8000)) Nothing
+              let line amt = TransactionLine cat.id amt :| []
+                  tx = mkSpendingTransaction (TransactionId 1) acc.id (fromGregorian 2026 11 15) "Refund" Cleared (line (cents 8000)) Nothing
                   breakdown = buildSpendingBreakdown [acc] [cat] [testGroup] november [tx]
                   allCats = concatMap gsCategories breakdown
               in case allCats of
@@ -142,8 +142,8 @@ spec = do
         (Right acc, Right cat) ->
           case mkYearMonth 2026 11 of
             Right november ->
-              let line amt = TransactionLine (catId cat) amt :| []
-                  tx = mkSpendingTransaction (TransactionId 1) (accId acc) (fromGregorian 2026 11 15) "Fee" Cleared (line (cents (-500))) Nothing
+              let line amt = TransactionLine cat.id amt :| []
+                  tx = mkSpendingTransaction (TransactionId 1) acc.id (fromGregorian 2026 11 15) "Fee" Cleared (line (cents (-500))) Nothing
                   breakdown = buildSpendingBreakdown [acc] [cat] [testGroup] november [tx]
               in concatMap gsCategories breakdown `shouldBe` []
             Left _ -> expectationFailure "mkYearMonth 2026 11 should succeed"
@@ -177,7 +177,7 @@ spec = do
         Right acc ->
           case mkYearMonth 2026 11 of
             Right november ->
-              let tx = mkInflowTransaction (TransactionId 1) (accId acc) (fromGregorian 2026 11 1) "Opening Balance" Cleared (cents 50000) Nothing
+              let tx = mkInflowTransaction (TransactionId 1) acc.id (fromGregorian 2026 11 1) "Opening Balance" Cleared (cents 50000) Nothing
                   withOpening = buildCashFlowSeries False [acc] [november] [tx]
                   withoutOpening = buildCashFlowSeries True [acc] [november] [tx]
               in do
@@ -191,7 +191,7 @@ spec = do
         Right acc ->
           case mkYearMonth 2026 11 of
             Right november ->
-              let tx = mkInflowTransaction (TransactionId 1) (accId acc) (fromGregorian 2026 11 1) "Salary" Cleared (cents 50000) Nothing
+              let tx = mkInflowTransaction (TransactionId 1) acc.id (fromGregorian 2026 11 1) "Salary" Cleared (cents 50000) Nothing
               in map cfmInflows (buildCashFlowSeries True [acc] [november] [tx]) `shouldBe` [cents 50000]
             Left _ -> expectationFailure "mkYearMonth 2026 11 should succeed"
         Left _ -> expectationFailure "mkAccount should succeed for valid input"
@@ -214,7 +214,7 @@ spec = do
     it "adding a valid same-status transfer leaves net worth, cash flow, and category spending unchanged" $
       forAll genWorld $ \w ->
         let sameStatusPairs =
-              [ (a, b) | a <- wAccounts w, b <- wAccounts w, accId a /= accId b, isOnBudget a == isOnBudget b ]
+              [ (a, b) | a <- wAccounts w, b <- wAccounts w, a.id /= b.id, isOnBudget a == isOnBudget b ]
         in not (null sameStatusPairs) ==>
              forAll (elements sameStatusPairs) $ \pair ->
                forAll (genTransferCase w pair) $ \(legA, legB) ->

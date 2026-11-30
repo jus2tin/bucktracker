@@ -26,10 +26,10 @@ module Domain.Budget
 
 import Data.List (find)
 import Data.List.NonEmpty (toList)
-import Domain.Account (Account, accId, isOnBudget)
+import Domain.Account (Account, isOnBudget)
 import Domain.Transaction
   ( Categorization (..)
-  , Transaction (..)
+  , Transaction
   , TransactionLine (..)
   , transactionAmount
   )
@@ -102,13 +102,13 @@ nextCarriedIn = rolloverCarry . rolloverCategoryMonth
 -- including a tracking account's transactions. Mirrors 'accountInflows'.
 categoryActivity :: [Account] -> CategoryId -> YearMonth -> [Transaction] -> Cents
 categoryActivity accounts cid month txs = mconcat
-  [ tlAmount l
+  [ l.amount
   | tx <- txs
-  , dayToYearMonth (txDate tx) == month
-  , isOnBudgetAccountIn accounts (txAccount tx)
-  , Categorized ls <- [txCategorization tx]
+  , dayToYearMonth tx.date == month
+  , isOnBudgetAccountIn accounts tx.accountId
+  , Categorized ls <- [tx.categorization]
   , l <- toList ls
-  , tlCategory l == cid
+  , l.categoryId == cid
   ]
 
 -- | Build the 'CategoryMonth' for one category from the raw ledger
@@ -135,19 +135,19 @@ accountInflows :: [Account] -> YearMonth -> [Transaction] -> Cents
 accountInflows accounts month txs = mconcat
   [ amount
   | tx <- txs
-  , dayToYearMonth (txDate tx) == month
-  , Inflow amount <- [txCategorization tx]
-  , isOnBudgetAccountIn accounts (txAccount tx)
+  , dayToYearMonth tx.date == month
+  , Inflow amount <- [tx.categorization]
+  , isOnBudgetAccountIn accounts tx.accountId
   ]
 
 -- | Shared by 'accountInflows' and 'categoryActivity'.
 isOnBudgetAccountIn :: [Account] -> AccountId -> Bool
-isOnBudgetAccountIn accounts aid = any (\a -> accId a == aid && isOnBudget a) accounts
+isOnBudgetAccountIn accounts aid = any (\a -> a.id == aid && isOnBudget a) accounts
 
 -- | Balance of one account: sum of all transaction amounts on it.
 accountBalance :: AccountId -> [Transaction] -> Cents
 accountBalance aid txs = mconcat
-  [ transactionAmount tx | tx <- txs, txAccount tx == aid ]
+  [ transactionAmount tx | tx <- txs, tx.accountId == aid ]
 
 -- | The balance reconciliation checks against a bank statement: only
 -- transactions the bank has already shown ('Cleared' or 'Reconciled'),
@@ -159,15 +159,15 @@ clearedBalance :: AccountId -> [Transaction] -> Cents
 clearedBalance aid txs = mconcat
   [ transactionAmount tx
   | tx <- txs
-  , txAccount tx == aid
-  , txStatus tx /= Uncleared
+  , tx.accountId == aid
+  , tx.status /= Uncleared
   ]
 
 -- | Sum of the balances of all on-budget accounts — the left-hand side
 -- of invariant 1.
 onBudgetBalanceTotal :: [Account] -> [Transaction] -> Cents
 onBudgetBalanceTotal accounts txs = mconcat
-  [ accountBalance (accId a) txs | a <- accounts, isOnBudget a ]
+  [ accountBalance a.id txs | a <- accounts, isOnBudget a ]
 
 -- | Total assigned to all categories in a month.
 assignedTotal :: YearMonth -> [Assignment] -> Cents
@@ -256,7 +256,7 @@ rolloverMonths accounts categoryIds months assignments txs = reverse (foldl' ste
 monthsThrough :: YearMonth -> [Assignment] -> [Transaction] -> [YearMonth]
 monthsThrough viewedMonth assignments txs = takeWhile (<= end) (iterate nextYearMonth start)
   where
-    activityMonths = map asgMonth assignments ++ map (dayToYearMonth . txDate) txs
+    activityMonths = map asgMonth assignments ++ map (dayToYearMonth . (.date)) txs
     start = foldl' min viewedMonth activityMonths
     end = foldl' max viewedMonth activityMonths
 

@@ -32,10 +32,10 @@ import Data.List.NonEmpty (toList)
 import qualified Data.Map.Strict as Map
 import Data.Ord (Down (Down))
 import qualified Data.Set as Set
-import Domain.Account (Account, accId, isOnBudget)
+import Domain.Account (Account, isOnBudget)
 import Domain.Budget (accountBalance)
-import Domain.Category (Category, CategoryGroup, catGroupId, catId, cgId)
-import Domain.Transaction (Categorization (..), Transaction (..), TransactionLine (..))
+import Domain.Category (Category, CategoryGroup)
+import Domain.Transaction (Categorization (..), Transaction, TransactionLine (..))
 import Domain.Types
   ( Cents
   , CategoryGroupId
@@ -140,10 +140,10 @@ buildNetWorthSeries accounts months txs = zipWith attachChange (Nothing : map (J
       , nwpMonthlyChange       = Nothing -- filled in by 'attachChange'
       }
       where
-        cutoffTxs = [tx | tx <- txs, dayToYearMonth (txDate tx) <= month]
+        cutoffTxs = [tx | tx <- txs, dayToYearMonth tx.date <= month]
         balanceAt aid = accountBalance aid cutoffTxs
-        onBudgetIds = [accId a | a <- accounts, isOnBudget a]
-        trackingIds = [accId a | a <- accounts, not (isOnBudget a)]
+        onBudgetIds = [a.id | a <- accounts, isOnBudget a]
+        trackingIds = [a.id | a <- accounts, not (isOnBudget a)]
         trackingBalances = map balanceAt trackingIds
         allBalances = map balanceAt (onBudgetIds ++ trackingIds)
 
@@ -186,14 +186,14 @@ data GroupSpending = GroupSpending
 buildSpendingBreakdown :: [Account] -> [Category] -> [CategoryGroup] -> YearMonth -> [Transaction] -> [GroupSpending]
 buildSpendingBreakdown accounts categories groups month txs = sortOn (Down . gsNetSpent) (map toGroupSpending groups)
   where
-    onBudgetIds = Set.fromList [accId a | a <- accounts, isOnBudget a]
+    onBudgetIds = Set.fromList [a.id | a <- accounts, isOnBudget a]
 
     monthLines =
-      [ (tlCategory l, tlAmount l)
+      [ (l.categoryId, l.amount)
       | tx <- txs
-      , dayToYearMonth (txDate tx) == month
-      , Set.member (txAccount tx) onBudgetIds
-      , Categorized ls <- [txCategorization tx]
+      , dayToYearMonth tx.date == month
+      , Set.member tx.accountId onBudgetIds
+      , Categorized ls <- [tx.categorization]
       , l <- toList ls
       ]
 
@@ -210,7 +210,7 @@ buildSpendingBreakdown accounts categories groups month txs = sortOn (Down . gsN
     categoryRows =
       [ (cat, gross, refunds, netSpentOf gross refunds)
       | cat <- categories
-      , let (gross, refunds) = Map.findWithDefault (zeroCents, zeroCents) (catId cat) categoryRaw
+      , let (gross, refunds) = Map.findWithDefault (zeroCents, zeroCents) cat.id categoryRaw
       ]
 
     netSpentOf gross refunds = max zeroCents (negateCents (gross <> refunds))
@@ -220,36 +220,36 @@ buildSpendingBreakdown accounts categories groups month txs = sortOn (Down . gsN
     totalCategorySpend = mconcat [net | (_, _, _, net) <- activeCategoryRows, net > zeroCents]
     categoryBp = Map.fromList
       ( allocateBasisPoints totalCategorySpend
-          [(catId cat, net) | (cat, _, _, net) <- activeCategoryRows, net > zeroCents]
+          [(cat.id, net) | (cat, _, _, net) <- activeCategoryRows, net > zeroCents]
       )
 
     categorySpendingRows =
       [ CategorySpending
-          { csCategory     = catId cat
+          { csCategory     = cat.id
           , csGrossOutflow = gross
           , csRefunds      = refunds
           , csNetSpent     = net
-          , csShareBp      = Map.findWithDefault zeroBp (catId cat) categoryBp
+          , csShareBp      = Map.findWithDefault zeroBp cat.id categoryBp
           }
       | (cat, gross, refunds, net) <- activeCategoryRows
       ]
 
-    groupNetSpent gid = netSpentOf zeroCents (mconcat [gross <> refunds | (cat, gross, refunds, _) <- categoryRows, catGroupId cat == gid])
+    groupNetSpent gid = netSpentOf zeroCents (mconcat [gross <> refunds | (cat, gross, refunds, _) <- categoryRows, cat.groupId == gid])
 
-    totalGroupSpend = mconcat [net | g <- groups, let net = groupNetSpent (cgId g), net > zeroCents]
+    totalGroupSpend = mconcat [net | g <- groups, let net = groupNetSpent g.id, net > zeroCents]
     groupBp = Map.fromList
       ( allocateBasisPoints totalGroupSpend
-          [(cgId g, net) | g <- groups, let net = groupNetSpent (cgId g), net > zeroCents]
+          [(g.id, net) | g <- groups, let net = groupNetSpent g.id, net > zeroCents]
       )
 
     toGroupSpending g = GroupSpending
-      { gsGroup      = cgId g
+      { gsGroup      = g.id
       , gsCategories = sortOn (Down . csNetSpent) (filter inGroup categorySpendingRows)
-      , gsNetSpent   = groupNetSpent (cgId g)
-      , gsShareBp    = Map.findWithDefault zeroBp (cgId g) groupBp
+      , gsNetSpent   = groupNetSpent g.id
+      , gsShareBp    = Map.findWithDefault zeroBp g.id groupBp
       }
       where
-        inGroup cs = fmap catGroupId (find ((== csCategory cs) . catId) categories) == Just (cgId g)
+        inGroup cs = fmap (.groupId) (find ((== csCategory cs) . (.id)) categories) == Just g.id
 
 -- | One month's inflow/spending/savings-rate summary (Report 3). See
 -- @docs\/phases\/track-d-reporting-spec.md@ §2.3.
@@ -273,8 +273,8 @@ data CashFlowMonth = CashFlowMonth
 buildCashFlowSeries :: Bool -> [Account] -> [YearMonth] -> [Transaction] -> [CashFlowMonth]
 buildCashFlowSeries excludeOpening accounts months txs = map pointFor months
   where
-    onBudgetIds = Set.fromList [accId a | a <- accounts, isOnBudget a]
-    isOpeningBalance tx = txPayee tx == "Opening Balance"
+    onBudgetIds = Set.fromList [a.id | a <- accounts, isOnBudget a]
+    isOpeningBalance tx = tx.payee == "Opening Balance"
 
     pointFor month = CashFlowMonth
       { cfmMonth          = month
@@ -285,17 +285,17 @@ buildCashFlowSeries excludeOpening accounts months txs = map pointFor months
       }
       where
         monthTxs =
-          [ tx | tx <- txs, dayToYearMonth (txDate tx) == month, Set.member (txAccount tx) onBudgetIds ]
+          [ tx | tx <- txs, dayToYearMonth tx.date == month, Set.member tx.accountId onBudgetIds ]
         inflows = mconcat
           [ amt
           | tx <- monthTxs
-          , Inflow amt <- [txCategorization tx]
+          , Inflow amt <- [tx.categorization]
           , not (excludeOpening && isOpeningBalance tx)
           ]
         netCategorized = mconcat
-          [ tlAmount l
+          [ l.amount
           | tx <- monthTxs
-          , Categorized ls <- [txCategorization tx]
+          , Categorized ls <- [tx.categorization]
           , l <- toList ls
           ]
         netCashFlow = inflows <> netCategorized

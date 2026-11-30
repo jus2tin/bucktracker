@@ -34,7 +34,7 @@ import Db.Assignment (listAssignmentsForMonth, setAssignment)
 import Db.Category (listCategories)
 import Db.Field ()
 import Db.Tx (withImmediateTransaction)
-import Domain.Category (catId, isArchivedCategory)
+import Domain.Category (isArchivedCategory)
 import Domain.Error (DomainError (ArchivedTargetCategory))
 import Domain.Recurring
   ( FundMode
@@ -137,7 +137,7 @@ updateRecurringRule conn rid name payeeMatch cid amt cadence day mAnchor isFixed
 isActiveCategory :: Connection -> CategoryId -> IO Bool
 isActiveCategory conn cid = do
   cats <- listCategories conn
-  pure (maybe False (not . isArchivedCategory) (find ((== cid) . catId) cats))
+  pure (maybe False (not . isArchivedCategory) (find ((== cid) . (.id)) cats))
 
 -- | Idempotent (@AND archived_at IS NULL@) — see 'Db.Account.archiveAccount'.
 archiveRecurringRule :: Connection -> RecurringRuleId -> IO ()

@@ -73,7 +73,7 @@ spec = do
         let m' = 1 + (m `mod` 12) -- always in [1,12], even for negative/extreme m
             y' = 1900 + (abs y `mod` 301) -- always in [1900,2200]
         in case mkYearMonth y' m' of
-             Right ym -> ymMonth ym == m' && ymYear ym == y'
+             Right ym -> ym.month == m' && ym.year == y'
              Left _   -> False
 
     it "rejects years outside [1900,2200] with InvalidYear, given a valid month (AUDIT-01)" $

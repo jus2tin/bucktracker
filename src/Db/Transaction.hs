@@ -51,10 +51,11 @@ import Domain.Budget (clearedBalance)
 import Domain.Error (DomainError (..))
 import Domain.Transaction
   ( Categorization (Categorized, Inflow, TransferLeg)
-  , Transaction (..)
-  , TransactionLine (TransactionLine, tlAmount, tlCategory)
+  , Transaction
+  , TransactionLine (..)
   , mkInflowTransaction
   , mkSpendingTransaction
+  , unsafeReconstructTransaction
   )
 import Domain.Types
   ( AccountId
@@ -68,8 +69,6 @@ import Domain.Types
   , negateCents
   , nextYearMonth
   , toggleCleared
-  , ymMonth
-  , ymYear
   , zeroCents
   )
 
@@ -163,15 +162,9 @@ assembleTransaction fetchCategorizedLines row = do
     "categorized" -> Categorized <$> fetchCategorizedLines
     other -> throwIO (CorruptRow ("unknown transactions.kind: " <> other))
   pure
-    Transaction
-      { txId = trId row
-      , txAccount = trAccount row
-      , txDate = trDate row
-      , txPayee = trPayee row
-      , txStatus = trStatus row
-      , txCategorization = categorization
-      , txImportHash = trImportHash row
-      }
+    ( unsafeReconstructTransaction
+        (trId row) (trAccount row) (trDate row) (trPayee row) (trStatus row) categorization (trImportHash row)
+    )
 
 -- | One row at a time, each with its own @SELECT@ for its lines (if
 -- any) — fine for 'getTransaction'\/'transferSiblingsOf', which only
@@ -325,7 +318,7 @@ insertSpendingRows conn accId day payee status lines' importHash = do
     execute
       conn
       "INSERT INTO transaction_lines (transaction_id, category_id, amount) VALUES (?, ?, ?)"
-      (txId', tlCategory line, tlAmount line)
+      (txId', line.categoryId, line.amount)
   pure (mkSpendingTransaction txId' accId day payee status lines' importHash)
 
 -- | The two legs of a transfer. Validates, in this order: (1) the two
@@ -466,8 +459,8 @@ insertBothLegs conn fromAccId toAccId day fromStatus toStatus fromHash toHash am
   fromTxId <- insertTransferLeg conn transferId fromAccId day fromStatus (negateCents amount) toAccId fromHash
   toTxId <- insertTransferLeg conn transferId toAccId day toStatus amount fromAccId toHash
   pure
-    ( Transaction fromTxId fromAccId day "Transfer" fromStatus (TransferLeg transferId toAccId (negateCents amount)) fromHash
-    , Transaction toTxId toAccId day "Transfer" toStatus (TransferLeg transferId fromAccId amount) toHash
+    ( unsafeReconstructTransaction fromTxId fromAccId day "Transfer" fromStatus (TransferLeg transferId toAccId (negateCents amount)) fromHash
+    , unsafeReconstructTransaction toTxId toAccId day "Transfer" toStatus (TransferLeg transferId fromAccId amount) toHash
     )
 
 allocateTransferId :: Connection -> IO TransferId
@@ -528,9 +521,9 @@ listTransactionsInMonth conn ym = do
       (firstDay, firstDayNextMonth)
   rowsToTransactions conn rows
   where
-    firstDay = fromGregorian (fromIntegral (ymYear ym)) (ymMonth ym) 1
+    firstDay = fromGregorian (fromIntegral ym.year) ym.month 1
     nextYm = nextYearMonth ym
-    firstDayNextMonth = fromGregorian (fromIntegral (ymYear nextYm)) (ymMonth nextYm) 1
+    firstDayNextMonth = fromGregorian (fromIntegral nextYm.year) nextYm.month 1
 
 -- | Every transaction ever recorded, across all accounts and months —
 -- unlike 'listTransactionsInMonth', deliberately not restricted to one
@@ -626,11 +619,11 @@ pureCheck f tx siblings = pure (f tx siblings)
 -- shared by 'deleteTransaction' and every @update*@ (via
 -- 'withReplaceable').
 deleteRowsFor :: Connection -> Transaction -> IO ()
-deleteRowsFor conn tx = case txCategorization tx of
+deleteRowsFor conn tx = case tx.categorization of
   TransferLeg transferId _ _ -> do
     execute conn "DELETE FROM transactions WHERE transfer_id = ?" (Only transferId)
     execute conn "DELETE FROM transfers WHERE id = ?" (Only transferId)
-  _ -> execute conn "DELETE FROM transactions WHERE id = ?" (Only (txId tx))
+  _ -> execute conn "DELETE FROM transactions WHERE id = ?" (Only tx.id)
 
 -- | For a 'TransferLeg', every *other* row still sharing the same
 -- 'TransferId' (there's exactly one: the other leg) — fetched before
@@ -639,14 +632,14 @@ deleteRowsFor conn tx = case txCategorization tx of
 -- lock status; 'updateTransfer': its independent 'TransactionStatus').
 -- Always @[]@ for 'Inflow'\/'Categorized'.
 transferSiblingsOf :: Connection -> Transaction -> IO [Transaction]
-transferSiblingsOf conn tx = case txCategorization tx of
+transferSiblingsOf conn tx = case tx.categorization of
   TransferLeg transferId _ _ -> do
     rows <-
       query
         conn
         "SELECT id, account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash \
         \FROM transactions WHERE transfer_id = ? AND id != ?"
-        (transferId, txId tx)
+        (transferId, tx.id)
     traverse (rowToTransaction conn) rows
   _ -> pure []
 
@@ -659,7 +652,7 @@ transferSiblingsOf conn tx = case txCategorization tx of
 -- balance.
 lockCheck :: Transaction -> [Transaction] -> Either DomainError ()
 lockCheck tx siblings
-  | txStatus tx == Reconciled || any ((== Reconciled) . txStatus) siblings = Left CannotModifyReconciledTransaction
+  | tx.status == Reconciled || any ((== Reconciled) . (.status)) siblings = Left CannotModifyReconciledTransaction
   | otherwise = Right ()
 
 -- | The shared guard+atomicity behind every "edit" (see "$editing") and
@@ -701,13 +694,13 @@ withReplaceable conn txId' precheck replaceWith = withImmediateTransaction conn 
               pure (fmap Just result)
 
 -- | AUDIT-03.1: an edit that keeps the transaction on the *same*
--- account preserves its 'txImportHash' (so Track C's bank-statement
+-- account preserves its import hash (so Track C's bank-statement
 -- import still recognizes this row and doesn't re-import a duplicate);
 -- moving it to a different account drops the hash, since it's then no
 -- longer standing in for that one imported row.
 preservedImportHash :: AccountId -> Transaction -> Maybe ImportHash
 preservedImportHash newAccId tx
-  | newAccId == txAccount tx = txImportHash tx
+  | newAccId == tx.accountId = tx.importHash
   | otherwise = Nothing
 
 -- | AUDIT-03.2 'precheck's: reject an edit whose target id doesn't
@@ -717,13 +710,13 @@ preservedImportHash newAccId tx
 -- that row actually was (both legs, for a transfer!) and silently
 -- replace it with the wrong kind.
 expectInflow, expectCategorized, expectTransferLeg :: Transaction -> [Transaction] -> Either DomainError ()
-expectInflow tx _ = case txCategorization tx of
+expectInflow tx _ = case tx.categorization of
   Inflow _ -> Right ()
   _        -> Left TransactionKindMismatch
-expectCategorized tx _ = case txCategorization tx of
+expectCategorized tx _ = case tx.categorization of
   Categorized _ -> Right ()
   _             -> Left TransactionKindMismatch
-expectTransferLeg tx _ = case txCategorization tx of
+expectTransferLeg tx _ = case tx.categorization of
   TransferLeg {} -> Right ()
   _              -> Left TransactionKindMismatch
 
@@ -734,7 +727,7 @@ updateInflow
   :: Connection -> TransactionId -> AccountId -> Day -> Text -> Cents -> IO (Either DomainError (Maybe Transaction))
 updateInflow conn txId' accId day payee amount =
   withReplaceable conn txId' (pureCheck expectInflow) $ \tx _siblings conn' ->
-    Right <$> insertInflow conn' accId day payee (txStatus tx) amount (preservedImportHash accId tx)
+    Right <$> insertInflow conn' accId day payee tx.status amount (preservedImportHash accId tx)
 
 -- | Edits a split transaction's date/payee/account/lines in place (same
 -- shape, new 'TransactionId'). Repeats 'insertSpending's own
@@ -753,7 +746,7 @@ updateSpending
   -> IO (Either DomainError (Maybe Transaction))
 updateSpending conn txId' accId day payee lines' =
   withReplaceable conn txId' precheck $ \tx _siblings conn' ->
-    Right <$> insertSpendingRows conn' accId day payee (txStatus tx) lines' (preservedImportHash accId tx)
+    Right <$> insertSpendingRows conn' accId day payee tx.status lines' (preservedImportHash accId tx)
   where
     precheck tx siblings = case expectCategorized tx siblings of
       Left err -> pure (Left err)
@@ -787,12 +780,12 @@ updateTransfer conn txId' (fromAccId, toAccId) day amount
   | amount <= zeroCents = pure (Left TransferAmountMustBePositive)
   | otherwise = withReplaceable conn txId' precheck $ \tx siblings conn' ->
       let oldLegs = tx : siblings
-          statusForAccount aid = maybe Uncleared txStatus (find ((== aid) . txAccount) oldLegs)
+          statusForAccount aid = maybe Uncleared (.status) (find ((== aid) . (.accountId)) oldLegs)
           -- AUDIT-03.1-style preservation (Track C §4.1): a leg whose
           -- account didn't change keeps whatever import hash it had;
           -- a leg newly swapped onto a different account starts
           -- unhashed, same as a brand new transfer's leg would.
-          hashForAccount aid = find ((== aid) . txAccount) oldLegs >>= txImportHash
+          hashForAccount aid = find ((== aid) . (.accountId)) oldLegs >>= (.importHash)
       in Right
            <$> insertTransferRows
                  conn'

@@ -2,11 +2,11 @@ module Domain.BudgetSpec (spec) where
 
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Time (fromGregorian)
-import Domain.Account (accId, mkAccount)
+import Domain.Account (mkAccount)
 import Domain.Budget
-import Domain.Category (catId, mkCategory)
+import Domain.Category (mkCategory)
 import Domain.Gen
-import Domain.Transaction (TransactionLine (..), mkSpendingTransaction, transactionAmount, txAccount, txDate, txStatus)
+import Domain.Transaction (Transaction, TransactionLine (..), mkSpendingTransaction, transactionAmount, unsafeReconstructTransaction)
 import Domain.Types
 import Test.Hspec
 import Test.QuickCheck
@@ -38,24 +38,25 @@ spec = do
   describe "accountBalance" $
     it "a transaction only ever affects the balance of its own account" $
       property $ \tx otherAcc ->
-        otherAcc /= txAccount tx ==>
-          accountBalance (txAccount tx) [tx] == transactionAmount tx
+        otherAcc /= tx.accountId ==>
+          accountBalance tx.accountId [tx] == transactionAmount tx
             && accountBalance otherAcc [tx] == zeroCents
 
   describe "clearedBalance (reconciliation: only cleared/reconciled activity counts)" $ do
     it "equals accountBalance restricted to non-Uncleared transactions" $
       property $ \aid txs ->
-        clearedBalance aid txs == accountBalance aid (filter ((/= Uncleared) . txStatus) txs)
+        clearedBalance aid txs == accountBalance aid (filter ((/= Uncleared) . (.status)) txs)
 
     it "ignores an Uncleared transaction entirely" $
-      property $ \aid tx ->
-        clearedBalance aid [tx { txStatus = Uncleared, txAccount = aid }] == zeroCents
+      property $ \aid (tx :: Transaction) ->
+        let tx' = unsafeReconstructTransaction tx.id aid tx.date tx.payee Uncleared tx.categorization tx.importHash
+        in clearedBalance aid [tx'] == zeroCents
 
   describe "budgetBalancesAccounts (invariant 1: the ledger balances)" $
     it "on-budget account balances == category balances + Ready to Assign" $
       forAll genWorld $ \w ->
         let categoryMonths =
-              [ buildCategoryMonth (wAccounts w) (catId c) (wMonth w) zeroCents (wAssignments w) (wTransactions w)
+              [ buildCategoryMonth (wAccounts w) c.id (wMonth w) zeroCents (wAssignments w) (wTransactions w)
               | c <- wCategories w
               ]
             rta = readyToAssign zeroCents (wAccounts w) (wMonth w) (wAssignments w) (wTransactions w)
@@ -67,15 +68,15 @@ spec = do
         (Right acc, Right cat) ->
           case (mkYearMonth 2026 11, mkYearMonth 2026 12) of
             (Right november, Right december) ->
-              let line amt = TransactionLine (catId cat) amt :| []
-                  txNov = mkSpendingTransaction (TransactionId 1) (accId acc)
+              let line amt = TransactionLine cat.id amt :| []
+                  txNov = mkSpendingTransaction (TransactionId 1) acc.id
                             (fromGregorian 2026 11 30) "Albert Heijn" Cleared (line (cents (-1000))) Nothing
-                  txDec = mkSpendingTransaction (TransactionId 2) (accId acc)
+                  txDec = mkSpendingTransaction (TransactionId 2) acc.id
                             (fromGregorian 2026 12 1) "Albert Heijn" Cleared (line (cents (-500))) Nothing
                   txs = [txNov, txDec]
               in do
-                   categoryActivity [acc] (catId cat) november txs `shouldBe` cents (-1000)
-                   categoryActivity [acc] (catId cat) december txs `shouldBe` cents (-500)
+                   categoryActivity [acc] cat.id november txs `shouldBe` cents (-1000)
+                   categoryActivity [acc] cat.id december txs `shouldBe` cents (-500)
             _ -> expectationFailure "mkYearMonth should succeed for a valid year/month"
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
@@ -84,10 +85,10 @@ spec = do
         (Right acc, Right cat) ->
           case mkYearMonth 2026 11 of
             Right november ->
-              let linesNE = TransactionLine (catId cat) (cents (-2000)) :| [TransactionLine (catId cat) (cents 500)]
-                  tx = mkSpendingTransaction (TransactionId 1) (accId acc)
+              let linesNE = TransactionLine cat.id (cents (-2000)) :| [TransactionLine cat.id (cents 500)]
+                  tx = mkSpendingTransaction (TransactionId 1) acc.id
                          (fromGregorian 2026 11 15) "Store" Cleared linesNE Nothing
-              in categoryActivity [acc] (catId cat) november [tx] `shouldBe` cents (-1500)
+              in categoryActivity [acc] cat.id november [tx] `shouldBe` cents (-1500)
             Left _ -> expectationFailure "mkYearMonth 2026 11 should succeed"
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
@@ -116,11 +117,11 @@ spec = do
   describe "rolloverMonths (multi-month regression for invariant 1, DECISIONS.md §8 H-5)" $
     it "balances at every month in the sequence, not just the first" $
       forAll genMultiMonthWorld $ \w ->
-        let categoryIds = map catId (mmwCategories w)
+        let categoryIds = map (.id) (mmwCategories w)
             monthlyBudgets =
               rolloverMonths (mmwAccounts w) categoryIds (mmwMonths w) (mmwAssignments w) (mmwTransactions w)
             balancesAt mb =
-              let txsUpTo = filter ((<= mbMonth mb) . dayToYearMonth . txDate) (mmwTransactions w)
+              let txsUpTo = filter ((<= mbMonth mb) . dayToYearMonth . (.date)) (mmwTransactions w)
               in onBudgetBalanceTotal (mmwAccounts w) txsUpTo
                    == mconcat (map available (mbCategoryMonths mb)) <> mbReadyToAssign mb
         in conjoin (map balancesAt monthlyBudgets)

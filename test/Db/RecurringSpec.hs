@@ -7,7 +7,6 @@ import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
 import Db.Recurring
 import Db.Setup (expectRight, withTestDb)
 import Domain.Budget (Assignment (asgAmount))
-import Domain.Category (catId, cgId)
 import Domain.Error (DomainError (ArchivedTargetCategory))
 import Domain.Recurring
 import Domain.Types
@@ -27,8 +26,8 @@ expectSqlRejection action = do
 withCategory :: Connection -> IO CategoryId
 withCategory conn = do
   group <- insertCategoryGroup conn "Fixed Costs" >>= expectRight
-  cat <- insertCategory conn (cgId group) "Rent" >>= expectRight
-  pure (catId cat)
+  cat <- insertCategory conn (group.id) "Rent" >>= expectRight
+  pure (cat.id)
 
 -- | @2026-11@ — the fixed month every 'applyFundingPlan' test uses.
 november :: YearMonth
@@ -101,17 +100,17 @@ spec = around withTestDb $
 
       it "rejects a target category that's already archived" $ \conn -> do
         group <- insertCategoryGroup conn "Fixed Costs" >>= expectRight
-        cat <- insertCategory conn (cgId group) "Old Category" >>= expectRight
-        archiveCategory conn (catId cat)
-        result <- insertRecurringRule conn "Netflix" "Netflix" (catId cat) (cents 1500) CadenceMonthly 15 Nothing False
+        cat <- insertCategory conn (group.id) "Old Category" >>= expectRight
+        archiveCategory conn (cat.id)
+        result <- insertRecurringRule conn "Netflix" "Netflix" (cat.id) (cents 1500) CadenceMonthly 15 Nothing False
         result `shouldBe` Left ArchivedTargetCategory
 
       it "updateRecurringRule changes every mutable field" $ \conn -> do
         cid1 <- withCategory conn
         rule <- insertRecurringRule conn "Netflix" "Netflix" cid1 (cents 1500) CadenceMonthly 15 Nothing False >>= expectRight
         group2 <- insertCategoryGroup conn "Discretionary" >>= expectRight
-        cat2 <- insertCategory conn (cgId group2) "Entertainment" >>= expectRight
-        let cid2 = catId cat2
+        cat2 <- insertCategory conn (group2.id) "Entertainment" >>= expectRight
+        let cid2 = cat2.id
         result <- updateRecurringRule conn rule.id "Netflix Premium" "Netflix" cid2 (cents 1999) CadenceQuarterly 1 (Just 1) True
         case result of
           Right (Just updated) -> do
@@ -131,8 +130,8 @@ spec = around withTestDb $
         cid1 <- withCategory conn
         rule <- insertRecurringRule conn "Netflix" "Netflix" cid1 (cents 1500) CadenceMonthly 15 Nothing False >>= expectRight
         group2 <- insertCategoryGroup conn "Discretionary" >>= expectRight
-        cat2 <- insertCategory conn (cgId group2) "Old" >>= expectRight
-        let cid2 = catId cat2
+        cat2 <- insertCategory conn (group2.id) "Old" >>= expectRight
+        let cid2 = cat2.id
         archiveCategory conn cid2
         result <- updateRecurringRule conn rule.id "Netflix" "Netflix" cid2 (cents 1500) CadenceMonthly 15 Nothing False
         result `shouldBe` Left ArchivedTargetCategory

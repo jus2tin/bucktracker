@@ -43,11 +43,11 @@ import qualified Db.Account as Db
 import qualified Db.Category as Db
 import qualified Db.Transaction as Db
 import Db.Tx (withReadSnapshot)
-import Domain.Account (Account, accId, accName, isArchived, isOnBudget)
+import Domain.Account (Account, isArchived, isOnBudget)
 import Domain.Budget (accountBalance)
-import Domain.Category (Category, CategoryGroup, catId, catName, cgId, cgName)
+import Domain.Category (Category, CategoryGroup)
 import Domain.Report
-import Domain.Transaction (Transaction, txDate)
+import Domain.Transaction (Transaction)
 import Domain.Types
   ( CategoryGroupId
   , CategoryId
@@ -289,18 +289,18 @@ accountSnapshotTable ym months accounts txs =
           tr_ [class_ "group-header"] (th_ [colspan_ "2"] "Tracking Accounts")
           mapM_ accountRow trackingVisible
   where
-    cutoffTxs m = [tx | tx <- txs, dayToYearMonth (txDate tx) <= m]
+    cutoffTxs m = [tx | tx <- txs, dayToYearMonth tx.date <= m]
     balanceAt m aid = accountBalance aid (cutoffTxs m)
     everNonZero aid = any (\m -> balanceAt m aid /= zeroCents) months
-    visible a = not (isArchived a) || everNonZero (accId a)
+    visible a = not (isArchived a) || everNonZero a.id
     visibleAccounts = filter visible accounts
     onBudgetVisible = filter isOnBudget visibleAccounts
     trackingVisible = filter (not . isOnBudget) visibleAccounts
 
     accountRow :: Account -> Html ()
     accountRow a = tr_ $ do
-      td_ (toHtml (accName a))
-      td_ [class_ "amount"] (toHtml (centsToEuroText (balanceAt ym (accId a))))
+      td_ (toHtml a.name)
+      td_ [class_ "amount"] (toHtml (centsToEuroText (balanceAt ym a.id)))
 
 -- | The horizontal proportion bar plus one expandable @\<details open\>@
 -- section per 'CategoryGroup' with no activity in @ym@ omitted entirely
@@ -403,10 +403,10 @@ cashFlowRow cf = tr_ $ do
       Just bp -> (basisPointsToPercentText bp, if basisPointsValue bp >= 0 then "savings-rate positive" else "savings-rate negative")
 
 groupNameFor :: [CategoryGroup] -> CategoryGroupId -> Text
-groupNameFor groups gid = maybe "—" cgName (find ((== gid) . cgId) groups)
+groupNameFor groups gid = maybe "—" (.name) (find ((== gid) . (.id)) groups)
 
 categoryNameFor :: [Category] -> CategoryId -> Text
-categoryNameFor categories cid = maybe "—" catName (find ((== cid) . catId) categories)
+categoryNameFor categories cid = maybe "—" (.name) (find ((== cid) . (.id)) categories)
 
 pxWidth_ :: Integer -> Attribute
 pxWidth_ = width_ . Text.pack . show
