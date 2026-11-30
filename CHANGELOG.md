@@ -9,6 +9,10 @@ and this project adheres to the
 ## [Unreleased]
 
 ### Added
+- **Recurring Obligations & Sinking Funds (`Track E`, `Domain.Recurring`, `Db.Recurring`, `Api.Recurring`, `migrations/0004_recurring_rules.sql`):**
+  - Added `recurring_rules` schema migration (`0004`) with `ON DELETE RESTRICT` category references and SQLite `CHECK` constraints for cadence, `expected_day`, cadence-coupled `anchor_month`, and positive integer `amount`.
+  - Pure `Domain.Recurring` engine with smart-constructor validation (`mkRecurringRule`), calendar-month day clamping (`clampDayInMonth`), cycle-exact integer sinking-fund accruals via `splitEvenly` (`monthlyAccrualForMonth`), pooled `Integer` ceiling baselines (`fixedObligationMonthlyBaseline` / `discretionaryMonthlyBaseline`), outflow-only `StatusPaid` / `StatusFunded` / `StatusDue` evaluation (`evaluateRecurringMonth`), and idempotent, non-reducing funding plans (`computeFundingPlan`), verified by QuickCheck properties `E-1`..`E-5`.
+  - `Db.Recurring` CRUD, archived-target-category guards (`ArchivedTargetCategory`), two-way archive/unarchive, and single-transaction `applyFundingPlan` writing ordinary `assignments` rows without synthetic ledger transactions; plus `/recurring` UI (`Api.Recurring`, `"Recurring"` nav link, KPI cards, `Fund Fixed Obligations` / `Fund All Recurring` actions, `303` PRG mutations, `400`/`404` `errorBanner` responses, CSRF protection, and pure-CSS `.badge-*` status pills — `409` total passing tests).
 - **Zero-JS Net-Worth & Monthly Spending Reports (`Track D`, `Domain.Report`, `Api.Svg`, `Api.Reports`):**
   - Pure integer reporting engine (`src/Domain/Report.hs`) with largest-remainder `BasisPoints` allocation, `buildNetWorthSeries` (Historical Truth preservation including archived accounts), `buildSpendingBreakdown` (refund-netted on-budget categories and groups), and `buildCashFlowSeries` (`excludeOpening` toggle), backed by QuickCheck coverage of invariants `R-1`..`R-5`.
   - Reusable pure-`Integer` Lucid SVG combinators (`src/Api/Svg.hs`) with zero new Cabal dependencies and strict CSP compliance (zero inline `style="..."` attributes).

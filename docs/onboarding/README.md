@@ -295,6 +295,7 @@ src/Api/              <- Servant routes + handlers. HTTP in, HTML out.
   Api/Categories.hs      /categories routes + handlers.
   Api/Transactions.hs    /transactions routes + handlers (the biggest one).
   Api/Budget.hs          /budget routes + handlers.
+  Api/Recurring.hs       /recurring routes + PRG handlers & one-click funding.
   Api/Import.hs          /import upload, preview & batch commit.
   Api/Reports.hs         /reports zero-JS KPI cards, SVG charts & tables.
   Api/Svg.hs             Pure-Integer Lucid SVG combinators (reused by Track F).
@@ -308,6 +309,7 @@ src/Domain/           <- Pure business logic. No IO, no SQL, no HTTP.
   Domain/Category.hs      CategoryGroup, Category + their smart constructors.
   Domain/Transaction.hs   Transaction, Categorization, the three invariants.
   Domain/Budget.hs        The whole money engine: rollover, Ready to Assign.
+  Domain/Recurring.hs     Sinking-fund accruals, baselines, status & funding plans.
   Domain/Import.hs        Shared importer types & window-invariant ImportHash.
   Domain/Import/          CAMT.053 XML & ABN AMRO .TAB pure statement parsers.
   Domain/Report.hs        Pure reporting series & integer BasisPoints math.
@@ -321,6 +323,7 @@ src/Db/               <- SQLite queries. Talks to Domain's types.
   Db/Account.hs           Accounts: insert/list/archive/unarchive.
   Db/Category.hs          Categories & groups: same shape as Db/Account.hs.
   Db/Assignment.hs        The smallest Db module — read this one first.
+  Db/Recurring.hs         Recurring rules CRUD + atomic applyFundingPlan.
   Db/Transaction.hs       The biggest: insert/update/delete/reconcile.
   Db/Import.hs            Duplicate classification & atomic commitImportBatch.
 
@@ -948,16 +951,24 @@ you're most likely to bump into early. That's the whole goal.
   `BasisPoints` largest-remainder math, Historical Truth preservation for
   archived accounts, single-snapshot DB reads, and zero-inline-style CSP
   compliance (`8395816`).
+- **Track E — Recurring obligations & sinking funds (`/recurring`):**
+  targets each recurring item's *natural* budget category (Netflix
+  under Entertainment, rent under Housing — never a catch-all
+  "Subscriptions" group) with an orthogonal `is_fixed_obligation` flag
+  separating non-negotiable bills from cancellable subscriptions,
+  cycle-exact `splitEvenly` sinking-fund accruals, pooled ceiling
+  monthly baselines, `StatusPaid`/`StatusFunded`/`StatusDue` evaluation,
+  and an atomic, idempotent one-click "Fund Recurring" action writing
+  standard `assignments` rows (`311b299`).
 
 **Planned next, in order:**
 
-- **Track E — Recurring obligations & sinking funds (`/recurring`).**
-  Targets each recurring item's *natural* budget category (Netflix
-  under Entertainment, rent under Housing — never a catch-all
-  "Subscriptions" group) with an orthogonal `is_fixed_obligation` flag
-  separating non-negotiable bills from cancellable subscriptions, plus
-  `1/3`-quarterly and `1/12`-annual integer-cent sinking-fund accruals
-  and a one-click idempotent "Fund Recurring" action.
+- **Queued Optics & Hardening Remediation (`AUDIT-16`..`AUDIT-35`):**
+  seal invariant-guarded domain types with `lens` `Getter`s
+  (`2026-11-30-domain-encapsulation-and-optics-audit.md`) and execute
+  the 3-wave hardening, handler/view decomposition, and type-safety
+  queue (`2026-11-30-hardening-and-decomposition-queue.md`, plus
+  `2026-11-30-post-track-e-audit.md`).
 - **Track F — Future projections & saved scenarios (`/forecast`).** A
   *pure simulation* (`src/Domain/Projection.hs`) layered on top of the
   real ledger and Track E's recurring rules — never writing to

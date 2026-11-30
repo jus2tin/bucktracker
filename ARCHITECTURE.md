@@ -201,11 +201,15 @@ Transactions page fills in the spending form and clicks submit.
    body. HTMX receives the 200 and replaces `#transactions-content` —
    the new expense's row appears, with no full page reload.
 
-Every other page (`Api.Accounts`, `Api.Categories`, `Api.Budget`) is
+Every other HTMX-enabled page (`Api.Accounts`, `Api.Categories`, `Api.Budget`) is
 the exact same shape: parse the form → ask `Domain`/`Db` to do the real
 work → re-render through `pageOrFragment` on success *or* on a
 validation error (so the error banner and the unchanged table render
-together, not a separate error page).
+together, not a separate error page). (`Api.Recurring` on `/recurring`
+deliberately uses standard `303 See Other` Post/Redirect/Get redirects on
+successful mutations and `400`/`404` full-page `errorBanner` renders on
+failure instead of HTMX fragment swapping, because rule/funding changes
+can affect every KPI card and rule status across the page.)
 
 ## Illegal states, unrepresentable
 
@@ -585,6 +589,12 @@ The ABN AMRO bank-statement importer (`Track C`) is structured around pure parsi
 - **Pure integer reporting engine (`src/Domain/Report.hs`):** `buildNetWorthSeries` (including archived accounts per the Historical Truth Rule, partitioning `nwpTotalAssets` and `nwpTotalDebts`), `buildSpendingBreakdown` (on-budget `Categorized` lines with refund netting before group flooring), and `buildCashFlowSeries` (`excludeOpening` toggle filtering `"Opening Balance"` payees) all run strictly in `Cents` and integer `BasisPoints` (`allocateBasisPoints` largest-remainder allocation) with zero `Double`/`Float`.
 - **Zero-JS inline SVG & handler (`src/Api/Svg.hs`, `src/Api/Reports.hs`, `src/Api/Money.hs`, `static/app.css`):** `Api.Svg` renders integer-scaled `<svg>` charts via `Lucid.Base` without inline `style="..."` attributes or extra Cabal dependencies, styled exclusively via semantic CSS classes in `static/app.css`. `GET /reports` loads `accounts`, `groups`, `categories`, and `transactions` inside a single `withConn` + `withReadSnapshot` and renders KPI cards, the net-worth chart + account snapshot table, monthly spending breakdown, and cash-flow table.
 
+### Recurring obligations & sinking funds (/recurring)
+
+- **Orthogonal schedule & clean-ledger design (`migrations/0004_recurring_rules.sql`, `DECISIONS.md` §10/§13):** `recurring_rules` stores `name`, `payee_match`, `target_category_id` (`ON DELETE RESTRICT`), `amount` (`> 0`), `cadence` (`'monthly' | 'quarterly' | 'annual'`), `expected_day` (`1..31`), cadence-coupled `anchor_month`, `is_fixed_obligation`, and nullable `archived_at`. Rules never generate phantom/synthetic `transactions` rows.
+- **Pure sinking-fund & funding engine (`src/Domain/Recurring.hs`):** `mkRecurringRule` / `validateRecurringInputs` guard construction; `clampDayInMonth` clamps expected days `1..31` to calendar month length; `monthlyAccrualForMonth` slices quarterly (`3`) and annual (`12`) amounts with `Domain.Types.splitEvenly` so every consecutive `n`-month billing cycle sums to exact `rrAmount`; `baselineMonthlyAmount` (`fixedObligationMonthlyBaseline` / `discretionaryMonthlyBaseline`) performs pooled `Integer` ceiling division `ceil((12*M + 4*Q + A) / 12)`; `evaluateRecurringMonth` derives `StatusPaid` (case-insensitive `rrPayeeMatch` infix on a negative `Categorized` outflow line in the target category during `ym`), `StatusFunded` (category `cmAssigned >= sum(accruals)`), or `StatusDue`; and `computeFundingPlan` (`FundFixedOnly` / `FundAll`) computes an idempotent, non-reducing per-category target assignment map.
+- **Atomic persistence & PRG HTTP layer (`src/Db/Recurring.hs`, `src/Db/Field.hs`, `src/Api/Recurring.hs`, `static/app.css`):** `Db.Recurring` provides CRUD (verifying `isActiveCategory` inside `withImmediateTransaction`), idempotent `archiveRecurringRule`/`unarchiveRecurringRule`, and atomic `applyFundingPlan` calling only `Db.Assignment.setAssignment`. `GET /recurring` runs inside one `withConn` + `withReadSnapshot`; mutations use `csrfForm_` + `303 See Other` PRG redirects (or `400`/`404` `errorBanner` full-page responses) and pure-CSS status badges (`.badge-status`, `.badge-paid`, `.badge-funded`, `.badge-due`).
+
 ## Where do I change X?
 
 | I want to... | Touch these files |
@@ -598,7 +608,7 @@ The ABN AMRO bank-statement importer (`Track C`) is structured around pure parsi
 | Add a new database table | New numbered file in `migrations/`; a new `src/Db/<Name>.hs` module (queries + a `FromRow` instance, following `src/Db/Assignment.hs` as the smallest example); flag for the Architect to update **this file** after commit (see `GEMINI.md`) |
 | Add or update a vendored static asset (CSS/JS) | Drop the file in `static/`; it's already covered by the `static/*.css`/`static/*.js` globs in `package.yaml`'s `data-files` — no other wiring needed, it's served automatically at `/static/<filename>` |
 | Add a scheduled/recurring transaction or forecast rule (v0.2, see `DECISIONS.md` §10) | New `migrations/*_scheduled_items.sql`; a new, **pure** `src/Domain/Projection.hs` (no `IO`, reuses `rolloverCategoryMonth`/`available` — never edits them); a new `src/Db/ScheduledItem.hs`; a new `src/Api/Forecast.hs` mounted at `/forecast`. Critically: **never** make `Domain.Transaction`/`Domain.Budget`'s existing functions aware of "future" data — the real ledger stays strictly historical; a forecast is a read-only simulation layered on top, never a write to `transactions` |
-| Add recurring obligations, subscriptions, or sinking-fund auto-funding (`/recurring`, Track E — see `DECISIONS.md` §13 & `docs/phases/track-e-recurring-spec.md`) | Planned after Tracks B–D: `recurring_rules` targets natural budget categories (`Entertainment`, `Sport`, `Housing`) with an orthogonal `is_fixed_obligation` flag, `1/3` quarterly and `1/12` annual integer-cent sinking-fund accruals, `Funded`/`Paid`/`Due` status on `/recurring`, and an idempotent one-click *"Fund Recurring"* action writing standard `assignments` rows |
+| Change recurring obligations, sinking-fund accruals, `/recurring` status, or one-click funding | `migrations/0004_recurring_rules.sql`; `src/Domain/Recurring.hs` (`RecurringRule`, `clampDayInMonth`, `monthlyAccrualForMonth`, `fixedObligationMonthlyBaseline`, `evaluateRecurringMonth`, `computeFundingPlan`); `src/Db/Recurring.hs` (CRUD, `applyFundingPlan`); `src/Db/Field.hs` (`RecurringRuleId`, `RecurringCadence`); `src/Api/Recurring.hs` (`/recurring` routes & PRG handlers); `static/app.css` (`.badge-*`, `.rule-payee-subtitle`); `test/{Domain,Db,Api}/RecurringSpec.hs` |
 | Change a validation rule (e.g. a name's or payee's max length) | `src/Domain/Validation.hs` (`nonEmptyName` — trimmed, `<= 80` chars, no control chars; `validatePayee` — trimmed, `<= 160` chars, no control chars) |
 | Add a new kind of domain error | `src/Domain/Error.hs` (`DomainError`); whichever `Domain`/`Db` function should raise it; the `Api` handler's `case result of Left ... -> ...` that turns it into an on-page message |
 | Change SQLite pragmas, transaction locking, pool size, or backup behavior | `src/Db/Pool.hs` (`openConfigured` pragma order, single-stripe `createPool` max 4 conns + `hasPendingUpgrade` pre-migration auto-backup, `closePool` WAL `TRUNCATE` checkpoint); `src/Db/Tx.hs` (`withImmediateTransaction` `BEGIN IMMEDIATE` writes, `withReadSnapshot` consistent WAL reads); `src/Db/Backup.hs` (`.tmp`-staged 100-page chunked online backup + `PRAGMA integrity_check(10)` + collision-safe `createTimestampedBackup`/`pruneBackups`); `src/Api/Accounts.hs` (`POST /accounts/backup`); `app/Main.hs` (`bracket` pool lifecycle + `--integrity-check`/`--backup [DEST]` CLI flags) |

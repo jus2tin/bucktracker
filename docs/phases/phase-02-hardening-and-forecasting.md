@@ -9,8 +9,9 @@
 > - **Track A (Steps 1–6 — ✅ Complete):** Frontend & UX Foundation (Servant `/static/*`, Pico CSS, Alpine.js micro-interactions, inline `/budget` editing) + MVP showstopper remediation + post-Track-A `AUDIT-01..08` hardening (`c599309`, `9ae5492`).
 > - **Track B (Steps 7–9, 11–12 — ✅ Complete):** Security middleware, SQLite WAL concurrency, online backups, and zero-warning `-Werror` CI — **`v0.1.0` sign-off gate** (spec: [`track-b-spec.md`](track-b-spec.md), handoff: [`../handoffs/2026-11-30-phase-02-track-b.md`](../handoffs/2026-11-30-phase-02-track-b.md)).
 > - **Track C (Step 10):** ABN AMRO `CAMT.053` / `.TAB` bank statement import (turnkey spec: [`track-c-abn-amro-import-spec.md`](track-c-abn-amro-import-spec.md)).
-> - **Track D (Steps 13–17 + R-1..R-4):** Zero-JS Net-Worth & Monthly Spending Reports (`/reports`, spec: [`track-d-reporting-spec.md`](track-d-reporting-spec.md)) + Scheduled Cash-Flow Projections (`/forecast`).
-> - **Track E (Planned — Post-Tracks B–D):** Recurring Obligations & Fixed Bills (`/recurring`, charter: [`track-e-recurring-spec.md`](track-e-recurring-spec.md)).
+> - **Track D (Steps 13–17 + R-1..R-4 — ✅ Complete):** Zero-JS Net-Worth & Monthly Spending Reports (`/reports`, spec: [`track-d-reporting-spec.md`](track-d-reporting-spec.md), handoff: [`../handoffs/2026-11-30-phase-02-track-d.md`](../handoffs/2026-11-30-phase-02-track-d.md)).
+> - **Track E (Steps E-1..E-4 — ✅ Complete):** Recurring Obligations & Sinking Funds (`/recurring`, `311b299`, spec: [`track-e-recurring-spec.md`](track-e-recurring-spec.md), handoff: [`../handoffs/2026-11-30-phase-02-track-e.md`](../handoffs/2026-11-30-phase-02-track-e.md)).
+> - **Track F (Planned):** Future Projections, Cash-Flow Runway & Saved Scenarios (`/forecast`, spec: [`track-f-projections-spec.md`](track-f-projections-spec.md)).
 
 > **Amendment (2026-11-27, Product Owner decision, following Developer feedback on this plan):** The original Track B bundled three differently-sized efforts into one review/merge unit — security & CSRF middleware, SQLite concurrency fixes, and a full CAMT.053/CSV bank-import feature (XML parsing, deterministic dedup hashing, a whole import preview UI). The PO agreed these shouldn't land together and split bank import into its own **Track C**, renumbering the former Track C (Scheduled Transactions & Forecasting) to **Track D**. Step numbers themselves are unchanged — Step 10 is still "Step 10", just filed under the new Track C heading instead of Track B. The PO also confirmed explicitly: **`v0.1.0` is tagged at the end of the (now security/concurrency/CI-only) Track B, not at Track A alone** — even though Track A's own exit gate already produces a fully usable daily driver, hardening is treated as part of the release gate, not an optional follow-up. Track C (bank import) does not block the `v0.1.0` tag and may land before or after it.
 
@@ -174,14 +175,14 @@
 
 ---
 
-## Track E — Recurring Obligations & Fixed Bills (`/recurring`, `DECISIONS.md` §13)
+## Track E — Recurring Obligations & Sinking Funds (`/recurring`, `DECISIONS.md` §13) — ✅ COMPLETE
 
-**Status:** Planned charter captured in [`docs/phases/track-e-recurring-spec.md`](track-e-recurring-spec.md); full turnkey engineering spec to be authored by Carbon after Tracks B–D complete.
+> **Implemented (`311b299`):** Track E is complete, audited in [`../reviews/2026-11-30-post-track-e-audit.md`](../reviews/2026-11-30-post-track-e-audit.md) (`0` blocking issues; follow-ups `AUDIT-34`..`AUDIT-35`), and documented in [`../handoffs/2026-11-30-phase-02-track-e.md`](../handoffs/2026-11-30-phase-02-track-e.md) and [`track-e-recurring-spec.md`](track-e-recurring-spec.md).
 
-### Core Scope Locked In
+### Core Scope Shipped
 1. **Natural Category Placement + Orthogonal `is_fixed_obligation` Flag:** Every `recurring_rule` (`amount`, `cadence`: `Monthly | Quarterly | Annual`, `expected_day`, `target_category_id`) lands in its natural budget envelope (e.g., *Netflix*/*Crunchyroll* in *Entertainment*, *Basic-Fit* in *Sport*) so subscriptions compete directly with one-off purchases in that category, while `is_fixed_obligation :: Bool` distinguishes mandatory baseline bills (rent/mortgage, health insurance, utilities, internet, municipal/vehicle taxes) from discretionary subscriptions.
-2. **Dedicated `/recurring` View & Monthly Baseline Summary:** Displays all recurring rules with derived monthly status (`Funded` / `Paid` / `Due`, matched via category activity/imports) and reports the **monthly mandatory fixed-obligation baseline** (including `1/3` quarterly and `1/12` annual integer-cent sinking-fund accruals) separately from **discretionary recurring subscriptions**.
-3. **One-Click "Fund Recurring" Action:** Atomically and idempotently tops up each active recurring rule's target category `Assignment` for the active month (aggregating multiple rules targeting the same category) without manual data entry across 10+ rows.
+2. **Dedicated `/recurring` View & Monthly Baseline Summary:** Displays all recurring rules with derived monthly status (`Paid` / `Funded` / `Due`, matched via outflow-only payee matching and category assignments) and reports the **monthly mandatory fixed-obligation baseline** (including cycle-exact `splitEvenly` quarterly/annual sinking-fund accruals and pooled ceiling baselines) separately from **discretionary recurring subscriptions**.
+3. **One-Click "Fund Recurring" Action:** Atomically and idempotently tops up each active recurring rule's target category `Assignment` for the active month (aggregating multiple rules targeting the same category) without manual data entry across 10+ rows (`applyFundingPlan`).
 
 ---
 
@@ -192,8 +193,8 @@
 ### Core Scope Locked In
 1. **Reuses Track E + Planned Events:** Automatically pulls Track E's `recurring_rules` as the recurring outflow backbone and adds expected recurring income, transfers, one-off planned events (`forecast_events`), per-rule overrides (`forecast_rule_overrides`), and optional per-account annual growth/interest rates (`forecast_account_rates` in `BasisPoints`).
 2. **Dual-Mode Horizon & Zero-JS Continuation Chart:** Supports **Monthly Runway** (`3m | 6m | 12m | 24m`, default `6m`) for envelope rollover & overdraft/shortfall warnings, plus **Multi-Year Net-Worth** (`5y | 10y | 20y`, up to `240` months of pure `Integer`-safe compounding), plotted seamlessly from historical actuals into a dashed projection line via `Api.Svg`.
-3. **Saved Named Scenarios & Emergency Runway:** Persists named scenarios in `migrations/0005_forecast_scenarios.sql` (`"Baseline"`, cloneable into `"Buy a Car"`, `"Job Change"`, etc., with side-by-side comparison and a one-click *"Exclude discretionary subscriptions"* toggle), plus an integer-tenths Emergency Runway KPI (`liquidOnBudgetCash ÷ fixedObligationMonthlyBaseline`).
+3. **Saved Named Scenarios & Emergency Runway:** Persists named scenarios in `migrations/0006_forecast_scenarios.sql` (`"Baseline"`, cloneable into `"Buy a Car"`, `"Job Change"`, etc., with side-by-side comparison and a one-click *"Exclude discretionary subscriptions"* toggle), plus an integer-tenths Emergency Runway KPI (`liquidOnBudgetCash ÷ fixedObligationMonthlyBaseline`).
 - [ ] **Step F-1:** Pure `src/Domain/Projection.hs` + QuickCheck invariants `F-1`..`F-6` (`test/Domain/ProjectionSpec.hs`).
-- [ ] **Step F-2:** `migrations/0005_forecast_scenarios.sql` + `src/Db/Forecast.hs` (`test/Db/ForecastSpec.hs`).
+- [ ] **Step F-2:** `migrations/0006_forecast_scenarios.sql` + `src/Db/Forecast.hs` (`test/Db/ForecastSpec.hs`).
 - [ ] **Step F-3:** `src/Api/Forecast.hs` (`/forecast` + scenario CRUD + continuation SVG + `test/Api/ForecastSpec.hs`).
 - [ ] **Step F-4:** Architect audit & docs sync (`ARCHITECTURE.md`, `DECISIONS.md`, `CHANGELOG.md`, `docs/onboarding/README.md`, `docs/handoffs/`).

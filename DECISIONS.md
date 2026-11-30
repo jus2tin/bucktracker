@@ -569,11 +569,10 @@ zero-build-step, minimal-dependency, server-truthful architecture.
     letting the user pick categories/transfers/inflows before committing
     selected rows atomically (`Cleared` by default).
 
-## 13. Planned Track E: Recurring obligations, subscriptions & sinking-fund auto-funding (2026-11-27)
+## 13. Track E: Recurring obligations, subscriptions & sinking-fund auto-funding (2026-11-27; implemented 2026-11-30)
 
-Captured ahead of implementation (full engineering spec deferred until
-Tracks B–D complete; see `docs/phases/track-e-recurring-spec.md`) so key
-domain boundaries are preserved across intermediate tracks:
+Captured ahead of implementation (`docs/phases/track-e-recurring-spec.md`) so key
+domain boundaries were preserved across intermediate tracks, and shipped in Track E:
 
 - **Decouple recurring schedule from category placement:** Every
   `recurring_rule` (amount, cadence: `Monthly | Quarterly | Annual`,
@@ -598,3 +597,20 @@ domain boundaries are preserved across intermediate tracks:
   share a category, idempotently) without manual row-by-row entry —
   while keeping `transactions` strictly historical (no synthetic ledger
   writes, consistent with §10).
+
+**Implementation note (2026-11-30, commit `311b299`):**
+- Implemented across `migrations/0004_recurring_rules.sql`, `Domain.Recurring`,
+  `Db.Recurring`, `Db.Field`, and `Api.Recurring` (`409` total passing tests).
+- `/recurring` uses real `303 See Other` Post/Redirect/Get redirects on
+  successful mutations and `400`/`404` full-page `errorBanner` renders on
+  errors (rather than HTMX fragment swaps), because rule/funding changes
+  can update every KPI card and rule status on the page.
+- `baselineMonthlyAmount` uses pooled `Integer` ceiling division
+  `ceil((12*M + 4*Q + A) / 12)` so obligations never round downward for
+  Track F's emergency-runway denominator. Because ceiling division can
+  preserve the ceiling when a tiny annual/quarterly rule is added to an
+  already-rounded-up pool, Invariant E-3 was refined to **non-decreasing
+  monotonicity (`>=`)** and **strict positivity (`> zeroCents`) once at
+  least one active fixed rule exists**.
+- `RecurringRule`, `RecurringRuleId`, `clampDayInMonth`, and
+  `fixedObligationMonthlyBaseline` are ready for direct reuse by Track F (`/forecast`).
