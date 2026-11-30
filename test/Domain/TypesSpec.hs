@@ -37,6 +37,31 @@ spec = do
       length parts `shouldBe` 10000
       mconcat parts `shouldBe` cents 100
 
+  describe "splitEvenly (explicit boundary cases)" $ do
+    it "splits a zero-cent total into all-zero lines" $
+      toList (splitEvenly zeroCents 4) `shouldBe` [zeroCents, zeroCents, zeroCents, zeroCents]
+
+    it "distributes a non-divisible positive remainder onto the first lines" $
+      toList (splitEvenly (cents 1000) 3) `shouldBe` [cents 334, cents 333, cents 333]
+
+    it "distributes a non-divisible negative remainder as negative cents, not positive (AUDIT: a refund-style split must not flip sign)" $
+      toList (splitEvenly (cents (-1000)) 3) `shouldBe` [cents (-334), cents (-333), cents (-333)]
+
+    it "puts a single odd cent on the first line and leaves the rest at zero" $
+      toList (splitEvenly (cents 1) 5) `shouldBe` [cents 1, zeroCents, zeroCents, zeroCents, zeroCents]
+
+  describe "scaleCents" $ do
+    it "multiplies the whole-cents value directly" $
+      scaleCents 3 (cents 334) `shouldBe` cents 1002
+
+    it "scaling by zero always yields zeroCents" $
+      property $ \amt -> scaleCents 0 amt == zeroCents
+
+    it "is equivalent to repeated addition for a small non-negative factor (e.g. \"save N months ahead\")" $
+      property $ \amt ->
+        forAll (choose (0, 50)) $ \n ->
+          scaleCents (fromIntegral n) amt == mconcat (replicate n amt)
+
   describe "mkYearMonth" $ do
     it "rejects months outside [1,12] with InvalidMonth, regardless of the year" $
       property $ \y m ->
@@ -61,9 +86,19 @@ spec = do
       mkYearMonth maxBound 1 `shouldBe` Left (InvalidYear maxBound)
       mkYearMonth minBound 1 `shouldBe` Left (InvalidYear minBound)
 
-  describe "nextYearMonth / prevYearMonth" $
+  describe "nextYearMonth / prevYearMonth" $ do
     it "are each other's inverse" $
       property $ \ym -> prevYearMonth (nextYearMonth ym) == ym
+
+    it "December rolls forward into January of the following year" $
+      case (mkYearMonth 2026 12, mkYearMonth 2027 1) of
+        (Right december, Right january) -> nextYearMonth december `shouldBe` january
+        _ -> expectationFailure "mkYearMonth should succeed for a valid year/month"
+
+    it "January rolls backward into December of the previous year" $
+      case (mkYearMonth 2027 1, mkYearMonth 2026 12) of
+        (Right january, Right december) -> prevYearMonth january `shouldBe` december
+        _ -> expectationFailure "mkYearMonth should succeed for a valid year/month"
 
   describe "dayToYearMonth" $
     it "matches the month a day was generated for" $

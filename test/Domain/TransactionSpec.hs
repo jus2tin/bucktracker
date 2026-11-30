@@ -1,6 +1,7 @@
 module Domain.TransactionSpec (spec) where
 
 import Data.List.NonEmpty (NonEmpty (..), toList)
+import Data.Time (fromGregorian)
 import Domain.Error (DomainError (..))
 import Domain.Gen ()
 import Domain.Transaction
@@ -55,6 +56,31 @@ spec = do
             linesNE = TransactionLine cat headCents :| map (TransactionLine cat) tailCents
             tx = mkSpendingTransaction tid acc day "Test" status linesNE Nothing
         in transactionAmount tx == amount
+
+  describe "mkSpendingTransaction (explicit boundary cases)" $ do
+    it "a zero-cent line is representable and contributes nothing to the total" $
+      let day = fromGregorian 2026 11 15
+          linesNE = TransactionLine (CategoryId 1) (cents (-1500)) :| [TransactionLine (CategoryId 1) zeroCents]
+          tx = mkSpendingTransaction (TransactionId 1) (AccountId 1) day "Groceries" Cleared linesNE Nothing
+      in transactionAmount tx `shouldBe` cents (-1500)
+
+    it "nets a negative expense line against a positive refund/reversal line in the same split" $
+      let day = fromGregorian 2026 11 15
+          linesNE = TransactionLine (CategoryId 1) (cents (-2000)) :| [TransactionLine (CategoryId 1) (cents 500)]
+          tx = mkSpendingTransaction (TransactionId 1) (AccountId 1) day "Store" Cleared linesNE Nothing
+      in transactionAmount tx `shouldBe` cents (-1500)
+
+    it "a split can be entirely refunds (every line positive) as long as it sums correctly" $
+      let day = fromGregorian 2026 11 15
+          linesNE = TransactionLine (CategoryId 1) (cents 300) :| [TransactionLine (CategoryId 2) (cents 700)]
+          tx = mkSpendingTransaction (TransactionId 1) (AccountId 1) day "Refund" Cleared linesNE Nothing
+      in transactionAmount tx `shouldBe` cents 1000
+
+  describe "mkInflowTransaction (explicit boundary cases)" $
+    it "accepts a negative amount as an opening-balance correction, not only positive income" $
+      let day = fromGregorian 2026 11 15
+          tx = mkInflowTransaction (TransactionId 1) (AccountId 1) day "Correction" Cleared (cents (-250)) Nothing
+      in transactionAmount tx `shouldBe` cents (-250)
 
 -- Invariant 5 ("no transaction without an account; exactly one category
 -- or a split") is type-level here: 'txAccount' is a required field and

@@ -1,3 +1,7 @@
+-- | The 'Transaction' domain type. Every transaction is exactly one of
+-- 'Categorized', 'Inflow', or a 'TransferLeg' ('Categorization') — a
+-- type-level guarantee of invariant 5, not something validated after
+-- the fact (DECISIONS.md §3-5).
 module Domain.Transaction
   ( TransactionLine (..)
   , Categorization (..)

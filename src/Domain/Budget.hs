@@ -1,3 +1,7 @@
+-- | Pure budget math: category month balances, rollover between
+-- months, account balances, and Ready to Assign — all derived from
+-- transactions and assignments on the fly, never stored directly
+-- (DECISIONS.md §3-5).
 module Domain.Budget
   ( Assignment (..)
   , CategoryMonth (..)
