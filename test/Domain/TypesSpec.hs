@@ -128,6 +128,9 @@ spec = do
       parseYearMonth "1899-12" `shouldBe` Nothing
       parseYearMonth "2201-01" `shouldBe` Nothing
 
+    it "rejects a 20-digit year that would wrap Int64, instead of silently accepting a wrapped month (AUDIT-20)" $
+      parseYearMonth "18446744073709553642-05" `shouldBe` Nothing
+
   describe "toggleCleared" $ do
     it "is its own inverse" $
       property $ \s -> toggleCleared (toggleCleared s) == s

@@ -54,9 +54,9 @@ import qualified Data.List.NonEmpty as NE
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import qualified Data.Text.Read as TextRead
 import Data.Time (Day, toGregorian)
 import Domain.Error (DomainError (..))
+import Domain.Parse (parseStrictInt)
 import GHC.Records (HasField (getField))
 
 -- | A money amount in whole cents. Never 'Double'/'Float'. Deliberately
@@ -169,14 +169,10 @@ yearMonthToText (YearMonth y m) = pad4 y <> "-" <> pad2 m
 parseYearMonth :: Text -> Maybe YearMonth
 parseYearMonth t = case Text.splitOn "-" t of
   [yText, mText] -> do
-    y <- parseDecimal yText
-    m <- parseDecimal mText
+    y <- parseStrictInt 1900 2200 yText
+    m <- parseStrictInt 1 12 mText
     either (const Nothing) Just (mkYearMonth y m)
   _ -> Nothing
-  where
-    parseDecimal s = case TextRead.decimal s of
-      Right (n, rest) | Text.null rest -> Just n
-      _                                -> Nothing
 
 newtype AccountId = AccountId Int64
   deriving stock (Eq, Ord, Show)

@@ -27,8 +27,8 @@ import Domain.Import
   , abnTabHash
   , canonicalWhitespace
   , normalizeAccountDigits
-  , parseEuroCentsFlexible
   )
+import Domain.Money (parseSignedEuros)
 import Domain.Types (Cents)
 
 -- | One already-validated row of the 8 tab-separated columns
@@ -82,7 +82,7 @@ parseTabLine lineNum line = case Text.splitOn "\t" line of
   cols -> Left (InvalidTabColumnCount lineNum (length cols))
   where
     requireDate col = maybe (Left (InvalidTabDate lineNum col)) Right (parseYyyymmdd col)
-    requireAmount col = maybe (Left (InvalidTabAmount lineNum col)) Right (parseEuroCentsFlexible col)
+    requireAmount col = maybe (Left (InvalidTabAmount lineNum col)) Right (parseSignedEuros col)
 
 -- | @"YYYYMMDD"@, total and without 'Prelude.read'.
 parseYyyymmdd :: Text -> Maybe Day
@@ -94,7 +94,7 @@ parseYyyymmdd t
       in dateFromDigitParts yText mText dText
 
 -- | Bounded to @[1900, 2200]@ (AUDIT-01/AUDIT-10) — see
--- 'Domain.Import.parseIsoDashedDate' for why.
+-- 'Domain.Parse.parseIsoDashedDate' for why.
 dateFromDigitParts :: Text -> Text -> Text -> Maybe Day
 dateFromDigitParts yText mText dText = do
   y <- decimalText yText

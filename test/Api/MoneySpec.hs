@@ -44,6 +44,12 @@ spec = do
     it "rejects one euro over the bound" $
       parseSignedEuros "100000000001" `shouldBe` Nothing
 
+    it "rejects a 20-digit whole-euro amount that would wrap Int64, instead of silently accepting a wrapped amount (AUDIT-20)" $
+      parseSignedEuros "18446744073709551617.00" `shouldBe` Nothing
+
+    it "rejects a 20-digit whole-euro amount with no decimal part (AUDIT-20)" $
+      parseSignedEuros "18446744073709551622" `shouldBe` Nothing
+
   describe "parseNonZeroSignedEuros" $ do
     it "rejects a zero amount" $ do
       parseNonZeroSignedEuros "0" `shouldBe` Nothing

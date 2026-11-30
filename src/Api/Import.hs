@@ -34,7 +34,6 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
 import qualified Data.Text.Encoding.Error as TextEncodingError
-import qualified Data.Text.Read as TextRead
 import Database.SQLite.Simple (Connection)
 import Lucid
 import Lucid.Base (makeAttribute)
@@ -77,11 +76,11 @@ import Domain.Import
   , StatementFormat (..)
   , normalizeAccountDigits
   , normalizeAccountId
-  , parseEuroCentsFlexible
-  , parseIsoDashedDate
   )
 import Domain.Import.AbnTab (parseAbnTab)
 import Domain.Import.Camt053 (parseCamt053)
+import Domain.Money (parseSignedEuros)
+import Domain.Parse (parseIsoDashedDate, parseStrictInt, parseStrictInt64)
 import Domain.Types
   ( AccountId (AccountId)
   , CategoryId (CategoryId)
@@ -398,7 +397,7 @@ resolveCommitRow :: Account -> [Account] -> [Category] -> [Param] -> Int -> Mayb
 resolveCommitRow targetAccount accounts categories params i = do
   guard selected
   day <- field "date" >>= parseIsoDashedDate
-  amount <- field "amount" >>= parseEuroCentsFlexible
+  amount <- field "amount" >>= parseSignedEuros
   guard (amount /= zeroCents)
   rawPayee <- field "payee"
   payee <- either (const Nothing) Just (validatePayee rawPayee)
@@ -442,22 +441,18 @@ decodeUtf8Lenient :: BS.ByteString -> Text
 decodeUtf8Lenient = TextEncoding.decodeUtf8With TextEncodingError.lenientDecode
 
 parseAccountIdText :: Text -> Maybe AccountId
-parseAccountIdText t = AccountId <$> parseInt64Text t
+parseAccountIdText t = AccountId <$> parseStrictInt64 1 maxBound t
 
 parseTransactionIdParam :: Text -> Maybe TransactionId
 parseTransactionIdParam t
   | Text.null t = Nothing
-  | otherwise = TransactionId <$> parseInt64Text t
+  | otherwise = TransactionId <$> parseStrictInt64 1 maxBound t
 
 parseIntParam :: Text -> Maybe Int
-parseIntParam t = case TextRead.decimal t of
-  Right (n, rest) | Text.null rest -> Just n
-  _ -> Nothing
+parseIntParam = parseStrictInt 0 maxCommitRows
 
 parseInt64Text :: Text -> Maybe Int64
-parseInt64Text t = case TextRead.decimal t of
-  Right (n, rest) | Text.null rest -> Just n
-  _ -> Nothing
+parseInt64Text = parseStrictInt64 1 maxBound
 
 lookupAccount :: AccountId -> [Account] -> Maybe Account
 lookupAccount aid = find ((== aid) . (.id))

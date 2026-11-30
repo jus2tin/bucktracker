@@ -22,23 +22,19 @@ module Domain.Import
   , camt053Hash
   , camt053FallbackHash
   , abnTabHash
-  , parseEuroCentsFlexible
-  , parseIsoDashedDate
   ) where
 
 import qualified Crypto.Hash.SHA256 as SHA256
 import qualified Data.ByteString as BS
 import Data.Char (isDigit)
-import Data.Int (Int64)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
-import qualified Data.Text.Read as TextRead
-import Data.Time (Day, fromGregorianValid)
+import Data.Time (Day)
 import Data.Word (Word8)
 import Domain.Account (normalizeIban)
-import Domain.Types (Cents, ImportHash (..), TransactionId, cents, centsValue, negateCents)
+import Domain.Types (Cents, ImportHash (..), TransactionId, centsValue)
 
 -- | Which of the two ABN AMRO export formats a @POST \/import\/preview@
 -- upload turned out to be — auto-detected in "Api.Import" by sniffing
@@ -204,60 +200,3 @@ isoDate = Text.pack . show
 
 showCents :: Cents -> Text
 showCents = Text.pack . show . centsValue
-
--- | A euro amount with an optional leading @-@ and either @.@ or @,@
--- as the decimal separator, total and without 'Prelude.read'. Both
--- statement formats are accepted here rather than each format's own
--- parser rejecting the other's separator convention — CAMT.053 always
--- writes a dot (@"1060.00"@), ABN AMRO's @.TAB@ always a comma
--- (@"1250,00"@), and accepting both costs nothing while sidestepping
--- any format-detection edge case in the number itself. (Mirrors
--- "Api.Money"'s @parseSignedEuros@ shape, but written independently
--- here: @Domain\/@ never imports @Api\/@ — see CLAUDE.md
--- "Architecture".)
-parseEuroCentsFlexible :: Text -> Maybe Cents
-parseEuroCentsFlexible raw0 = do
-  let raw = Text.strip raw0
-  (negative, unsigned) <- case Text.uncons raw of
-    Just ('-', rest) -> Just (True, rest)
-    Just _ -> Just (False, raw)
-    Nothing -> Nothing
-  let normalized = Text.map (\c -> if c == ',' then '.' else c) unsigned
-  amt <- case Text.splitOn "." normalized of
-    [wholePart] -> centsFromParts wholePart "00"
-    [wholePart, fracPart]
-      | Text.length fracPart == 1 -> centsFromParts wholePart (fracPart <> "0")
-      | Text.length fracPart == 2 -> centsFromParts wholePart fracPart
-    _ -> Nothing
-  Just (if negative then negateCents amt else amt)
-  where
-    centsFromParts wholePart fracPart
-      | Text.null wholePart = Nothing
-      | otherwise = do
-          whole <- parseDecimalInt64 wholePart
-          frac <- parseDecimalInt64 fracPart
-          if whole > 100000000000 then Nothing else Just (cents (whole * 100 + frac))
-
-parseDecimalInt64 :: Text -> Maybe Int64
-parseDecimalInt64 t = case TextRead.decimal t of
-  Right (n, rest) | Text.null rest -> Just n
-  _ -> Nothing
-
--- | @"YYYY-MM-DD"@ (CAMT.053's own date format), total and without
--- 'Prelude.read'. Bounded to @[1900, 2200]@ (AUDIT-01/AUDIT-10), the
--- same range 'Domain.Types.mkYearMonth' enforces — without it, a
--- corrupted or malicious statement date could make
--- 'Domain.Budget.monthsThrough' fold over millions of months.
-parseIsoDashedDate :: Text -> Maybe Day
-parseIsoDashedDate t = case Text.splitOn "-" t of
-  [yText, mText, dText] -> do
-    y <- parseDecimalInt yText
-    m <- parseDecimalInt mText
-    d <- parseDecimalInt dText
-    if y < 1900 || y > 2200 then Nothing else fromGregorianValid (fromIntegral y) m d
-  _ -> Nothing
-
-parseDecimalInt :: Text -> Maybe Int
-parseDecimalInt t = case TextRead.decimal t of
-  Right (n, rest) | Text.null rest -> Just n
-  _ -> Nothing

@@ -23,7 +23,6 @@ import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
-import qualified Data.Text.Read as TextRead
 import Database.SQLite.Simple (Connection)
 import GHC.Generics (Generic)
 import Lucid
@@ -43,6 +42,7 @@ import Db.Tx (withReadSnapshot)
 import Domain.Budget (budgetFor, monthsThrough, rolloverMonths)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (..))
+import Domain.Parse (parseStrictInt, parseStrictInt64)
 import Domain.Recurring
   ( FundMode (FundAll, FundFixedOnly)
   , RecurringMonthSummary (..)
@@ -254,17 +254,10 @@ nonBlank :: Text -> Maybe Text
 nonBlank t = if Text.null (Text.strip t) then Nothing else Just t
 
 parseCategoryId :: Text -> Maybe CategoryId
-parseCategoryId t = CategoryId <$> parseInt64Text t
-
-parseInt64Text :: Text -> Maybe Int64
-parseInt64Text t = case TextRead.decimal t of
-  Right (n, rest) | Text.null rest -> Just n
-  _                                -> Nothing
+parseCategoryId t = CategoryId <$> parseStrictInt64 1 maxBound t
 
 parseIntText :: Text -> Maybe Int
-parseIntText t = case TextRead.decimal t of
-  Right (n, rest) | Text.null rest -> Just n
-  _                                -> Nothing
+parseIntText = parseStrictInt 1 31
 
 domainErrorText :: DomainError -> Text
 domainErrorText (EmptyName kind) = kind <> " must not be empty."

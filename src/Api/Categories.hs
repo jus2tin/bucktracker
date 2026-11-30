@@ -10,7 +10,6 @@ import Data.Int (Int64)
 import Data.List (find)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import qualified Data.Text.Read as TextRead
 import Database.SQLite.Simple (Connection)
 import GHC.Generics (Generic)
 import Lucid
@@ -39,6 +38,7 @@ import Domain.Category
   , isArchivedGroup
   )
 import Domain.Error (DomainError (..))
+import Domain.Parse (parseStrictInt64)
 import Domain.Types (CategoryGroupId (CategoryGroupId), CategoryId (CategoryId), dayToYearMonth, zeroCents)
 import Web.FormUrlEncoded (FromForm)
 
@@ -339,6 +339,4 @@ categoryIdText (CategoryId i) = Text.pack (show i)
 -- | Parses a decimal id out of an HTML @\<select\>@'s value, total and
 -- without 'Prelude.read' (CLAUDE.md "Total functions only").
 parseCategoryGroupId :: Text -> Maybe CategoryGroupId
-parseCategoryGroupId t = case TextRead.decimal t of
-  Right (n, rest) | Text.null rest -> Just (CategoryGroupId n)
-  _                                -> Nothing
+parseCategoryGroupId t = CategoryGroupId <$> parseStrictInt64 1 maxBound t

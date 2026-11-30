@@ -60,8 +60,7 @@ import Data.List (find)
 import Data.List.NonEmpty (NonEmpty ((:|)), toList)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import qualified Data.Text.Read as TextRead
-import Data.Time (Day, fromGregorianValid)
+import Data.Time (Day)
 import Database.SQLite.Simple (Connection)
 import GHC.Generics (Generic)
 import Lucid
@@ -94,6 +93,7 @@ import Db.Tx (withReadSnapshot)
 import Domain.Account (Account, isArchived, isOnBudget)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (..))
+import Domain.Parse (parseIsoDashedDate, parseStrictInt64)
 import Domain.Transaction
   ( Categorization (Categorized, Inflow, TransferLeg)
   , Transaction
@@ -223,7 +223,7 @@ withValidInflow
   -> IO (Html ())
 withValidInflow conn csrf hx form go = case parseAccountId (inflowAccountId form) of
   Nothing -> withError conn csrf hx "Unknown account."
-  Just aid -> case parseIsoDate (inflowDate form) of
+  Just aid -> case parseIsoDashedDate (inflowDate form) of
     Nothing -> withError conn csrf hx "Invalid date."
     Just day -> case parseNonZeroSignedEuros (inflowAmount form) of
       Nothing -> withError conn csrf hx "Invalid amount."
@@ -284,7 +284,7 @@ withValidSpending
   -> IO (Html ())
 withValidSpending conn csrf hx form go = case parseAccountId (spendingAccountId form) of
   Nothing -> withError conn csrf hx "Unknown account."
-  Just aid -> case parseIsoDate (spendingDate form) of
+  Just aid -> case parseIsoDashedDate (spendingDate form) of
     Nothing -> withError conn csrf hx "Invalid date."
     -- AUDIT-03.4: a crafted POST submitting unequal numbers of
     -- lineCategoryId/lineAmount fields would otherwise have 'zip'
@@ -382,7 +382,7 @@ withValidTransfer conn csrf hx form go = case parseAccountId (transferFromAccoun
   Nothing -> withError conn csrf hx "Unknown account."
   Just fromAid -> case parseAccountId (transferToAccountId form) of
     Nothing -> withError conn csrf hx "Unknown account."
-    Just toAid -> case parseIsoDate (transferDate form) of
+    Just toAid -> case parseIsoDashedDate (transferDate form) of
       Nothing -> withError conn csrf hx "Invalid date."
       Just day -> case parsePositiveEuros (transferAmount form) of
         Nothing -> withError conn csrf hx "Invalid amount."
@@ -928,7 +928,7 @@ transactionIdText (TransactionId i) = Text.pack (show i)
 
 -- | An HTML @\<input type="date"\>@ value (@"YYYY-MM-DD"@) — 'Day's
 -- 'Show' instance already renders that, so there's no separate format
--- string to keep in sync with 'parseIsoDate'.
+-- string to keep in sync with 'Domain.Parse.parseIsoDashedDate'.
 dayText :: Day -> Text
 dayText = Text.pack . show
 
@@ -965,10 +965,10 @@ categoryNameFor categories cid = case filter ((== cid) . (.id)) categories of
 -- | Parses a decimal id out of an HTML @\<select\>@'s value, total and
 -- without 'Prelude.read' (CLAUDE.md "Total functions only").
 parseAccountId :: Text -> Maybe AccountId
-parseAccountId t = AccountId <$> parseInt64 t
+parseAccountId t = AccountId <$> parseStrictInt64 1 maxBound t
 
 parseCategoryId :: Text -> Maybe CategoryId
-parseCategoryId t = CategoryId <$> parseInt64 t
+parseCategoryId t = CategoryId <$> parseStrictInt64 1 maxBound t
 
 -- | Parses every (category, amount) pair the split editor submitted,
 -- in order, short-circuiting on the first invalid one. The amount is
@@ -983,26 +983,3 @@ parseSplitLines = traverse parseOneLine
       Just cid -> case parseNonZeroSignedEuros amtText of
         Nothing -> Left "Invalid amount."
         Just amt -> Right (TransactionLine cid (negateCents amt))
-
-parseInt64 :: Text -> Maybe Int64
-parseInt64 t = case TextRead.decimal t of
-  Right (n, rest) | Text.null rest -> Just n
-  _                                -> Nothing
-
--- | Parses an HTML @\<input type="date"\>@ value (@"YYYY-MM-DD"@),
--- total and without 'Data.Time.Format.parseTimeM' (which can throw).
--- Bounds the year to @[1900,2200]@, matching 'Domain.Types.mkYearMonth'
--- (AUDIT-01): 'Data.Time.fromGregorianValid' otherwise happily accepts
--- an astronomically large year (e.g. @"99999999-01-01"@), which would
--- then make 'Domain.Budget.monthsThrough'/'rolloverMonths' fold over
--- billions of months the moment that transaction's month is reached.
-parseIsoDate :: Text -> Maybe Day
-parseIsoDate t = case Text.splitOn "-" t of
-  [y, m, d] -> do
-    y' <- parseInt64 y
-    m' <- parseInt64 m
-    d' <- parseInt64 d
-    if y' < 1900 || y' > 2200
-      then Nothing
-      else fromGregorianValid (fromIntegral y') (fromIntegral m') (fromIntegral d')
-  _ -> Nothing

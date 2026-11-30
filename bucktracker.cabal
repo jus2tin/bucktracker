@@ -70,6 +70,8 @@ library
       Domain.Import
       Domain.Import.AbnTab
       Domain.Import.Camt053
+      Domain.Money
+      Domain.Parse
       Domain.Recurring
       Domain.Report
       Domain.Transaction
