@@ -54,6 +54,7 @@ module Api.Transactions
   , transactionsServer
   ) where
 
+import Control.Monad (unless)
 import Data.Int (Int64)
 import Data.List (find)
 import Data.List.NonEmpty (NonEmpty ((:|)), toList)
@@ -69,7 +70,8 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Html
-  ( csrfForm_
+  ( ariaLabel_
+  , csrfForm_
   , errorBanner
   , hxConfirm_
   , hxPost_
@@ -529,9 +531,10 @@ transactionsContent csrf err today ym accountFilter accounts categories allTxsIn
     errorBanner err
     monthNav ym accountFilter
     accountFilterBanner accounts accountFilter
-    newInflowForm csrf today accounts
-    newSpendingForm csrf today accounts categories
-    newTransferForm csrf today accounts
+    div_ [class_ "entry-toolbar"] $ do
+      newSpendingForm csrf today accounts categories
+      newInflowForm csrf today accounts
+      newTransferForm csrf today accounts
     transactionsTable csrf accounts categories allTxsInMonth transactions
 
 -- | @\<- Prev | YYYY-MM | Next -\>@, each a plain link to
@@ -622,8 +625,8 @@ dataArchivedExtra_ = makeAttribute "data-archived-extra"
 -- as the plan's simpler alternative (Track A Step 4).
 newInflowForm :: CsrfToken -> Day -> [Account] -> Html ()
 newInflowForm csrf today accounts =
-  details_ [id_ "new-inflow-details"] $ do
-    summary_ "New Inflow"
+  details_ [id_ "new-inflow-details", class_ "entry-drawer", name_ "entry-drawer"] $ do
+    summary_ [role_ "button", class_ "secondary outline"] ("+ New Inflow " <> kbd_ "i")
     csrfForm_
       csrf
       [ method_ "post"
@@ -633,10 +636,11 @@ newInflowForm csrf today accounts =
       , hxSwap_ "outerHTML"
       ]
       $ do
-        select_ [name_ "inflowAccountId"] (mapM_ (accountOption Nothing) (accountChoices False Nothing accounts))
-        input_ [type_ "date", name_ "inflowDate", value_ (dayText today)]
-        input_ [type_ "text", name_ "inflowPayee", placeholder_ "Payee"]
-        input_ [type_ "text", name_ "inflowAmount", placeholder_ "0.00 (negative = opening balance correction)"]
+        div_ [class_ "form-grid"] $ do
+          select_ [name_ "inflowAccountId"] (mapM_ (accountOption Nothing) (accountChoices False Nothing accounts))
+          input_ [type_ "date", name_ "inflowDate", value_ (dayText today)]
+          input_ [type_ "text", name_ "inflowPayee", placeholder_ "Payee"]
+          input_ [type_ "text", name_ "inflowAmount", placeholder_ "0.00 (negative = opening balance correction)"]
         button_ [type_ "submit"] "Add inflow"
 
 -- | The same shape as 'newInflowForm', pre-filled and pointed at the
@@ -648,10 +652,11 @@ editInflowForm csrf accounts tx amt =
     csrf
     [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#transactions-content", hxSwap_ "outerHTML"]
     $ do
-      select_ [name_ "inflowAccountId"] (mapM_ (accountOption (Just (txAccount tx))) (accountChoices False (Just (txAccount tx)) accounts))
-      input_ [type_ "date", name_ "inflowDate", value_ (dayText (txDate tx))]
-      input_ [type_ "text", name_ "inflowPayee", value_ (txPayee tx)]
-      input_ [type_ "text", name_ "inflowAmount", value_ (centsToEuroText amt)]
+      div_ [class_ "form-grid"] $ do
+        select_ [name_ "inflowAccountId"] (mapM_ (accountOption (Just (txAccount tx))) (accountChoices False (Just (txAccount tx)) accounts))
+        input_ [type_ "date", name_ "inflowDate", value_ (dayText (txDate tx))]
+        input_ [type_ "text", name_ "inflowPayee", value_ (txPayee tx)]
+        input_ [type_ "text", name_ "inflowAmount", value_ (centsToEuroText amt)]
       button_ [type_ "submit"] "Save"
   where
     routePath = "/transactions/" <> transactionIdText (txId tx) <> "/edit-inflow"
@@ -673,8 +678,8 @@ editInflowForm csrf accounts tx amt =
 -- keyboard shortcut) — see 'newInflowForm'.
 newSpendingForm :: CsrfToken -> Day -> [Account] -> [Category] -> Html ()
 newSpendingForm csrf today accounts categories =
-  details_ [id_ "new-expense-details"] $ do
-    summary_ "New Expense"
+  details_ [id_ "new-expense-details", class_ "entry-drawer", name_ "entry-drawer"] $ do
+    summary_ [role_ "button", class_ "outline"] ("+ New Expense " <> kbd_ "n")
     csrfForm_
       csrf
       [ method_ "post"
@@ -685,17 +690,18 @@ newSpendingForm csrf today accounts categories =
       , xData_ "splitEditor()"
       ]
       $ do
-        select_ [name_ "spendingAccountId"] (mapM_ (accountOption Nothing) (accountChoices True Nothing accounts))
-        input_ [type_ "date", name_ "spendingDate", value_ (dayText today)]
-        input_ [type_ "text", name_ "spendingPayee", placeholder_ "Payee"]
-        input_
-          [ type_ "text"
-          , xModel_ "receiptTotal"
-          , xOn_ "input" "recalc()"
-          , placeholder_ "Receipt total (optional)"
-          ]
+        div_ [class_ "form-grid"] $ do
+          select_ [name_ "spendingAccountId"] (mapM_ (accountOption Nothing) (accountChoices True Nothing accounts))
+          input_ [type_ "date", name_ "spendingDate", value_ (dayText today)]
+          input_ [type_ "text", name_ "spendingPayee", placeholder_ "Payee"]
+          input_
+            [ type_ "text"
+            , xModel_ "receiptTotal"
+            , xOn_ "input" "recalc()"
+            , placeholder_ "Receipt total (optional)"
+            ]
         div_ [xRef_ "lines"] (splitLineRow categories Nothing)
-        button_ [type_ "button", xOn_ "click" "addLine()"] "+ Add split line"
+        button_ [type_ "button", class_ "secondary outline btn-sm", xOn_ "click" "addLine()"] "+ Add split line"
         p_ [xText_ "remainingLabel"] ""
         button_ [type_ "submit"] "Add expense"
 
@@ -714,18 +720,19 @@ editSpendingForm csrf accounts categories tx lines' =
     , xData_ "splitEditor()"
     ]
     $ do
-      select_ [name_ "spendingAccountId"] (mapM_ (accountOption (Just (txAccount tx))) (accountChoices True (Just (txAccount tx)) accounts))
-      input_ [type_ "date", name_ "spendingDate", value_ (dayText (txDate tx))]
-      input_ [type_ "text", name_ "spendingPayee", value_ (txPayee tx)]
-      input_
-        [ type_ "text"
-        , xModel_ "receiptTotal"
-        , xOn_ "input" "recalc()"
-        , placeholder_ "Receipt total (optional)"
-        ]
+      div_ [class_ "form-grid"] $ do
+        select_ [name_ "spendingAccountId"] (mapM_ (accountOption (Just (txAccount tx))) (accountChoices True (Just (txAccount tx)) accounts))
+        input_ [type_ "date", name_ "spendingDate", value_ (dayText (txDate tx))]
+        input_ [type_ "text", name_ "spendingPayee", value_ (txPayee tx)]
+        input_
+          [ type_ "text"
+          , xModel_ "receiptTotal"
+          , xOn_ "input" "recalc()"
+          , placeholder_ "Receipt total (optional)"
+          ]
       div_ [xRef_ "lines"] $
         mapM_ (\l -> splitLineRow categories (Just (tlCategory l, negateCents (tlAmount l)))) (toList lines')
-      button_ [type_ "button", xOn_ "click" "addLine()"] "+ Add split line"
+      button_ [type_ "button", class_ "secondary outline btn-sm", xOn_ "click" "addLine()"] "+ Add split line"
       p_ [xText_ "remainingLabel"] ""
       button_ [type_ "submit"] "Save"
   where
@@ -744,14 +751,14 @@ splitLineRow categories prefill =
       ( [type_ "text", name_ "lineAmount", placeholder_ "0.00 (negative = refund)", xOn_ "input" "recalc()"]
           ++ maybe [] (\(_, amt) -> [value_ (centsToEuroText amt)]) prefill
       )
-    button_ [type_ "button", xOn_ "click" "removeLine($event)"] "Remove"
+    button_ [type_ "button", class_ "secondary outline btn-sm", xOn_ "click" "removeLine($event)"] "Remove"
 
 -- | Wrapped in @\<details\>@ (id @new-transfer-details@, the @t@
 -- keyboard shortcut) — see 'newInflowForm'.
 newTransferForm :: CsrfToken -> Day -> [Account] -> Html ()
 newTransferForm csrf today accounts =
-  details_ [id_ "new-transfer-details"] $ do
-    summary_ "New Transfer"
+  details_ [id_ "new-transfer-details", class_ "entry-drawer", name_ "entry-drawer"] $ do
+    summary_ [role_ "button", class_ "secondary outline"] ("+ New Transfer " <> kbd_ "t")
     csrfForm_
       csrf
       [ method_ "post"
@@ -761,10 +768,11 @@ newTransferForm csrf today accounts =
       , hxSwap_ "outerHTML"
       ]
       $ do
-        select_ [name_ "transferFromAccountId"] (mapM_ (accountOption Nothing) (accountChoices False Nothing accounts))
-        select_ [name_ "transferToAccountId"] (mapM_ (accountOption Nothing) (accountChoices False Nothing accounts))
-        input_ [type_ "date", name_ "transferDate", value_ (dayText today)]
-        input_ [type_ "number", step_ "0.01", min_ "0", name_ "transferAmount", placeholder_ "0.00"]
+        div_ [class_ "form-grid"] $ do
+          select_ [name_ "transferFromAccountId"] (mapM_ (accountOption Nothing) (accountChoices False Nothing accounts))
+          select_ [name_ "transferToAccountId"] (mapM_ (accountOption Nothing) (accountChoices False Nothing accounts))
+          input_ [type_ "date", name_ "transferDate", value_ (dayText today)]
+          input_ [type_ "number", step_ "0.01", min_ "0", name_ "transferAmount", placeholder_ "0.00"]
         button_ [type_ "submit"] "Add transfer"
 
 -- | The same shape as 'newTransferForm', pre-filled and pointed at
@@ -780,10 +788,11 @@ editTransferForm csrf accounts tx counterpartAcc legAmount =
     csrf
     [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#transactions-content", hxSwap_ "outerHTML"]
     $ do
-      select_ [name_ "transferFromAccountId"] (mapM_ (accountOption (Just fromAccId)) (accountChoices False (Just fromAccId) accounts))
-      select_ [name_ "transferToAccountId"] (mapM_ (accountOption (Just toAccId)) (accountChoices False (Just toAccId) accounts))
-      input_ [type_ "date", name_ "transferDate", value_ (dayText (txDate tx))]
-      input_ [type_ "number", step_ "0.01", min_ "0", name_ "transferAmount", value_ (centsToEuroText absAmount)]
+      div_ [class_ "form-grid"] $ do
+        select_ [name_ "transferFromAccountId"] (mapM_ (accountOption (Just fromAccId)) (accountChoices False (Just fromAccId) accounts))
+        select_ [name_ "transferToAccountId"] (mapM_ (accountOption (Just toAccId)) (accountChoices False (Just toAccId) accounts))
+        input_ [type_ "date", name_ "transferDate", value_ (dayText (txDate tx))]
+        input_ [type_ "number", step_ "0.01", min_ "0", name_ "transferAmount", value_ (centsToEuroText absAmount)]
       button_ [type_ "submit"] "Save"
   where
     routePath = "/transactions/" <> transactionIdText (txId tx) <> "/edit-transfer"
@@ -792,22 +801,50 @@ editTransferForm csrf accounts tx counterpartAcc legAmount =
       | otherwise = (counterpartAcc, txAccount tx, legAmount)
 
 transactionsTable :: CsrfToken -> [Account] -> [Category] -> [Transaction] -> [Transaction] -> Html ()
-transactionsTable csrf accounts categories allTxsInMonth transactions = table_ $ do
-  thead_
-    (tr_ (mapM_ (th_ . toHtml) (["Date", "Account", "Payee", "Category", "Amount", "Status", "", "", ""] :: [Text])))
-  tbody_ (mapM_ (transactionRow csrf accounts categories allTxsInMonth) transactions)
+transactionsTable csrf accounts categories allTxsInMonth transactions =
+  div_ [class_ "table-wrapper", tabindex_ "0", role_ "region", ariaLabel_ "Transactions register"] $
+    table_ $ do
+      thead_ $
+        tr_ $ do
+          th_ "Date"
+          th_ "Account"
+          th_ "Payee"
+          th_ "Category"
+          th_ [class_ "amount"] "Amount"
+          th_ "Status"
+          th_ [class_ "actions-col"] ""
+      tbody_ (mapM_ (transactionRow csrf accounts categories allTxsInMonth) transactions)
 
 transactionRow :: CsrfToken -> [Account] -> [Category] -> [Transaction] -> Transaction -> Html ()
-transactionRow csrf accounts categories allTxsInMonth tx = tr_ $ do
-  td_ (toHtml (dayText (txDate tx)))
-  td_ (toHtml (accountNameFor accounts (txAccount tx)))
-  td_ (toHtml (txPayee tx))
-  td_ (toHtml (categorizationText accounts categories (txCategorization tx)))
-  td_ [class_ "amount"] (toHtml (centsToEuroText (transactionAmount tx)))
-  td_ (toHtml (transactionStatusToText (txStatus tx)))
-  td_ (clearButton csrf tx)
-  td_ (editControls csrf accounts categories allTxsInMonth tx)
-  td_ (deleteButton csrf allTxsInMonth tx)
+transactionRow csrf accounts categories allTxsInMonth tx = do
+  tr_ [class_ "tx-row"] $ do
+    td_ (toHtml (dayText (txDate tx)))
+    td_ (toHtml (accountNameFor accounts (txAccount tx)))
+    td_ (toHtml (txPayee tx))
+    td_ (toHtml (categorizationText accounts categories (txCategorization tx)))
+    td_ [class_ "amount"] (toHtml (centsToEuroText (transactionAmount tx)))
+    td_ (statusBadge (txStatus tx))
+    td_ [class_ "actions-cell"] $
+      div_ [class_ "row-actions"] $ do
+        clearButton csrf tx
+        editToggle allTxsInMonth tx
+        deleteButton csrf allTxsInMonth tx
+  unless (isLockedTransaction allTxsInMonth tx) $
+    tr_ [class_ "tx-edit-row"] $
+      td_ [colspan_ "7"] $
+        div_ [class_ "edit-panel"] $
+          case txCategorization tx of
+            Inflow amt -> editInflowForm csrf accounts tx amt
+            TransferLeg _ counterpartAcc amt -> editTransferForm csrf accounts tx counterpartAcc amt
+            Categorized ls -> editSpendingForm csrf accounts categories tx ls
+
+-- | The status column's badge — the lowercase 'transactionStatusToText'
+-- string, wrapped so it can be styled, but never changed as text
+-- content (tests match on the exact lowercase word).
+statusBadge :: TransactionStatus -> Html ()
+statusBadge status = span_ [class_ ("status-badge status-" <> statusText)] (toHtml statusText)
+  where
+    statusText = transactionStatusToText status
 
 -- | Lets the register mark a transaction as seen on the bank statement
 -- (Uncleared <-> Cleared, see Domain.Types.toggleCleared) — the first
@@ -821,7 +858,12 @@ clearButton csrf tx
       let routePath = "/transactions/" <> transactionIdText (txId tx) <> "/clear"
       in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
-             [type_ "submit", hxPost_ routePath, hxTarget_ "#transactions-content", hxSwap_ "outerHTML"]
+             [ type_ "submit"
+             , class_ "secondary outline btn-sm"
+             , hxPost_ routePath
+             , hxTarget_ "#transactions-content"
+             , hxSwap_ "outerHTML"
+             ]
              (if txStatus tx == Uncleared then "Clear" else "Unclear")
 
 -- | True once a transaction can no longer be edited/deleted: either it
@@ -844,23 +886,22 @@ isLockedTransaction allTxsInMonth tx
              TransferLeg otherTransferId _ _ -> otherTransferId == transferId
              _ -> False
 
--- | A per-row @\<details\>@ holding whichever edit form matches this
--- transaction's kind ('editInflowForm'\/'editSpendingForm'\/
--- 'editTransferForm') — the plan's "inline row" alternative to a
+-- | A per-row @\<details\>@ (containing only its @\<summary\>@ — the
+-- actual edit form lives in the companion @tr.tx-edit-row@ 'transactionRow'
+-- emits right after this one, so toggling this never changes the
+-- row's column widths) that reveals that companion row purely via the
+-- @tr.tx-row:has(details.edit-toggle[open]) + tr.tx-edit-row@ CSS rule
+-- (@static/app.css@) — the plan's "inline row" alternative to a
 -- @\<dialog\>@ (Track A Step 5), same reasoning as the entry drawers in
 -- Step 4. Nothing renders here once 'isLockedTransaction': there's
 -- nothing a submit could do but fail server-side anyway (see
 -- 'Db.updateInflow' and friends).
-editControls :: CsrfToken -> [Account] -> [Category] -> [Transaction] -> Transaction -> Html ()
-editControls csrf accounts categories allTxsInMonth tx
+editToggle :: [Transaction] -> Transaction -> Html ()
+editToggle allTxsInMonth tx
   | isLockedTransaction allTxsInMonth tx = mempty
   | otherwise =
-      details_ [id_ ("edit-details-" <> transactionIdText (txId tx))] $ do
-        summary_ "Edit"
-        case txCategorization tx of
-          Inflow amt -> editInflowForm csrf accounts tx amt
-          TransferLeg _ counterpartAcc amt -> editTransferForm csrf accounts tx counterpartAcc amt
-          Categorized ls -> editSpendingForm csrf accounts categories tx ls
+      details_ [id_ ("edit-details-" <> transactionIdText (txId tx)), class_ "edit-toggle"] $
+        summary_ [role_ "button", class_ "secondary outline btn-sm"] "Edit"
 
 -- | No button once 'isLockedTransaction' — the server-side guard in
 -- 'Db.deleteTransaction' is the real enforcement
@@ -874,6 +915,7 @@ deleteButton csrf allTxsInMonth tx
       in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
              [ type_ "submit"
+             , class_ "outline btn-sm btn-danger"
              , hxPost_ routePath
              , hxTarget_ "#transactions-content"
              , hxSwap_ "outerHTML"
@@ -890,11 +932,23 @@ transactionIdText (TransactionId i) = Text.pack (show i)
 dayText :: Day -> Text
 dayText = Text.pack . show
 
+-- | A single-line 'Categorized' split shows just its category name —
+-- the row's own @Amount@ column already shows the figure, so repeating
+-- it would be redundant. A 2+-line split instead shows each line's own
+-- signed euro amount, since the @Amount@ column there is only the sum:
+-- multiple lines may legally target the *same* category (e.g. two
+-- separate items on one receipt, Product Owner decision), so the
+-- category name alone would otherwise make a two-line split
+-- indistinguishable from a one-line one.
 categorizationText :: [Account] -> [Category] -> Categorization -> Text
+categorizationText _ categories (Categorized (l :| [])) =
+  categoryNameFor categories (tlCategory l)
 categorizationText _ categories (Categorized ls) =
-  Text.intercalate ", " (map (categoryNameFor categories) (map lineCategory (toList ls)))
-  where
-    lineCategory (TransactionLine cid _) = cid
+  Text.intercalate
+    ", "
+    [ categoryNameFor categories (tlCategory l) <> " (" <> centsToEuroText (tlAmount l) <> ")"
+    | l <- toList ls
+    ]
 categorizationText _ _ (Inflow _) = "Ready to Assign"
 categorizationText accounts _ (TransferLeg _ counterpartAcc _) = "Transfer: " <> accountNameFor accounts counterpartAcc
 

@@ -227,6 +227,13 @@ document.addEventListener('keydown', (event) => {
 
   const details = document.getElementById(detailsId);
   if (!details) return;
+  // Mimics the native exclusive-<details> behavior the `name="entry-drawer"`
+  // attribute (Api.Transactions) asks browsers for, so keyboard shortcuts
+  // behave identically even in a browser without
+  // HTMLDetailsElement.prototype.name support.
+  document.querySelectorAll('details.entry-drawer[open]').forEach((open) => {
+    if (open !== details) open.open = false;
+  });
   details.open = true;
   const firstField = details.querySelector('input:not([type="hidden"]), select');
   if (firstField) firstField.focus();

@@ -17,7 +17,8 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Html
-  ( csrfForm_
+  ( ariaLabel_
+  , csrfForm_
   , errorBanner
   , hxConfirm_
   , hxPost_
@@ -232,7 +233,7 @@ newAccountForm csrf =
   csrfForm_
     csrf
     [method_ "post", action_ "/accounts", hxPost_ "/accounts", hxTarget_ "#accounts-content", hxSwap_ "outerHTML"]
-    $ do
+    $ div_ [class_ "form-grid"] $ do
       input_ [type_ "text", name_ "name", placeholder_ "Name"]
       select_ [name_ "accountType"] (mapM_ accountTypeOption [minBound .. maxBound])
       button_ [type_ "submit"] "Add"
@@ -244,15 +245,24 @@ backupButton csrf =
   csrfForm_
     csrf
     [method_ "post", action_ "/accounts/backup", hxPost_ "/accounts/backup", hxTarget_ "#accounts-content", hxSwap_ "outerHTML"]
-    (button_ [type_ "submit"] "Create Backup")
+    (button_ [type_ "submit", class_ "secondary outline"] "Create Backup")
 
 accountTypeOption :: AccountType -> Html ()
 accountTypeOption ty = option_ [value_ (accountTypeToText ty)] (toHtml (accountTypeToText ty))
 
 accountsTable :: CsrfToken -> [Account] -> [Transaction] -> Html ()
-accountsTable csrf accounts txs = table_ $ do
-  thead_ (tr_ (mapM_ (th_ . toHtml) (["Name", "Type", "Balance", "Status", "", ""] :: [Text])))
-  tbody_ (mapM_ (accountRow csrf txs) accounts)
+accountsTable csrf accounts txs =
+  div_ [class_ "table-wrapper", tabindex_ "0", role_ "region", ariaLabel_ "Accounts table"] $
+    table_ $ do
+      thead_ $
+        tr_ $ do
+          th_ "Name"
+          th_ "Type"
+          th_ [class_ "amount"] "Balance"
+          th_ "Status"
+          th_ ""
+          th_ ""
+      tbody_ (mapM_ (accountRow csrf txs) accounts)
 
 accountRow :: CsrfToken -> [Transaction] -> Account -> Html ()
 accountRow csrf txs acc = tr_ $ do
@@ -277,13 +287,14 @@ archiveToggleButton csrf acc
       let routePath = "/accounts/" <> accountIdText (accId acc) <> "/unarchive"
       in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
-             [type_ "submit", hxPost_ routePath, hxTarget_ "#accounts-content", hxSwap_ "outerHTML"]
+             [type_ "submit", class_ "secondary outline btn-sm", hxPost_ routePath, hxTarget_ "#accounts-content", hxSwap_ "outerHTML"]
              "Unarchive"
   | otherwise =
       let routePath = "/accounts/" <> accountIdText (accId acc) <> "/archive"
       in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
              [ type_ "submit"
+             , class_ "secondary outline btn-sm"
              , hxPost_ routePath
              , hxTarget_ "#accounts-content"
              , hxSwap_ "outerHTML"
@@ -322,7 +333,7 @@ reconcileForm csrf txs acc =
        , xData_ "reconcileCalc()"
        , dataClearedCents_ (Text.pack (show (centsValue cleared)))
        ]
-       $ do
+       $ div_ [class_ "reconcile-inline"] $ do
          input_
            [ type_ "text"
            , name_ "statementBalance"
@@ -330,7 +341,7 @@ reconcileForm csrf txs acc =
            , xModel_ "statementBalance"
            , xOn_ "input" "recalc()"
            ]
-         button_ [type_ "submit"] "Reconcile"
+         button_ [type_ "submit", class_ "secondary outline btn-sm"] "Reconcile"
          p_ [xText_ "differenceLabel"] ""
 
 -- | @data-cleared-cents@ — the account's current 'clearedBalance', in

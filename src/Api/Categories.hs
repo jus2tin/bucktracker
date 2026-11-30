@@ -17,7 +17,7 @@ import Lucid
 import Servant
 import Servant.HTML.Lucid (HTML)
 
-import Api.Html (csrfForm_, errorBanner, hxConfirm_, hxPost_, hxSwap_, hxTarget_, pageOrFragment)
+import Api.Html (ariaLabel_, csrfForm_, errorBanner, hxConfirm_, hxPost_, hxSwap_, hxTarget_, pageOrFragment)
 import Api.Middleware (CsrfToken)
 import Api.Monad (AppM, askCsrfToken, localToday, withConn)
 import qualified Db.Account as Db
@@ -234,14 +234,16 @@ newCategoryGroupForm csrf =
     , hxTarget_ "#categories-content"
     , hxSwap_ "outerHTML"
     ]
-    $ do
+    $ div_ [class_ "form-grid"] $ do
       input_ [type_ "text", name_ "name", placeholder_ "Group name"]
       button_ [type_ "submit"] "Add group"
 
 categoryGroupsTable :: CsrfToken -> [CategoryGroup] -> Html ()
-categoryGroupsTable csrf groups = table_ $ do
-  thead_ (tr_ (mapM_ (th_ . toHtml) (["Group", "Status", ""] :: [Text])))
-  tbody_ (mapM_ (categoryGroupRow csrf) groups)
+categoryGroupsTable csrf groups =
+  div_ [class_ "table-wrapper", tabindex_ "0", role_ "region", ariaLabel_ "Category groups table"] $
+    table_ $ do
+      thead_ (tr_ (mapM_ (th_ . toHtml) (["Group", "Status", ""] :: [Text])))
+      tbody_ (mapM_ (categoryGroupRow csrf) groups)
 
 categoryGroupRow :: CsrfToken -> CategoryGroup -> Html ()
 categoryGroupRow csrf cg = tr_ $ do
@@ -257,13 +259,14 @@ archiveGroupToggleButton csrf cg
       let routePath = "/category-groups/" <> categoryGroupIdText (cgId cg) <> "/unarchive"
       in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
-             [type_ "submit", hxPost_ routePath, hxTarget_ "#categories-content", hxSwap_ "outerHTML"]
+             [type_ "submit", class_ "secondary outline btn-sm", hxPost_ routePath, hxTarget_ "#categories-content", hxSwap_ "outerHTML"]
              "Unarchive"
   | otherwise =
       let routePath = "/category-groups/" <> categoryGroupIdText (cgId cg) <> "/archive"
       in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
              [ type_ "submit"
+             , class_ "secondary outline btn-sm"
              , hxPost_ routePath
              , hxTarget_ "#categories-content"
              , hxSwap_ "outerHTML"
@@ -273,18 +276,21 @@ archiveGroupToggleButton csrf cg
 
 newCategoryForm :: CsrfToken -> [CategoryGroup] -> Html ()
 newCategoryForm csrf groups =
-  csrfForm_ csrf [method_ "post", action_ "/categories", hxPost_ "/categories", hxTarget_ "#categories-content", hxSwap_ "outerHTML"] $ do
-    input_ [type_ "text", name_ "categoryName", placeholder_ "Category name"]
-    select_ [name_ "groupId"] (mapM_ groupOption (filter (not . isArchivedGroup) groups))
-    button_ [type_ "submit"] "Add category"
+  csrfForm_ csrf [method_ "post", action_ "/categories", hxPost_ "/categories", hxTarget_ "#categories-content", hxSwap_ "outerHTML"] $
+    div_ [class_ "form-grid"] $ do
+      input_ [type_ "text", name_ "categoryName", placeholder_ "Category name"]
+      select_ [name_ "groupId"] (mapM_ groupOption (filter (not . isArchivedGroup) groups))
+      button_ [type_ "submit"] "Add category"
 
 groupOption :: CategoryGroup -> Html ()
 groupOption cg = option_ [value_ (categoryGroupIdText (cgId cg))] (toHtml (cgName cg))
 
 categoriesTable :: CsrfToken -> [CategoryGroup] -> [Category] -> Html ()
-categoriesTable csrf groups categories = table_ $ do
-  thead_ (tr_ (mapM_ (th_ . toHtml) (["Category", "Group", "Status", ""] :: [Text])))
-  tbody_ (mapM_ (categoryRow csrf groups) categories)
+categoriesTable csrf groups categories =
+  div_ [class_ "table-wrapper", tabindex_ "0", role_ "region", ariaLabel_ "Categories table"] $
+    table_ $ do
+      thead_ (tr_ (mapM_ (th_ . toHtml) (["Category", "Group", "Status", ""] :: [Text])))
+      tbody_ (mapM_ (categoryRow csrf groups) categories)
 
 categoryRow :: CsrfToken -> [CategoryGroup] -> Category -> Html ()
 categoryRow csrf groups cat = tr_ $ do
@@ -306,13 +312,14 @@ archiveCategoryToggleButton csrf cat
       let routePath = "/categories/" <> categoryIdText (catId cat) <> "/unarchive"
       in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
-             [type_ "submit", hxPost_ routePath, hxTarget_ "#categories-content", hxSwap_ "outerHTML"]
+             [type_ "submit", class_ "secondary outline btn-sm", hxPost_ routePath, hxTarget_ "#categories-content", hxSwap_ "outerHTML"]
              "Unarchive"
   | otherwise =
       let routePath = "/categories/" <> categoryIdText (catId cat) <> "/archive"
       in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
              [ type_ "submit"
+             , class_ "secondary outline btn-sm"
              , hxPost_ routePath
              , hxTarget_ "#categories-content"
              , hxSwap_ "outerHTML"
