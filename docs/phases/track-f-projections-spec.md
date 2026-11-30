@@ -161,13 +161,11 @@ data ScenarioDiff = ScenarioDiff
 
 ---
 
-## 4. Database Schema (`migrations/0005_forecast_scenarios.sql`)
+## 4. Database Schema (`migrations/0006_forecast_scenarios.sql`)
 
-*(Numbered after Track E's `0004_recurring_rules.sql`.)*
+*(Numbered after Track E's `0004_recurring_rules.sql` and `AUDIT-32`'s `0005_schema_check_constraints.sql`; `Db.Pool.openConfigured` already sets `PRAGMA foreign_keys = ON` per connection, so avoid a no-op `PRAGMA` inside transactional `.sql` files.)*
 
 ```sql
-PRAGMA foreign_keys = ON;
-
 CREATE TABLE forecast_scenarios (
     id                    INTEGER PRIMARY KEY,
     name                  TEXT NOT NULL UNIQUE,
@@ -263,6 +261,6 @@ CREATE TABLE forecast_account_rates (
 ## 7. Implementation Checklist
 
 - [ ] **Step F-1 — Pure `src/Domain/Projection.hs` + `test/Domain/ProjectionSpec.hs`:** Implement scenario/event/rate/diff types, integer compounding, day-31 clamping, runway metric, `projectScenario`, `compareScenarios`, and QuickCheck invariants `F-1`..`F-6`. Zero `IO`, zero `Double`/`Float`.
-- [ ] **Step F-2 — Migration & Persistence (`migrations/0005_forecast_scenarios.sql`, `src/Db/Forecast.hs`, `test/Db/ForecastSpec.hs`):** Schema constraints, `ensureBaselineScenario`, scenario cloning inside `withImmediateTransaction`, CRUD for events/overrides/rates, and cascade/constraint tests.
+- [ ] **Step F-2 — Migration & Persistence (`migrations/0006_forecast_scenarios.sql`, `src/Db/Forecast.hs`, `test/Db/ForecastSpec.hs`):** Schema constraints, `ensureBaselineScenario`, scenario cloning inside `withImmediateTransaction`, CRUD for events/overrides/rates, and cascade/constraint tests.
 - [ ] **Step F-3 — Routes, SVG Continuation Chart & UI (`src/Api/Forecast.hs`, `src/Api.hs`, `src/Api/Html.hs`, `static/app.css`, `test/Api/ForecastSpec.hs`):** Dual-mode `/forecast` (`3m..24m` + `5y..20y`), comparison mode, Track E discretionary toggle, strict CSP SVG chart, and full `hspec-wai` + CSRF tests.
 - [ ] **Step F-4 — Audit & Docs Sync:** Run `stack test --fast --ghc-options="-Werror"` and `hlint src app test`; Carbon audits and syncs `ARCHITECTURE.md`, `DECISIONS.md`, `CHANGELOG.md`, `docs/onboarding/README.md`, and `docs/handoffs/YYYY-MM-DD-phase-02-track-f.md`.
