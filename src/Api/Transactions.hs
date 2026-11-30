@@ -91,13 +91,13 @@ import qualified Db.Account as Db
 import qualified Db.Category as Db
 import qualified Db.Transaction as Db
 import Db.Tx (withReadSnapshot)
-import Domain.Account (Account (accId, accName), isArchived, isOnBudget)
-import Domain.Category (Category (catId, catName), isArchivedCategory)
+import Domain.Account (Account, isArchived, isOnBudget)
+import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (..))
 import Domain.Transaction
   ( Categorization (Categorized, Inflow, TransferLeg)
-  , Transaction (txAccount, txCategorization, txDate, txId, txPayee, txStatus)
-  , TransactionLine (TransactionLine, tlAmount, tlCategory)
+  , Transaction
+  , TransactionLine (..)
   , transactionAmount
   )
 import Domain.Validation (validatePayee)
@@ -231,7 +231,7 @@ withValidInflow conn csrf hx form go = case parseAccountId (inflowAccountId form
         Left _ -> withError conn csrf hx "Invalid payee."
         Right payee -> do
           accounts <- Db.listAccounts conn
-          if not (any ((== aid) . accId) accounts)
+          if not (any ((== aid) . (.id)) accounts)
             then withError conn csrf hx "Unknown account."
             else go accounts aid day payee amt
 
@@ -239,7 +239,7 @@ createInflowHandler :: Maybe Text -> NewInflowForm -> AppM (Html ())
 createInflowHandler hx form = do
   csrf <- askCsrfToken
   withConn $ \conn -> withValidInflow conn csrf hx form $ \accounts aid day payee amt ->
-    case find ((== aid) . accId) accounts of
+    case find ((== aid) . (.id)) accounts of
       Just acc | isArchived acc -> withError conn csrf hx "Cannot add a transaction to an archived account."
       _ -> do
         _ <- Db.insertInflow conn aid day payee defaultStatus amt Nothing
@@ -268,7 +268,7 @@ editInflowHandler hx rawId form = do
 -- it onto a *different*, newly chosen archived one.
 movesOntoArchivedAccount :: [Account] -> AccountId -> Transaction -> Bool
 movesOntoArchivedAccount accounts aid existing =
-  aid /= txAccount existing && maybe False isArchived (find ((== aid) . accId) accounts)
+  aid /= existing.accountId && maybe False isArchived (find ((== aid) . (.id)) accounts)
 
 -- | Parses and validates a spending (split) form's fields, then hands
 -- them (along with the accounts/categories just fetched to validate
@@ -303,10 +303,10 @@ withValidSpending conn csrf hx form go = case parseAccountId (spendingAccountId 
             let lines' = line1 :| restLines
             accounts <- Db.listAccounts conn
             categories <- Db.listCategories conn
-            if not (any ((== aid) . accId) accounts)
+            if not (any ((== aid) . (.id)) accounts)
               then withError conn csrf hx "Unknown account."
               else
-                if not (all (\l -> any ((== tlCategory l) . catId) categories) (toList lines'))
+                if not (all (\l -> any ((== l.categoryId) . (.id)) categories) (toList lines'))
                   then withError conn csrf hx "Unknown category."
                   else go accounts categories aid day payee lines'
 
@@ -314,7 +314,7 @@ createSpendingHandler :: Maybe Text -> NewSpendingForm -> AppM (Html ())
 createSpendingHandler hx form = do
   csrf <- askCsrfToken
   withConn $ \conn -> withValidSpending conn csrf hx form $ \accounts categories aid day payee lines' ->
-    case find ((== aid) . accId) accounts of
+    case find ((== aid) . (.id)) accounts of
       Just acc | isArchived acc -> withError conn csrf hx "Cannot add a transaction to an archived account."
       _
         | any (isArchivedLine categories) (toList lines') ->
@@ -352,21 +352,21 @@ editSpendingHandler hx rawId form = do
 -- *existing* categories is fine even if archived; a line naming a
 -- *different*, newly chosen archived category is not.
 movesOntoArchivedCategory :: [Category] -> NonEmpty TransactionLine -> Transaction -> Bool
-movesOntoArchivedCategory categories newLines existing = case txCategorization existing of
+movesOntoArchivedCategory categories newLines existing = case existing.categorization of
   Categorized oldLines ->
     any
-      (\l -> tlCategory l `notElem` map tlCategory (toList oldLines) && archivedCat (tlCategory l))
+      (\l -> l.categoryId `notElem` map (.categoryId) (toList oldLines) && archivedCat l.categoryId)
       (toList newLines)
   _ -> False
   where
-    archivedCat cid = maybe False isArchivedCategory (find ((== cid) . catId) categories)
+    archivedCat cid = maybe False isArchivedCategory (find ((== cid) . (.id)) categories)
 
 -- | Whether a split line's category is archived — 'createSpendingHandler'\'s
 -- own guard against new spending landing on one (the existence check
 -- already happened in 'withValidSpending', so 'Nothing' here is
 -- unreachable, not a silent pass).
 isArchivedLine :: [Category] -> TransactionLine -> Bool
-isArchivedLine categories l = maybe False isArchivedCategory (find ((== tlCategory l) . catId) categories)
+isArchivedLine categories l = maybe False isArchivedCategory (find ((== l.categoryId) . (.id)) categories)
 
 -- | Parses and validates a transfer form's fields, then hands them
 -- (along with the accounts just fetched to validate them) to @go@ —
@@ -388,7 +388,7 @@ withValidTransfer conn csrf hx form go = case parseAccountId (transferFromAccoun
         Nothing -> withError conn csrf hx "Invalid amount."
         Just amt -> do
           accounts <- Db.listAccounts conn
-          if not (all (`elem` map accId accounts) [fromAid, toAid])
+          if not (all (`elem` map (.id) accounts) [fromAid, toAid])
             then withError conn csrf hx "Unknown account."
             else go accounts fromAid toAid day amt
 
@@ -396,7 +396,7 @@ createTransferHandler :: Maybe Text -> NewTransferForm -> AppM (Html ())
 createTransferHandler hx form = do
   csrf <- askCsrfToken
   withConn $ \conn -> withValidTransfer conn csrf hx form $ \accounts fromAid toAid day amt ->
-    if any (\acc -> accId acc `elem` [fromAid, toAid] && isArchived acc) accounts
+    if any (\acc -> acc.id `elem` [fromAid, toAid] && isArchived acc) accounts
       then withError conn csrf hx "Cannot add a transaction to an archived account."
       else do
         result <- Db.insertTransfer conn (fromAid, toAid) day defaultStatus amt
@@ -431,13 +431,13 @@ editTransferHandler hx rawId form = do
 -- *existing* two accounts is fine even if archived; naming a
 -- *different*, newly chosen archived account on either side is not.
 movesOntoArchivedTransferAccount :: [Account] -> AccountId -> AccountId -> Transaction -> Bool
-movesOntoArchivedTransferAccount accounts fromAid toAid existing = case txCategorization existing of
+movesOntoArchivedTransferAccount accounts fromAid toAid existing = case existing.categorization of
   TransferLeg _ counterpartAcc _ ->
-    let oldAccs = [txAccount existing, counterpartAcc]
+    let oldAccs = [existing.accountId, counterpartAcc]
     in any (\aid -> aid `notElem` oldAccs && archivedAcc aid) [fromAid, toAid]
   _ -> False
   where
-    archivedAcc aid = maybe False isArchived (find ((== aid) . accId) accounts)
+    archivedAcc aid = maybe False isArchived (find ((== aid) . (.id)) accounts)
 
 -- | Toggles one transaction between Uncleared and Cleared from the
 -- register — the first step of reconciling (the second, account-wide
@@ -498,7 +498,7 @@ renderFragment :: Connection -> CsrfToken -> Maybe Text -> YearMonth -> Maybe Ac
 renderFragment conn csrf hx ym accountFilter err = withReadSnapshot conn $ do
   today <- localToday
   transactionsInMonth <- Db.listTransactionsInMonth conn ym
-  let transactions = maybe transactionsInMonth (\aid -> filter ((== aid) . txAccount) transactionsInMonth) accountFilter
+  let transactions = maybe transactionsInMonth (\aid -> filter ((== aid) . (.accountId)) transactionsInMonth) accountFilter
   accounts <- Db.listAccounts conn
   categories <- Db.listCategories conn
   pure
@@ -570,8 +570,8 @@ accountChoices :: Bool -> Maybe AccountId -> [Account] -> [Account]
 accountChoices onBudgetOnly selected accounts = eligible ++ extra
   where
     eligible = filter (\a -> not (isArchived a) && (not onBudgetOnly || isOnBudget a)) accounts
-    extra = case selected >>= \aid -> find ((== aid) . accId) accounts of
-      Just acc | accId acc `notElem` map accId eligible -> [acc]
+    extra = case selected >>= \aid -> find ((== aid) . (.id)) accounts of
+      Just acc | acc.id `notElem` map (.id) eligible -> [acc]
       _ -> []
 
 -- | Categories offered in a picker: active categories, plus — same
@@ -581,8 +581,8 @@ categoryChoices :: Maybe CategoryId -> [Category] -> [Category]
 categoryChoices selected categories = eligible ++ extra
   where
     eligible = filter (not . isArchivedCategory) categories
-    extra = case selected >>= \cid -> find ((== cid) . catId) categories of
-      Just cat | catId cat `notElem` map catId eligible -> [cat]
+    extra = case selected >>= \cid -> find ((== cid) . (.id)) categories of
+      Just cat | cat.id `notElem` map (.id) eligible -> [cat]
       _ -> []
 
 -- | @selected@ pre-selects an option — used by the edit forms to show
@@ -592,10 +592,10 @@ categoryChoices selected categories = eligible ++ extra
 -- surface one here that no longer appears anywhere else on the page.
 accountOption :: Maybe AccountId -> Account -> Html ()
 accountOption selected acc =
-  option_ (value_ (idText (accId acc)) : [selected_ "" | selected == Just (accId acc)]) (toHtml label)
+  option_ (value_ (idText acc.id) : [selected_ "" | selected == Just acc.id]) (toHtml label)
   where
     idText (AccountId i) = Text.pack (show i)
-    label = accName acc <> (if isArchived acc then " (archived)" else "")
+    label = acc.name <> (if isArchived acc then " (archived)" else "")
 
 -- | @data-archived-extra@ marks an archived category's @\<option\>@
 -- (AUDIT-06.2): when the split editor's @addLine()@ clones the last
@@ -606,14 +606,14 @@ accountOption selected acc =
 categoryOption :: Maybe CategoryId -> Category -> Html ()
 categoryOption selected cat =
   option_
-    ( value_ (idText (catId cat))
-        : [selected_ "" | selected == Just (catId cat)]
+    ( value_ (idText cat.id)
+        : [selected_ "" | selected == Just cat.id]
         ++ [dataArchivedExtra_ "" | isArchivedCategory cat]
     )
     (toHtml label)
   where
     idText (CategoryId i) = Text.pack (show i)
-    label = catName cat <> (if isArchivedCategory cat then " (archived)" else "")
+    label = cat.name <> (if isArchivedCategory cat then " (archived)" else "")
 
 dataArchivedExtra_ :: Text -> Attribute
 dataArchivedExtra_ = makeAttribute "data-archived-extra"
@@ -653,13 +653,13 @@ editInflowForm csrf accounts tx amt =
     [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#transactions-content", hxSwap_ "outerHTML"]
     $ do
       div_ [class_ "form-grid"] $ do
-        select_ [name_ "inflowAccountId"] (mapM_ (accountOption (Just (txAccount tx))) (accountChoices False (Just (txAccount tx)) accounts))
-        input_ [type_ "date", name_ "inflowDate", value_ (dayText (txDate tx))]
-        input_ [type_ "text", name_ "inflowPayee", value_ (txPayee tx)]
+        select_ [name_ "inflowAccountId"] (mapM_ (accountOption (Just tx.accountId)) (accountChoices False (Just tx.accountId) accounts))
+        input_ [type_ "date", name_ "inflowDate", value_ (dayText tx.date)]
+        input_ [type_ "text", name_ "inflowPayee", value_ tx.payee]
         input_ [type_ "text", name_ "inflowAmount", value_ (centsToEuroText amt)]
       button_ [type_ "submit"] "Save"
   where
-    routePath = "/transactions/" <> transactionIdText (txId tx) <> "/edit-inflow"
+    routePath = "/transactions/" <> transactionIdText tx.id <> "/edit-inflow"
 
 -- | The split editor: starts with one line, grows/shrinks via plain
 -- DOM cloning in the Alpine @splitEditor@ component
@@ -721,9 +721,9 @@ editSpendingForm csrf accounts categories tx lines' =
     ]
     $ do
       div_ [class_ "form-grid"] $ do
-        select_ [name_ "spendingAccountId"] (mapM_ (accountOption (Just (txAccount tx))) (accountChoices True (Just (txAccount tx)) accounts))
-        input_ [type_ "date", name_ "spendingDate", value_ (dayText (txDate tx))]
-        input_ [type_ "text", name_ "spendingPayee", value_ (txPayee tx)]
+        select_ [name_ "spendingAccountId"] (mapM_ (accountOption (Just tx.accountId)) (accountChoices True (Just tx.accountId) accounts))
+        input_ [type_ "date", name_ "spendingDate", value_ (dayText tx.date)]
+        input_ [type_ "text", name_ "spendingPayee", value_ tx.payee]
         input_
           [ type_ "text"
           , xModel_ "receiptTotal"
@@ -731,16 +731,16 @@ editSpendingForm csrf accounts categories tx lines' =
           , placeholder_ "Receipt total (optional)"
           ]
       div_ [xRef_ "lines"] $
-        mapM_ (\l -> splitLineRow categories (Just (tlCategory l, negateCents (tlAmount l)))) (toList lines')
+        mapM_ (\l -> splitLineRow categories (Just (l.categoryId, negateCents l.amount))) (toList lines')
       button_ [type_ "button", class_ "secondary outline btn-sm", xOn_ "click" "addLine()"] "+ Add split line"
       p_ [xText_ "remainingLabel"] ""
       button_ [type_ "submit"] "Save"
   where
-    routePath = "/transactions/" <> transactionIdText (txId tx) <> "/edit-spending"
+    routePath = "/transactions/" <> transactionIdText tx.id <> "/edit-spending"
 
 -- | @prefill@ is @(category, typed amount)@ — note this is the amount
 -- as the user *typed* it (positive = expense), the negation of the
--- stored, already-negated 'tlAmount' — so an edit form shows the same
+-- stored, already-negated line amount — so an edit form shows the same
 -- figure a fresh entry would have asked for, not the sign-flipped
 -- stored one.
 splitLineRow :: [Category] -> Maybe (CategoryId, Cents) -> Html ()
@@ -791,14 +791,14 @@ editTransferForm csrf accounts tx counterpartAcc legAmount =
       div_ [class_ "form-grid"] $ do
         select_ [name_ "transferFromAccountId"] (mapM_ (accountOption (Just fromAccId)) (accountChoices False (Just fromAccId) accounts))
         select_ [name_ "transferToAccountId"] (mapM_ (accountOption (Just toAccId)) (accountChoices False (Just toAccId) accounts))
-        input_ [type_ "date", name_ "transferDate", value_ (dayText (txDate tx))]
+        input_ [type_ "date", name_ "transferDate", value_ (dayText tx.date)]
         input_ [type_ "number", step_ "0.01", min_ "0", name_ "transferAmount", value_ (centsToEuroText absAmount)]
       button_ [type_ "submit"] "Save"
   where
-    routePath = "/transactions/" <> transactionIdText (txId tx) <> "/edit-transfer"
+    routePath = "/transactions/" <> transactionIdText tx.id <> "/edit-transfer"
     (fromAccId, toAccId, absAmount)
-      | legAmount < zeroCents = (txAccount tx, counterpartAcc, negateCents legAmount)
-      | otherwise = (counterpartAcc, txAccount tx, legAmount)
+      | legAmount < zeroCents = (tx.accountId, counterpartAcc, negateCents legAmount)
+      | otherwise = (counterpartAcc, tx.accountId, legAmount)
 
 transactionsTable :: CsrfToken -> [Account] -> [Category] -> [Transaction] -> [Transaction] -> Html ()
 transactionsTable csrf accounts categories allTxsInMonth transactions =
@@ -818,12 +818,12 @@ transactionsTable csrf accounts categories allTxsInMonth transactions =
 transactionRow :: CsrfToken -> [Account] -> [Category] -> [Transaction] -> Transaction -> Html ()
 transactionRow csrf accounts categories allTxsInMonth tx = do
   tr_ [class_ "tx-row"] $ do
-    td_ (toHtml (dayText (txDate tx)))
-    td_ (toHtml (accountNameFor accounts (txAccount tx)))
-    td_ (toHtml (txPayee tx))
-    td_ (toHtml (categorizationText accounts categories (txCategorization tx)))
+    td_ (toHtml (dayText tx.date))
+    td_ (toHtml (accountNameFor accounts tx.accountId))
+    td_ (toHtml tx.payee)
+    td_ (toHtml (categorizationText accounts categories tx.categorization))
     td_ [class_ "amount"] (toHtml (centsToEuroText (transactionAmount tx)))
-    td_ (statusBadge (txStatus tx))
+    td_ (statusBadge tx.status)
     td_ [class_ "actions-cell"] $
       div_ [class_ "row-actions"] $ do
         clearButton csrf tx
@@ -833,7 +833,7 @@ transactionRow csrf accounts categories allTxsInMonth tx = do
     tr_ [class_ "tx-edit-row"] $
       td_ [colspan_ "7"] $
         div_ [class_ "edit-panel"] $
-          case txCategorization tx of
+          case tx.categorization of
             Inflow amt -> editInflowForm csrf accounts tx amt
             TransferLeg _ counterpartAcc amt -> editTransferForm csrf accounts tx counterpartAcc amt
             Categorized ls -> editSpendingForm csrf accounts categories tx ls
@@ -853,9 +853,9 @@ statusBadge status = span_ [class_ ("status-badge status-" <> statusText)] (toHt
 -- reconcile action, never a single click here.
 clearButton :: CsrfToken -> Transaction -> Html ()
 clearButton csrf tx
-  | txStatus tx == Reconciled = mempty
+  | tx.status == Reconciled = mempty
   | otherwise =
-      let routePath = "/transactions/" <> transactionIdText (txId tx) <> "/clear"
+      let routePath = "/transactions/" <> transactionIdText tx.id <> "/clear"
       in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
              [ type_ "submit"
@@ -864,7 +864,7 @@ clearButton csrf tx
              , hxTarget_ "#transactions-content"
              , hxSwap_ "outerHTML"
              ]
-             (if txStatus tx == Uncleared then "Clear" else "Unclear")
+             (if tx.status == Uncleared then "Clear" else "Unclear")
 
 -- | True once a transaction can no longer be edited/deleted: either it
 -- is itself 'Reconciled', or (AUDIT-02.4) it's one leg of a transfer
@@ -874,15 +874,15 @@ clearButton csrf tx
 -- a control that can only ever fail.
 isLockedTransaction :: [Transaction] -> Transaction -> Bool
 isLockedTransaction allTxsInMonth tx
-  | txStatus tx == Reconciled = True
-  | otherwise = case txCategorization tx of
+  | tx.status == Reconciled = True
+  | otherwise = case tx.categorization of
       TransferLeg transferId _ _ -> any (isReconciledSiblingOf transferId tx) allTxsInMonth
       _ -> False
   where
     isReconciledSiblingOf transferId this other =
-      txId other /= txId this
-        && txStatus other == Reconciled
-        && case txCategorization other of
+      other.id /= this.id
+        && other.status == Reconciled
+        && case other.categorization of
              TransferLeg otherTransferId _ _ -> otherTransferId == transferId
              _ -> False
 
@@ -900,7 +900,7 @@ editToggle :: [Transaction] -> Transaction -> Html ()
 editToggle allTxsInMonth tx
   | isLockedTransaction allTxsInMonth tx = mempty
   | otherwise =
-      details_ [id_ ("edit-details-" <> transactionIdText (txId tx)), class_ "edit-toggle"] $
+      details_ [id_ ("edit-details-" <> transactionIdText tx.id), class_ "edit-toggle"] $
         summary_ [role_ "button", class_ "secondary outline btn-sm"] "Edit"
 
 -- | No button once 'isLockedTransaction' — the server-side guard in
@@ -911,7 +911,7 @@ deleteButton :: CsrfToken -> [Transaction] -> Transaction -> Html ()
 deleteButton csrf allTxsInMonth tx
   | isLockedTransaction allTxsInMonth tx = mempty
   | otherwise =
-      let routePath = "/transactions/" <> transactionIdText (txId tx) <> "/delete"
+      let routePath = "/transactions/" <> transactionIdText tx.id <> "/delete"
       in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
              [ type_ "submit"
@@ -942,24 +942,24 @@ dayText = Text.pack . show
 -- indistinguishable from a one-line one.
 categorizationText :: [Account] -> [Category] -> Categorization -> Text
 categorizationText _ categories (Categorized (l :| [])) =
-  categoryNameFor categories (tlCategory l)
+  categoryNameFor categories l.categoryId
 categorizationText _ categories (Categorized ls) =
   Text.intercalate
     ", "
-    [ categoryNameFor categories (tlCategory l) <> " (" <> centsToEuroText (tlAmount l) <> ")"
+    [ categoryNameFor categories l.categoryId <> " (" <> centsToEuroText l.amount <> ")"
     | l <- toList ls
     ]
 categorizationText _ _ (Inflow _) = "Ready to Assign"
 categorizationText accounts _ (TransferLeg _ counterpartAcc _) = "Transfer: " <> accountNameFor accounts counterpartAcc
 
 accountNameFor :: [Account] -> AccountId -> Text
-accountNameFor accounts aid = case filter ((== aid) . accId) accounts of
-  (a : _) -> accName a
+accountNameFor accounts aid = case filter ((== aid) . (.id)) accounts of
+  (a : _) -> a.name
   []      -> "—"
 
 categoryNameFor :: [Category] -> CategoryId -> Text
-categoryNameFor categories cid = case filter ((== cid) . catId) categories of
-  (c : _) -> catName c
+categoryNameFor categories cid = case filter ((== cid) . (.id)) categories of
+  (c : _) -> c.name
   []      -> "—"
 
 -- | Parses a decimal id out of an HTML @\<select\>@'s value, total and

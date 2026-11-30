@@ -41,13 +41,13 @@ import qualified Db.Recurring as Db
 import qualified Db.Transaction as Db
 import Db.Tx (withReadSnapshot)
 import Domain.Budget (budgetFor, monthsThrough, rolloverMonths)
-import Domain.Category (Category, catId, catName, isArchivedCategory)
+import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (..))
 import Domain.Recurring
   ( FundMode (FundAll, FundFixedOnly)
   , RecurringMonthSummary (..)
-  , RecurringRule (..)
-  , RecurringRuleView (rrvMonthlyAccrual, rrvRule, rrvStatus)
+  , RecurringRule
+  , RecurringRuleView (..)
   , RecurringStatus (StatusDue, StatusFunded, StatusPaid)
   , evaluateRecurringMonth
   , isArchivedRecurringRule
@@ -137,7 +137,7 @@ renderPage conn csrf ym fundedParam err = withReadSnapshot conn $ do
   assignments <- Db.listAllAssignments conn
   txs <- Db.listAllTransactions conn
   rules <- Db.listRecurringRules conn
-  let categoryIds = map catId categories
+  let categoryIds = map (.id) categories
       months = monthsThrough ym assignments txs
       budgets = rolloverMonths accounts categoryIds months assignments txs
       mb = budgetFor ym budgets
@@ -234,7 +234,7 @@ parseRecurringForm
   -> Either Text (Text, Text, CategoryId, Cents, RecurringCadence, Int, Maybe Int, Bool)
 parseRecurringForm categories form = do
   cid <- maybe (Left "Unknown category.") Right (parseCategoryId (rfCategoryId form))
-  cat <- maybe (Left "Unknown category.") Right (find ((== cid) . catId) categories)
+  cat <- maybe (Left "Unknown category.") Right (find ((== cid) . (.id)) categories)
   when (isArchivedCategory cat) (Left "Cannot target an archived category.")
   amt <- maybe (Left "Invalid amount.") Right (parsePositiveEuros (rfAmount form))
   cadence <- maybe (Left "Invalid cadence.") Right (cadenceFromText (rfCadence form))
@@ -290,9 +290,9 @@ recurringContent csrf ym fundedParam err categories rms archivedRules = div_ [id
   fundingToolbar csrf ym
   newRuleForm csrf categories
   h2_ "Fixed Obligations"
-  rulesTable csrf categories (rmsFixedRules rms)
+  rulesTable csrf categories rms.fixedRules
   h2_ "Discretionary Subscriptions"
-  rulesTable csrf categories (rmsDiscretionaryRules rms)
+  rulesTable csrf categories rms.discretionaryRules
   archivedSection csrf categories archivedRules
 
 fundedBanner :: YearMonth -> Maybe Int -> Html ()
@@ -312,10 +312,10 @@ monthNav ym =
 
 kpiCards :: RecurringMonthSummary -> Html ()
 kpiCards rms = div_ [class_ "kpi-grid"] $ do
-  kpiCard "Fixed Obligations / mo" (centsToEuroText (rmsFixedBaseline rms))
-  kpiCard "Discretionary / mo" (centsToEuroText (rmsDiscretionaryBaseline rms))
-  kpiCard "Combined Recurring / mo" (centsToEuroText (rmsCombinedBaseline rms))
-  kpiCard ("Remaining Unfunded (" <> yearMonthToText (rmsMonth rms) <> ")") (centsToEuroText (rmsRemainingUnfunded rms))
+  kpiCard "Fixed Obligations / mo" (centsToEuroText rms.fixedBaseline)
+  kpiCard "Discretionary / mo" (centsToEuroText rms.discretionaryBaseline)
+  kpiCard "Combined Recurring / mo" (centsToEuroText rms.combinedBaseline)
+  kpiCard ("Remaining Unfunded (" <> yearMonthToText rms.month <> ")") (centsToEuroText rms.remainingUnfunded)
 
 kpiCard :: Text -> Text -> Html ()
 kpiCard label value = div_ [class_ "kpi-card"] $ do
@@ -354,11 +354,11 @@ activeCategories :: [Category] -> [Category]
 activeCategories = filter (not . isArchivedCategory)
 
 categoryOption :: Category -> Html ()
-categoryOption cat = option_ [value_ (categoryIdText (catId cat))] (toHtml (catName cat))
+categoryOption cat = option_ [value_ (categoryIdText cat.id)] (toHtml cat.name)
 
 categoryOptionSelected :: CategoryId -> Category -> Html ()
 categoryOptionSelected selectedCid cat =
-  option_ (value_ (categoryIdText (catId cat)) : [selected_ "" | catId cat == selectedCid]) (toHtml (catName cat))
+  option_ (value_ (categoryIdText cat.id) : [selected_ "" | cat.id == selectedCid]) (toHtml cat.name)
 
 cadenceSelect :: Maybe RecurringCadence -> Html ()
 cadenceSelect selected =
@@ -393,17 +393,17 @@ rulesTable csrf categories views =
 ruleRow :: CsrfToken -> [Category] -> RecurringRuleView -> Html ()
 ruleRow csrf categories view = tr_ $ do
   td_ $ do
-    toHtml (rrName rule)
-    unless (rrPayeeMatch rule == rrName rule) $
-      div_ [class_ "rule-payee-subtitle"] (toHtml (rrPayeeMatch rule))
-  td_ (toHtml (categoryNameFor categories (rrCategoryId rule)))
+    toHtml rule.name
+    unless (rule.payeeMatch == rule.name) $
+      div_ [class_ "rule-payee-subtitle"] (toHtml rule.payeeMatch)
+  td_ (toHtml (categoryNameFor categories rule.categoryId))
   td_ (toHtml (cadenceText rule))
-  td_ [class_ "amount"] (toHtml (centsToEuroText (rrAmount rule)))
-  td_ [class_ "amount"] (toHtml (centsToEuroText (rrvMonthlyAccrual view)))
-  td_ (statusBadge (rrvStatus view))
+  td_ [class_ "amount"] (toHtml (centsToEuroText rule.amount))
+  td_ [class_ "amount"] (toHtml (centsToEuroText view.monthlyAccrual))
+  td_ (statusBadge view.status)
   td_ (ruleActions csrf categories rule)
   where
-    rule = rrvRule view
+    rule = view.rule
 
 statusBadge :: RecurringStatus -> Html ()
 statusBadge StatusPaid   = span_ [class_ "badge-status badge-paid"] "Paid"
@@ -421,17 +421,17 @@ editRuleForm :: CsrfToken -> [Category] -> RecurringRule -> Html ()
 editRuleForm csrf categories rule =
   csrfForm_ csrf [method_ "post", action_ editPath] $
     div_ [class_ "form-grid"] $ do
-      input_ [type_ "text", name_ "rfName", value_ (rrName rule)]
-      input_ [type_ "text", name_ "rfPayeeMatch", value_ (rrPayeeMatch rule)]
-      select_ [name_ "rfCategoryId"] (mapM_ (categoryOptionSelected (rrCategoryId rule)) (activeCategories categories))
-      input_ [type_ "text", name_ "rfAmount", value_ (centsToEuroText (rrAmount rule))]
-      cadenceSelect (Just (rrCadence rule))
-      input_ [type_ "text", name_ "rfExpectedDay", value_ (Text.pack (show (rrExpectedDay rule)))]
-      input_ [type_ "text", name_ "rfAnchorMonth", value_ (maybe "" (Text.pack . show) (rrAnchorMonth rule))]
-      fixedCheckbox (rrIsFixedObligation rule)
+      input_ [type_ "text", name_ "rfName", value_ rule.name]
+      input_ [type_ "text", name_ "rfPayeeMatch", value_ rule.payeeMatch]
+      select_ [name_ "rfCategoryId"] (mapM_ (categoryOptionSelected rule.categoryId) (activeCategories categories))
+      input_ [type_ "text", name_ "rfAmount", value_ (centsToEuroText rule.amount)]
+      cadenceSelect (Just rule.cadence)
+      input_ [type_ "text", name_ "rfExpectedDay", value_ (Text.pack (show rule.expectedDay))]
+      input_ [type_ "text", name_ "rfAnchorMonth", value_ (maybe "" (Text.pack . show) rule.anchorMonth)]
+      fixedCheckbox rule.isFixedObligation
       button_ [type_ "submit"] "Save"
   where
-    editPath = "/recurring/" <> recurringRuleIdText (rrId rule) <> "/edit"
+    editPath = "/recurring/" <> recurringRuleIdText rule.id <> "/edit"
 
 archiveToggleForm :: CsrfToken -> RecurringRule -> Html ()
 archiveToggleForm csrf rule
@@ -443,7 +443,7 @@ archiveToggleForm csrf rule
         button_ [type_ "submit", class_ "secondary outline btn-sm"] "Archive"
 
 recurringRulePath :: RecurringRule -> Text -> Text
-recurringRulePath rule suffix = "/recurring/" <> recurringRuleIdText (rrId rule) <> "/" <> suffix
+recurringRulePath rule suffix = "/recurring/" <> recurringRuleIdText rule.id <> "/" <> suffix
 
 -- | Collapsible, and only shown at all when there's at least one
 -- archived rule — matching 'Api.Accounts'\/'Api.Categories''s treatment
@@ -466,20 +466,20 @@ archivedSection csrf categories archived =
 
 archivedRuleRow :: CsrfToken -> [Category] -> RecurringRule -> Html ()
 archivedRuleRow csrf categories rule = tr_ $ do
-  td_ (toHtml (rrName rule))
-  td_ (toHtml (categoryNameFor categories (rrCategoryId rule)))
+  td_ (toHtml rule.name)
+  td_ (toHtml (categoryNameFor categories rule.categoryId))
   td_ (toHtml (cadenceText rule))
-  td_ [class_ "amount"] (toHtml (centsToEuroText (rrAmount rule)))
+  td_ [class_ "amount"] (toHtml (centsToEuroText rule.amount))
   td_ (archiveToggleForm csrf rule)
 
 -- | @"Monthly · day 1"@, @"Quarterly · Jan, Apr, Jul, Oct"@,
 -- @"Annual · Dec 15"@ — the cadence/anchor summary shown on every rule
 -- row (Track E spec §5.3).
 cadenceText :: RecurringRule -> Text
-cadenceText r = case rrCadence r of
-  CadenceMonthly -> "Monthly · day " <> Text.pack (show (rrExpectedDay r))
-  CadenceQuarterly -> "Quarterly · " <> quarterMonthsText (fromMaybe 1 (rrAnchorMonth r))
-  CadenceAnnual -> "Annual · " <> maybe "?" monthAbbrev (rrAnchorMonth r) <> " " <> Text.pack (show (rrExpectedDay r))
+cadenceText r = case r.cadence of
+  CadenceMonthly -> "Monthly · day " <> Text.pack (show r.expectedDay)
+  CadenceQuarterly -> "Quarterly · " <> quarterMonthsText (fromMaybe 1 r.anchorMonth)
+  CadenceAnnual -> "Annual · " <> maybe "?" monthAbbrev r.anchorMonth <> " " <> Text.pack (show r.expectedDay)
   where
     quarterMonthsText anchor =
       Text.intercalate ", " [monthAbbrev (((anchor - 1 + offset) `mod` 12) + 1) | offset <- [0, 3, 6, 9]]
@@ -490,7 +490,7 @@ monthAbbrev m = fromMaybe "?" (lookup m table)
     table = zip [1 .. 12] ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 categoryNameFor :: [Category] -> CategoryId -> Text
-categoryNameFor categories cid = maybe "—" catName (find ((== cid) . catId) categories)
+categoryNameFor categories cid = maybe "—" (.name) (find ((== cid) . (.id)) categories)
 
 categoryIdText :: CategoryId -> Text
 categoryIdText (CategoryId i) = Text.pack (show i)

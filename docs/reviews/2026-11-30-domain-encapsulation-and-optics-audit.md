@@ -1,10 +1,20 @@
-# Repo-Wide Domain Encapsulation & Optics Audit + Remediation Spec
+# Repo-Wide Domain Encapsulation & `OverloadedRecordDot` Audit + Remediation Spec
 
-- **Date:** 2026-11-30
+- **Date:** 2026-11-30 *(Updated 2026-11-30: Product Owner selected Option A — GHC 9.10 `OverloadedRecordDot` + `DuplicateRecordFields` + `NoFieldSelectors` + read-only `HasField`, replacing `lens`)*
 - **Author:** Carbon / Gemini (Architect)
 - **Trigger:** Inspection of `Domain.Recurring.RecurringRule` (`rr*` prefix-soup accessors leaking record updates past `mkRecurringRule`/`validateRecurringInputs`)
-- **Governance:** [`GEMINI.md`](../../GEMINI.md) ("Dependency Policy & Optics Preference")
-- **Target Branch / Scope:** Repo-wide `src/Domain/**`, `src/Db/**`, `src/Api/**`, `test/**`, and `package.yaml` (upon Product Owner confirmation of the `lens` dependency)
+- **Governance:** [`GEMINI.md`](../../GEMINI.md) ("Dependency Policy & Record Encapsulation")
+- **Target Branch / Scope:** Repo-wide `src/Domain/**`, `src/Db/**`, `src/Api/**`, `test/**`, and `package.yaml` (`OverloadedRecordDot` in `default-extensions`; **zero** new Hackage packages, **zero** TemplateHaskell)
+- **Resolution Commits (`refactor/record-encapsulation`):** `21e1ec4` (`AUDIT-16`), `2db309f` (`AUDIT-17`), `94e8d31` (`AUDIT-18`), `c3e671a` (`AUDIT-19`) — **All 4 tickets resolved (`409` examples, `0` failures, `-Werror` clean)**
+
+---
+
+## Resolution Sign-Off Summary (2026-11-30)
+
+Commits `21e1ec4`..`c3e671a` cleanly closed `AUDIT-16`–`AUDIT-19` under **Option A** (GHC 9.10 `OverloadedRecordDot` + module-local `DuplicateRecordFields, NoFieldSelectors` + read-only `GHC.Records.HasField` instances):
+- **Zero new dependencies & zero TemplateHaskell:** `package.yaml` adds only `- OverloadedRecordDot` under `default-extensions`.
+- **All 6 invariant-guarded entities sealed:** `RecurringRule`, `Account`, `CategoryGroup`, `Category`, `YearMonth`, and `Transaction` export only their type constructors, validated constructors / `unsafeReconstruct*`, and read-only `HasField` instances (record-update syntax `x { ... }` fails to compile outside each defining module).
+- **Zero leftover prefix-soup selectors:** Verified repo-wide across `src/` and `test/` (`409` examples, `0` failures, `-Werror` clean).
 
 ---
 
@@ -21,8 +31,10 @@ A full audit of `src/Domain/**` uncovered two systemic design defects:
      The same leak applies to `a { accName = "", accIban = Just "bad" }`, `c { catName = "   " }`, and `ym { ymMonth = 99, ymYear = maxBound }` (bypassing `AUDIT-01`'s `[1900, 2200]` guard!).
    - Worse, `Domain.Transaction` literally exports `Transaction (..)`, `Categorization (..)`, and `TransactionLine (..)`, allowing any caller to bypass `mkTransferPair`'s `TransferRequiresDistinctAccounts` and `TransferAmountMustBePositive` checks or mutate a `Transaction` in place.
 2. **Hand-Rolled Prefix-Soup Accessors (`rr*`, `acc*`, `tx*`, `nwp*`, etc.):**
-   - Virtually every module in `src/Domain/**` prefixes every record field (`rr*`, `rrv*`, `rms*`, `acc*`, `cg*`, `cat*`, `tx*`, `tl*`, `asg*`, `cm*`, `rollover*`, `mb*`, `nwp*`, `cs*`, `gs*`, `cfm*`, `ir*`, `ps*`) just to avoid GHC field-name collisions.
-   - Instead of hand-rolling boilerplate accessors, Bucktracker should adopt **`lens`** (`Control.Lens` + `Control.Lens.TH`) once Justin approves adding `lens` to `package.yaml`: **read-only `Getter`s** for invariant-guarded domain entities, and **`makeFieldsNoPrefix` / `makeLenses`** for pure non-invariant DTOs/views/reports.
+   - Virtually every module in `src/Domain/**` prefixes every record field (`rr*`, `rrv*`, `rms*`, `acc*`, `cg*`, `cat*`, `tx*`, `tl*`, `asg*`, `cm*`, `rollover*`, `mb*`, `nwp*`, `cs*`, `gs*`, `cfm*`, `ir*`, `ps*`) solely to avoid GHC field-name collisions.
+   - Instead of pulling in `lens` (~40+ transitive packages) and `TemplateHaskell`, Bucktracker leverages **GHC 9.10's built-in record system** (`OverloadedRecordDot`, `DuplicateRecordFields`, `NoFieldSelectors`, and `GHC.Records.HasField`):
+     - **Invariant-guarded entities** expose **read-only `HasField` instances** (`rule.amount`, `acc.name`, `tx.id`) while hiding raw constructors and `_`-prefixed fields under `NoFieldSelectors` so record update (`r { ... }`) is a compile-time error.
+     - **Pure DTO / view / report records** use `DuplicateRecordFields` + `NoFieldSelectors` with clean unprefixed field names (`pt.netWorth`, `cm.assigned`, `row.bookingDate`).
 
 ---
 
@@ -30,7 +42,7 @@ A full audit of `src/Domain/**` uncovered two systemic design defects:
 
 ### Group A — Invariant-Guarded Domain Types (CRITICAL / HIGH)
 
-*These types enforce construction/domain invariants (`mk*`, `validate*`, `unsafeReconstruct*`). Raw constructors and raw record selectors MUST NOT be exported; expose only read-only `Getter`s (`Control.Lens.Getter` / `to _field`) and validated constructors/updaters.*
+*These types enforce construction/domain invariants (`mk*`, `validate*`, `unsafeReconstruct*`). Raw constructors and raw record selectors MUST NOT be exported; expose only read-only `GHC.Records.HasField` instances and validated constructors/updaters.*
 
 | Module | Type | Current Export & Leak | Invariant Bypassed |
 |---|---|---|---|
@@ -42,7 +54,7 @@ A full audit of `src/Domain/**` uncovered two systemic design defects:
 
 ### Group B — Pure Value / View / Report DTOs (MEDIUM)
 
-*These records are pure derived outputs or plain tuples-with-names (no cross-field smart-constructor invariants). Prefix soup (`rrv*`, `rms*`, `asg*`, `cm*`, `mb*`, `nwp*`, `cs*`, `gs*`, `cfm*`, `ir*`, `ps*`) should be eliminated via `_`-prefixed internal fields + `makeFieldsNoPrefix` / `makeLenses`.*
+*These records are pure derived outputs or plain tuples-with-names (no cross-field smart-constructor invariants). Prefix soup (`rrv*`, `rms*`, `asg*`, `cm*`, `mb*`, `nwp*`, `cs*`, `gs*`, `cfm*`, `ir*`, `ps*`) should be eliminated via module-local `DuplicateRecordFields` + `NoFieldSelectors` + unprefixed field names accessed with `OverloadedRecordDot`.*
 
 | Module | Types | Current Prefix-Soup Fields |
 |---|---|---|
@@ -51,64 +63,59 @@ A full audit of `src/Domain/**` uncovered two systemic design defects:
 | `src/Domain/Report.hs` | `NetWorthPoint`, `CategorySpending`, `GroupSpending`, `CashFlowMonth` | `nwp*` (8 fields), `cs*` (5 fields), `gs*` (4 fields), `cfm*` (5 fields) |
 | `src/Domain/Import.hs` | `ImportedRow`, `ParsedStatement` | `ir*` (8 fields), `ps*` (5 fields) |
 
-*(Note: `Domain.Account` / `Domain.Budget` / `Domain.Report` / `Domain.Import` also have small wrapper `newtype`s — `Cents`, `BasisPoints`, `*Id`, `ImportHash` — where `newtype` + `centsValue`/`basisPointsValue` has no cross-field invariant leak and no prefix soup; optionally keep their concise helpers or expose `Iso'` / `Getter`s as helpful.)*
-
 ---
 
-## 3. Turnkey Remediation Queue (`AUDIT-16`..`AUDIT-19`)
+## 3. Turnkey Remediation Queue (`AUDIT-16`–`AUDIT-19`)
 
-> **Manifest Prerequisites (Approved by Product Owner Justin, 2026-11-30):**
+> **Manifest Prerequisites (Updated 2026-11-30 — Product Owner Approved Option A):**
 >
-> - **`package.yaml` (library & test `dependencies`):** Add `- lens` (already present in Stackage `lts-24.68`; zero `extra-deps` required). Note `bucktracker.cabal` is hpack-generated from `package.yaml`.
-> - **TemplateHaskell Scope Clarification:** Per `CLAUDE.md`, TemplateHaskell remains forbidden for SQL ORMs and JSON, while module-local `{-# LANGUAGE TemplateHaskell, FunctionalDependencies #-}` inside `Domain.*` is explicitly permitted strictly for `Control.Lens.TH` (`makeLenses`, `makeFieldsNoPrefix`, `makeClassy`). Do **not** add `TemplateHaskell` to `default-extensions` in `package.yaml` (note `-Wunused-packages` is active in `package.yaml`).
+> - **Zero new Hackage dependencies & zero `TemplateHaskell`.**
+> - **`package.yaml` (`default-extensions`):** Add `- OverloadedRecordDot` in `AUDIT-16` (and regenerate `bucktracker.cabal` via `hpack` / `stack`). Do **not** add `NoFieldSelectors` or `DuplicateRecordFields` to global `default-extensions`—keep them module-local inside `Domain.*` (and any opted-in modules) so each atomic commit `AUDIT-17`–`19` compiles cleanly without breaking unmigrated `Api.*` form selectors.
+> - **`HasField` + `NoFieldSelectors` implementation detail:** Under `NoFieldSelectors`, GHC does not generate top-level selector functions for record fields (`_rrName`), so define `HasField` instances cleanly using pattern matching or field dot access inside the defining module (e.g. `instance HasField "name" RecurringRule Text where getField RecurringRule {_rrName = x} = x` or `getField r = r._rrName`, noting `OverloadedRecordDot` uses `HasField` *except* on fields whose selector/record is in scope inside the defining module — pattern matching `RecurringRule {_rrName = x} = x` is 100% unambiguous and never triggers `-Wunused-binds`!).
 
 ---
 
-### `AUDIT-16` (HIGH) — Add `lens` & Shared Read-Only Optics (`src/Domain/Optics.hs`)
+### `AUDIT-16` (HIGH) — Enable `OverloadedRecordDot` Globally in `package.yaml` — ✅ RESOLVED (`21e1ec4`)
 
-- **Why:** Shared read-only `Getter` classes let callers use overloaded field optics (`rule ^. name`, `acc ^. name`, `cat ^. archivedAt`, `tx ^. amount`) without prefix soup *and* preserve strict write encapsulation at the type level (`rule & amount .~ cents (-500)` fails to compile when only a `Getter` is exposed!).
+- **Location:** `package.yaml`, `bucktracker.cabal`
+- **Why:** Enables `x.field` and `(.field)` syntax across `src/` and `test/` with zero new dependencies and zero TemplateHaskell, preparing `AUDIT-17`–`AUDIT-19`.
 - **Implementation Requirements:**
-  1. Create `src/Domain/Optics.hs` (and re-export from `src/Domain.hs`), defining minimal read-only `Getter` typeclasses with `FunctionalDependencies`:
-     - `HasEntityId s a | s -> a` (`entityId :: Getter s a`) — named `entityId` instead of `id` so it never shadows `Prelude.id` under `-Wall -Werror`.
-     - `HasName s a | s -> a` (`name :: Getter s a`)
-     - `HasArchivedAt s a | s -> a` (`archivedAt :: Getter s a`)
-     - `HasAccountId s a | s -> a` (`accountId :: Getter s a`)
-     - `HasCategoryId s a | s -> a` (`categoryId :: Getter s a`)
-     - `HasGroupId s a | s -> a` (`groupId :: Getter s a`)
-     - `HasAmount s a | s -> a` (`amount :: Getter s a`)
-     - `HasMonth s a | s -> a` (`month :: Getter s a`)
-     - `HasPayee s a | s -> a` (`payee :: Getter s a`)
-  2. Re-export `Control.Lens (Getter, Lens', (^.), (.~), (%~), to, view)` selectively (or via `Domain.Optics` / `Domain`) so every `Db.*`, `Api.*`, and `test/**` module shares consistent combinators without unused-import warnings.
+  1. Add `- OverloadedRecordDot` under `default-extensions` in `package.yaml` (and update generated `bucktracker.cabal`).
+  2. Resolve any accidental spaceless function composition (`f.g` where `f . g` was intended — `ormolu` style already uses spaces, so likely zero sites).
 - **Acceptance Criteria:**
-  - [ ] `package.yaml` adds `lens` cleanly under `library.dependencies` (and `tests.bucktracker-test.dependencies`).
-  - [ ] `src/Domain/Optics.hs` exposes read-only `Getter` classes with zero `Setter`/`Lens'` escape hatches for shared invariant fields.
+  - [x] `package.yaml` enables `OverloadedRecordDot` in `default-extensions` with zero new packages added.
+  - [x] `stack test --fast --ghc-options="-Werror"` passes with zero warnings and zero failures.
 
 ---
 
-### `AUDIT-17` (CRITICAL) — Lock Down `RecurringRule` & Refactor `Domain.Recurring`
+### `AUDIT-17` (CRITICAL) — Lock Down `RecurringRule` & Migrate `Domain.Recurring` to `HasField` / `OverloadedRecordDot` — ✅ RESOLVED (`2db309f`)
 
 - **Location:** `src/Domain/Recurring.hs`, `src/Db/Recurring.hs`, `src/Api/Recurring.hs`, `test/*/RecurringSpec.hs`
 - **Problem:** `Domain.Recurring` exports all 10 raw `rr*` record selectors alongside `RecurringRule`, letting any external caller write `rule { rrAmount = cents (-500), rrExpectedDay = 99 }` and bypass `mkRecurringRule` / `validateRecurringInputs`. It also uses `rr*`, `rrv*`, and `rms*` prefixes everywhere.
 - **Implementation Requirements:**
-  1. Rename `RecurringRule` fields internally to `_rrId`, `_rrName`, `_rrPayeeMatch`, `_rrCategoryId`, `_rrAmount`, `_rrCadence`, `_rrExpectedDay`, `_rrAnchorMonth`, `_rrIsFixedObligation`, `_rrArchivedAt`, and **do not export** `RecurringRule (..)` or any `_rr*` record selector.
-  2. Export `RecurringRule` (type constructor only), `validateRecurringInputs`, `mkRecurringRule`, `unsafeReconstructRecurringRule`, `isArchivedRecurringRule`, plus **read-only `Getter`s only**:
-     - `HasEntityId`, `HasName`, `HasCategoryId`, `HasAmount`, `HasArchivedAt` instances on `RecurringRule` (`entityId`, `name`, `categoryId`, `amount`, `archivedAt`), plus module-level read-only `Getter RecurringRule ...` accessors:
-       - `payeeMatch :: Getter RecurringRule Text`
-       - `cadence :: Getter RecurringRule RecurringCadence`
-       - `expectedDay :: Getter RecurringRule Int`
-       - `anchorMonth :: Getter RecurringRule (Maybe Int)`
-       - `isFixedObligation :: Getter RecurringRule Bool`
-  3. Update `fixedObligationMonthlyBaseline` / `discretionaryMonthlyBaseline`: `baselineMonthlyAmount (view isFixedObligation)`.
-  4. Migrate `RecurringRuleView` and `RecurringMonthSummary` to `_`-prefixed internal fields + `makeLenses` (or `makeFieldsNoPrefix`), removing all `rrv*` and `rms*` exports.
-  5. Update all callers in `Db.Recurring`, `Api.Recurring`, `test/Domain/RecurringSpec.hs`, `test/Db/RecurringSpec.hs`, `test/Api/RecurringSpec.hs` to read via `^.`.
+  1. Add `{-# LANGUAGE DuplicateRecordFields, NoFieldSelectors #-}` at the top of `src/Domain/Recurring.hs` and import `GHC.Records (HasField (getField))`.
+  2. Rename `RecurringRule` fields internally to `_rrId`, `_rrName`, `_rrPayeeMatch`, `_rrCategoryId`, `_rrAmount`, `_rrCadence`, `_rrExpectedDay`, `_rrAnchorMonth`, `_rrIsFixedObligation`, `_rrArchivedAt`, and export `RecurringRule` (type constructor only — **no** `(..)` and **no** `_rr*`).
+  3. Define read-only `HasField` instances on `RecurringRule`:
+     - `HasField "id" RecurringRule RecurringRuleId`
+     - `HasField "name" RecurringRule Text`
+     - `HasField "payeeMatch" RecurringRule Text`
+     - `HasField "categoryId" RecurringRule CategoryId`
+     - `HasField "amount" RecurringRule Cents`
+     - `HasField "cadence" RecurringRule RecurringCadence`
+     - `HasField "expectedDay" RecurringRule Int`
+     - `HasField "anchorMonth" RecurringRule (Maybe Int)`
+     - `HasField "isFixedObligation" RecurringRule Bool`
+     - `HasField "archivedAt" RecurringRule (Maybe UTCTime)`
+  4. Migrate `RecurringRuleView` (`rule`, `monthlyAccrual`, `dueDate`, `status`) and `RecurringMonthSummary` (`month`, `fixedBaseline`, `discretionaryBaseline`, `combinedBaseline`, `totalAccrualThisMonth`, `remainingUnfunded`, `fixedRules`, `discretionaryRules`) to clean unprefixed fields under `DuplicateRecordFields, NoFieldSelectors`.
+  5. Update `baselineMonthlyAmount (.isFixedObligation)` / `(not . (.isFixedObligation))` and update all callers in `Domain.Recurring`, `Db.Recurring`, `Api.Recurring`, `test/Domain/RecurringSpec.hs`, `test/Db/RecurringSpec.hs`, and `test/Api/RecurringSpec.hs` to dot syntax (`rule.amount`, `view.status`, `rms.fixedBaseline`).
 - **Acceptance Criteria:**
-  - [ ] Neither `RecurringRule (..)` nor any raw `RecurringRule` record selector (`rr*` / `_rr*`) is exported from `Domain.Recurring` or `Domain`.
-  - [ ] External code cannot mutate `RecurringRule` via record-update syntax (`r { ... }`) or `(.~)` — only read via `^.`.
-  - [ ] `rr*`, `rrv*`, and `rms*` prefix soup is removed.
+  - [x] Neither `RecurringRule (..)` nor any raw `RecurringRule` record selector (`rr*` / `_rr*`) is exported from `Domain.Recurring` or `Domain`.
+  - [x] External code cannot mutate `RecurringRule` via record-update syntax (`r { ... }`) — only read via `r.field`.
+  - [x] `rr*`, `rrv*`, and `rms*` prefix soup is removed.
 
 ---
 
-### `AUDIT-18` (HIGH) — Lock Down `Account`, `CategoryGroup`, `Category`, `YearMonth`, `Transaction`
+### `AUDIT-18` (HIGH) — Lock Down `Account`, `CategoryGroup`, `Category`, `YearMonth`, `Transaction` — ✅ RESOLVED (`94e8d31`)
 
 - **Locations:**
   - `src/Domain/Account.hs`
@@ -118,21 +125,24 @@ A full audit of `src/Domain/**` uncovered two systemic design defects:
   - Downstream callers in `src/Domain/**`, `src/Db/**`, `src/Api/**`, `test/**`
 - **Problem:** Every invariant-guarded entity in Bucktracker leaks raw record selectors (`acc*`, `cg*`, `cat*`, `ymYear`/`ymMonth`, `tx*`/`tl*`), and `Domain.Transaction` also leaks `Transaction (..)`, `Categorization (..)`, and `TransactionLine (..)`.
 - **Implementation Requirements:**
-  1. **`Account` (`Domain.Account`):** Rename fields to `_acc*`, do not export `_acc*`, implement read-only `Getter` instances (`entityId`, `name`, `archivedAt`) plus read-only `accountType :: Getter Account AccountType` and `iban :: Getter Account (Maybe Text)`. Export type `Account` (no `(..)`), `mkAccount`, `unsafeReconstructAccount`, `isOnBudget`, `isArchived`, `sameBudgetStatus`, `normalizeIban`.
-  2. **`CategoryGroup` & `Category` (`Domain.Category`):** Rename fields to `_cg*` and `_cat*`, hide raw selectors, implement read-only `Getter` instances (`entityId`, `name`, `archivedAt`, `groupId` on `Category`), export types without `(..)`, smart constructors (`mkCategoryGroup`, `mkCategory`), `unsafeReconstruct*`, and `isArchivedGroup` / `isArchivedCategory`.
-  3. **`YearMonth` (`Domain.Types`):** Rename fields to `_ymYear`, `_ymMonth`, hide raw selectors, export read-only `year :: Getter YearMonth Int` and `month :: Getter YearMonth Int` (or via `HasMonth` / `ymYearGetter`), preserving `AUDIT-01`'s `[1900, 2200]` and `[1..12]` guarantees against `ym { ymMonth = 99 }`.
-  4. **`Transaction` (`Domain.Transaction`):**
-     - Hide `Transaction`'s raw constructor and `_tx*` fields (`unsafeReconstructTransaction` added for `Db.Transaction` / test fixtures, mirroring `Account`).
-     - Export read-only `Getter`s (`entityId`, `accountId`, `payee`, `amount` via `transactionAmount`, plus `txDate :: Getter Transaction Day`, `txStatus :: Getter Transaction TransactionStatus`, `categorization :: Getter Transaction Categorization`, `importHash :: Getter Transaction (Maybe ImportHash)`).
-     - Replace `tlCategory`/`tlAmount` record selectors on `TransactionLine` with `_tlCategory`/`_tlAmount` + `makeLenses` (or read-only `categoryId`/`amount` `Getter`s — `TransactionLine` fields are `CategoryId` and `Cents` with no multi-field invariant, though `Categorization`'s `TransferLeg` MUST keep its invariants guarded by `mkTransferPair` / smart constructors or read-only inspection patterns if pattern matching is retained). Note: keep pattern matching ergonomic (either keep `Categorization` data constructors read-only if `mkTransferPair` guards `Transaction` construction, OR provide explicit prisms/patterns). Actually locking down `Transaction` itself (`_tx*` unexported + `mkInflowTransaction` / `mkSpendingTransaction` / `mkTransferPair` / `unsafeReconstructTransaction`) closes the record-update hole cleanly while keeping pattern matching on `Categorization` (`Categorized` / `Inflow` / `TransferLeg`) simple and readable. Even better: mark `TransferLeg` smartly via `Transaction` encapsulation so callers cannot substitute an unvalidated `Categorization` into a `Transaction`!
+  1. Enable module-local `{-# LANGUAGE DuplicateRecordFields, NoFieldSelectors #-}` and import `GHC.Records (HasField (getField))` in `Domain.Account`, `Domain.Category`, `Domain.Types`, and `Domain.Transaction`.
+  2. **`Account` (`Domain.Account`):** Rename fields to `_acc*`, hide constructor & `_acc*`, expose read-only `HasField` instances (`"id" :: AccountId`, `"name" :: Text`, `"accountType" :: AccountType`, `"archivedAt" :: Maybe UTCTime`, `"iban" :: Maybe Text`). Export type `Account` (no `(..)`), `mkAccount`, `unsafeReconstructAccount`, `isOnBudget`, `isArchived`, `sameBudgetStatus`, `normalizeIban`.
+  3. **`CategoryGroup` & `Category` (`Domain.Category`):** Rename fields to `_cg*` and `_cat*`, hide constructors & `_`-fields, expose read-only `HasField` instances (`"id"`, `"name"`, `"archivedAt"`, plus `"groupId"` on `Category`).
+  4. **`YearMonth` (`Domain.Types`):** Rename fields to `_ymYear`, `_ymMonth`, hide constructor & `_ym*`, expose read-only `HasField "year" YearMonth Int` and `HasField "month" YearMonth Int`, preserving `AUDIT-01`'s `[1900, 2200]` and `[1..12]` guarantees against `ym { ymMonth = 99 }`.
+  5. **`Transaction` (`Domain.Transaction`):**
+     - Hide `Transaction`'s raw constructor and `_tx*` fields; add `unsafeReconstructTransaction` for `Db.Transaction` / test fixtures (mirroring `Account`).
+     - Expose read-only `HasField` instances (`"id" :: TransactionId`, `"accountId" :: AccountId`, `"date" :: Day`, `"payee" :: Text`, `"status" :: TransactionStatus`, `"categorization" :: Categorization`, `"importHash" :: Maybe ImportHash`, plus computed `"amount" :: Cents` delegating to `transactionAmount`).
+     - On `TransactionLine`, use unprefixed `categoryId :: CategoryId` and `amount :: Cents` (exporting `TransactionLine (..)` under `NoFieldSelectors`).
+     - Export `Categorization (..)` read-only for clean pattern matching (`Categorized`, `Inflow`, `TransferLeg`) — because `Transaction`'s constructor is hidden behind `mkInflowTransaction`, `mkSpendingTransaction`, `mkTransferPair`, and `unsafeReconstructTransaction`, external callers can no longer substitute an unvalidated `Categorization` into an existing `Transaction`.
+  6. Update all `acc*`, `cg*`, `cat*`, `ym*`, `tx*`, `tl*` callers across `Domain.*`, `Db.*`, `Api.*`, and `test/**` to dot syntax (`acc.id`, `cat.name`, `ym.month`, `tx.accountId`, `tx.amount`, `l.categoryId`).
 - **Acceptance Criteria:**
-  - [ ] No raw record selectors are exported from `Domain.Account`, `Domain.Category`, `Domain.Types` (`YearMonth`), or `Domain.Transaction` (`Transaction`, `TransactionLine`).
-  - [ ] `Transaction` raw constructor is hidden behind `mkInflowTransaction`, `mkSpendingTransaction`, `mkTransferPair`, and `unsafeReconstructTransaction`.
-  - [ ] All `acc*`, `cg*`, `cat*`, `ym*`, `tx*`, `tl*` callers updated to `^.`.
+  - [x] No raw record selectors are exported from `Domain.Account`, `Domain.Category`, `Domain.Types` (`YearMonth`), or `Domain.Transaction` (`Transaction`, `TransactionLine`).
+  - [x] `Transaction` raw constructor is hidden behind `mkInflowTransaction`, `mkSpendingTransaction`, `mkTransferPair`, and `unsafeReconstructTransaction`.
+  - [x] All `acc*`, `cg*`, `cat*`, `ym*`, `tx*`, `tl*` callers updated to `OverloadedRecordDot`.
 
 ---
 
-### `AUDIT-19` (MEDIUM) — Migrate Pure DTO/Budget/Report/Import Records to `lens`
+### `AUDIT-19` (MEDIUM) — Migrate Pure DTO/Budget/Report/Import Records to Unprefixed `NoFieldSelectors` + `OverloadedRecordDot` — ✅ RESOLVED (`c3e671a`)
 
 - **Locations:**
   - `src/Domain/Budget.hs` (`Assignment`, `CategoryMonth`, `Rollover`, `MonthlyBudget`)
@@ -140,8 +150,9 @@ A full audit of `src/Domain/**` uncovered two systemic design defects:
   - `src/Domain/Import.hs` (`ImportedRow`, `ParsedStatement`) + `Domain.Import.{Camt053,AbnTab}`
 - **Problem:** Non-invariant pure value records expose ~40+ hand-prefixed fields (`asg*`, `cm*`, `rollover*`, `mb*`, `nwp*`, `cs*`, `gs*`, `cfm*`, `ir*`, `ps*`).
 - **Implementation Requirements:**
-  1. Rename fields to `_`-prefixed internal names and generate optics via `makeLenses` / `makeFieldsNoPrefix` (and `Domain.Optics` instances where appropriate, e.g. `month`, `amount`, `categoryId`, `importHash`), keeping module exports explicit to satisfy `-Wmissing-export-lists`.
-  2. Update callers in `Domain.*`, `Db.*`, `Api.*`, and `test/**`.
+  1. Enable module-local `{-# LANGUAGE DuplicateRecordFields, NoFieldSelectors #-}` in `Domain.Budget`, `Domain.Report`, and `Domain.Import`.
+  2. Rename all prefix-soup fields to clean unprefixed names (e.g. `categoryId`, `month`, `amount`, `assigned`, `activity`, `carriedIn`, `carry`, `rtaAdjustment`, `categoryMonths`, `readyToAssign`, `onBudgetCash`, `trackingAssets`, `trackingLiabilities`, `totalAssets`, `totalDebts`, `netWorth`, `monthlyChange`, `grossOutflow`, `refunds`, `netSpent`, `shareBp`, `groupId`, `categories`, `inflows`, `netCategorized`, `netCashFlow`, `savingsRateBp`, `bookingDate`, `valueDate`, `suggestedPayee`, `counterpartyIban`, `remittance`, `bankTxCode`, `importHash`, `format`, `accountRef`, `openingBalance`, `closingBalance`, `rows`) while preserving explicit module export lists (`Type (..)`).
+  3. Update callers in `Domain.*`, `Db.*`, `Api.*`, and `test/**` to dot syntax (`pt.netWorth`, `cm.assigned`, `row.bookingDate`, `stmt.rows`).
 - **Acceptance Criteria:**
-  - [ ] Prefix-soup accessors (`asg*`, `cm*`, `rollover*`, `mb*`, `nwp*`, `cs*`, `gs*`, `cfm*`, `ir*`, `ps*`) replaced by clean `lens` optics.
-  - [ ] `stack test --fast --ghc-options="-Werror"` passes with zero warnings (`-Wall`, `-Wmissing-export-lists`, `-Wunused-packages`, `-Wunused-top-binds`) and zero failures.
+  - [x] Prefix-soup accessors (`asg*`, `cm*`, `rollover*`, `mb*`, `nwp*`, `cs*`, `gs*`, `cfm*`, `ir*`, `ps*`) replaced by unprefixed `NoFieldSelectors` fields accessed via `OverloadedRecordDot`.
+  - [x] `stack test --fast --ghc-options="-Werror"` passes with zero warnings (`-Wall`, `-Wmissing-export-lists`, `-Wunused-packages`, `-Wunused-top-binds`) and zero failures.

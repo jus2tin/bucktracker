@@ -50,17 +50,17 @@ parseCamt053 bytes = do
       rows = finalize stmtIban indexedRows
   -- AUDIT-15: keep both pure parsers uniform — a statement with zero
   -- transaction rows is "nothing to import" either way, never
-  -- 'Right' with an empty 'psRows'.
+  -- 'Right' with an empty @rows@.
   if null rows
     then Left EmptyStatement
     else
       Right
         ParsedStatement
-          { psFormat = FormatCamt053
-          , psAccountRef = stmtIban
-          , psOpeningBalance = opening
-          , psClosingBalance = closing
-          , psRows = rows
+          { format = FormatCamt053
+          , accountRef = stmtIban
+          , openingBalance = opening
+          , closingBalance = closing
+          , rows = rows
           }
 
 require :: ImportParseError -> Maybe a -> Either ImportParseError a
@@ -292,12 +292,12 @@ finalize stmtIban raws = map snd (sortOn fst (primaryPairs ++ fallbackPairs))
 
     rowFrom r h =
       ImportedRow
-        { irBookingDate = rrBookingDate r
-        , irValueDate = rrValueDate r
-        , irAmount = rrAmount r
-        , irSuggestedPayee = rrPayee r
-        , irCounterpartyIban = if Text.null (rrCounterpartyIban r) then Nothing else Just (rrCounterpartyIban r)
-        , irRemittance = rrRemittance r
-        , irBankTxCode = rrBankTxCode r
-        , irImportHash = h
+        { bookingDate = rrBookingDate r
+        , valueDate = rrValueDate r
+        , amount = rrAmount r
+        , suggestedPayee = rrPayee r
+        , counterpartyIban = if Text.null (rrCounterpartyIban r) then Nothing else Just (rrCounterpartyIban r)
+        , remittance = rrRemittance r
+        , bankTxCode = rrBankTxCode r
+        , importHash = h
         }

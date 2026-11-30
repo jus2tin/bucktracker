@@ -30,46 +30,46 @@ spec = do
       case parseCamt053 bytes of
         Left err -> expectationFailure ("expected a successful parse, got " <> show err)
         Right stmt -> do
-          psAccountRef stmt `shouldBe` "NL91ABNA0417164300"
-          psOpeningBalance stmt `shouldBe` Just (cents 106000)
-          psClosingBalance stmt `shouldBe` Just (cents 362744)
-          length (psRows stmt) `shouldBe` 7
+          stmt.accountRef `shouldBe` "NL91ABNA0417164300"
+          stmt.openingBalance `shouldBe` Just (cents 106000)
+          stmt.closingBalance `shouldBe` Just (cents 362744)
+          length (stmt.rows) `shouldBe` 7
 
     it "case 1: incoming salary SEPA Credit Transfer (+3250.00), payee from Dbtr/Nm" $ do
       rows <- parsedRows camt053Path
       row <- findRowOrFail (fromGregorian 2026 11 1) (cents 325000) rows
-      irSuggestedPayee row `shouldBe` "Noordzee Tech B.V."
-      irBankTxCode row `shouldBe` Just "PMNT-ICDT-ESCT"
+      row.suggestedPayee `shouldBe` "Noordzee Tech B.V."
+      row.bankTxCode `shouldBe` Just "PMNT-ICDT-ESCT"
 
     it "case 2: SEPA Direct Debit utility bill (-145.80), multi-line Ustrd joined with the mandate" $ do
       rows <- parsedRows camt053Path
       row <- findRowOrFail (fromGregorian 2026 11 5) (cents (-14580)) rows
-      irSuggestedPayee row `shouldBe` "GroeneStroom Energie N.V."
-      irRemittance row `shouldBe` "Termijnbedrag stroom en gas november 2026 — Klantnummer 880192"
+      row.suggestedPayee `shouldBe` "GroeneStroom Energie N.V."
+      row.remittance `shouldBe` "Termijnbedrag stroom en gas november 2026 — Klantnummer 880192"
 
     it "case 3: iDEAL payment (-59.95) with a structured CdtrRefInf reference" $ do
       rows <- parsedRows camt053Path
       row <- findRowOrFail (fromGregorian 2026 11 12) (cents (-5995)) rows
-      irSuggestedPayee row `shouldBe` "Bol.com B.V. via Buckaroo"
-      irRemittance row `shouldBe` "Ref: 4000123498761234"
+      row.suggestedPayee `shouldBe` "Bol.com B.V. via Buckaroo"
+      row.remittance `shouldBe` "Ref: 4000123498761234"
 
     it "cases 4 & 5: two identical same-day POS coffees never collapse into one ImportHash" $ do
       rows <- parsedRows camt053Path
-      let coffees = filter (\r -> irBookingDate r == fromGregorian 2026 11 15 && irAmount r == cents (-340)) rows
+      let coffees = filter (\r -> r.bookingDate == fromGregorian 2026 11 15 && r.amount == cents (-340)) rows
       length coffees `shouldBe` 2
-      map irSuggestedPayee coffees `shouldBe` ["Café De Bruin", "Café De Bruin"]
-      length (nub (map irImportHash coffees)) `shouldBe` 2
+      map (.suggestedPayee) coffees `shouldBe` ["Café De Bruin", "Café De Bruin"]
+      length (nub (map (.importHash) coffees)) `shouldBe` 2
 
     it "case 6: internal transfer to the Savings IBAN carries the counterparty IBAN" $ do
       rows <- parsedRows camt053Path
       row <- findRowOrFail (fromGregorian 2026 11 20) (cents (-50000)) rows
-      irCounterpartyIban row `shouldBe` Just "NL37ABNA0417164399"
+      row.counterpartyIban `shouldBe` Just "NL37ABNA0417164399"
 
     it "case 7: merchant refund (+29.99) with multi-line remittance" $ do
       rows <- parsedRows camt053Path
       row <- findRowOrFail (fromGregorian 2026 11 24) (cents 2999) rows
-      irSuggestedPayee row `shouldBe` "Nordic Apparel Retouren"
-      irRemittance row `shouldBe` "Retour order ORD-88412 — Wollen trui maat M"
+      row.suggestedPayee `shouldBe` "Nordic Apparel Retouren"
+      row.remittance `shouldBe` "Retour order ORD-88412 — Wollen trui maat M"
 
   describe "parseAbnTab (golden fixture: abn_amro_sample.tab)" $ do
     it "parses all 7 rows, with the account digits and running opening/closing balances" $ do
@@ -77,32 +77,32 @@ spec = do
       case parseAbnTab bytes of
         Left err -> expectationFailure ("expected a successful parse, got " <> show err)
         Right stmt -> do
-          psAccountRef stmt `shouldBe` "417164300"
-          psOpeningBalance stmt `shouldBe` Just (cents 106000)
-          psClosingBalance stmt `shouldBe` Just (cents 362744)
-          length (psRows stmt) `shouldBe` 7
+          stmt.accountRef `shouldBe` "417164300"
+          stmt.openingBalance `shouldBe` Just (cents 106000)
+          stmt.closingBalance `shouldBe` Just (cents 362744)
+          length (stmt.rows) `shouldBe` 7
 
     it "extracts /TRTP/.../NAME/.../REMI/... fields from the slash-tagged description" $ do
       rows <- parsedRows sampleTabPath
       row <- findRowOrFail (fromGregorian 2026 11 1) (cents 325000) rows
-      irSuggestedPayee row `shouldBe` "Noordzee Tech B.V."
-      irRemittance row `shouldBe` "Salaris november 2026 personeelsnr 1042 — Ref: SAL-2026-11-0042"
+      row.suggestedPayee `shouldBe` "Noordzee Tech B.V."
+      row.remittance `shouldBe` "Salaris november 2026 personeelsnr 1042 — Ref: SAL-2026-11-0042"
 
     it "extracts the mandate id into the remittance for a SEPA Incasso row" $ do
       rows <- parsedRows sampleTabPath
       row <- findRowOrFail (fromGregorian 2026 11 5) (cents (-14580)) rows
-      irRemittance row `shouldBe` "Termijnbedrag stroom en gas november 2026 Klantnummer 880192 — Ref: INV-GS-2026-11 — Mandate: MNDT-994812"
+      row.remittance `shouldBe` "Termijnbedrag stroom en gas november 2026 Klantnummer 880192 — Ref: INV-GS-2026-11 — Mandate: MNDT-994812"
 
     it "strips the ',PAS104' card-terminal suffix from a BEA merchant name" $ do
       rows <- parsedRows sampleTabPath
       row <- findRowOrFail (fromGregorian 2026 11 15) (cents (-340)) rows
-      irSuggestedPayee row `shouldBe` "Café De Bruin"
+      row.suggestedPayee `shouldBe` "Café De Bruin"
 
     it "two identical same-day BEA coffees never collapse into one ImportHash (the running balance pair differs)" $ do
       rows <- parsedRows sampleTabPath
-      let coffees = filter (\r -> irBookingDate r == fromGregorian 2026 11 15 && irAmount r == cents (-340)) rows
+      let coffees = filter (\r -> r.bookingDate == fromGregorian 2026 11 15 && r.amount == cents (-340)) rows
       length coffees `shouldBe` 2
-      length (nub (map irImportHash coffees)) `shouldBe` 2
+      length (nub (map (.importHash) coffees)) `shouldBe` 2
 
   describe "ImportHash window invariance (golden fixtures: overlapping export windows)" $ do
     it "the same real transaction re-exported in a later, shifted window hashes identically" $ do
@@ -120,7 +120,7 @@ spec = do
         (\(day, amt) -> do
             let (sampleRow, overlapRow) = sameTransaction day amt
             case (sampleRow, overlapRow) of
-              (Just s, Just o) -> irImportHash s `shouldBe` irImportHash o
+              (Just s, Just o) -> s.importHash `shouldBe` o.importHash
               _ -> expectationFailure ("expected both windows to contain the row for " <> show (day, amt)))
         [ (fromGregorian 2026 11 12, cents (-5995)) -- case 3: iDEAL
         , (fromGregorian 2026 11 20, cents (-50000)) -- case 6: transfer
@@ -130,18 +130,18 @@ spec = do
       -- Cases 4 & 5 (the two identical coffees) need their own check,
       -- since "find the row for this day/amount" is ambiguous between
       -- them — this is exactly the scenario invariance has to survive.
-      let sampleCoffees = filter (\r -> irBookingDate r == fromGregorian 2026 11 15 && irAmount r == cents (-340)) sampleRows
-          overlapCoffees = filter (\r -> irBookingDate r == fromGregorian 2026 11 15 && irAmount r == cents (-340)) overlapRows
-      map irImportHash sampleCoffees `shouldMatchList` map irImportHash overlapCoffees
+      let sampleCoffees = filter (\r -> r.bookingDate == fromGregorian 2026 11 15 && r.amount == cents (-340)) sampleRows
+          overlapCoffees = filter (\r -> r.bookingDate == fromGregorian 2026 11 15 && r.amount == cents (-340)) overlapRows
+      map (.importHash) sampleCoffees `shouldMatchList` map (.importHash) overlapCoffees
 
     it "case 8: post-overlap rows (Albert Heijn, Kruidvat on 2026-11-26) are genuinely new, not re-hashes of anything in the first window" $ do
       sampleRows <- parsedRows sampleTabPath
       overlapRows <- parsedRows overlapTabPath
-      let sampleHashes = map irImportHash sampleRows
-          newRows = filter (\r -> irBookingDate r == fromGregorian 2026 11 26) overlapRows
+      let sampleHashes = map (.importHash) sampleRows
+          newRows = filter (\r -> r.bookingDate == fromGregorian 2026 11 26) overlapRows
       length newRows `shouldBe` 2
-      map irSuggestedPayee newRows `shouldMatchList` ["Albert Heijn 1492", "Kruidvat 7412"]
-      mapM_ (\r -> irImportHash r `shouldNotSatisfy` (`elem` sampleHashes)) newRows
+      map (.suggestedPayee) newRows `shouldMatchList` ["Albert Heijn 1492", "Kruidvat 7412"]
+      mapM_ (\r -> r.importHash `shouldNotSatisfy` (`elem` sampleHashes)) newRows
 
   describe "parseIsoDashedDate (AUDIT-10: bounded to [1900, 2200])" $ do
     it "accepts a year within [1900, 2200]" $
@@ -174,7 +174,7 @@ spec = do
               "<Ntry><NtryRef>N1</NtryRef><Amt Ccy=\"EUR\">10.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts>BOOK</Sts>\
               \<BookgDt><DtTm>2026-11-15T08:30:00+01:00</DtTm></BookgDt><AcctSvcrRef>REF1</AcctSvcrRef></Ntry>"
       case parseCamt053 xml of
-        Right stmt -> map irBookingDate (psRows stmt) `shouldBe` [fromGregorian 2026 11 15]
+        Right stmt -> map (.bookingDate) stmt.rows `shouldBe` [fromGregorian 2026 11 15]
         Left err -> expectationFailure ("expected a successful parse, got " <> show err)
 
   describe "parseCamt053 (AUDIT-15: empty-statement consistency with parseAbnTab)" $ do
@@ -207,7 +207,7 @@ parsedRows path = do
   let parsed = if ".xml" `isSuffix` path then parseCamt053 bytes else parseAbnTab bytes
   case parsed of
     Left err -> fail ("expected a successful parse of " <> path <> ", got " <> show err)
-    Right stmt -> pure (psRows stmt)
+    Right stmt -> pure (stmt.rows)
   where
     isSuffix suf s = suf == drop (length s - length suf) s
 
@@ -217,4 +217,4 @@ findRowOrFail day amt rows = case findRowOrFail' day amt rows of
   Nothing -> fail ("expected a row dated " <> show day <> " for " <> show amt)
 
 findRowOrFail' :: Day -> Cents -> [ImportedRow] -> Maybe ImportedRow
-findRowOrFail' day amt = find (\r -> irBookingDate r == day && irAmount r == amt)
+findRowOrFail' day amt = find (\r -> r.bookingDate == day && r.amount == amt)

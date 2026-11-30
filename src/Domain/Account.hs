@@ -1,13 +1,11 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+
 -- | The 'Account' domain type and its smart constructors: 'mkAccount'
 -- validates a new account, 'unsafeReconstructAccount' rebuilds one
 -- already-valid from storage (DECISIONS.md §8, M-10).
 module Domain.Account
   ( Account
-  , accId
-  , accName
-  , accType
-  , accArchivedAt
-  , accIban
   , mkAccount
   , unsafeReconstructAccount
   , isOnBudget
@@ -23,27 +21,50 @@ import Data.Time (UTCTime)
 import Domain.Error (DomainError)
 import Domain.Types (AccountId, AccountType (..), isOnBudgetType)
 import Domain.Validation (nonEmptyName)
+import GHC.Records (HasField (getField))
 
 -- | An account. The opening balance is deliberately not stored as a
 -- field, but as a plain 'Domain.Transaction.Inflow' transaction on this
 -- account (see DECISIONS.md §3, "Accounts").
 --
--- 'accArchivedAt': soft delete (DECISIONS.md §7) — 'Nothing' means
+-- @archivedAt@: soft delete (DECISIONS.md §7) — 'Nothing' means
 -- active; an archived account keeps existing for historical
 -- transactions, but no longer belongs in new pickers.
 --
--- 'accIban': optional, normalized (see 'normalizeIban') IBAN linking
--- this account to a real bank account, so Track C's importer can
+-- @iban@: optional, normalized (see 'normalizeIban') IBAN linking this
+-- account to a real bank account, so Track C's importer can
 -- auto-match an uploaded statement to the right account and
 -- auto-detect internal transfers via a counterparty IBAN match.
 -- 'Nothing' means not linked yet.
+--
+-- The data constructor and its @_acc*@ fields are deliberately
+-- unexported (under 'NoFieldSelectors', no top-level selector function
+-- exists for them anyway): the only public, read-only access is via
+-- the 'HasField' instances below, reached through 'OverloadedRecordDot'
+-- (@acc.name@); the only ways to *build* one are 'mkAccount' and
+-- 'unsafeReconstructAccount'.
 data Account = Account
-  { accId         :: AccountId
-  , accName       :: Text
-  , accType       :: AccountType
-  , accArchivedAt :: Maybe UTCTime
-  , accIban       :: Maybe Text
+  { _accId         :: AccountId
+  , _accName       :: Text
+  , _accType       :: AccountType
+  , _accArchivedAt :: Maybe UTCTime
+  , _accIban       :: Maybe Text
   } deriving stock (Eq, Show)
+
+instance HasField "id" Account AccountId where
+  getField Account {_accId = x} = x
+
+instance HasField "name" Account Text where
+  getField Account {_accName = x} = x
+
+instance HasField "accountType" Account AccountType where
+  getField Account {_accType = x} = x
+
+instance HasField "archivedAt" Account (Maybe UTCTime) where
+  getField Account {_accArchivedAt = x} = x
+
+instance HasField "iban" Account (Maybe Text) where
+  getField Account {_accIban = x} = x
 
 -- | A newly created account is, by definition, not archived yet. The
 -- IBAN is taken raw (as it arrived from an HTML form field, "" when
@@ -77,10 +98,10 @@ normalizeIban raw =
   in if Text.null cleaned then Nothing else Just cleaned
 
 isOnBudget :: Account -> Bool
-isOnBudget = isOnBudgetType . accType
+isOnBudget acc = isOnBudgetType acc.accountType
 
 isArchived :: Account -> Bool
-isArchived acc = case accArchivedAt acc of
+isArchived acc = case acc.archivedAt of
   Just _  -> True
   Nothing -> False
 

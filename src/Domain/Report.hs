@@ -1,3 +1,6 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+
 -- | Pure aggregation for the @\/reports@ page: net worth over time,
 -- monthly spending by category/group, and monthly cash flow. Reads only
 -- from the already-loaded ledger (accounts + transactions); never
@@ -32,10 +35,10 @@ import Data.List.NonEmpty (toList)
 import qualified Data.Map.Strict as Map
 import Data.Ord (Down (Down))
 import qualified Data.Set as Set
-import Domain.Account (Account, accId, isOnBudget)
+import Domain.Account (Account, isOnBudget)
 import Domain.Budget (accountBalance)
-import Domain.Category (Category, CategoryGroup, catGroupId, catId, cgId)
-import Domain.Transaction (Categorization (..), Transaction (..), TransactionLine (..))
+import Domain.Category (Category, CategoryGroup)
+import Domain.Transaction (Categorization (..), Transaction, TransactionLine (..))
 import Domain.Types
   ( Cents
   , CategoryGroupId
@@ -103,14 +106,14 @@ allocateBasisPoints total rows
 -- | One month's net worth snapshot. See
 -- @docs\/phases\/track-d-reporting-spec.md@ §2.1.
 data NetWorthPoint = NetWorthPoint
-  { nwpMonth               :: YearMonth
-  , nwpOnBudgetCash        :: Cents -- ^ Sum of OnBudget account balances <= month end.
-  , nwpTrackingAssets      :: Cents -- ^ Sum of Tracking accounts with balance > 0 at month end.
-  , nwpTrackingLiabilities :: Cents -- ^ Sum of Tracking accounts with balance < 0 at month end (<= 0).
-  , nwpTotalAssets         :: Cents -- ^ Positive account balances (OnBudget + Tracking), >= 0.
-  , nwpTotalDebts          :: Cents -- ^ Negative account balances (overdrafts + Tracking debts), <= 0.
-  , nwpNetWorth            :: Cents -- ^ Exact sum of ALL account balances <= month end.
-  , nwpMonthlyChange       :: Maybe Cents -- ^ 'Nothing' for the first point in the window; else nwpNetWorth - prev.
+  { month               :: YearMonth
+  , onBudgetCash        :: Cents -- ^ Sum of OnBudget account balances <= month end.
+  , trackingAssets      :: Cents -- ^ Sum of Tracking accounts with balance > 0 at month end.
+  , trackingLiabilities :: Cents -- ^ Sum of Tracking accounts with balance < 0 at month end (<= 0).
+  , totalAssets         :: Cents -- ^ Positive account balances (OnBudget + Tracking), >= 0.
+  , totalDebts          :: Cents -- ^ Negative account balances (overdrafts + Tracking debts), <= 0.
+  , netWorth            :: Cents -- ^ Exact sum of ALL account balances <= month end.
+  , monthlyChange       :: Maybe Cents -- ^ 'Nothing' for the first point in the window; else netWorth - prev.
   } deriving stock (Eq, Show)
 
 -- | Builds the net-worth time series across @months@ (ascending).
@@ -119,48 +122,48 @@ data NetWorthPoint = NetWorthPoint
 -- they were archived (the "Historical Truth Rule", spec §2.1) — this
 -- function has no way to enforce that at the type level, so it simply
 -- trusts every account it's given and sums all of them, archived or
--- not. 'nwpTotalAssets' and 'nwpTotalDebts' are partitioned per
--- *account* (not from the already-aggregated 'nwpOnBudgetCash'/
--- 'nwpTrackingAssets'), so R-2 (@nwpTotalAssets >= 0@, @nwpTotalDebts <=
--- 0@, and their sum is exactly 'nwpNetWorth') holds by construction,
--- regardless of how the on-budget/tracking split happens to net out.
+-- not. @totalAssets@ and @totalDebts@ are partitioned per *account*
+-- (not from the already-aggregated @onBudgetCash@/@trackingAssets@),
+-- so R-2 (@totalAssets >= 0@, @totalDebts <= 0@, and their sum is
+-- exactly @netWorth@) holds by construction, regardless of how the
+-- on-budget/tracking split happens to net out.
 buildNetWorthSeries :: [Account] -> [YearMonth] -> [Transaction] -> [NetWorthPoint]
-buildNetWorthSeries accounts months txs = zipWith attachChange (Nothing : map (Just . nwpNetWorth) points) points
+buildNetWorthSeries accounts months txs = zipWith attachChange (Nothing : map (Just . (.netWorth)) points) points
   where
     points = map pointFor months
 
-    pointFor month = NetWorthPoint
-      { nwpMonth               = month
-      , nwpOnBudgetCash        = mconcat (map balanceAt onBudgetIds)
-      , nwpTrackingAssets      = mconcat (filter (> zeroCents) trackingBalances)
-      , nwpTrackingLiabilities = mconcat (filter (< zeroCents) trackingBalances)
-      , nwpTotalAssets         = mconcat (filter (>= zeroCents) allBalances)
-      , nwpTotalDebts          = mconcat (filter (< zeroCents) allBalances)
-      , nwpNetWorth            = mconcat allBalances
-      , nwpMonthlyChange       = Nothing -- filled in by 'attachChange'
+    pointFor month' = NetWorthPoint
+      { month               = month'
+      , onBudgetCash        = mconcat (map balanceAt onBudgetIds)
+      , trackingAssets      = mconcat (filter (> zeroCents) trackingBalances)
+      , trackingLiabilities = mconcat (filter (< zeroCents) trackingBalances)
+      , totalAssets         = mconcat (filter (>= zeroCents) allBalances)
+      , totalDebts          = mconcat (filter (< zeroCents) allBalances)
+      , netWorth            = mconcat allBalances
+      , monthlyChange       = Nothing -- filled in by 'attachChange'
       }
       where
-        cutoffTxs = [tx | tx <- txs, dayToYearMonth (txDate tx) <= month]
+        cutoffTxs = [tx | tx <- txs, dayToYearMonth tx.date <= month']
         balanceAt aid = accountBalance aid cutoffTxs
-        onBudgetIds = [accId a | a <- accounts, isOnBudget a]
-        trackingIds = [accId a | a <- accounts, not (isOnBudget a)]
+        onBudgetIds = [a.id | a <- accounts, isOnBudget a]
+        trackingIds = [a.id | a <- accounts, not (isOnBudget a)]
         trackingBalances = map balanceAt trackingIds
         allBalances = map balanceAt (onBudgetIds ++ trackingIds)
 
-    attachChange prevNetWorth pt = pt { nwpMonthlyChange = fmap (\prev -> nwpNetWorth pt <> negateCents prev) prevNetWorth }
+    attachChange prevNetWorth pt = pt { monthlyChange = fmap (\prev -> pt.netWorth <> negateCents prev) prevNetWorth }
 
 -- | One category's net spending in the viewed month.
--- 'csGrossOutflow' and 'csRefunds' keep the raw signed halves (always
+-- @grossOutflow@ and @refunds@ keep the raw signed halves (always
 -- @<= 0@ and @>= 0@ respectively) rather than collapsing them into one
 -- number up front, so a refund-heavy month still shows exactly how much
 -- was spent and how much came back — netting only happens once, in
--- 'csNetSpent'.
+-- @netSpent@.
 data CategorySpending = CategorySpending
-  { csCategory     :: CategoryId
-  , csGrossOutflow :: Cents -- ^ Sum of this month's negative 'Categorized' lines, <= 0.
-  , csRefunds      :: Cents -- ^ Sum of this month's positive 'Categorized' lines, >= 0.
-  , csNetSpent     :: Cents -- ^ @max 0 (negate (csGrossOutflow <> csRefunds))@ — 0 on a net-credit month, never negative.
-  , csShareBp      :: BasisPoints -- ^ Share of total positive net spending across ALL categories; 'zeroBp' when 'csNetSpent' is 0.
+  { categoryId   :: CategoryId
+  , grossOutflow :: Cents -- ^ Sum of this month's negative 'Categorized' lines, <= 0.
+  , refunds      :: Cents -- ^ Sum of this month's positive 'Categorized' lines, >= 0.
+  , netSpent     :: Cents -- ^ @max 0 (negate (grossOutflow <> refunds))@ — 0 on a net-credit month, never negative.
+  , shareBp      :: BasisPoints -- ^ Share of total positive net spending across ALL categories; 'zeroBp' when @netSpent@ is 0.
   } deriving stock (Eq, Show)
 
 -- | One category group's net spending, folding its categories' net
@@ -169,31 +172,31 @@ data CategorySpending = CategorySpending
 -- both rather than losing the first category's credit the moment it's
 -- floored on its own (spec §2.2, point 2).
 data GroupSpending = GroupSpending
-  { gsGroup      :: CategoryGroupId
-  , gsCategories :: [CategorySpending] -- ^ Sorted descending by 'csNetSpent', omitting categories with no activity at all this month.
-  , gsNetSpent   :: Cents
-  , gsShareBp    :: BasisPoints -- ^ Share of total positive net spending across ALL groups; 'zeroBp' when 'gsNetSpent' is 0.
+  { groupId    :: CategoryGroupId
+  , categories :: [CategorySpending] -- ^ Sorted descending by @netSpent@, omitting categories with no activity at all this month.
+  , netSpent   :: Cents
+  , shareBp    :: BasisPoints -- ^ Share of total positive net spending across ALL groups; 'zeroBp' when @netSpent@ is 0.
   } deriving stock (Eq, Show)
 
 -- | Builds the monthly spending breakdown for @month@, restricted to
 -- 'Categorized' lines on on-budget accounts (spec §2.2, point 3) — a
 -- 'TransferLeg' never touches a category, and a tracking account's
 -- activity isn't part of the budget at all, so neither can appear here.
--- 'csShareBp' and 'gsShareBp' are each their own independent
+-- Each category's and group's @shareBp@ are each their own independent
 -- 'allocateBasisPoints' call (over all categories, and over all groups,
 -- respectively), so both sum to exactly @10000@ bp whenever total net
 -- spending is positive, satisfying R-4 at both levels at once.
 buildSpendingBreakdown :: [Account] -> [Category] -> [CategoryGroup] -> YearMonth -> [Transaction] -> [GroupSpending]
-buildSpendingBreakdown accounts categories groups month txs = sortOn (Down . gsNetSpent) (map toGroupSpending groups)
+buildSpendingBreakdown accounts categories groups month' txs = sortOn (Down . (.netSpent)) (map toGroupSpending groups)
   where
-    onBudgetIds = Set.fromList [accId a | a <- accounts, isOnBudget a]
+    onBudgetIds = Set.fromList [a.id | a <- accounts, isOnBudget a]
 
     monthLines =
-      [ (tlCategory l, tlAmount l)
+      [ (l.categoryId, l.amount)
       | tx <- txs
-      , dayToYearMonth (txDate tx) == month
-      , Set.member (txAccount tx) onBudgetIds
-      , Categorized ls <- [txCategorization tx]
+      , dayToYearMonth tx.date == month'
+      , Set.member tx.accountId onBudgetIds
+      , Categorized ls <- [tx.categorization]
       , l <- toList ls
       ]
 
@@ -210,7 +213,7 @@ buildSpendingBreakdown accounts categories groups month txs = sortOn (Down . gsN
     categoryRows =
       [ (cat, gross, refunds, netSpentOf gross refunds)
       | cat <- categories
-      , let (gross, refunds) = Map.findWithDefault (zeroCents, zeroCents) (catId cat) categoryRaw
+      , let (gross, refunds) = Map.findWithDefault (zeroCents, zeroCents) cat.id categoryRaw
       ]
 
     netSpentOf gross refunds = max zeroCents (negateCents (gross <> refunds))
@@ -220,45 +223,45 @@ buildSpendingBreakdown accounts categories groups month txs = sortOn (Down . gsN
     totalCategorySpend = mconcat [net | (_, _, _, net) <- activeCategoryRows, net > zeroCents]
     categoryBp = Map.fromList
       ( allocateBasisPoints totalCategorySpend
-          [(catId cat, net) | (cat, _, _, net) <- activeCategoryRows, net > zeroCents]
+          [(cat.id, net) | (cat, _, _, net) <- activeCategoryRows, net > zeroCents]
       )
 
     categorySpendingRows =
       [ CategorySpending
-          { csCategory     = catId cat
-          , csGrossOutflow = gross
-          , csRefunds      = refunds
-          , csNetSpent     = net
-          , csShareBp      = Map.findWithDefault zeroBp (catId cat) categoryBp
+          { categoryId   = cat.id
+          , grossOutflow = gross
+          , refunds      = refunds
+          , netSpent     = net
+          , shareBp      = Map.findWithDefault zeroBp cat.id categoryBp
           }
       | (cat, gross, refunds, net) <- activeCategoryRows
       ]
 
-    groupNetSpent gid = netSpentOf zeroCents (mconcat [gross <> refunds | (cat, gross, refunds, _) <- categoryRows, catGroupId cat == gid])
+    groupNetSpent gid = netSpentOf zeroCents (mconcat [gross <> refunds | (cat, gross, refunds, _) <- categoryRows, cat.groupId == gid])
 
-    totalGroupSpend = mconcat [net | g <- groups, let net = groupNetSpent (cgId g), net > zeroCents]
+    totalGroupSpend = mconcat [net | g <- groups, let net = groupNetSpent g.id, net > zeroCents]
     groupBp = Map.fromList
       ( allocateBasisPoints totalGroupSpend
-          [(cgId g, net) | g <- groups, let net = groupNetSpent (cgId g), net > zeroCents]
+          [(g.id, net) | g <- groups, let net = groupNetSpent g.id, net > zeroCents]
       )
 
     toGroupSpending g = GroupSpending
-      { gsGroup      = cgId g
-      , gsCategories = sortOn (Down . csNetSpent) (filter inGroup categorySpendingRows)
-      , gsNetSpent   = groupNetSpent (cgId g)
-      , gsShareBp    = Map.findWithDefault zeroBp (cgId g) groupBp
+      { groupId    = g.id
+      , categories = sortOn (Down . (.netSpent)) (filter inGroup categorySpendingRows)
+      , netSpent   = groupNetSpent g.id
+      , shareBp    = Map.findWithDefault zeroBp g.id groupBp
       }
       where
-        inGroup cs = fmap catGroupId (find ((== csCategory cs) . catId) categories) == Just (cgId g)
+        inGroup cs = fmap (.groupId) (find ((== cs.categoryId) . (.id)) categories) == Just g.id
 
 -- | One month's inflow/spending/savings-rate summary (Report 3). See
 -- @docs\/phases\/track-d-reporting-spec.md@ §2.3.
 data CashFlowMonth = CashFlowMonth
-  { cfmMonth          :: YearMonth
-  , cfmInflows        :: Cents -- ^ Sum of on-budget 'Inflow' transactions in the month.
-  , cfmNetCategorized :: Cents -- ^ Signed sum of all on-budget 'Categorized' lines in the month.
-  , cfmNetCashFlow    :: Cents -- ^ @cfmInflows \<\> cfmNetCategorized@.
-  , cfmSavingsRateBp  :: Maybe BasisPoints -- ^ @cfmNetCashFlow \/ cfmInflows@, only when 'cfmInflows' is positive.
+  { month          :: YearMonth
+  , inflows        :: Cents -- ^ Sum of on-budget 'Inflow' transactions in the month.
+  , netCategorized :: Cents -- ^ Signed sum of all on-budget 'Categorized' lines in the month.
+  , netCashFlow    :: Cents -- ^ @inflows \<\> netCategorized@.
+  , savingsRateBp  :: Maybe BasisPoints -- ^ @netCashFlow \/ inflows@, only when @inflows@ is positive.
   } deriving stock (Eq, Show)
 
 -- | Builds the monthly cash-flow series, restricted to on-budget
@@ -273,29 +276,29 @@ data CashFlowMonth = CashFlowMonth
 buildCashFlowSeries :: Bool -> [Account] -> [YearMonth] -> [Transaction] -> [CashFlowMonth]
 buildCashFlowSeries excludeOpening accounts months txs = map pointFor months
   where
-    onBudgetIds = Set.fromList [accId a | a <- accounts, isOnBudget a]
-    isOpeningBalance tx = txPayee tx == "Opening Balance"
+    onBudgetIds = Set.fromList [a.id | a <- accounts, isOnBudget a]
+    isOpeningBalance tx = tx.payee == "Opening Balance"
 
-    pointFor month = CashFlowMonth
-      { cfmMonth          = month
-      , cfmInflows        = inflows
-      , cfmNetCategorized = netCategorized
-      , cfmNetCashFlow    = netCashFlow
-      , cfmSavingsRateBp  = if inflows > zeroCents then Just (ratioBasisPoints netCashFlow inflows) else Nothing
+    pointFor month' = CashFlowMonth
+      { month          = month'
+      , inflows        = inflows'
+      , netCategorized = netCategorized
+      , netCashFlow    = netCashFlow
+      , savingsRateBp  = if inflows' > zeroCents then Just (ratioBasisPoints netCashFlow inflows') else Nothing
       }
       where
         monthTxs =
-          [ tx | tx <- txs, dayToYearMonth (txDate tx) == month, Set.member (txAccount tx) onBudgetIds ]
-        inflows = mconcat
+          [ tx | tx <- txs, dayToYearMonth tx.date == month', Set.member tx.accountId onBudgetIds ]
+        inflows' = mconcat
           [ amt
           | tx <- monthTxs
-          , Inflow amt <- [txCategorization tx]
+          , Inflow amt <- [tx.categorization]
           , not (excludeOpening && isOpeningBalance tx)
           ]
         netCategorized = mconcat
-          [ tlAmount l
+          [ l.amount
           | tx <- monthTxs
-          , Categorized ls <- [txCategorization tx]
+          , Categorized ls <- [tx.categorization]
           , l <- toList ls
           ]
-        netCashFlow = inflows <> netCategorized
+        netCashFlow = inflows' <> netCategorized

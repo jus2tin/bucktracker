@@ -16,7 +16,7 @@ spec = do
     it "accepts every non-empty name" $
       property $ \gid ->
         case mkCategoryGroup gid "Fixed Costs" of
-          Right cg -> cgName cg == "Fixed Costs" && cgId cg == gid
+          Right cg -> cg.name == "Fixed Costs" && cg.id == gid
           Left _   -> False
 
   describe "mkCategory" $ do
@@ -26,5 +26,5 @@ spec = do
     it "always belongs to exactly the given group" $
       property $ \cid gid ->
         case mkCategory cid gid "Groceries" of
-          Right cat -> catGroupId cat == gid && catId cat == cid
+          Right cat -> cat.groupId == gid && cat.id == cid
           Left _    -> False

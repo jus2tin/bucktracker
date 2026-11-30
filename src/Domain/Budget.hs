@@ -1,3 +1,6 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+
 -- | Pure budget math: category month balances, rollover between
 -- months, account balances, and Ready to Assign — all derived from
 -- transactions and assignments on the fly, never stored directly
@@ -26,10 +29,10 @@ module Domain.Budget
 
 import Data.List (find)
 import Data.List.NonEmpty (toList)
-import Domain.Account (Account, accId, isOnBudget)
+import Domain.Account (Account, isOnBudget)
 import Domain.Transaction
   ( Categorization (..)
-  , Transaction (..)
+  , Transaction
   , TransactionLine (..)
   , transactionAmount
   )
@@ -46,20 +49,22 @@ import Domain.Types
   )
 
 -- | How much money has been assigned to a category this month. This is
--- a user budget entry, not a transaction.
+-- a user budget entry, not a transaction. A pure value with no
+-- cross-field invariant, so its fields are plain and exported
+-- (@Assignment (..)@) rather than hidden behind 'HasField' instances.
 data Assignment = Assignment
-  { asgCategory :: CategoryId
-  , asgMonth    :: YearMonth
-  , asgAmount   :: Cents
+  { categoryId :: CategoryId
+  , month      :: YearMonth
+  , amount     :: Cents
   } deriving stock (Eq, Show)
 
 -- | The full state of one category in one month.
 data CategoryMonth = CategoryMonth
-  { cmCategory  :: CategoryId
-  , cmMonth     :: YearMonth
-  , cmAssigned  :: Cents -- ^ assigned this month
-  , cmActivity  :: Cents -- ^ sum of transaction lines this month, already signed
-  , cmCarriedIn :: Cents -- ^ carried over from the previous month, always >= 0
+  { categoryId :: CategoryId
+  , month      :: YearMonth
+  , assigned   :: Cents -- ^ assigned this month
+  , activity   :: Cents -- ^ sum of transaction lines this month, already signed
+  , carriedIn  :: Cents -- ^ carried over from the previous month, always >= 0
   } deriving stock (Eq, Show)
 
 -- | Invariant 4: available balance = carried in + assigned + activity.
@@ -67,20 +72,19 @@ data CategoryMonth = CategoryMonth
 -- addition is equivalent to "... − expenses" with expenses as a
 -- positive amount; see DECISIONS.md §5.
 available :: CategoryMonth -> Cents
-available cm = cmCarriedIn cm <> cmAssigned cm <> cmActivity cm
+available cm = cm.carriedIn <> cm.assigned <> cm.activity
 
 -- | Result of the month rollover for one category.
 data Rollover = Rollover
-  { rolloverCarry         :: Cents -- ^ into the next month, always >= 0
-  , rolloverRtaAdjustment :: Cents -- ^ impact on Ready to Assign, always <= 0
+  { carry         :: Cents -- ^ into the next month, always >= 0
+  , rtaAdjustment :: Cents -- ^ impact on Ready to Assign, always <= 0
   } deriving stock (Eq, Show)
 
 -- | The YNAB month rollover: a non-negative balance carries forward, a
 -- negative balance (overspending) resets the category to 0 and the
 -- whole shortfall is deducted from Ready to Assign. No money is ever
--- lost or created here: @rolloverCarry r \<\> rolloverRtaAdjustment r ==
--- available cm@ holds for every 'CategoryMonth' (hard-tested in
--- @BudgetSpec@).
+-- lost or created here: @r.carry \<\> r.rtaAdjustment == available cm@
+-- holds for every 'CategoryMonth' (hard-tested in @BudgetSpec@).
 rolloverCategoryMonth :: CategoryMonth -> Rollover
 rolloverCategoryMonth cm
   | avail >= zeroCents = Rollover avail zeroCents
@@ -88,9 +92,9 @@ rolloverCategoryMonth cm
   where
     avail = available cm
 
--- | What the next month gets as 'cmCarriedIn' for this category.
+-- | What the next month gets as the carried-in amount for this category.
 nextCarriedIn :: CategoryMonth -> Cents
-nextCarriedIn = rolloverCarry . rolloverCategoryMonth
+nextCarriedIn = (.carry) . rolloverCategoryMonth
 
 -- | Sum of the transaction lines for one category, in one month.
 --
@@ -101,14 +105,14 @@ nextCarriedIn = rolloverCarry . rolloverCategoryMonth
 -- some other way shouldn't be able to silently break invariant 1 just by
 -- including a tracking account's transactions. Mirrors 'accountInflows'.
 categoryActivity :: [Account] -> CategoryId -> YearMonth -> [Transaction] -> Cents
-categoryActivity accounts cid month txs = mconcat
-  [ tlAmount l
+categoryActivity accounts cid month' txs = mconcat
+  [ l.amount
   | tx <- txs
-  , dayToYearMonth (txDate tx) == month
-  , isOnBudgetAccountIn accounts (txAccount tx)
-  , Categorized ls <- [txCategorization tx]
+  , dayToYearMonth tx.date == month'
+  , isOnBudgetAccountIn accounts tx.accountId
+  , Categorized ls <- [tx.categorization]
   , l <- toList ls
-  , tlCategory l == cid
+  , l.categoryId == cid
   ]
 
 -- | Build the 'CategoryMonth' for one category from the raw ledger
@@ -117,13 +121,13 @@ categoryActivity accounts cid month txs = mconcat
 -- 'zeroCents' for the very first month.
 buildCategoryMonth
   :: [Account] -> CategoryId -> YearMonth -> Cents -> [Assignment] -> [Transaction] -> CategoryMonth
-buildCategoryMonth accounts cid month carriedIn assignments txs = CategoryMonth
-  { cmCategory  = cid
-  , cmMonth     = month
-  , cmAssigned  = mconcat
-      [ asgAmount a | a <- assignments, asgCategory a == cid, asgMonth a == month ]
-  , cmActivity  = categoryActivity accounts cid month txs
-  , cmCarriedIn = carriedIn
+buildCategoryMonth accounts cid month' carriedIn' assignments txs = CategoryMonth
+  { categoryId = cid
+  , month      = month'
+  , assigned   = mconcat
+      [ a.amount | a <- assignments, a.categoryId == cid, a.month == month' ]
+  , activity   = categoryActivity accounts cid month' txs
+  , carriedIn  = carriedIn'
   }
 
 -- | Sum of all 'Inflow' transactions on on-budget accounts in a month:
@@ -132,22 +136,22 @@ buildCategoryMonth accounts cid month carriedIn assignments txs = CategoryMonth
 -- budget) — just like their account balance falls outside
 -- 'onBudgetBalanceTotal'.
 accountInflows :: [Account] -> YearMonth -> [Transaction] -> Cents
-accountInflows accounts month txs = mconcat
+accountInflows accounts month' txs = mconcat
   [ amount
   | tx <- txs
-  , dayToYearMonth (txDate tx) == month
-  , Inflow amount <- [txCategorization tx]
-  , isOnBudgetAccountIn accounts (txAccount tx)
+  , dayToYearMonth tx.date == month'
+  , Inflow amount <- [tx.categorization]
+  , isOnBudgetAccountIn accounts tx.accountId
   ]
 
 -- | Shared by 'accountInflows' and 'categoryActivity'.
 isOnBudgetAccountIn :: [Account] -> AccountId -> Bool
-isOnBudgetAccountIn accounts aid = any (\a -> accId a == aid && isOnBudget a) accounts
+isOnBudgetAccountIn accounts aid = any (\a -> a.id == aid && isOnBudget a) accounts
 
 -- | Balance of one account: sum of all transaction amounts on it.
 accountBalance :: AccountId -> [Transaction] -> Cents
 accountBalance aid txs = mconcat
-  [ transactionAmount tx | tx <- txs, txAccount tx == aid ]
+  [ transactionAmount tx | tx <- txs, tx.accountId == aid ]
 
 -- | The balance reconciliation checks against a bank statement: only
 -- transactions the bank has already shown ('Cleared' or 'Reconciled'),
@@ -159,28 +163,28 @@ clearedBalance :: AccountId -> [Transaction] -> Cents
 clearedBalance aid txs = mconcat
   [ transactionAmount tx
   | tx <- txs
-  , txAccount tx == aid
-  , txStatus tx /= Uncleared
+  , tx.accountId == aid
+  , tx.status /= Uncleared
   ]
 
 -- | Sum of the balances of all on-budget accounts — the left-hand side
 -- of invariant 1.
 onBudgetBalanceTotal :: [Account] -> [Transaction] -> Cents
 onBudgetBalanceTotal accounts txs = mconcat
-  [ accountBalance (accId a) txs | a <- accounts, isOnBudget a ]
+  [ accountBalance a.id txs | a <- accounts, isOnBudget a ]
 
 -- | Total assigned to all categories in a month.
 assignedTotal :: YearMonth -> [Assignment] -> Cents
-assignedTotal month assignments = mconcat
-  [ asgAmount a | a <- assignments, asgMonth a == month ]
+assignedTotal month' assignments = mconcat
+  [ a.amount | a <- assignments, a.month == month' ]
 
 -- | Ready to Assign at the end of a month: what came into Ready to
 -- Assign this month, plus new inflows, minus everything assigned to
 -- categories this month.
 readyToAssign
   :: Cents -> [Account] -> YearMonth -> [Assignment] -> [Transaction] -> Cents
-readyToAssign rtaCarriedIn accounts month assignments txs =
-  rtaCarriedIn <> accountInflows accounts month txs <> negateCents (assignedTotal month assignments)
+readyToAssign rtaCarriedIn accounts month' assignments txs =
+  rtaCarriedIn <> accountInflows accounts month' txs <> negateCents (assignedTotal month' assignments)
 
 -- | Invariant 1: the sum of on-budget account balances always equals
 -- the sum of all category balances plus Ready to Assign. This holds as
@@ -200,16 +204,16 @@ budgetBalancesAccounts accounts categoryMonths rta txs =
 -- (before *this* month's own rollover is applied — that adjustment only
 -- lands on the carry-in of the month after).
 data MonthlyBudget = MonthlyBudget
-  { mbMonth          :: YearMonth
-  , mbCategoryMonths :: [CategoryMonth]
-  , mbReadyToAssign  :: Cents
+  { month          :: YearMonth
+  , categoryMonths :: [CategoryMonth]
+  , readyToAssign  :: Cents
   } deriving stock (Eq, Show)
 
 -- | Folds the YNAB month rollover (DECISIONS.md §3, "Categories &
 -- months") across a whole sequence of months, for every tracked
 -- category: each month's per-category carry ('nextCarriedIn') and
--- Ready to Assign shortfall ('rolloverRtaAdjustment') feed into the
--- next month's carry-in, instead of every month starting fresh at
+-- Ready to Assign shortfall (the rollover's @rtaAdjustment@) feed into
+-- the next month's carry-in, instead of every month starting fresh at
 -- 'zeroCents' — closing the gap named in DECISIONS.md §8, H-5
 -- (previously, 'budgetBalancesAccounts' was only ever exercised
 -- single-month).
@@ -226,22 +230,22 @@ rolloverMonths
   :: [Account] -> [CategoryId] -> [YearMonth] -> [Assignment] -> [Transaction] -> [MonthlyBudget]
 rolloverMonths accounts categoryIds months assignments txs = reverse (foldl' step [] months)
   where
-    step [] month = [buildMonth month (const zeroCents) zeroCents]
-    step history@(prevMonth : _) month =
-      buildMonth month (carriedInFrom prevMonth) (rtaCarriedInFrom prevMonth) : history
+    step [] month' = [buildMonth month' (const zeroCents) zeroCents]
+    step history@(prevMonth : _) month' =
+      buildMonth month' (carriedInFrom prevMonth) (rtaCarriedInFrom prevMonth) : history
 
     carriedInFrom prevMonth cid =
-      maybe zeroCents nextCarriedIn (find ((== cid) . cmCategory) (mbCategoryMonths prevMonth))
+      maybe zeroCents nextCarriedIn (find ((== cid) . (.categoryId)) prevMonth.categoryMonths)
 
     rtaCarriedInFrom prevMonth =
-      mbReadyToAssign prevMonth
-        <> mconcat (map (rolloverRtaAdjustment . rolloverCategoryMonth) (mbCategoryMonths prevMonth))
+      prevMonth.readyToAssign
+        <> mconcat (map ((.rtaAdjustment) . rolloverCategoryMonth) prevMonth.categoryMonths)
 
-    buildMonth month carriedInOf rtaCarriedIn = MonthlyBudget
-      { mbMonth = month
-      , mbCategoryMonths =
-          [ buildCategoryMonth accounts cid month (carriedInOf cid) assignments txs | cid <- categoryIds ]
-      , mbReadyToAssign = readyToAssign rtaCarriedIn accounts month assignments txs
+    buildMonth month' carriedInOf rtaCarriedIn = MonthlyBudget
+      { month          = month'
+      , categoryMonths =
+          [ buildCategoryMonth accounts cid month' (carriedInOf cid) assignments txs | cid <- categoryIds ]
+      , readyToAssign  = readyToAssign rtaCarriedIn accounts month' assignments txs
       }
 
 -- | Every month from the earliest assignment/transaction through
@@ -256,7 +260,7 @@ rolloverMonths accounts categoryIds months assignments txs = reverse (foldl' ste
 monthsThrough :: YearMonth -> [Assignment] -> [Transaction] -> [YearMonth]
 monthsThrough viewedMonth assignments txs = takeWhile (<= end) (iterate nextYearMonth start)
   where
-    activityMonths = map asgMonth assignments ++ map (dayToYearMonth . txDate) txs
+    activityMonths = map (.month) assignments ++ map (dayToYearMonth . (.date)) txs
     start = foldl' min viewedMonth activityMonths
     end = foldl' max viewedMonth activityMonths
 
@@ -267,6 +271,6 @@ monthsThrough viewedMonth assignments txs = takeWhile (<= end) (iterate nextYear
 -- rather than relying on that invariant with a crash.
 budgetFor :: YearMonth -> [MonthlyBudget] -> MonthlyBudget
 budgetFor viewedMonth budgets =
-  case find ((== viewedMonth) . mbMonth) budgets of
+  case find ((== viewedMonth) . (.month)) budgets of
     Just mb -> mb
     Nothing -> MonthlyBudget viewedMonth [] zeroCents

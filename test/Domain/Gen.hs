@@ -21,16 +21,17 @@ module Domain.Gen
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Text as Text
 import Data.Time (Day, fromGregorian, gregorianMonthLength)
-import Domain.Account (Account, accId, mkAccount)
+import Domain.Account (Account, mkAccount)
 import Domain.Budget (Assignment (..), CategoryMonth (..))
-import Domain.Category (Category, catId, mkCategory)
+import Domain.Category (Category, mkCategory)
 import Domain.Transaction
   ( Categorization (..)
-  , Transaction (..)
+  , Transaction
   , TransactionLine (..)
   , mkInflowTransaction
   , mkSpendingTransaction
   , mkTransferPair
+  , unsafeReconstructTransaction
   )
 import Domain.Types
 import Test.QuickCheck
@@ -42,6 +43,14 @@ import Test.QuickCheck
 -- 'zeroCents' and the +/-1 cent boundary come up regularly rather than
 -- only by chance in a uniform range — exactly the values most likely to
 -- trip up an off-by-one in rounding/rollover arithmetic.
+-- | Replaces a 'Transaction''s id, keeping every other field — used to
+-- assign unique, ascending ids across a generated 'World'/
+-- 'MultiMonthWorld' after the fact (the raw constructor and its fields
+-- are hidden, so this goes through 'unsafeReconstructTransaction'
+-- rather than record-update syntax).
+renumberTx :: TransactionId -> Transaction -> Transaction
+renumberTx tid tx = unsafeReconstructTransaction tid tx.accountId tx.date tx.payee tx.status tx.categorization tx.importHash
+
 genCents :: Gen Cents
 genCents =
   frequency
@@ -77,8 +86,8 @@ instance Arbitrary YearMonth where
 -- exercised instead of systematically never generated.
 genDayIn :: YearMonth -> Gen Day
 genDayIn ym = do
-  d <- choose (1, gregorianMonthLength (fromIntegral (ymYear ym)) (ymMonth ym))
-  pure (fromGregorian (fromIntegral (ymYear ym)) (ymMonth ym) d)
+  d <- choose (1, gregorianMonthLength (fromIntegral ym.year) ym.month)
+  pure (fromGregorian (fromIntegral ym.year) ym.month d)
 
 instance Arbitrary Day where
   arbitrary = genYearMonth >>= genDayIn
@@ -118,7 +127,7 @@ instance Arbitrary Categorization where
 -- such as "a transaction only ever touches its own account".
 instance Arbitrary Transaction where
   arbitrary =
-    Transaction
+    unsafeReconstructTransaction
       <$> arbitrary
       <*> arbitrary
       <*> arbitrary
@@ -148,7 +157,7 @@ genLine :: [Category] -> Gen TransactionLine
 genLine categories = do
   cat <- elements categories
   amt <- genCents
-  pure (TransactionLine (catId cat) amt)
+  pure (TransactionLine cat.id amt)
 
 genCategorizedTx :: YearMonth -> [Account] -> [Category] -> Gen Transaction
 genCategorizedTx month onBudgetAccs categories = do
@@ -158,7 +167,7 @@ genCategorizedTx month onBudgetAccs categories = do
   firstLine <- genLine categories
   extraCount <- choose (0, 2)
   extraLines <- vectorOf extraCount (genLine categories)
-  pure (mkSpendingTransaction (TransactionId 0) (accId acc) day "Groceries" status
+  pure (mkSpendingTransaction (TransactionId 0) acc.id day "Groceries" status
           (firstLine :| extraLines) Nothing)
 
 genInflowTx :: YearMonth -> [Account] -> Gen Transaction
@@ -167,13 +176,13 @@ genInflowTx month accounts = do
   day <- genDayIn month
   status <- arbitrary
   amt <- genCents
-  pure (mkInflowTransaction (TransactionId 0) (accId acc) day "Income" status amt Nothing)
+  pure (mkInflowTransaction (TransactionId 0) acc.id day "Income" status amt Nothing)
 
 genDistinctPair :: [Account] -> Gen (Account, Account)
 genDistinctPair accs = do
   a <- elements accs
   b <- elements accs
-  if accId a == accId b then genDistinctPair accs else pure (a, b)
+  if a.id == b.id then genDistinctPair accs else pure (a, b)
 
 -- | Both legs of a transfer, always between two *different* on-budget
 -- accounts (see DECISIONS.md §3 for why a mixed on-budget/tracking
@@ -185,13 +194,13 @@ genTransferTxs month onBudgetAccs = do
   day <- genDayIn month
   status <- arbitrary
   amt <- cents <$> choose (1, 100000000)
-  case mkTransferPair (TransferId 0) (TransactionId 0, accId fromAcc) (TransactionId 0, accId toAcc)
+  case mkTransferPair (TransferId 0) (TransactionId 0, fromAcc.id) (TransactionId 0, toAcc.id)
          day status amt of
     Right (legA, legB) -> pure [legA, legB]
     Left _             -> pure [] -- unreachable: fromAcc /= toAcc and amt > 0 are both guaranteed
 
 genAssignmentFor :: YearMonth -> Category -> Gen Assignment
-genAssignmentFor month cat = Assignment (catId cat) month <$> genCents
+genAssignmentFor month cat = Assignment cat.id month <$> genCents
 
 -- * A complete, internally consistent ledger
 
@@ -239,7 +248,7 @@ genWorld = do
       else pure []
 
   let rawTxs = categorizedTxs ++ inflowTxs ++ transferTxs
-      numberedTxs = zipWith (\i tx -> tx { txId = TransactionId i }) [1 ..] rawTxs
+      numberedTxs = zipWith (\i tx -> renumberTx (TransactionId i) tx) [1 ..] rawTxs
 
   pure World
     { wAccounts = accounts
@@ -283,7 +292,7 @@ genMultiMonthWorld = do
 
   perMonth <- traverse (genMonthActivity accounts onBudgetAccs categories) months
   let rawTxs = concatMap snd perMonth
-      numberedTxs = zipWith (\i tx -> tx { txId = TransactionId i }) [1 ..] rawTxs
+      numberedTxs = zipWith (\i tx -> renumberTx (TransactionId i) tx) [1 ..] rawTxs
 
   pure MultiMonthWorld
     { mmwAccounts = accounts

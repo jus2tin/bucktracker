@@ -3,14 +3,14 @@
 - **Date:** 2026-11-30
 - **Author:** Carbon / Gemini (Architect)
 - **Source Inspection:** [`2026-11-30-deep-codebase-inspection.md`](2026-11-30-deep-codebase-inspection.md) (`F-01`–`F-16`, Product Owner approved 2026-11-30)
-- **Approved Decisions:** `D-1A` (`mtl` `ExceptT`), `D-2A` (`ReaderT AppEnv` + `ReadTx`/`WriteTx`), `D-3B` (`safe-exceptions`), `D-4A` (smart `newtype`s + `lens` `Getter`s), `D-5A` (`vault` + `cookie`), `D-6A` (`QuickCheck` + test-only `async`/`temporary`), `D-7A` (`sqlite-simple` + decomposed `Db.Transaction`)
+- **Approved Decisions:** `D-1A` (`mtl` `ExceptT`), `D-2A` (`ReaderT AppEnv` + `ReadTx`/`WriteTx`), `D-3B` (`safe-exceptions`), `D-4A` (smart `newtype`s + read-only `HasField` & `OverloadedRecordDot`), `D-5A` (`vault` + `cookie`), `D-6A` (`QuickCheck` + test-only `async`/`temporary`), `D-7A` (`sqlite-simple` + decomposed `Db.Transaction`)
 - **Governance:** [`GEMINI.md`](../../GEMINI.md)
 
 ---
 
 ## 1. Queue Sequencing & Manifest Prerequisites
 
-> **Sequencing Gate:** Execute this queue **strictly after** Track E completes and `AUDIT-16`–`AUDIT-19` ([`2026-11-30-domain-encapsulation-and-optics-audit.md`](2026-11-30-domain-encapsulation-and-optics-audit.md)) land on `main`. All tickets below assume `lens` `Getter`s (`^.`) and `Domain.Optics` are already in place so Claude suffers zero double-churn.
+> **Sequencing Gate:** Execute this queue **strictly after** Track E completes and `AUDIT-16`–`AUDIT-19` ([`2026-11-30-domain-encapsulation-and-optics-audit.md`](2026-11-30-domain-encapsulation-and-optics-audit.md)) land on `main`. All tickets below assume `OverloadedRecordDot` and read-only `HasField` encapsulation are already in place so Claude suffers zero double-churn.
 
 ### `package.yaml` Dependency Schedule (`-Wunused-packages` Safe)
 
@@ -24,7 +24,7 @@ All new Hackage dependencies are present in Stackage **`lts-24.68`** (zero `extr
 | `tests.bucktracker-test` | `async` | `AUDIT-33` | Multi-threaded SQLite WAL concurrency & race tests (`concurrently_`) |
 | `tests.bucktracker-test` | `temporary` | `AUDIT-33` | Race-free `withSystemTempDirectory` in `Db.PoolSpec` & `Api.Setup` |
 
-*(Note: `lens` is already scheduled in `AUDIT-16`; `mtl` and `http-api-data` are already in `library.dependencies`.)*
+*(Note: `OverloadedRecordDot` is added to `default-extensions` in `AUDIT-16` with zero extra packages; `mtl` and `http-api-data` are already in `library.dependencies`.)*
 
 ### Traceability Matrix (`F-01`–`F-16` & `D-1A`–`D-7A` → `AUDIT-20`–`AUDIT-33`)
 
@@ -214,7 +214,7 @@ All new Hackage dependencies are present in Stackage **`lts-24.68`** (zero `extr
 
 - **Locations:** `src/Domain/Types.hs`, `src/Domain/Account.hs`, `src/Domain/Validation.hs`, `src/Domain/Recurring.hs`, `src/Db/Account.hs`, `src/Db/Recurring.hs`, `src/Api/Recurring.hs`
 - **Implementation Requirements:**
-  1. Add smart-constructed `newtype`s with read-only `lens` `Getter`s (`D-4A`):
+  1. Add smart-constructed `newtype`s with read-only `GHC.Records.HasField` instances + `OverloadedRecordDot` (`D-4A`):
      - `PositiveCents` (`mkPositiveCents :: Cents -> Either DomainError PositiveCents` / `positiveCentsToCents`)
      - `DayOfMonth` (`mkDayOfMonth :: Int -> Either DomainError DayOfMonth`, `1..31`)
      - `MonthOfYear` (`mkMonthOfYear :: Int -> Either DomainError MonthOfYear`, `1..12`)

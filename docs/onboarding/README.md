@@ -963,10 +963,11 @@ you're most likely to bump into early. That's the whole goal.
 
 **Planned next, in order:**
 
-- **Queued Optics & Hardening Remediation (`AUDIT-16`..`AUDIT-35`):**
-  seal invariant-guarded domain types with `lens` `Getter`s
-  (`2026-11-30-domain-encapsulation-and-optics-audit.md`) and execute
-  the 3-wave hardening, handler/view decomposition, and type-safety
+- **Queued Record Encapsulation & Hardening Remediation (`AUDIT-16`..`AUDIT-35`):**
+  seal invariant-guarded domain types with read-only `GHC.Records.HasField`
+  instances & `OverloadedRecordDot` (`NoFieldSelectors`,
+  [`2026-11-30-domain-encapsulation-and-optics-audit.md`](../reviews/2026-11-30-domain-encapsulation-and-optics-audit.md))
+  and execute the 3-wave hardening, handler/view decomposition, and type-safety
   queue (`2026-11-30-hardening-and-decomposition-queue.md`, plus
   `2026-11-30-post-track-e-audit.md`).
 - **Track F — Future projections & saved scenarios (`/forecast`).** A

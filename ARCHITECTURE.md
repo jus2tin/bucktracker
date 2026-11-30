@@ -226,18 +226,30 @@ impossible to *construct*, rather than validating it after the fact.
 - IDs are `newtype`s around `Int64` (`AccountId`, `CategoryId`, …) so
   you can't accidentally pass a `CategoryId` where an `AccountId` is
   expected — that's a compile error, not a 3 a.m. production bug.
-- `Account`/`CategoryGroup`/`Category`/`YearMonth` don't export their
-  raw constructors at all. The only way to build one from outside
-  `Domain/` is through a smart constructor (`mkAccount`,
-  `mkYearMonth`, …) that validates as it goes (`mkYearMonth` bounds
+- `Account`/`CategoryGroup`/`Category`/`YearMonth`/`Transaction`/`RecurringRule`
+  hide **both** their raw constructors and their `_`-prefixed internal
+  record fields under module-local `DuplicateRecordFields` +
+  `NoFieldSelectors`. The only way to build one from outside `Domain/`
+  is through a smart constructor (`mkAccount`, `mkYearMonth`,
+  `mkRecurringRule`, `mkInflowTransaction`, `mkSpendingTransaction`,
+  `mkTransferPair`) that validates as it goes (`mkYearMonth` bounds
   months to `1..12` and years to `1900..2200` via `InvalidMonth` /
   `InvalidYear`; `Domain.Validation.nonEmptyName` trims whitespace,
   caps names at `80` characters, and rejects control characters;
   `mkTransferPair` enforces strictly positive amounts via
   `TransferAmountMustBePositive`), or — for the `Db` layer reading
   already-valid data back out of storage — a clearly-named
-  `unsafeReconstructAccount`-style function that skips validation on
-  purpose and says so in its name.
+  `unsafeReconstruct*` function that skips validation on purpose and
+  says so in its name. External callers read fields via read-only
+  `GHC.Records.HasField` instances (`OverloadedRecordDot`, e.g.
+  `acc.name`, `rule.amount`, `tx.id`, computed `tx.amount`), so record-update
+  syntax (`x { ... }`) is a compile-time error outside the defining
+  module. Pure non-invariant DTOs (`Assignment`, `CategoryMonth`,
+  `MonthlyBudget`, `NetWorthPoint`, `CategorySpending`, `GroupSpending`,
+  `CashFlowMonth`, `ImportedRow`, `ParsedStatement`, `RecurringRuleView`,
+  `RecurringMonthSummary`) likewise use module-local
+  `DuplicateRecordFields` + `NoFieldSelectors` with clean unprefixed
+  fields (`pt.netWorth`, `cm.assigned`, `row.bookingDate`).
 
 Where a rule genuinely can't be enforced by the type alone (e.g. "the
 two legs of a transfer must be on different accounts"), it's a
@@ -592,7 +604,7 @@ The ABN AMRO bank-statement importer (`Track C`) is structured around pure parsi
 ### Recurring obligations & sinking funds (/recurring)
 
 - **Orthogonal schedule & clean-ledger design (`migrations/0004_recurring_rules.sql`, `DECISIONS.md` §10/§13):** `recurring_rules` stores `name`, `payee_match`, `target_category_id` (`ON DELETE RESTRICT`), `amount` (`> 0`), `cadence` (`'monthly' | 'quarterly' | 'annual'`), `expected_day` (`1..31`), cadence-coupled `anchor_month`, `is_fixed_obligation`, and nullable `archived_at`. Rules never generate phantom/synthetic `transactions` rows.
-- **Pure sinking-fund & funding engine (`src/Domain/Recurring.hs`):** `mkRecurringRule` / `validateRecurringInputs` guard construction; `clampDayInMonth` clamps expected days `1..31` to calendar month length; `monthlyAccrualForMonth` slices quarterly (`3`) and annual (`12`) amounts with `Domain.Types.splitEvenly` so every consecutive `n`-month billing cycle sums to exact `rrAmount`; `baselineMonthlyAmount` (`fixedObligationMonthlyBaseline` / `discretionaryMonthlyBaseline`) performs pooled `Integer` ceiling division `ceil((12*M + 4*Q + A) / 12)`; `evaluateRecurringMonth` derives `StatusPaid` (case-insensitive `rrPayeeMatch` infix on a negative `Categorized` outflow line in the target category during `ym`), `StatusFunded` (category `cmAssigned >= sum(accruals)`), or `StatusDue`; and `computeFundingPlan` (`FundFixedOnly` / `FundAll`) computes an idempotent, non-reducing per-category target assignment map.
+- **Pure sinking-fund & funding engine (`src/Domain/Recurring.hs`):** `mkRecurringRule` / `validateRecurringInputs` guard construction (`RecurringRule` sealed behind read-only `HasField` instances); `clampDayInMonth` clamps expected days `1..31` to calendar month length; `monthlyAccrualForMonth` slices quarterly (`3`) and annual (`12`) amounts with `Domain.Types.splitEvenly` so every consecutive `n`-month billing cycle sums to exact `rule.amount`; `baselineMonthlyAmount` (`fixedObligationMonthlyBaseline` / `discretionaryMonthlyBaseline`) performs pooled `Integer` ceiling division `ceil((12*M + 4*Q + A) / 12)`; `evaluateRecurringMonth` derives `StatusPaid` (case-insensitive `rule.payeeMatch` infix on a negative `Categorized` outflow line in the target category during `ym`), `StatusFunded` (category `cm.assigned >= sum(accruals)`), or `StatusDue`; and `computeFundingPlan` (`FundFixedOnly` / `FundAll`) computes an idempotent, non-reducing per-category target assignment map.
 - **Atomic persistence & PRG HTTP layer (`src/Db/Recurring.hs`, `src/Db/Field.hs`, `src/Api/Recurring.hs`, `static/app.css`):** `Db.Recurring` provides CRUD (verifying `isActiveCategory` inside `withImmediateTransaction`), idempotent `archiveRecurringRule`/`unarchiveRecurringRule`, and atomic `applyFundingPlan` calling only `Db.Assignment.setAssignment`. `GET /recurring` runs inside one `withConn` + `withReadSnapshot`; mutations use `csrfForm_` + `303 See Other` PRG redirects (or `400`/`404` `errorBanner` full-page responses) and pure-CSS status badges (`.badge-status`, `.badge-paid`, `.badge-funded`, `.badge-due`).
 
 ## Where do I change X?
@@ -601,7 +613,7 @@ The ABN AMRO bank-statement importer (`Track C`) is structured around pure parsi
 |---|---|
 | Change `/reports` math, SVG charts, KPI cards, or spending breakdown | `src/Domain/Report.hs` (`BasisPoints`, `buildNetWorthSeries`, `buildSpendingBreakdown`, `buildCashFlowSeries`); `src/Api/Svg.hs` (pure-`Integer` SVG combinators); `src/Api/Reports.hs` (`GET /reports` handler & Lucid views); `src/Api/Money.hs` (`basisPointsToPercentText`); `static/app.css` (`.kpi-*`, `.chart-*`); `test/{Domain/ReportSpec,Api/ReportsSpec}.hs` |
 | Parse a new bank statement format, change `ImportHash` rules, or edit `/import` preview/commit | `src/Domain/Import.hs` and `src/Domain/Import/{Camt053,AbnTab}.hs` (pure parsers & hashes); `src/Db/Import.hs` (`classifyDuplicates`, `commitImportBatch`); `src/Api/Import.hs` (multipart upload/preview/commit, `ibanConflict`, `matchingAccount`); `src/Api/Middleware.hs` (multipart CSRF & body caps); `static/app.js` (`importPreview`); `test/{Domain,Db,Api}/ImportSpec.hs` |
-| Add a field to `Account` (or `Category`/`CategoryGroup`) | New numbered file in `migrations/` (the column); `src/Domain/Account.hs` (the field, `mkAccount`, `unsafeReconstructAccount`); `src/Db/Field.hs` if it's a new scalar type; `src/Db/Account.hs` (the `FromRow` instance and every `SELECT`/`INSERT`); `src/Api/Accounts.hs` (the form field and the HTML table column) |
+| Add a field to `Account` (or `Category`/`CategoryGroup`) | New numbered file in `migrations/` (the column); `src/Domain/Account.hs` (the `_acc*` field, read-only `HasField` instance, `mkAccount`, `unsafeReconstructAccount`); `src/Db/Field.hs` if it's a new scalar type; `src/Db/Account.hs` (the `FromRow` instance and every `SELECT`/`INSERT`); `src/Api/Accounts.hs` (the form field and the HTML table column) |
 | Change what happens at month rollover (e.g. partial carry, a cap) | `src/Domain/Budget.hs` (`rolloverCategoryMonth`, `rolloverMonths`); `test/Domain/BudgetSpec.hs` (the QuickCheck properties — change the law, change the test); `DECISIONS.md` §3/§5 (the invariant is written down there — keep it honest) |
 | Add a brand-new page/route (e.g. a Reports page) | New `src/Api/<Name>.hs`, same shape as `src/Api/Budget.hs` (routes type + handlers + a `render*`/`*Content` function using `Api.Html.csrfForm_` on every POST form); wire it into `RootApi`/`server` in `src/Api.hs`; add the nav link in `src/Api/Html.hs`; new `test/Api/<Name>Spec.hs` |
 | Change CSP, `Host`/`Origin` allowlists, CSRF rules, or HTTP body size limits | `src/Api/Middleware.hs` (`securityHeaders`, `hostAllowlistMiddleware`, `csrfAndBodyLimitMiddleware`, `maxBodyBytesForPath`); `src/Api/Html.hs` (`page`'s `<meta name="csrf-token">`, `csrfForm_`); `static/app.js` (`htmx:configRequest` listener); `test/Api/SecuritySpec.hs` |

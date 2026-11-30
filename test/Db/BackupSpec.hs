@@ -12,7 +12,6 @@ import Db.Backup
   , createTimestampedBackup
   )
 import Db.Setup (expectRight, withTestDb)
-import Domain.Account (Account (accId, accName))
 import Domain.Types (AccountType (Checking))
 import System.Directory
   ( doesDirectoryExist
@@ -36,8 +35,8 @@ spec = do
           result <- backupTo conn ":memory:" destPath
           result `shouldBe` Right ()
           bracket (open destPath) close $ \destConn -> do
-            found <- getAccount destConn (accId acc)
-            fmap accName found `shouldBe` Just (accName acc)
+            found <- getAccount destConn acc.id
+            fmap (.name) found `shouldBe` Just acc.name
 
       it "checkIntegrity reports Right () on a freshly-made backup" $ \conn ->
         withTempFile $ \destPath -> do

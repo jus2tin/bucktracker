@@ -39,10 +39,10 @@ import qualified Db.Account as Db
 import Db.Backup (createTimestampedBackup)
 import qualified Db.Transaction as Db
 import Db.Tx (withReadSnapshot)
-import Domain.Account (Account (accIban, accId, accName, accType), isArchived, normalizeIban)
+import Domain.Account (Account, isArchived, normalizeIban)
 import Domain.Budget (accountBalance, clearedBalance)
 import Domain.Error (DomainError (EmptyName))
-import Domain.Transaction (Transaction (txStatus))
+import Domain.Transaction (Transaction)
 import Domain.Types
   ( AccountId (AccountId)
   , AccountType
@@ -142,7 +142,7 @@ archiveAccountHandler hx rawId = do
     if accountBalance aid txs /= zeroCents
       then withError conn csrf hx "Cannot archive an account with a non-zero balance."
       else
-        if any ((/= Reconciled) . txStatus) txs
+        if any ((/= Reconciled) . (.status)) txs
           then withError conn csrf hx "Cannot archive an account with unreconciled transactions."
           else do
             Db.archiveAccount conn aid
@@ -178,7 +178,7 @@ reconcileAccountHandler hx rawId form = do
     Just stmt -> do
       let aid = AccountId rawId
       accounts <- Db.listAccounts conn
-      if not (any ((== aid) . accId) accounts)
+      if not (any ((== aid) . (.id)) accounts)
         then withError conn csrf hx "Unknown account."
         else do
           result <- Db.reconcileAccountIfMatches conn aid stmt
@@ -296,9 +296,9 @@ accountsTable csrf accounts txs =
 
 accountRow :: CsrfToken -> [Transaction] -> Account -> Html ()
 accountRow csrf txs acc = tr_ $ do
-  td_ (a_ [href_ ("/transactions?account=" <> accountIdText (accId acc))] (toHtml (accName acc)))
-  td_ (toHtml (accountTypeToText (accType acc)))
-  td_ [class_ "amount"] (toHtml (centsToEuroText (accountBalance (accId acc) txs)))
+  td_ (a_ [href_ ("/transactions?account=" <> accountIdText acc.id)] (toHtml acc.name))
+  td_ (toHtml (accountTypeToText acc.accountType))
+  td_ [class_ "amount"] (toHtml (centsToEuroText (accountBalance acc.id txs)))
   td_ (toHtml (statusText (isArchived acc)))
   td_ (ibanCell csrf acc)
   td_ (archiveToggleButton csrf acc)
@@ -307,13 +307,13 @@ accountRow csrf txs acc = tr_ $ do
     statusText archived = if archived then "Archived" else "Active" :: Text
 
 -- | Inline IBAN link\/edit field (Track C §4.1) — a plain text input
--- pre-filled with the account's current 'accIban' (if any), submitting
+-- pre-filled with the account's current IBAN (if any), submitting
 -- to 'setAccountIbanHandler' on "Save". No Alpine component needed:
 -- there's no live preview math here, just a value to persist, so a
 -- bare progressive-enhancement @\<form\>@ is enough.
 ibanCell :: CsrfToken -> Account -> Html ()
 ibanCell csrf acc =
-  let routePath = "/accounts/" <> accountIdText (accId acc) <> "/iban"
+  let routePath = "/accounts/" <> accountIdText acc.id <> "/iban"
   in csrfForm_
        csrf
        [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#accounts-content", hxSwap_ "outerHTML"]
@@ -322,7 +322,7 @@ ibanCell csrf acc =
            [ type_ "text"
            , name_ "iban"
            , placeholder_ "IBAN"
-           , value_ (fromMaybe "" (accIban acc))
+           , value_ (fromMaybe "" acc.iban)
            ]
          button_ [type_ "submit", class_ "secondary outline btn-sm"] "Save"
 
@@ -335,13 +335,13 @@ ibanCell csrf acc =
 archiveToggleButton :: CsrfToken -> Account -> Html ()
 archiveToggleButton csrf acc
   | isArchived acc =
-      let routePath = "/accounts/" <> accountIdText (accId acc) <> "/unarchive"
+      let routePath = "/accounts/" <> accountIdText acc.id <> "/unarchive"
       in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
              [type_ "submit", class_ "secondary outline btn-sm", hxPost_ routePath, hxTarget_ "#accounts-content", hxSwap_ "outerHTML"]
              "Unarchive"
   | otherwise =
-      let routePath = "/accounts/" <> accountIdText (accId acc) <> "/archive"
+      let routePath = "/accounts/" <> accountIdText acc.id <> "/archive"
       in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
              [ type_ "submit"
@@ -372,8 +372,8 @@ reconcileCell csrf txs acc
 -- whether anything actually gets written.
 reconcileForm :: CsrfToken -> [Transaction] -> Account -> Html ()
 reconcileForm csrf txs acc =
-  let routePath = "/accounts/" <> accountIdText (accId acc) <> "/reconcile"
-      cleared = clearedBalance (accId acc) txs
+  let routePath = "/accounts/" <> accountIdText acc.id <> "/reconcile"
+      cleared = clearedBalance acc.id txs
   in csrfForm_
        csrf
        [ method_ "post"

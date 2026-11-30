@@ -1,3 +1,6 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+
 -- | Recurring obligations & sinking funds: pure math only (no 'IO', no
 -- @Db@, no @Api@ — CLAUDE.md "Architecture"). Deliberately orthogonal
 -- to the real ledger (DECISIONS.md §10, Track E §1): a 'RecurringRule'
@@ -7,16 +10,6 @@
 module Domain.Recurring
   ( -- * Rule & smart constructor
     RecurringRule
-  , rrId
-  , rrName
-  , rrPayeeMatch
-  , rrCategoryId
-  , rrAmount
-  , rrCadence
-  , rrExpectedDay
-  , rrAnchorMonth
-  , rrIsFixedObligation
-  , rrArchivedAt
   , validateRecurringInputs
   , mkRecurringRule
   , unsafeReconstructRecurringRule
@@ -49,10 +42,10 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (Day, UTCTime, fromGregorian, gregorianMonthLength)
-import Domain.Budget (Assignment (..), CategoryMonth (cmAssigned, cmCategory), MonthlyBudget (mbCategoryMonths))
-import Domain.Category (Category, catId, isArchivedCategory)
+import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..))
+import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (..))
-import Domain.Transaction (Categorization (Categorized), Transaction (..), TransactionLine (..))
+import Domain.Transaction (Categorization (Categorized), Transaction, TransactionLine (..))
 import Domain.Types
   ( CategoryId
   , Cents
@@ -63,32 +56,66 @@ import Domain.Types
   , cents
   , dayToYearMonth
   , splitEvenly
-  , ymMonth
-  , ymYear
   , zeroCents
   )
 import Domain.Validation (nonEmptyName)
+import GHC.Records (HasField (getField))
 
--- | A recurring obligation or subscription. 'rrCategoryId' is the
+-- | A recurring obligation or subscription. @categoryId@ is the
 -- natural topical budget category the money is spent on (e.g.
--- Entertainment); 'rrIsFixedObligation' is a completely orthogonal
--- axis — a non-negotiable baseline bill vs. a cancellable subscription
--- (Track E §1).
+-- Entertainment); @isFixedObligation@ is a completely orthogonal axis
+-- — a non-negotiable baseline bill vs. a cancellable subscription
+-- (Track E §1). The data constructor and its @_rr*@ fields are
+-- deliberately unexported (under 'NoFieldSelectors', no top-level
+-- selector function exists for them anyway): the only public, *read-only*
+-- access is via the 'HasField' instances below, reached through
+-- 'OverloadedRecordDot' (@rule.amount@); the only ways to *build* one
+-- are 'mkRecurringRule' and 'unsafeReconstructRecurringRule'.
 data RecurringRule = RecurringRule
-  { rrId                :: RecurringRuleId
-  , rrName              :: Text
-  , rrPayeeMatch        :: Text
-  , rrCategoryId        :: CategoryId
-  , rrAmount            :: Cents -- ^ Strictly > 'zeroCents'.
-  , rrCadence           :: RecurringCadence
-  , rrExpectedDay       :: Int   -- ^ 1..31, clamped per month by 'clampDayInMonth'.
-  , rrAnchorMonth       :: Maybe Int -- ^ 'Nothing' for 'CadenceMonthly'; 'Just' 1..12 otherwise.
-  , rrIsFixedObligation :: Bool
-  , rrArchivedAt        :: Maybe UTCTime
+  { _rrId                :: RecurringRuleId
+  , _rrName              :: Text
+  , _rrPayeeMatch        :: Text
+  , _rrCategoryId        :: CategoryId
+  , _rrAmount            :: Cents -- ^ Strictly > 'zeroCents'.
+  , _rrCadence           :: RecurringCadence
+  , _rrExpectedDay       :: Int   -- ^ 1..31, clamped per month by 'clampDayInMonth'.
+  , _rrAnchorMonth       :: Maybe Int -- ^ 'Nothing' for 'CadenceMonthly'; 'Just' 1..12 otherwise.
+  , _rrIsFixedObligation :: Bool
+  , _rrArchivedAt        :: Maybe UTCTime
   } deriving stock (Eq, Show)
 
+instance HasField "id" RecurringRule RecurringRuleId where
+  getField RecurringRule {_rrId = x} = x
+
+instance HasField "name" RecurringRule Text where
+  getField RecurringRule {_rrName = x} = x
+
+instance HasField "payeeMatch" RecurringRule Text where
+  getField RecurringRule {_rrPayeeMatch = x} = x
+
+instance HasField "categoryId" RecurringRule CategoryId where
+  getField RecurringRule {_rrCategoryId = x} = x
+
+instance HasField "amount" RecurringRule Cents where
+  getField RecurringRule {_rrAmount = x} = x
+
+instance HasField "cadence" RecurringRule RecurringCadence where
+  getField RecurringRule {_rrCadence = x} = x
+
+instance HasField "expectedDay" RecurringRule Int where
+  getField RecurringRule {_rrExpectedDay = x} = x
+
+instance HasField "anchorMonth" RecurringRule (Maybe Int) where
+  getField RecurringRule {_rrAnchorMonth = x} = x
+
+instance HasField "isFixedObligation" RecurringRule Bool where
+  getField RecurringRule {_rrIsFixedObligation = x} = x
+
+instance HasField "archivedAt" RecurringRule (Maybe UTCTime) where
+  getField RecurringRule {_rrArchivedAt = x} = x
+
 -- | Validates raw form/service inputs before creating or updating a
--- rule: trims 'rrName'/'rrPayeeMatch' via 'nonEmptyName', and checks
+-- rule: trims the name\/payee match via 'nonEmptyName', and checks
 -- that the amount, day and anchor-month-vs-cadence combination are all
 -- legal — the one place every 'RecurringRule' is actually checked,
 -- whether it's about to be freshly inserted or have its fields
@@ -152,7 +179,7 @@ unsafeReconstructRecurringRule
 unsafeReconstructRecurringRule = RecurringRule
 
 isArchivedRecurringRule :: RecurringRule -> Bool
-isArchivedRecurringRule = isJust . rrArchivedAt
+isArchivedRecurringRule r = isJust r.archivedAt
 
 -- | Clamps an expected day (1..31) to the target calendar month's
 -- actual length (e.g. day 31 -> Jan 31, Feb 28\/29, Mar 31) — so a rule
@@ -160,27 +187,27 @@ isArchivedRecurringRule = isJust . rrArchivedAt
 -- month instead of being an invalid 'Day'. Reused by Track F.
 clampDayInMonth :: YearMonth -> Int -> Day
 clampDayInMonth ym expectedDay =
-  let y = fromIntegral (ymYear ym)
-      m = ymMonth ym
+  let y = fromIntegral ym.year
+      m = ym.month
       clamped = min (max 1 expectedDay) (gregorianMonthLength y m)
   in fromGregorian y m clamped
 
 -- | Number of months per billing cycle (1, 3, or 12) — what
--- 'monthlyAccrualForMonth' slices 'rrAmount' into, and the window
--- invariant E-1 sums back over.
+-- 'monthlyAccrualForMonth' slices the rule's amount into, and the
+-- window invariant E-1 sums back over.
 cadencePeriodMonths :: RecurringCadence -> Int
 cadencePeriodMonths CadenceMonthly   = 1
 cadencePeriodMonths CadenceQuarterly = 3
 cadencePeriodMonths CadenceAnnual    = 12
 
 -- | Whether a rule's bill falls due in @ym@ — i.e. the month its full
--- 'rrAmount' is actually charged, not every month it accrues toward
--- that charge.
+-- amount is actually charged, not every month it accrues toward that
+-- charge.
 isDueInMonth :: RecurringRule -> YearMonth -> Bool
-isDueInMonth r ym = case (rrCadence r, rrAnchorMonth r) of
+isDueInMonth r ym = case (r.cadence, r.anchorMonth) of
   (CadenceMonthly, _)        -> True
-  (CadenceQuarterly, Just a) -> (ymMonth ym - a) `mod` 3 == 0
-  (CadenceAnnual, Just a)    -> ymMonth ym == a
+  (CadenceQuarterly, Just a) -> (ym.month - a) `mod` 3 == 0
+  (CadenceAnnual, Just a)    -> ym.month == a
   _                          -> False
 
 -- | The exact, remainder-safe sinking-fund accrual for @ym@: an
@@ -189,19 +216,19 @@ isDueInMonth r ym = case (rrCadence r, rrAnchorMonth r) of
 -- 'splitEvenly' slice of its cycle, indexed by how far @ym@ sits past
 -- the anchor month. Because 'splitEvenly' puts any remainder cents on
 -- the *earliest* slices, every run of 'cadencePeriodMonths' consecutive
--- months — whichever one happens to be due — sums to exactly
--- 'rrAmount' (invariant E-1), never 1-2 cents short at the due month.
+-- months — whichever one happens to be due — sums to exactly the
+-- rule's amount (invariant E-1), never 1-2 cents short at the due month.
 monthlyAccrualForMonth :: RecurringRule -> YearMonth -> Cents
 monthlyAccrualForMonth r ym
   | isArchivedRecurringRule r = zeroCents
-  | otherwise = case rrCadence r of
-      CadenceMonthly   -> rrAmount r
-      CadenceQuarterly -> cycleSlice 3 (fromMaybe 1 (rrAnchorMonth r))
-      CadenceAnnual    -> cycleSlice 12 (fromMaybe 1 (rrAnchorMonth r))
+  | otherwise = case r.cadence of
+      CadenceMonthly   -> r.amount
+      CadenceQuarterly -> cycleSlice 3 (fromMaybe 1 r.anchorMonth)
+      CadenceAnnual    -> cycleSlice 12 (fromMaybe 1 r.anchorMonth)
   where
     cycleSlice n anchor =
-      let idx = (ymMonth ym - anchor - 1) `mod` n
-          parts = toList (splitEvenly (rrAmount r) n)
+      let idx = (ym.month - anchor - 1) `mod` n
+          parts = toList (splitEvenly r.amount n)
       in fromMaybe zeroCents (listToMaybe (drop idx parts))
 
 -- | Sum of normalized monthly rates across every active rule matching
@@ -216,7 +243,7 @@ baselineMonthlyAmount predFn rules =
   let activeMatching = [r | r <- rules, not (isArchivedRecurringRule r), predFn r]
       weightedSum :: Integer
       weightedSum = sum
-        [ toInteger (centsValue (rrAmount r)) * weight (rrCadence r)
+        [ toInteger (centsValue r.amount) * weight r.cadence
         | r <- activeMatching
         ]
       weight CadenceMonthly   = 12
@@ -225,34 +252,41 @@ baselineMonthlyAmount predFn rules =
   in cents (fromIntegral ((weightedSum + 11) `quot` 12))
 
 fixedObligationMonthlyBaseline :: [RecurringRule] -> Cents
-fixedObligationMonthlyBaseline = baselineMonthlyAmount rrIsFixedObligation
+fixedObligationMonthlyBaseline = baselineMonthlyAmount (.isFixedObligation)
 
 discretionaryMonthlyBaseline :: [RecurringRule] -> Cents
-discretionaryMonthlyBaseline = baselineMonthlyAmount (not . rrIsFixedObligation)
+discretionaryMonthlyBaseline = baselineMonthlyAmount (not . (.isFixedObligation))
 
 -- | Where a single active rule stands this month.
 data RecurringStatus
   = StatusPaid   -- ^ A matching outflow already posted in the target category during @ym@.
-  | StatusFunded -- ^ Unpaid, but the category's 'cmAssigned' already covers its accrual requirement.
+  | StatusFunded -- ^ Unpaid, but the category's assigned amount already covers its accrual requirement.
   | StatusDue    -- ^ Unpaid and underfunded.
   deriving stock (Eq, Ord, Show)
 
+-- | A pure view/report record (no cross-field invariant): plain
+-- unprefixed fields under 'NoFieldSelectors', reached via
+-- 'OverloadedRecordDot' (@view.status@) rather than hand-rolled
+-- @rrv*@ accessors.
 data RecurringRuleView = RecurringRuleView
-  { rrvRule           :: RecurringRule
-  , rrvMonthlyAccrual :: Cents
-  , rrvDueDate        :: Maybe Day -- ^ 'Just' ('clampDayInMonth' ym day) iff 'isDueInMonth'.
-  , rrvStatus         :: RecurringStatus
+  { rule           :: RecurringRule
+  , monthlyAccrual :: Cents
+  , dueDate        :: Maybe Day -- ^ 'Just' ('clampDayInMonth' ym day) iff 'isDueInMonth'.
+  , status         :: RecurringStatus
   } deriving stock (Eq, Show)
 
+-- | A pure report record (no cross-field invariant): plain unprefixed
+-- fields under 'NoFieldSelectors', reached via 'OverloadedRecordDot'
+-- (@rms.fixedBaseline@) rather than hand-rolled @rms*@ accessors.
 data RecurringMonthSummary = RecurringMonthSummary
-  { rmsMonth                 :: YearMonth
-  , rmsFixedBaseline         :: Cents -- ^ 'fixedObligationMonthlyBaseline', normalized.
-  , rmsDiscretionaryBaseline :: Cents -- ^ 'discretionaryMonthlyBaseline', normalized.
-  , rmsCombinedBaseline      :: Cents -- ^ Fixed + discretionary.
-  , rmsTotalAccrualThisMonth :: Cents -- ^ Exact sum of 'monthlyAccrualForMonth' across every active rule in @ym@.
-  , rmsRemainingUnfunded     :: Cents -- ^ Sum over categories of @max 0 (required accrual - cmAssigned)@.
-  , rmsFixedRules            :: [RecurringRuleView]
-  , rmsDiscretionaryRules    :: [RecurringRuleView]
+  { month                 :: YearMonth
+  , fixedBaseline         :: Cents -- ^ 'fixedObligationMonthlyBaseline', normalized.
+  , discretionaryBaseline :: Cents -- ^ 'discretionaryMonthlyBaseline', normalized.
+  , combinedBaseline      :: Cents -- ^ Fixed + discretionary.
+  , totalAccrualThisMonth :: Cents -- ^ Exact sum of 'monthlyAccrualForMonth' across every active rule in @ym@.
+  , remainingUnfunded     :: Cents -- ^ Sum over categories of @max 0 (required accrual - assigned)@.
+  , fixedRules            :: [RecurringRuleView]
+  , discretionaryRules    :: [RecurringRuleView]
   } deriving stock (Eq, Show)
 
 data FundMode
@@ -263,48 +297,48 @@ data FundMode
 -- | A rule is 'StatusPaid' in @ym@ iff some 'Transaction' dated in @ym@
 -- carries at least one 'Categorized' line that targets this rule's
 -- category with a strictly negative (outflow) amount, on a transaction
--- whose payee contains 'rrPayeeMatch' case-insensitively. Deliberately
--- never matches a positive (refund) line — a refund never counts as
--- having paid the bill.
+-- whose payee contains the rule's payee match case-insensitively.
+-- Deliberately never matches a positive (refund) line — a refund never
+-- counts as having paid the bill.
 isPaidInMonth :: YearMonth -> [Transaction] -> RecurringRule -> Bool
 isPaidInMonth ym txs r = any txMatches txs
   where
-    needle = Text.toCaseFold (rrPayeeMatch r)
+    needle = Text.toCaseFold r.payeeMatch
     txMatches tx =
-      dayToYearMonth (txDate tx) == ym
-        && needle `Text.isInfixOf` Text.toCaseFold (txPayee tx)
+      dayToYearMonth tx.date == ym
+        && needle `Text.isInfixOf` Text.toCaseFold tx.payee
         && hasMatchingOutflowLine tx
-    hasMatchingOutflowLine tx = case txCategorization tx of
+    hasMatchingOutflowLine tx = case tx.categorization of
       Categorized ls -> any lineMatches (toList ls)
       _              -> False
-    lineMatches tl = tlCategory tl == rrCategoryId r && tlAmount tl < zeroCents
+    lineMatches tl = tl.categoryId == r.categoryId && tl.amount < zeroCents
 
 -- | Evaluates every active rule for @ym@: per-category accrual
 -- requirements are pooled across *all* active rules sharing a category
 -- (multiple subscriptions landing in the same envelope sum together),
--- then compared against that category's actual 'cmAssigned' from @mb@.
--- Archived rules never appear in 'rmsFixedRules'\/'rmsDiscretionaryRules'
+-- then compared against that category's actual assigned amount from
+-- @mb@. Archived rules never appear in @fixedRules@\/@discretionaryRules@
 -- — the Api layer lists those separately, from the raw rule list it
 -- already has.
 evaluateRecurringMonth :: YearMonth -> [RecurringRule] -> MonthlyBudget -> [Transaction] -> RecurringMonthSummary
 evaluateRecurringMonth ym rules mb txs = RecurringMonthSummary
-  { rmsMonth                 = ym
-  , rmsFixedBaseline         = fixedObligationMonthlyBaseline rules
-  , rmsDiscretionaryBaseline = discretionaryMonthlyBaseline rules
-  , rmsCombinedBaseline      = fixedObligationMonthlyBaseline rules <> discretionaryMonthlyBaseline rules
-  , rmsTotalAccrualThisMonth = mconcat [monthlyAccrualForMonth r ym | r <- activeRules]
-  , rmsRemainingUnfunded     = remainingUnfunded
-  , rmsFixedRules            = map toView (filter rrIsFixedObligation activeRules)
-  , rmsDiscretionaryRules    = map toView (filter (not . rrIsFixedObligation) activeRules)
+  { month                 = ym
+  , fixedBaseline         = fixedObligationMonthlyBaseline rules
+  , discretionaryBaseline = discretionaryMonthlyBaseline rules
+  , combinedBaseline      = fixedObligationMonthlyBaseline rules <> discretionaryMonthlyBaseline rules
+  , totalAccrualThisMonth = mconcat [monthlyAccrualForMonth r ym | r <- activeRules]
+  , remainingUnfunded     = remainingUnfunded
+  , fixedRules            = map toView (filter (.isFixedObligation) activeRules)
+  , discretionaryRules    = map toView (filter (not . (.isFixedObligation)) activeRules)
   }
   where
     activeRules = filter (not . isArchivedRecurringRule) rules
 
     categoryRequiredMap :: Map.Map CategoryId Cents
-    categoryRequiredMap = Map.fromListWith (<>) [(rrCategoryId r, monthlyAccrualForMonth r ym) | r <- activeRules]
+    categoryRequiredMap = Map.fromListWith (<>) [(r.categoryId, monthlyAccrualForMonth r ym) | r <- activeRules]
 
     assignedMap :: Map.Map CategoryId Cents
-    assignedMap = Map.fromList [(cmCategory cm, cmAssigned cm) | cm <- mbCategoryMonths mb]
+    assignedMap = Map.fromList [(cm.categoryId, cm.assigned) | cm <- mb.categoryMonths]
 
     remainingUnfunded = mconcat
       [ cents (max 0 (centsValue req - centsValue (Map.findWithDefault zeroCents cid assignedMap)))
@@ -312,10 +346,10 @@ evaluateRecurringMonth ym rules mb txs = RecurringMonthSummary
       ]
 
     toView r = RecurringRuleView
-      { rrvRule           = r
-      , rrvMonthlyAccrual = monthlyAccrualForMonth r ym
-      , rrvDueDate        = if isDueInMonth r ym then Just (clampDayInMonth ym (rrExpectedDay r)) else Nothing
-      , rrvStatus         = statusFor r
+      { rule           = r
+      , monthlyAccrual = monthlyAccrualForMonth r ym
+      , dueDate        = if isDueInMonth r ym then Just (clampDayInMonth ym r.expectedDay) else Nothing
+      , status         = statusFor r
       }
 
     statusFor r
@@ -323,8 +357,8 @@ evaluateRecurringMonth ym rules mb txs = RecurringMonthSummary
       | assigned >= required  = StatusFunded
       | otherwise              = StatusDue
       where
-        required = Map.findWithDefault zeroCents (rrCategoryId r) categoryRequiredMap
-        assigned = Map.findWithDefault zeroCents (rrCategoryId r) assignedMap
+        required = Map.findWithDefault zeroCents r.categoryId categoryRequiredMap
+        assigned = Map.findWithDefault zeroCents r.categoryId assignedMap
 
 -- | A one-click funding plan: every active, unarchived-category-targeting
 -- rule matching @mode@ (fixed-only, or all), pooled per category and
@@ -339,15 +373,15 @@ computeFundingPlan :: YearMonth -> FundMode -> [RecurringRule] -> [Category] -> 
 computeFundingPlan ym mode rules cats assigns =
   Map.filterWithKey (\cid req -> Map.findWithDefault zeroCents cid existingAssigned < req) requiredByCat
   where
-    activeCatIds = Set.fromList [catId c | c <- cats, not (isArchivedCategory c)]
+    activeCatIds = Set.fromList [c.id | c <- cats, not (isArchivedCategory c)]
     matchingRules =
       [ r
       | r <- rules
       , not (isArchivedRecurringRule r)
-      , Set.member (rrCategoryId r) activeCatIds
+      , Set.member r.categoryId activeCatIds
       , case mode of
-          FundFixedOnly -> rrIsFixedObligation r
+          FundFixedOnly -> r.isFixedObligation
           FundAll       -> True
       ]
-    requiredByCat = Map.fromListWith (<>) [(rrCategoryId r, monthlyAccrualForMonth r ym) | r <- matchingRules]
-    existingAssigned = Map.fromList [(asgCategory a, asgAmount a) | a <- assigns, asgMonth a == ym]
+    requiredByCat = Map.fromListWith (<>) [(r.categoryId, monthlyAccrualForMonth r ym) | r <- matchingRules]
+    existingAssigned = Map.fromList [(a.categoryId, a.amount) | a <- assigns, a.month == ym]

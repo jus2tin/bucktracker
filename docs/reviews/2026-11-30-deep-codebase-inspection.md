@@ -4,7 +4,7 @@
 - **Author:** Carbon / Gemini (Architect)
 - **Mode:** Read-only full-codebase inspection (`src/`, `app/`, `migrations/`, `static/`, `test/`, `package.yaml`, `.github/workflows/`)
 - **Workspace Snapshot:** Post-Track D (`8395816`) plus Claude's in-progress Track E working tree (`Domain.Recurring`, `Db.Recurring`, `Api.Recurring`, `migrations/0004_recurring_rules.sql`) — left strictly untouched.
-- **Baseline Exclusions:** `AUDIT-01`–`AUDIT-15` (resolved) and `AUDIT-16`–`AUDIT-19` (queued in [`2026-11-30-domain-encapsulation-and-optics-audit.md`](2026-11-30-domain-encapsulation-and-optics-audit.md) for adding `lens` and sealing domain encapsulation) are excluded. Every finding below (`F-01`–`F-16`) is **net-new**.
+- **Baseline Exclusions:** `AUDIT-01`–`AUDIT-15` (resolved) and `AUDIT-16`–`AUDIT-19` (queued in [`2026-11-30-domain-encapsulation-and-optics-audit.md`](2026-11-30-domain-encapsulation-and-optics-audit.md) for sealing domain encapsulation via `OverloadedRecordDot` + read-only `HasField`) are excluded. Every finding below (`F-01`–`F-16`) is **net-new**.
 
 ---
 
@@ -411,7 +411,7 @@ Per [`GEMINI.md`](../../GEMINI.md), **no Hackage dependencies are locked in with
 
 | Option | Package(s) | Compile Time | Ergonomics | Type-Safety Payoff | `lts-24` Status |
 |---|---|---|---|---|---|
-| **A (Baseline — Recommended)** | Smart-constructor `newtype`s + `lens` `Getter`s (`AUDIT-16`) | **Zero extra** (beyond already-approved `lens`) | `PositiveCents`, `DayOfMonth`, `MonthOfYear`, `Iban`, `NonEmptyName`, `RecurringSchedule` | Full domain-specific error constructors (`InvalidExpectedDay`, `EmptyName`) with zero TH/Lift boilerplate | Already installed |
+| **A (Baseline — Recommended)** | Smart-constructor `newtype`s + read-only `HasField` + `OverloadedRecordDot` (`AUDIT-16`) | **Zero extra** (0 deps, 0 TH) | `PositiveCents`, `DayOfMonth`, `MonthOfYear`, `Iban`, `NonEmptyName`, `RecurringSchedule` | Full domain-specific error constructors (`InvalidExpectedDay`, `EmptyName`) with zero TH/Lift boilerplate | Built into GHC 9.10 |
 | **B** | `refined` (`0.8.x`) | Moderate (TemplateHaskell / `TypeLits` error messages) | `Refined (FromTo 1 31) Int`, `Refined Positive Int64` | Concise predicate types, but error messages are generic `RefineException`s that still need mapping back to `DomainError` | Available in `lts-24` |
 
 ---
@@ -455,7 +455,7 @@ Per [`GEMINI.md`](../../GEMINI.md), **no Hackage dependencies are locked in with
 - [x] **D-1 (Validation / Flattening):** `A (mtl ExceptT — 0 deps)` *(Approved)*
 - [x] **D-2 (Effects / Tx Safety):** `A (ReaderT + ReadTx/WriteTx — 0 deps)` *(Approved)*
 - [x] **D-3 (Sync Exceptions):** `B (safe-exceptions)` *(Approved)*
-- [x] **D-4 (Refined Wrappers):** `A (newtypes + lens Getters — 0 extra deps)` *(Approved)*
+- [x] **D-4 (Refined Wrappers):** `A (newtypes + read-only HasField + OverloadedRecordDot — 0 deps, 0 TH)` *(Approved)*
 - [x] **D-5 (Multipart & Cookies):** `A (Vault + cookie)` *(Approved)*
 - [x] **D-6 (Test Harness):** `A (QuickCheck + async + temporary)` *(Approved)*
 - [x] **D-7 (SQL Layer):** `A (keep sqlite-simple + split + ExceptT — 0 deps)` *(Approved)*

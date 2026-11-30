@@ -47,7 +47,7 @@ spec = do
       property $ \tid acc day status headLine tailLines ->
         let linesNE = headLine :| tailLines
             tx = mkSpendingTransaction tid acc day "Test" status linesNE Nothing
-        in transactionAmount tx == mconcat (tlAmount <$> toList linesNE)
+        in transactionAmount tx == mconcat ((.amount) <$> toList linesNE)
 
     it "a split built via splitEvenly sums to the original amount" $
       property $ \tid acc day status cat amount n ->
@@ -83,7 +83,7 @@ spec = do
       in transactionAmount tx `shouldBe` cents (-250)
 
 -- Invariant 5 ("no transaction without an account; exactly one category
--- or a split") is type-level here: 'txAccount' is a required field and
+-- or a split") is type-level here: the account is a required field and
 -- 'Categorized' uses 'NonEmpty', so no separate property is needed for
 -- it. See 'Domain.BudgetSpec' for how that translates to account
 -- balances.

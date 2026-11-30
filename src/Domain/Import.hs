@@ -1,10 +1,13 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+
 -- | Shared types for Track C's bank-statement importer: the pure,
 -- @ByteString -> Either ImportParseError ParsedStatement@ parsing
 -- pipeline's common vocabulary (no 'Domain.Import.Camt053'-\/
 -- 'Domain.Import.AbnTab'-specific logic lives here), plus the exact
 -- window-invariant 'ImportHash' fingerprint formulas (§2.2 of
 -- @docs\/phases\/track-c-abn-amro-import-spec.md@) both format parsers
--- build their 'irImportHash' from. Zero 'IO', zero @Db@ — see
+-- build their @importHash@ from. Zero 'IO', zero @Db@ — see
 -- CLAUDE.md "Architecture".
 module Domain.Import
   ( StatementFormat (..)
@@ -71,27 +74,27 @@ data ImportParseError
   deriving stock (Eq, Show)
 
 -- | One parsed, not-yet-persisted statement line — already carrying
--- its own 'irImportHash', computed purely from fields the bank itself
+-- its own @importHash@, computed purely from fields the bank itself
 -- will never change on a later re-export (§2.2), so two parses of
 -- overlapping 18-month export windows always agree on which rows are
 -- "the same transaction".
 data ImportedRow = ImportedRow
-  { irBookingDate      :: Day
-  , irValueDate        :: Day
-  , irAmount           :: Cents -- ^ already signed: DBIT < 0, CRDT > 0
-  , irSuggestedPayee   :: Text -- ^ clean merchant / counterparty name
-  , irCounterpartyIban :: Maybe Text -- ^ normalized uppercase IBAN if present
-  , irRemittance       :: Text -- ^ clean human description / reference
-  , irBankTxCode       :: Maybe Text -- ^ e.g. "PMNT-ICDT-ESCT"
-  , irImportHash       :: ImportHash
+  { bookingDate      :: Day
+  , valueDate        :: Day
+  , amount           :: Cents -- ^ already signed: DBIT < 0, CRDT > 0
+  , suggestedPayee   :: Text -- ^ clean merchant / counterparty name
+  , counterpartyIban :: Maybe Text -- ^ normalized uppercase IBAN if present
+  , remittance       :: Text -- ^ clean human description / reference
+  , bankTxCode       :: Maybe Text -- ^ e.g. "PMNT-ICDT-ESCT"
+  , importHash       :: ImportHash
   } deriving stock (Eq, Show)
 
 data ParsedStatement = ParsedStatement
-  { psFormat         :: StatementFormat
-  , psAccountRef     :: Text -- ^ IBAN (CAMT.053) or account digits (.TAB)
-  , psOpeningBalance :: Maybe Cents
-  , psClosingBalance :: Maybe Cents
-  , psRows           :: [ImportedRow]
+  { format         :: StatementFormat
+  , accountRef     :: Text -- ^ IBAN (CAMT.053) or account digits (.TAB)
+  , openingBalance :: Maybe Cents
+  , closingBalance :: Maybe Cents
+  , rows           :: [ImportedRow]
   } deriving stock (Eq, Show)
 
 -- | Collapses every run of whitespace (including @\\r@\/@\\n@\/@\\t@) to

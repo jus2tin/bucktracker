@@ -1,3 +1,5 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+
 -- | Aggregate module: import @Domain@ instead of each submodule
 -- separately. Meant for consumers outside @Domain/@ (@Api/@ and @Db/@);
 -- within @Domain/@ itself, submodules are imported individually to

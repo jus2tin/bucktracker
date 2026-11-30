@@ -1,3 +1,6 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+
 -- | Fundamental domain types: money, months, IDs and simple enums.
 --
 -- Everything here is total: @error@, @head@ and @fromJust@ are never
@@ -15,8 +18,6 @@ module Domain.Types
 
     -- * Months
   , YearMonth
-  , ymYear
-  , ymMonth
   , mkYearMonth
   , dayToYearMonth
   , nextYearMonth
@@ -56,6 +57,7 @@ import qualified Data.Text as Text
 import qualified Data.Text.Read as TextRead
 import Data.Time (Day, toGregorian)
 import Domain.Error (DomainError (..))
+import GHC.Records (HasField (getField))
 
 -- | A money amount in whole cents. Never 'Double'/'Float'. Deliberately
 -- no 'Num' instance (so "cents times cents" doesn't accidentally
@@ -104,11 +106,21 @@ splitEvenly total n = fromMaybe (total :| []) (NE.nonEmpty parts)
 
 -- | A calendar month (budget period). The constructor isn't exported: a
 -- 'YearMonth' can only be made via 'mkYearMonth' or 'dayToYearMonth', so
--- @ymMonth@ always lies in @[1,12]@.
+-- its month always lies in @[1,12]@. The @_ym*@ fields are unexported
+-- (under 'NoFieldSelectors' there is no selector function for them
+-- anyway); the only public, read-only access is via the 'HasField'
+-- instances below (@ym.year@, @ym.month@), reached through
+-- 'OverloadedRecordDot'.
 data YearMonth = YearMonth
-  { ymYear  :: Int
-  , ymMonth :: Int
+  { _ymYear  :: Int
+  , _ymMonth :: Int
   } deriving stock (Eq, Ord, Show)
+
+instance HasField "year" YearMonth Int where
+  getField YearMonth {_ymYear = x} = x
+
+instance HasField "month" YearMonth Int where
+  getField YearMonth {_ymMonth = x} = x
 
 -- | Smart constructor: 'Left' ('InvalidMonth' m) if the month is outside
 -- @[1,12]@, 'Left' ('InvalidYear' y) if the year is outside

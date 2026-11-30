@@ -1,3 +1,6 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+
 -- | The 'Transaction' domain type. Every transaction is exactly one of
 -- 'Categorized', 'Inflow', or a 'TransferLeg' ('Categorization') — a
 -- type-level guarantee of invariant 5, not something validated after
@@ -5,11 +8,12 @@
 module Domain.Transaction
   ( TransactionLine (..)
   , Categorization (..)
-  , Transaction (..)
+  , Transaction
   , transactionAmount
   , mkInflowTransaction
   , mkSpendingTransaction
   , mkTransferPair
+  , unsafeReconstructTransaction
   ) where
 
 import Data.List.NonEmpty (NonEmpty, toList)
@@ -27,11 +31,15 @@ import Domain.Types
   , negateCents
   , zeroCents
   )
+import GHC.Records (HasField (getField))
 
--- | One line of an (optionally split) transaction.
+-- | One line of an (optionally split) transaction. A pure value with
+-- no cross-field invariant of its own, so its fields are plain and
+-- exported (@TransactionLine (..)@) rather than hidden behind
+-- 'HasField' instances.
 data TransactionLine = TransactionLine
-  { tlCategory :: CategoryId
-  , tlAmount   :: Cents
+  { categoryId :: CategoryId
+  , amount     :: Cents
   } deriving stock (Eq, Show)
 
 -- | Where a transaction's amount goes. A closed sum type: a transaction
@@ -55,23 +63,59 @@ data Categorization
     TransferLeg TransferId AccountId Cents
   deriving stock (Eq, Show)
 
+-- | The data constructor and its @_tx*@ fields are deliberately
+-- unexported (under 'NoFieldSelectors', no top-level selector function
+-- exists for them anyway): the only public, read-only access is via
+-- the 'HasField' instances below, reached through 'OverloadedRecordDot'
+-- (@tx.amount@, @tx.accountId@). The only ways to *build* one are
+-- 'mkInflowTransaction', 'mkSpendingTransaction', 'mkTransferPair', and
+-- 'unsafeReconstructTransaction' — so an external caller can no longer
+-- substitute an unvalidated 'Categorization' into an existing
+-- 'Transaction' via record-update syntax.
 data Transaction = Transaction
-  { txId             :: TransactionId
-  , txAccount        :: AccountId
-  , txDate           :: Day
-  , txPayee          :: Text
-  , txStatus         :: TransactionStatus
-  , txCategorization :: Categorization
-  , txImportHash     :: Maybe ImportHash
+  { _txId             :: TransactionId
+  , _txAccount        :: AccountId
+  , _txDate           :: Day
+  , _txPayee          :: Text
+  , _txStatus         :: TransactionStatus
+  , _txCategorization :: Categorization
+  , _txImportHash     :: Maybe ImportHash
   } deriving stock (Eq, Show)
+
+instance HasField "id" Transaction TransactionId where
+  getField Transaction {_txId = x} = x
+
+instance HasField "accountId" Transaction AccountId where
+  getField Transaction {_txAccount = x} = x
+
+instance HasField "date" Transaction Day where
+  getField Transaction {_txDate = x} = x
+
+instance HasField "payee" Transaction Text where
+  getField Transaction {_txPayee = x} = x
+
+instance HasField "status" Transaction TransactionStatus where
+  getField Transaction {_txStatus = x} = x
+
+instance HasField "categorization" Transaction Categorization where
+  getField Transaction {_txCategorization = x} = x
+
+instance HasField "importHash" Transaction (Maybe ImportHash) where
+  getField Transaction {_txImportHash = x} = x
+
+-- | Not a stored field: computed from 'transactionAmount' every time,
+-- so it can never drift from the lines/'Categorization' it's derived
+-- from.
+instance HasField "amount" Transaction Cents where
+  getField = transactionAmount
 
 -- | The total, signed effect of this transaction on the account
 -- balance. For 'Categorized' this is, by definition, the sum of the
 -- lines — a split can therefore never drift from the total (invariant
 -- 3), because there's no separate total for it to drift from.
 transactionAmount :: Transaction -> Cents
-transactionAmount tx = case txCategorization tx of
-  Categorized ls         -> mconcat (map tlAmount (toList ls))
+transactionAmount tx = case tx.categorization of
+  Categorized ls         -> mconcat (map (.amount) (toList ls))
   Inflow amount          -> amount
   TransferLeg _ _ amount -> amount
 
@@ -124,3 +168,17 @@ mkTransferPair tid (fromTxId, fromAcc) (toTxId, toAcc) day status amount
       , Transaction toTxId toAcc day "Transfer" status
           (TransferLeg tid fromAcc amount) Nothing
       )
+
+-- | Rebuilds a 'Transaction' from data that's already valid — a row
+-- read back from storage. See 'Domain.Account.unsafeReconstructAccount'
+-- for why this exists instead of exporting the raw constructor.
+unsafeReconstructTransaction
+  :: TransactionId
+  -> AccountId
+  -> Day
+  -> Text
+  -> TransactionStatus
+  -> Categorization
+  -> Maybe ImportHash
+  -> Transaction
+unsafeReconstructTransaction = Transaction

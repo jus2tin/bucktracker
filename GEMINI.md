@@ -58,22 +58,22 @@ This firewall eliminates duplicate token spend, prevents merge/working-tree coll
 
 ---
 
-## Dependency Policy & Optics Preference
+## Dependency Policy & Record Encapsulation
 
 1. **Ecosystem Dependencies (No Reinvention):**
-   - Never reinvent standard Haskell ecosystem libraries or hand-roll boilerplate accessors/optics solely to avoid adding a Hackage dependency.
-   - Whenever a task benefits from a standard library (e.g., `lens`), ask the Product Owner (Justin) first whether adding the dependency is approved before locking it into a track/remediation spec, and flag the required `package.yaml` / `.cabal` changes explicitly for Claude.
-2. **Optics (`lens`) & Invariant Encapsulation Policy:**
-   - **`lens` is preferred** for composable field access and updates across domain types.
+   - Never reinvent standard Haskell ecosystem libraries solely to avoid adding a Hackage dependency, while also avoiding heavy transitive trees (e.g., `lens`) when GHC 9.10's built-in language features solve the problem cleanly.
+   - Whenever a task benefits from a standard library, ask the Product Owner (Justin) first whether adding the dependency is approved before locking it into a track/remediation spec, and flag the required `package.yaml` / `.cabal` changes explicitly for Claude.
+2. **Record Encapsulation & `OverloadedRecordDot` Policy (Zero TH, Zero Extra Deps):**
    - **Never leak raw constructors or record setters on invariant-guarded types:** On domain types governed by smart constructors (`mk*`, `validate*`, `unsafeReconstruct*`), do **not** export raw constructors `(..)` **and** do **not** export raw record field selectors (`rrAmount`, `accName`, `catName`, `ymMonth`, etc.). In Haskell, exporting any record field selector leaks unvalidated record-update syntax (`x { field = invalid }`) even when `(..)` is omitted!
-   - **Read-only `Getter`s vs. `makeLenses` / `makeFieldsNoPrefix`:**
-     - Keep internal record fields underscore-prefixed (`_field`) and unexported on invariant-bearing types; expose **read-only `Getter`s** (`Control.Lens.Getter` / `to _field`, or read-only `Has*` classes in `Domain.Optics`) so callers read via `x ^. field` while mutation must pass through validated smart constructors/updaters.
-     - Use `makeLenses` / `makeClassy` / `makeFieldsNoPrefix` on pure non-invariant DTO, budget-view, report, and import records to eliminate prefix-soup accessors (`rr*`, `acc*`, `cat*`, `tx*`, `nwp*`, `cs*`, `gs*`, `cfm*`, `asg*`, `cm*`, `mb*`, `ir*`, `ps*`).
+   - **Read-only `HasField` (`OverloadedRecordDot`) vs. `DuplicateRecordFields` + `NoFieldSelectors`:**
+     - On invariant-bearing types (`Account`, `CategoryGroup`, `Category`, `YearMonth`, `Transaction`, `RecurringRule`), enable module-local `{-# LANGUAGE DuplicateRecordFields, NoFieldSelectors #-}`, keep internal record fields `_`-prefixed and unexported, and expose explicit read-only **`GHC.Records.HasField`** instances so callers read via `x.field` (`acc.name`, `rule.amount`, `tx.id` — never shadowing `Prelude.id`) while record-update syntax (`x { ... }`) fails to compile.
+     - On pure non-invariant DTO, budget-view, report, and import records, enable module-local `{-# LANGUAGE DuplicateRecordFields, NoFieldSelectors #-}` with unprefixed field names (`netWorth`, `assigned`, `bookingDate`, etc.) so callers use clean dot access (`pt.netWorth`, `cm.assigned`, `row.bookingDate`) with zero prefix soup (`rr*`, `acc*`, `cat*`, `tx*`, `nwp*`, `cs*`, `gs*`, `cfm*`, `asg*`, `cm*`, `mb*`, `ir*`, `ps*`).
+     - Keep `TemplateHaskell` strictly forbidden across the entire repository.
 3. **Locked-In Architectural & Dependency Choices (Product Owner Approved, 2026-11-30):**
    - **Control Flow & Validation (`D-1A`):** Use `mtl` (`ExceptT`, `MaybeT`) + `Either` (zero extra deps) to flatten deeply nested `case`/`if`/CPS validation pyramids via `hoistMaybe`, `hoistEither`, and `ensure`.
    - **Effect Plumbing & Transaction Safety (`D-2A`):** Keep `ReaderT AppEnv` + `ExceptT` paired with opaque `ReadTx` / `WriteTx` capability tokens (`withReadTx`, `withWriteTx`, `withWriteTxE`) for compile-time separation of read snapshots vs. `BEGIN IMMEDIATE` write transactions and automatic SQLite rollback on `Left`.
    - **Synchronous Exception Handling (`D-3B`):** Use `safe-exceptions` (`tryAny`, `catchAny`, `lts-24.68`) — never swallow `SomeAsyncException` (`ThreadKilled`, `UserInterrupt`) with bare `Control.Exception.try @SomeException`.
-   - **Refined Domain Value Types (`D-4A`):** Use smart-constructor `newtype`s (`NonEmptyName`, `Iban`, `PositiveCents`, `DayOfMonth`, `MonthOfYear`, `RecurringSchedule`) + read-only `lens` `Getter`s (no `refined` TH predicates).
+   - **Refined Domain Value Types (`D-4A`):** Use smart-constructor `newtype`s (`NonEmptyName`, `Iban`, `PositiveCents`, `DayOfMonth`, `MonthOfYear`, `RecurringSchedule`) + read-only `GHC.Records.HasField` instances & `OverloadedRecordDot` (zero extra deps, zero TemplateHaskell).
    - **HTTP Multipart & Cookies (`D-5A`):** Use `vault` (`Data.Vault.Lazy` on WAI `Request` `vault` so middleware and `Api.Import` parse multipart bodies once) and `cookie` (`Web.Cookie.parseCookies`, `lts-24.68`).
    - **Testing & Property-Based Harness (`D-6A`):** Keep `QuickCheck` plus test-only `async` and `temporary` (`lts-24.68`) for multi-threaded WAL contention tests and isolated per-test temp directories.
    - **SQL Persistence (`D-7A`):** Keep `sqlite-simple` + hand-written numbered `.sql` migrations + decomposed `Db.Transaction.{Row,Query,Write,Edit}` + `withImmediateTransactionE` (no SQL ORMs).
