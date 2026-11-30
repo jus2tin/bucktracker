@@ -37,20 +37,64 @@ I/O whatsoever). `Api/` is the only layer that talks to *both* `Domain/`
 and `Db/`; it glues them together for one HTTP request and otherwise
 does as little as possible itself.
 
-There's a fourth, much smaller piece: `app/Main.hs` wires up config,
-opens the SQLite connection pool inside `Control.Exception.bracket`
-(`Db.Pool.createPool` / `closePool`), and starts the Warp web server
-bound strictly to `127.0.0.1`. `Db.Pool` configures a single-stripe pool
-of at most 4 connections (`busy_timeout = 5000` first on every
-connection, `journal_mode = WAL` + `wal_autocheckpoint = 1000` +
-migrations run once on pool creation, and `PRAGMA wal_checkpoint(TRUNCATE)`
-run on `closePool` so clean exits fold `.db-wal` back into the main DB
-file). Every HTTP handler in `src/Api/*` checks out **one** `Connection`
+There's a fourth, much smaller piece: `app/Main.hs` wires up validated
+config (`src/Config.hs`, enforcing port `1..65535` and non-empty DB
+path), handles one-shot operator CLI flags (`--integrity-check` and
+`--backup [DEST]`), or opens the SQLite connection pool inside
+`Control.Exception.bracket` (`Db.Pool.createPool` / `closePool`) and
+starts the Warp web server bound strictly to `127.0.0.1`. `Db.Pool`
+configures a single-stripe pool of at most 4 connections
+(`busy_timeout = 5000` first on every connection, `journal_mode = WAL` +
+`wal_autocheckpoint = 1000`, an automatic verified `backups/pre-migration-*.db`
+snapshot via `Db.Backup.createTimestampedBackup` whenever
+`Db.Migrations.hasPendingUpgrade` detects an existing schema being
+upgraded, `runMigrations` once on pool creation, and
+`PRAGMA wal_checkpoint(TRUNCATE)` on `closePool` so clean exits fold
+`.db-wal` back into the main DB file). Every HTTP handler in `src/Api/*` checks out **one** `Connection`
 per request (`Api.Monad.withConn`), running multi-statement writes and
 read-then-write checks through `Db.Tx.withImmediateTransaction` (`BEGIN
 IMMEDIATE`, avoiding `BEGIN DEFERRED` lock-upgrade `SQLITE_BUSY`
 failures) and multi-table page renders through `Db.Tx.withReadSnapshot`
 (`BEGIN DEFERRED` consistent WAL snapshots).
+
+## Localhost security & CSRF
+
+Bucktracker binds strictly to `127.0.0.1` with no user accounts, which
+keeps LAN neighbors out — **not** malicious websites opened in the same
+browser on the same machine (CSRF and DNS rebinding). Every HTTP request
+therefore passes through `Api.Middleware.securityMiddleware` (wired
+directly inside `Api.application` so both `app/Main.hs` and `test/Api/*`
+run the exact same stack), outer-to-inner:
+
+1. **Strict response headers on every status code (`200`, `303`, `403`,
+   `413`, …):** `Content-Security-Policy` (`default-src 'none';
+   script-src 'self'; style-src 'self'; img-src 'self' data:; font-src
+   'self'; connect-src 'self'; form-action 'self'; base-uri 'none';
+   frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`,
+   `Referrer-Policy: no-referrer`, and `X-Frame-Options: DENY`.
+2. **`Host` header allowlist (DNS-rebinding defense):** Rejects anything
+   other than `localhost`, `127.0.0.1`, `localhost:<port>`, or
+   `127.0.0.1:<port>` (including missing `Host`) with `403 Forbidden`
+   before touching cookies, request bodies, or SQLite.
+3. **Stateless per-boot 256-bit CSRF defense (`CsrfToken`):** `app/Main.hs`
+   generates one OS-CSPRNG 256-bit token (`generateCsrfToken`, two v4
+   UUIDs) stored on `AppEnv` (`appCsrfToken`). Non-static `GET`/`HEAD`
+   responses set `Set-Cookie: bt_csrf=<token>; Path=/; HttpOnly;
+   SameSite=Strict` whenever a valid cookie isn't already present
+   (transparently refreshing stale cookies after a server restart). On
+   unsafe methods (`POST`/`PUT`/`PATCH`/`DELETE`), the middleware first
+   verifies `Sec-Fetch-Site` (`same-origin`/`none`), `Origin`, and the
+   `bt_csrf` cookie (constant-time `constTimeEq`) *before* reading body
+   bytes, then requires **either** `X-CSRF-Token` (attached to every
+   HTMX request by `static/app.js`'s `htmx:configRequest` listener from
+   `<meta name="csrf-token">`) **or** a matching `_csrf` form field
+   (injected into every mutating `<form>` via `Api.Html.csrfForm_` so
+   non-JS progressive-enhancement submissions keep working).
+4. **Streaming request body cap (`readBodyUpTo`):** Reads chunks via
+   `getRequestBodyChunk`, aborting immediately with `413 Payload Too
+   Large` once accumulated bytes exceed `64 KB` (`10 MB` reserved on
+   `/import/preview` for Track C) and replaying bounded bytes downstream
+   via `setRequestBodyChunks`.
 
 ## Static assets
 
@@ -525,17 +569,18 @@ sides:
 |---|---|
 | Add a field to `Account` (or `Category`/`CategoryGroup`) | New numbered file in `migrations/` (the column); `src/Domain/Account.hs` (the field, `mkAccount`, `unsafeReconstructAccount`); `src/Db/Field.hs` if it's a new scalar type; `src/Db/Account.hs` (the `FromRow` instance and every `SELECT`/`INSERT`); `src/Api/Accounts.hs` (the form field and the HTML table column) |
 | Change what happens at month rollover (e.g. partial carry, a cap) | `src/Domain/Budget.hs` (`rolloverCategoryMonth`, `rolloverMonths`); `test/Domain/BudgetSpec.hs` (the QuickCheck properties — change the law, change the test); `DECISIONS.md` §3/§5 (the invariant is written down there — keep it honest) |
-| Add a brand-new page/route (e.g. a Reports page) | New `src/Api/<Name>.hs`, same shape as `src/Api/Budget.hs` (routes type + handlers + a `render*`/`*Content` function); wire it into `RootApi`/`server` in `src/Api.hs`; add the nav link in `src/Api/Html.hs`; new `test/Api/<Name>Spec.hs` |
+| Add a brand-new page/route (e.g. a Reports page) | New `src/Api/<Name>.hs`, same shape as `src/Api/Budget.hs` (routes type + handlers + a `render*`/`*Content` function using `Api.Html.csrfForm_` on every POST form); wire it into `RootApi`/`server` in `src/Api.hs`; add the nav link in `src/Api/Html.hs`; new `test/Api/<Name>Spec.hs` |
+| Change CSP, `Host`/`Origin` allowlists, CSRF rules, or HTTP body size limits | `src/Api/Middleware.hs` (`securityHeaders`, `hostAllowlistMiddleware`, `csrfAndBodyLimitMiddleware`, `maxBodyBytesForPath`); `src/Api/Html.hs` (`page`'s `<meta name="csrf-token">`, `csrfForm_`); `static/app.js` (`htmx:configRequest` listener); `test/Api/SecuritySpec.hs` |
 | Add a new database table | New numbered file in `migrations/`; a new `src/Db/<Name>.hs` module (queries + a `FromRow` instance, following `src/Db/Assignment.hs` as the smallest example); flag for the Architect to update **this file** after commit (see `GEMINI.md`) |
 | Add or update a vendored static asset (CSS/JS) | Drop the file in `static/`; it's already covered by the `static/*.css`/`static/*.js` globs in `package.yaml`'s `data-files` — no other wiring needed, it's served automatically at `/static/<filename>` |
 | Add a scheduled/recurring transaction or forecast rule (v0.2, see `DECISIONS.md` §10) | New `migrations/*_scheduled_items.sql`; a new, **pure** `src/Domain/Projection.hs` (no `IO`, reuses `rolloverCategoryMonth`/`available` — never edits them); a new `src/Db/ScheduledItem.hs`; a new `src/Api/Forecast.hs` mounted at `/forecast`. Critically: **never** make `Domain.Transaction`/`Domain.Budget`'s existing functions aware of "future" data — the real ledger stays strictly historical; a forecast is a read-only simulation layered on top, never a write to `transactions` |
 | Add recurring obligations, subscriptions, or sinking-fund auto-funding (`/recurring`, Track E — see `DECISIONS.md` §13 & `docs/phases/track-e-recurring-spec.md`) | Planned after Tracks B–D: `recurring_rules` targets natural budget categories (`Entertainment`, `Sport`, `Housing`) with an orthogonal `is_fixed_obligation` flag, `1/3` quarterly and `1/12` annual integer-cent sinking-fund accruals, `Funded`/`Paid`/`Due` status on `/recurring`, and an idempotent one-click *"Fund Recurring"* action writing standard `assignments` rows |
 | Change a validation rule (e.g. a name's or payee's max length) | `src/Domain/Validation.hs` (`nonEmptyName` — trimmed, `<= 80` chars, no control chars; `validatePayee` — trimmed, `<= 160` chars, no control chars) |
 | Add a new kind of domain error | `src/Domain/Error.hs` (`DomainError`); whichever `Domain`/`Db` function should raise it; the `Api` handler's `case result of Left ... -> ...` that turns it into an on-page message |
-| Change SQLite pragmas, transaction locking, pool size, or backup behavior | `src/Db/Pool.hs` (`openConfigured` pragma order, single-stripe `createPool` max 4 conns, `closePool` WAL `TRUNCATE` checkpoint); `src/Db/Tx.hs` (`withImmediateTransaction` `BEGIN IMMEDIATE` writes, `withReadSnapshot` consistent WAL reads); `app/Main.hs` (`bracket` pool lifecycle); `src/Db/Backup.hs` (the online backup) |
-| Change an env var, its default, or the port | `src/Config.hs`; then update `CLAUDE.md`'s "Config" line and `README.md` |
+| Change SQLite pragmas, transaction locking, pool size, or backup behavior | `src/Db/Pool.hs` (`openConfigured` pragma order, single-stripe `createPool` max 4 conns + `hasPendingUpgrade` pre-migration auto-backup, `closePool` WAL `TRUNCATE` checkpoint); `src/Db/Tx.hs` (`withImmediateTransaction` `BEGIN IMMEDIATE` writes, `withReadSnapshot` consistent WAL reads); `src/Db/Backup.hs` (`.tmp`-staged 100-page chunked online backup + `PRAGMA integrity_check(10)` + collision-safe `createTimestampedBackup`/`pruneBackups`); `src/Api/Accounts.hs` (`POST /accounts/backup`); `app/Main.hs` (`bracket` pool lifecycle + `--integrity-check`/`--backup [DEST]` CLI flags) |
+| Change an env var, its default, or the port | `src/Config.hs` (`validatePort` `1..65535`, `validateDbPath`); then update `CLAUDE.md`'s "Config" line, `README.md`, and `docs/RUNBOOK.md` |
 | Change how euros are parsed/formatted on a page | `src/Api/Money.hs` — `parseSignedEuros`/`parseNonZeroSignedEuros`/`parsePositiveEuros`/`centsToEuroText`, shared by every `Api.*` module (DECISIONS.md §12, Architect review S-2). All euro fields now go through one of these three; which one encodes that field's legal range (e.g. a reconcile statement balance or a budget assignment can be negative or zero via `parseSignedEuros`, a split line/inflow can be negative but never exactly zero via `parseNonZeroSignedEuros`, a transfer must be strictly positive via `parsePositiveEuros`) |
-| Add or remove a split line, or change how many a transaction can have | `src/Api/Transactions.hs` — `NewSpendingForm`'s `FromForm` instance (`lookupAll "lineCategoryId"`/`"lineAmount"`) collects however many `lineCategoryId`/`lineAmount` pairs the form submits (`withValidSpending` rejects unequal counts); `parseSplitLines` parses them; nothing caps the count server-side. Client-side add/remove rows: `static/app.js`'s `splitEditor` Alpine component |
+| Add or remove a split line, or change how many a transaction can have | `src/Api/Transactions.hs` — `NewSpendingForm`'s `FromForm` instance (`lookupAll "lineCategoryId"`/`"lineAmount"`) collects `lineCategoryId`/`lineAmount` pairs (`withValidSpending` rejects unequal counts and caps at `<= 50` split lines); `parseSplitLines` parses them. Client-side add/remove rows: `static/app.js`'s `splitEditor` Alpine component |
 | Change what deleting/editing a transaction allows or blocks | `src/Db/Transaction.hs` — `withReplaceable` (the shared `withTransaction` guard + `transferSiblingsOf` lock check), `deleteTransaction`, `updateInflow`/`updateSpending`/`updateTransfer` (`preservedImportHash`, `expectInflow`/`expectCategorized`/`expectTransferLeg`); `src/Api/Transactions.hs` (`isLockedTransaction`, `movesOntoArchived*`); `src/Domain/Error.hs` (`CannotModifyReconciledTransaction`, `TransactionKindMismatch`); `test/Db/TransactionSpec.hs` |
 | Change month navigation, the local-date default, or add it to a new page | `src/Api/Monad.hs` (`localToday`, `resolveViewedMonth` — shared by every page with a `?month=`); `src/Domain/Types.hs` (`mkYearMonth` `[1900, 2200]` year bound, `yearMonthToText`/`parseYearMonth`); `src/Api/Transactions.hs` (`parseIsoDate`); the page's own `monthNav` function (deliberately a `<ul>`, never a `<nav>` — see "Month navigation, local dates, and the account filter") |
 | Change the account filter on `/transactions`, or add one to another page | `src/Api/Transactions.hs` — `parseAccountFilterText`, the `QueryParam "account" Text`, `accountFilterBanner`; linked from `src/Api/Accounts.hs`'s `accountRow` |
