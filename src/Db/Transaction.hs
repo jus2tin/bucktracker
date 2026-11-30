@@ -5,8 +5,10 @@
 module Db.Transaction
   ( insertInflow
   , insertSpending
+  , insertSpendingInTx
   , insertTransfer
-  , insertTransferWithHash
+  , insertTransferWithHashes
+  , insertTransferWithHashesInTx
   , attachImportHash
   , getTransaction
   , listTransactionsForAccount
@@ -34,6 +36,7 @@ import Database.SQLite.Simple
   ( Connection
   , FromRow (..)
   , Only (Only)
+  , changes
   , execute
   , field
   , lastInsertRowId
@@ -273,11 +276,28 @@ insertSpending
   -> Maybe ImportHash
   -> IO (Either DomainError Transaction)
 insertSpending conn accId day payee status lines' importHash =
-  withImmediateTransaction conn $ do
-    acc <- requireAccount conn accId
-    if not (isOnBudget acc)
-      then pure (Left CategorizedTransactionRequiresOnBudgetAccount)
-      else Right <$> insertSpendingRows conn accId day payee status lines' importHash
+  withImmediateTransaction conn (insertSpendingInTx conn accId day payee status lines' importHash)
+
+-- | 'insertSpending''s body, without the 'withImmediateTransaction'
+-- wrapper (AUDIT-10) — for a caller (@\/import\/commit@'s
+-- 'Db.Import.commitImportBatch') that's already running the whole
+-- surrounding batch inside its own single transaction: SQLite can't
+-- nest a second @BEGIN@ inside one already open, so 'insertSpending'
+-- itself is unusable there.
+insertSpendingInTx
+  :: Connection
+  -> AccountId
+  -> Day
+  -> Text
+  -> TransactionStatus
+  -> NonEmpty TransactionLine
+  -> Maybe ImportHash
+  -> IO (Either DomainError Transaction)
+insertSpendingInTx conn accId day payee status lines' importHash = do
+  acc <- requireAccount conn accId
+  if not (isOnBudget acc)
+    then pure (Left CategorizedTransactionRequiresOnBudgetAccount)
+    else Right <$> insertSpendingRows conn accId day payee status lines' importHash
 
 -- | No validation of its own — the raw helper behind both
 -- 'insertSpending' and 'updateSpending' (see "$editing"). Must already
@@ -335,42 +355,73 @@ insertTransfer conn (fromAccId, toAccId) day status amount
         then pure (Left TransferRequiresMatchingBudgetStatus)
         else Right <$> insertTransferRows conn (fromAccId, toAccId) day (status, status) (Nothing, Nothing) amount
 
--- | Like 'insertTransfer', but attaches @importHash@ to the source
--- ("from") leg only, leaving the counterpart leg unhashed (Track C
--- §4.1) — used by @\/import\/commit@ when an imported row turns out to
--- be an internal transfer. The counterpart leg stays unhashed until
--- (if ever) the *other* account's own statement import recognizes it
--- as the same transfer and links it via 'attachImportHash', per the
--- spec's "CRITICAL Internal-Transfer Deduplication Rule" (§4.2).
-insertTransferWithHash
+-- | Like 'insertTransfer', but places an independent, caller-chosen
+-- 'ImportHash' on each leg (AUDIT-09: the caller — @\/import\/commit@
+-- — decides which leg is @targetAccount@'s own imported row and hashes
+-- *that* one; this function has no opinion on which side that is,
+-- unlike the fixed "@from@ always gets the hash" shape this replaces).
+-- Used when an imported row turns out to be an internal transfer: the
+-- counterpart leg stays unhashed until (if ever) the *other* account's
+-- own statement import recognizes it as the same transfer and links it
+-- via 'attachImportHash', per the spec's "CRITICAL Internal-Transfer
+-- Deduplication Rule" (§4.2).
+insertTransferWithHashes
   :: Connection
   -> (AccountId, AccountId) -- ^ (from, to)
   -> Day
   -> TransactionStatus
   -> Cents -- ^ the transferred amount, as a positive value
-  -> Maybe ImportHash
+  -> (Maybe ImportHash, Maybe ImportHash) -- ^ (from leg's hash, to leg's hash)
   -> IO (Either DomainError (Transaction, Transaction))
-insertTransferWithHash conn (fromAccId, toAccId) day status amount importHash
+insertTransferWithHashes conn (fromAccId, toAccId) day status amount hashes
   | fromAccId == toAccId = pure (Left TransferRequiresDistinctAccounts)
   | amount <= zeroCents = pure (Left TransferAmountMustBePositive)
-  | otherwise = withImmediateTransaction conn $ do
-      fromAcc <- requireAccount conn fromAccId
-      toAcc <- requireAccount conn toAccId
-      if not (sameBudgetStatus fromAcc toAcc)
-        then pure (Left TransferRequiresMatchingBudgetStatus)
-        else Right <$> insertTransferRows conn (fromAccId, toAccId) day (status, status) (importHash, Nothing) amount
+  | otherwise = withImmediateTransaction conn (insertTransferWithHashesInTx conn (fromAccId, toAccId) day status amount hashes)
+
+-- | 'insertTransferWithHashes''s body, without the
+-- 'withImmediateTransaction' wrapper — see 'insertSpendingInTx' for
+-- why this exists (AUDIT-10). The two pure distinct-accounts/positive-
+-- amount guards stay in the public 'insertTransferWithHashes' wrapper,
+-- not here, since they need no database access and should fail before
+-- any transaction (shared or otherwise) is even relevant.
+insertTransferWithHashesInTx
+  :: Connection
+  -> (AccountId, AccountId)
+  -> Day
+  -> TransactionStatus
+  -> Cents
+  -> (Maybe ImportHash, Maybe ImportHash)
+  -> IO (Either DomainError (Transaction, Transaction))
+insertTransferWithHashesInTx conn (fromAccId, toAccId) day status amount (fromHash, toHash) = do
+  fromAcc <- requireAccount conn fromAccId
+  toAcc <- requireAccount conn toAccId
+  if not (sameBudgetStatus fromAcc toAcc)
+    then pure (Left TransferRequiresMatchingBudgetStatus)
+    else Right <$> insertTransferRows conn (fromAccId, toAccId) day (status, status) (fromHash, toHash) amount
 
 -- | Links an existing, not-yet-hashed 'Domain.Transaction.TransferLeg'
--- row to an imported statement row from the *other* account's own
--- import (§4.2's internal-transfer dedup rule): Checking's own import
--- created both legs via 'insertTransferWithHash' (hashing only its own
--- leg); when Savings' statement is imported later and recognizes that
--- existing, still-unhashed Savings leg as the same transfer, this
--- attaches *its* hash to that leg instead of a second transfer pair
--- ever being inserted.
-attachImportHash :: Connection -> TransactionId -> ImportHash -> IO ()
-attachImportHash conn txId' importHash =
-  execute conn "UPDATE transactions SET import_hash = ? WHERE id = ?" (importHash, txId')
+-- row — on @aid@ specifically, never cross-account (AUDIT-11) — to an
+-- imported statement row from the *other* account's own import (§4.2's
+-- internal-transfer dedup rule): one side's import created both legs
+-- via 'insertTransferWithHashes' (hashing only its own leg); when the
+-- other account's statement is imported later and recognizes that
+-- existing, still-unhashed leg as the same transfer, this attaches
+-- *its* hash to that leg instead of a second transfer pair ever being
+-- inserted. The @WHERE@ clause is the actual security boundary, not
+-- just documentation: scoped to @aid@'s own row, still a @transfer@,
+-- and not already hashed, so a crafted @existingId@ can never leak
+-- into overwriting a different account's row, re-hash an
+-- already-imported one, or mutate a non-transfer transaction. Returns
+-- 'False' (a no-op) when nothing matched, rather than silently
+-- "succeeding" on a request that touched nothing.
+attachImportHash :: Connection -> AccountId -> TransactionId -> ImportHash -> IO Bool
+attachImportHash conn aid txId' importHash = do
+  execute
+    conn
+    "UPDATE transactions SET import_hash = ? WHERE id = ? AND account_id = ? AND kind = 'transfer' AND import_hash IS NULL"
+    (importHash, txId', aid)
+  changedRows <- changes conn
+  pure (changedRows > 0)
 
 -- | No validation of its own — the raw helper behind both
 -- 'insertTransfer' and 'updateTransfer' (see "$editing"). Must already

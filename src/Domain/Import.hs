@@ -241,14 +241,17 @@ parseDecimalInt64 t = case TextRead.decimal t of
   _ -> Nothing
 
 -- | @"YYYY-MM-DD"@ (CAMT.053's own date format), total and without
--- 'Prelude.read'.
+-- 'Prelude.read'. Bounded to @[1900, 2200]@ (AUDIT-01/AUDIT-10), the
+-- same range 'Domain.Types.mkYearMonth' enforces — without it, a
+-- corrupted or malicious statement date could make
+-- 'Domain.Budget.monthsThrough' fold over millions of months.
 parseIsoDashedDate :: Text -> Maybe Day
 parseIsoDashedDate t = case Text.splitOn "-" t of
   [yText, mText, dText] -> do
     y <- parseDecimalInt yText
     m <- parseDecimalInt mText
     d <- parseDecimalInt dText
-    fromGregorianValid (fromIntegral y) m d
+    if y < 1900 || y > 2200 then Nothing else fromGregorianValid (fromIntegral y) m d
   _ -> Nothing
 
 parseDecimalInt :: Text -> Maybe Int

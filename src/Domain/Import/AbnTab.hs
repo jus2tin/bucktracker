@@ -93,12 +93,14 @@ parseYyyymmdd t
           (mText, dText) = Text.splitAt 2 rest1
       in dateFromDigitParts yText mText dText
 
+-- | Bounded to @[1900, 2200]@ (AUDIT-01/AUDIT-10) — see
+-- 'Domain.Import.parseIsoDashedDate' for why.
 dateFromDigitParts :: Text -> Text -> Text -> Maybe Day
 dateFromDigitParts yText mText dText = do
   y <- decimalText yText
   m <- decimalText mText
   d <- decimalText dText
-  fromGregorianValid (fromIntegral (y :: Int)) m d
+  if y < 1900 || y > 2200 then Nothing else fromGregorianValid (fromIntegral (y :: Int)) m d
   where
     decimalText s
       | Text.null s || not (Text.all isDigit s) = Nothing

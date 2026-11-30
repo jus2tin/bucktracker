@@ -1,11 +1,16 @@
 module Domain.ImportSpec (spec) where
 
 import qualified Data.ByteString.Lazy as LBS
+import qualified Data.ByteString.Lazy.Char8 as LBS8
 import Data.List (find, nub)
+import Data.Text (Text)
+import qualified Data.Text.Encoding as TextEncoding
 import Data.Time (Day, fromGregorian)
 import Domain.Import
-  ( ImportedRow (..)
+  ( ImportParseError (..)
+  , ImportedRow (..)
   , ParsedStatement (..)
+  , parseIsoDashedDate
   )
 import Domain.Import.AbnTab (parseAbnTab)
 import Domain.Import.Camt053 (parseCamt053)
@@ -137,6 +142,64 @@ spec = do
       length newRows `shouldBe` 2
       map irSuggestedPayee newRows `shouldMatchList` ["Albert Heijn 1492", "Kruidvat 7412"]
       mapM_ (\r -> irImportHash r `shouldNotSatisfy` (`elem` sampleHashes)) newRows
+
+  describe "parseIsoDashedDate (AUDIT-10: bounded to [1900, 2200])" $ do
+    it "accepts a year within [1900, 2200]" $
+      parseIsoDashedDate "2026-11-15" `shouldBe` Just (fromGregorian 2026 11 15)
+
+    it "rejects a year below 1900" $
+      parseIsoDashedDate "1899-12-31" `shouldBe` Nothing
+
+    it "rejects a year above 2200" $
+      parseIsoDashedDate "2201-01-01" `shouldBe` Nothing
+
+  describe "parseAbnTab (AUDIT-10: bounded year in dateFromDigitParts)" $
+    it "rejects a row dated outside [1900, 2200]" $ do
+      let line = "417164300\tEUR\t18991231\t100,00\t50,00\t18991231\t-50,00\tTest"
+      case parseAbnTab (LBS8.pack line) of
+        Left (InvalidTabDate _ _) -> pure ()
+        other -> expectationFailure ("expected Left (InvalidTabDate ...), got " <> show other)
+
+  describe "parseCamt053 (AUDIT-13: entry/balance currency, <DtTm> fallback)" $ do
+    it "rejects an entry whose own <Amt Ccy=\"USD\"> differs from EUR, even though the account itself is EUR" $ do
+      let xml =
+            camt053With
+              "<Ntry><NtryRef>N1</NtryRef><Amt Ccy=\"USD\">10.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts>BOOK</Sts>\
+              \<BookgDt><Dt>2026-11-01</Dt></BookgDt><ValDt><Dt>2026-11-01</Dt></ValDt><AcctSvcrRef>REF1</AcctSvcrRef></Ntry>"
+      parseCamt053 xml `shouldBe` Left (UnsupportedCurrency "USD")
+
+    it "falls back to <BookgDt><DtTm> when <Dt> is absent" $ do
+      let xml =
+            camt053With
+              "<Ntry><NtryRef>N1</NtryRef><Amt Ccy=\"EUR\">10.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts>BOOK</Sts>\
+              \<BookgDt><DtTm>2026-11-15T08:30:00+01:00</DtTm></BookgDt><AcctSvcrRef>REF1</AcctSvcrRef></Ntry>"
+      case parseCamt053 xml of
+        Right stmt -> map irBookingDate (psRows stmt) `shouldBe` [fromGregorian 2026 11 15]
+        Left err -> expectationFailure ("expected a successful parse, got " <> show err)
+
+  describe "parseCamt053 (AUDIT-15: empty-statement consistency with parseAbnTab)" $ do
+    it "returns Left EmptyStatement when every entry is non-BOOK (PDNG), same as zero entries" $ do
+      let xml =
+            camt053With
+              "<Ntry><NtryRef>N1</NtryRef><Amt Ccy=\"EUR\">10.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts>PDNG</Sts>\
+              \<BookgDt><Dt>2026-11-01</Dt></BookgDt><AcctSvcrRef>REF1</AcctSvcrRef></Ntry>"
+      parseCamt053 xml `shouldBe` Left EmptyStatement
+
+    it "returns Left EmptyStatement when the statement has no entries at all" $
+      parseCamt053 (camt053With "") `shouldBe` Left EmptyStatement
+
+-- | A minimal, otherwise-valid CAMT.053 document wrapping whatever
+-- @\<Ntry\>@ XML the caller supplies — for exercising one specific
+-- parsing rule without needing a whole new fixture file (which would
+-- also be outside Claude's file ownership: @test\/fixtures\/**@ is
+-- Architect-owned synthetic data).
+camt053With :: Text -> LBS.ByteString
+camt053With entriesXml =
+  LBS.fromStrict . TextEncoding.encodeUtf8 $
+    "<?xml version=\"1.0\"?><Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:camt.053.001.02\">\
+    \<BkToCstmrStmt><Stmt><Acct><Id><IBAN>NL91ABNA0417164300</IBAN></Id><Ccy>EUR</Ccy></Acct>"
+      <> entriesXml
+      <> "</Stmt></BkToCstmrStmt></Document>"
 
 parsedRows :: FilePath -> IO [ImportedRow]
 parsedRows path = do

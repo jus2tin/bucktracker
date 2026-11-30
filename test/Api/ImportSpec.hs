@@ -5,7 +5,10 @@ import Api.Setup (bodyContains, withRawTestApp)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as LBS
+import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
+import qualified Data.Text.Lazy as TL
+import qualified Data.Text.Lazy.Encoding as TLE
 import Network.HTTP.Types
   ( Header
   , hContentType
@@ -19,7 +22,7 @@ import Network.HTTP.Types
   )
 import Network.HTTP.Types.URI (renderSimpleQuery)
 import Network.Wai (Application, Request, defaultRequest, requestHeaderHost, requestHeaders, requestMethod)
-import Network.Wai.Test (SRequest (SRequest), SResponse (simpleStatus), runSession, setPath, srequest)
+import Network.Wai.Test (SRequest (SRequest), SResponse (simpleBody, simpleStatus), runSession, setPath, srequest)
 import Test.Hspec
 
 spec :: Spec
@@ -102,6 +105,137 @@ spec = describe "Api.Import (Track C §4.2)" $ do
             )
         simpleStatus resp `shouldBe` status413
 
+  describe "POST /import/preview malformed multipart (AUDIT-12)" $
+    it "rejects a multipart Content-Type with no boundary parameter with 403, not a 500 crash" $
+      withRawTestApp $ \(csrf, app) -> do
+        resp <-
+          srequest'
+            app
+            ( SRequest
+                (mkRequest methodPost "/import/preview" [hostHeader "localhost:8080", cookieHeader csrf, (hContentType, "multipart/form-data")])
+                "garbage body, no boundary at all, no X-CSRF-Token header either"
+            )
+        simpleStatus resp `shouldBe` status403
+
+  describe "POST /import/preview category <select> (AUDIT-13: at most one selected)" $
+    it "never marks more than one <option> as selected, even with several active categories" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        _ <- createCategoryGroup app csrf "Everyday"
+        _ <- createCategory app csrf "Groceries" "1"
+        _ <- createCategory app csrf "Dining" "1"
+        _ <- createCategory app csrf "Transport" "1"
+        -- A single BEA card row, no IBAN counterparty match, negative
+        -- amount: before AUDIT-13, every one of the three categories
+        -- above would have carried a "selected" option (invalid HTML,
+        -- the last one rendered "wins"); now exactly one <option> (the
+        -- placeholder) does. Lucid renders an empty-valued attribute
+        -- as the bare HTML5 boolean form (`selected`, not `selected=""`).
+        let tabLine = "417164300\tEUR\t20261115\t100,00\t50,00\t20261115\t-50,00\tBEA, Betaalpas               Test Merchant,PAS104          UTRECHT"
+        resp <-
+          srequest'
+            app
+            (previewRequestWithFile [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf] [("targetAccountId", "1")] tabLine)
+        simpleStatus resp `shouldBe` status200
+        bodyContains "Test Merchant" resp `shouldBe` True
+        -- Isolate the row's own <select>...</select> before counting,
+        -- so the page's unrelated "Import selected rows" button text
+        -- can never inflate the count — the pre-AUDIT-13 bug would
+        -- have put "selected" on all three categories *inside* this
+        -- element, making this 3, not 1.
+        let bodyText = TLE.decodeUtf8 (simpleBody resp)
+            selectBlock = fst (TL.breakOn "</select>" (snd (TL.breakOn "<select" bodyText)))
+        (length (TL.splitOn "selected" selectBlock) - 1) `shouldBe` 1
+
+  describe "POST /import/preview transfer matching (AUDIT-14)" $
+    it "never pre-selects an opposite-budget-status or archived IBAN match as a transfer target" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf -- id 1: Checking (on-budget), the import target
+        _ <-
+          createAccountWithIban app csrf "Investments" "tracking" "NL37ABNA0417164399" -- id 2: Tracking (opposite budget status)
+        _ <- createAccountWithIban app csrf "Old Savings" "checking" "NL11ABNA0417164311" -- id 3: Checking, about to be archived
+        _ <- archiveAccount app csrf "3"
+        -- One row whose counterparty matches the Tracking account's
+        -- IBAN, another matching the archived account's IBAN — neither
+        -- is a usable transfer target for an on-budget import.
+        let tabLines =
+              Text.intercalate
+                "\r\n"
+                [ "417164300\tEUR\t20261120\t100000,00\t50000,00\t20261120\t-50000,00\t/TRTP/SEPA Overboeking/IBAN/NL37ABNA0417164399/BIC/ABNANL2A/NAME/Investments/REMI/test/EREF/NOTPROVIDED"
+                , "417164300\tEUR\t20261121\t50000,00\t49000,00\t20261121\t-1000,00\t/TRTP/SEPA Overboeking/IBAN/NL11ABNA0417164311/BIC/ABNANL2A/NAME/Old Savings/REMI/test/EREF/NOTPROVIDED"
+                ]
+        resp <-
+          srequest'
+            app
+            ( previewRequestWithFile
+                [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf]
+                [("targetAccountId", "1")]
+                (TextEncoding.encodeUtf8 tabLines)
+            )
+        simpleStatus resp `shouldBe` status200
+        bodyContains "Transfer -&gt;" resp `shouldBe` False
+        bodyContains "Transfer ->" resp `shouldBe` False
+
+  describe "POST /import/commit server-side validation (AUDIT-10)" $ do
+    it "rejects a rowCount above the 5000-row cap without looping or crashing" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        resp <-
+          srequest'
+            app
+            (commitRequest [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf] [("targetAccountId", "1"), ("rowCount", "100000000")])
+        simpleStatus resp `shouldBe` status200
+        bodyContains "Invalid import submission" resp `shouldBe` True
+
+    it "rejects a negative rowCount" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        resp <-
+          srequest'
+            app
+            (commitRequest [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf] [("targetAccountId", "1"), ("rowCount", "-1")])
+        simpleStatus resp `shouldBe` status200
+        bodyContains "Invalid import submission" resp `shouldBe` True
+
+    it "rejects a commit against a target account that's since been archived" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        _ <- archiveAccount app csrf "1"
+        resp <-
+          srequest'
+            app
+            (commitRequest [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf] [("targetAccountId", "1"), ("rowCount", "0")])
+        simpleStatus resp `shouldBe` status200
+        bodyContains "Invalid import submission" resp `shouldBe` True
+
+    it "skips (does not import) a row whose chosen category has since been archived" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        _ <- createCategoryGroup app csrf "Everyday"
+        _ <- createCategory app csrf "Groceries" "1"
+        _ <-
+          srequest'
+            app
+            (SRequest (mkRequest methodPost "/categories/1/archive" [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf]) "")
+        resp <-
+          srequest'
+            app
+            ( commitRequest
+                [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf]
+                [ ("targetAccountId", "1")
+                , ("rowCount", "1")
+                , ("row0_selected", "on")
+                , ("row0_date", "2026-11-15")
+                , ("row0_amount", "-5.00")
+                , ("row0_payee", "Groceries Shop")
+                , ("row0_hash", "archived-category-hash")
+                , ("row0_action", "category:1")
+                , ("row0_existingId", "")
+                ]
+            )
+        simpleStatus resp `shouldBe` status200
+        bodyContains "0 row(s) imported" resp `shouldBe` True
+
 -- | Creates "Checking" (id 1, since this is a fresh test database) so
 -- the preview tests have a real target account to post against.
 createAccount :: Application -> CsrfToken -> IO SResponse
@@ -111,6 +245,42 @@ createAccount app csrf =
     ( SRequest
         (mkRequest methodPost "/accounts" [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf, (hContentType, "application/x-www-form-urlencoded")])
         (LBS.fromStrict (renderSimpleQuery False [("name", "Checking"), ("accountType", "checking")]))
+    )
+
+createAccountWithIban :: Application -> CsrfToken -> BS.ByteString -> BS.ByteString -> BS.ByteString -> IO SResponse
+createAccountWithIban app csrf name accountType iban =
+  srequest'
+    app
+    ( SRequest
+        (mkRequest methodPost "/accounts" [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf, (hContentType, "application/x-www-form-urlencoded")])
+        (LBS.fromStrict (renderSimpleQuery False [("name", name), ("accountType", accountType), ("accountIban", iban)]))
+    )
+
+archiveAccount :: Application -> CsrfToken -> BS.ByteString -> IO SResponse
+archiveAccount app csrf accId =
+  srequest'
+    app
+    ( SRequest
+        (mkRequest methodPost ("/accounts/" <> accId <> "/archive") [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf, (hContentType, "application/x-www-form-urlencoded")])
+        ""
+    )
+
+createCategoryGroup :: Application -> CsrfToken -> BS.ByteString -> IO SResponse
+createCategoryGroup app csrf name =
+  srequest'
+    app
+    ( SRequest
+        (mkRequest methodPost "/category-groups" [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf, (hContentType, "application/x-www-form-urlencoded")])
+        (LBS.fromStrict (renderSimpleQuery False [("name", name)]))
+    )
+
+createCategory :: Application -> CsrfToken -> BS.ByteString -> BS.ByteString -> IO SResponse
+createCategory app csrf categoryName groupId =
+  srequest'
+    app
+    ( SRequest
+        (mkRequest methodPost "/categories" [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf, (hContentType, "application/x-www-form-urlencoded")])
+        (LBS.fromStrict (renderSimpleQuery False [("categoryName", categoryName), ("groupId", groupId)]))
     )
 
 -- * Multipart body construction
@@ -166,6 +336,9 @@ previewRequest headers fields = SRequest (mkRequest methodPost "/import/preview"
 previewRequestWithFile :: [Header] -> [(BS.ByteString, BS.ByteString)] -> BS.ByteString -> SRequest
 previewRequestWithFile headers fields fileContent =
   SRequest (mkRequest methodPost "/import/preview" (multipartContentType : headers)) (multipartBodyWithFile fields fileContent)
+
+commitRequest :: [Header] -> [(BS.ByteString, BS.ByteString)] -> SRequest
+commitRequest headers fields = SRequest (mkRequest methodPost "/import/commit" (multipartContentType : headers)) (multipartBody fields)
 
 -- * Small request helpers (mirrors "Api.SecuritySpec"'s own local helpers)
 

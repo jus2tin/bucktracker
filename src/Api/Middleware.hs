@@ -13,6 +13,7 @@ module Api.Middleware
   , securityMiddleware
   ) where
 
+import Control.Exception (SomeException, try)
 import Data.Bits (xor, (.|.))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
@@ -49,7 +50,14 @@ import Network.Wai
   , responseLBS
   , setRequestBodyChunks
   )
-import Network.Wai.Parse (defaultParseRequestBodyOptions, lbsBackEnd, parseRequestBodyEx)
+import Network.Wai.Parse
+  ( ParseRequestBodyOptions
+  , defaultParseRequestBodyOptions
+  , lbsBackEnd
+  , parseRequestBodyEx
+  , setMaxRequestFileSize
+  , setMaxRequestNumFiles
+  )
 
 -- | 256-bit per-boot secret (64 lowercase hex characters from two v4
 -- UUIDs). Deliberately omits a stock 'Show' instance so the token
@@ -251,8 +259,13 @@ checkFinalCsrf cfg req bodyBytes = case lookup "X-CSRF-Token" (requestHeaders re
           -- fully-read bodyBytes — not req's own (exhausted) stream,
           -- and not the stream the real app will later consume.
           parseReq <- replayBody bodyBytes req
-          (params, _files) <- parseRequestBodyEx defaultParseRequestBodyOptions lbsBackEnd parseReq
-          pure (maybe False (\v -> constTimeEq v expected) (lookup "_csrf" params))
+          -- AUDIT-12: a malformed multipart boundary/header can make
+          -- parseRequestBodyEx throw; without this, that turns into an
+          -- unhandled 500 instead of the 403 a bad request deserves.
+          parsed <- try @SomeException (parseRequestBodyEx csrfMultipartParseOptions lbsBackEnd parseReq)
+          pure $ case parsed of
+            Left _ -> False
+            Right (params, _files) -> maybe False (\v -> constTimeEq v expected) (lookup "_csrf" params)
       | otherwise = pure False
 
 isFormUrlEncoded :: Maybe BS.ByteString -> Bool
@@ -262,6 +275,18 @@ isFormUrlEncoded (Just ct) = "application/x-www-form-urlencoded" `BS.isPrefixOf`
 isMultipartFormData :: Maybe BS.ByteString -> Bool
 isMultipartFormData Nothing = False
 isMultipartFormData (Just ct) = "multipart/form-data" `BS.isPrefixOf` lowerBS (trimSpaces ct)
+
+-- | AUDIT-12: this parse only ever needs to find a @_csrf@ text field
+-- — never the file itself — but still caps file size\/count
+-- explicitly rather than relying on @wai-extra@'s own defaults, which
+-- aren't guaranteed to match (or be tighter than)
+-- 'maxBodyBytesForPath'\'s own limits. One file, at most 10 MiB:
+-- the loosest of the two routes that can reach here
+-- (@\/import\/preview@); @\/import\/commit@ never sends a file at all,
+-- so this is already more permissive than it needs to be for that
+-- route, never less.
+csrfMultipartParseOptions :: ParseRequestBodyOptions
+csrfMultipartParseOptions = setMaxRequestNumFiles 1 (setMaxRequestFileSize (10 * 1024 * 1024) defaultParseRequestBodyOptions)
 
 -- | Layer C2 (safe methods): refreshes @bt_csrf@ on every @GET@\/@HEAD@
 -- outside @\/static\/*@ unless a valid cookie is already present, so a
