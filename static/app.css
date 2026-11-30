@@ -1,9 +1,6 @@
 /* Bucktracker's own static CSS (AUDIT-07): only what Pico CSS doesn't
    already style for us. Lives in /static (not an inline <style> in
    Api.Html.page) so a strict `style-src 'self'` CSP can allow it. */
-.error { color: #a00; }
-.success { color: #070; }
-.amount { text-align: right; }
 
 /* HTMX's own boot-time indicator styles, normally injected as an
    inline <style> (includeIndicatorStyles: true) — also blocked by a
@@ -18,3 +15,247 @@
 /* For any future x-cloak use: hides an Alpine-bound element until
    Alpine has initialized it, instead of flashing its pre-init state. */
 [x-cloak] { display: none !important; }
+
+/* Accessible, theme-aware status banners (replacing a hardcoded red/
+   green that fails contrast on Pico's dark background and relies on
+   color alone, Api.Html.errorBanner/successBanner). */
+.banner {
+  padding: 0.65rem 1rem;
+  border-radius: var(--pico-border-radius);
+  border: 1px solid var(--pico-muted-border-color);
+  border-inline-start-width: 0.25rem;
+  background-color: var(--pico-card-background-color);
+  margin-block-end: var(--pico-spacing);
+}
+.banner.error {
+  color: var(--pico-del-color);
+  border-color: var(--pico-form-element-invalid-border-color);
+  border-inline-start-color: var(--pico-del-color);
+}
+.banner.success {
+  color: var(--pico-ins-color);
+  border-color: var(--pico-form-element-valid-border-color);
+  border-inline-start-color: var(--pico-ins-color);
+}
+
+/* Horizontal month navigation bar on /budget and /transactions. Kept
+   as a <ul> (never a <nav>), since fragment-vs-page tests check for
+   the absence of a second <nav>. */
+ul.month-nav {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  list-style: none;
+  padding: 0;
+  margin-block: 0 var(--pico-spacing);
+}
+ul.month-nav > li {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+ul.month-nav > li:nth-child(2) {
+  font-weight: 700;
+  font-size: 1.05rem;
+  font-variant-numeric: tabular-nums;
+  min-inline-size: 5.5rem;
+  text-align: center;
+}
+ul.month-nav a {
+  display: inline-block;
+  padding: 0.3rem 0.75rem;
+  border: 1px solid var(--pico-secondary-border);
+  border-radius: var(--pico-border-radius);
+  color: var(--pico-secondary);
+  text-decoration: none;
+  font-size: 0.875rem;
+}
+ul.month-nav a:hover {
+  border-color: var(--pico-secondary-hover-border);
+  color: var(--pico-secondary-hover);
+  background-color: var(--pico-card-background-color);
+}
+
+/* Ready to Assign callout on /budget. */
+.rta-banner {
+  display: inline-block;
+  padding: 0.6rem 1rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background-color: var(--pico-card-background-color);
+  border: 1px solid var(--pico-muted-border-color);
+  border-radius: var(--pico-border-radius);
+  margin-block-end: var(--pico-spacing);
+}
+
+/* Category-group section headings on /budget. */
+.group-header th {
+  background-color: var(--pico-card-sectioning-background-color);
+  font-size: 0.82rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--pico-muted-color);
+}
+
+/* Right-aligned numeric columns, with tabular figures so amounts don't
+   jitter horizontally as digits change. */
+.amount {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Lets a wide table scroll horizontally by keyboard or touch, instead
+   of overflowing the page, on narrow windows. */
+.table-wrapper {
+  overflow-x: auto;
+  max-inline-size: 100%;
+  margin-block-end: var(--pico-spacing);
+}
+
+/* Inline click-to-edit "Assigned" cell on /budget
+   (Api.Budget.assignedCell). */
+.inline-assign-display {
+  cursor: pointer;
+  border-block-end: 1px dashed var(--pico-muted-color);
+  padding: 0.1rem 0.25rem;
+}
+.inline-assign-input {
+  inline-size: 7rem;
+  text-align: right;
+  padding: 0.2rem 0.45rem;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  height: auto;
+}
+
+/* Horizontal quick-entry toolbar on /transactions (New Expense / New
+   Inflow / New Transfer), replacing three full-width stacked
+   accordions. */
+.entry-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: flex-start;
+  margin-block-end: var(--pico-spacing);
+}
+details.entry-drawer {
+  margin: 0;
+}
+details.entry-drawer[open] {
+  flex: 1 1 100%;
+}
+details.entry-drawer > summary[role="button"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  inline-size: auto;
+  margin: 0;
+  padding: 0.4rem 0.85rem;
+  font-size: 0.875rem;
+}
+details.entry-drawer > summary::after,
+details.edit-toggle > summary::after {
+  float: none;
+  display: inline-block;
+  margin-inline-start: 0.2rem;
+}
+details.entry-drawer > form {
+  margin-block: 0.6rem 0;
+  padding: 1rem;
+  background-color: var(--pico-card-background-color);
+  border: 1px solid var(--pico-muted-border-color);
+  border-radius: var(--pico-border-radius);
+}
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.75rem;
+  align-items: end;
+  margin-block-end: 0.75rem;
+}
+.form-grid input,
+.form-grid select,
+.form-grid button,
+.split-line input,
+.split-line select,
+.split-line button {
+  margin-block-end: 0;
+}
+.split-line {
+  display: grid;
+  grid-template-columns: minmax(10rem, 1fr) 11rem auto;
+  gap: 0.5rem;
+  align-items: center;
+  margin-block-end: 0.5rem;
+}
+
+/* Compact row action buttons & destructive styling. */
+td form {
+  margin: 0;
+  display: inline-block;
+}
+.btn-sm,
+details.edit-toggle > summary[role="button"].btn-sm {
+  padding: 0.25rem 0.6rem;
+  font-size: 0.8125rem;
+  line-height: 1.2;
+  inline-size: auto;
+  margin: 0;
+}
+.btn-danger {
+  --pico-color: var(--pico-del-color);
+  --pico-border-color: var(--pico-del-color);
+  color: var(--pico-del-color);
+  border-color: var(--pico-del-color);
+}
+.btn-danger:hover,
+.btn-danger:focus {
+  background-color: color-mix(in oklab, var(--pico-del-color) 14%, transparent);
+  color: var(--pico-del-color);
+  border-color: var(--pico-del-color);
+}
+
+/* Consolidated trailing actions column on /transactions, and the
+   full-width sub-row edit panel it reveals purely via CSS. */
+tr.tx-edit-row {
+  display: none;
+}
+tr.tx-row:has(details.edit-toggle[open]) + tr.tx-edit-row {
+  display: table-row;
+}
+.edit-panel {
+  padding: 0.9rem 1rem;
+  background-color: var(--pico-card-background-color);
+  border: 1px solid var(--pico-muted-border-color);
+  border-radius: var(--pico-border-radius);
+}
+.edit-panel form {
+  display: block;
+  margin: 0;
+}
+.actions-col,
+.actions-cell {
+  text-align: right;
+  white-space: nowrap;
+}
+.row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.35rem;
+}
+details.edit-toggle {
+  display: inline-block;
+  margin: 0;
+}
+
+/* Inline reconcile row on /accounts. */
+.reconcile-inline {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.reconcile-inline input {
+  margin-block-end: 0;
+}

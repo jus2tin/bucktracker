@@ -22,6 +22,7 @@ module Api.Html
   , xOn_
   , xRef_
   , xModel_
+  , ariaLabel_
   ) where
 
 import Data.Text (Text)
@@ -35,6 +36,9 @@ page (CsrfToken tok) title content = doctypehtml_ $ do
   head_ $ do
     meta_ [charset_ "utf-8"]
     meta_ [name_ "viewport", content_ "width=device-width, initial-scale=1"]
+    -- Lets the browser set the root canvas and native scrollbars/date
+    -- pickers to dark or light mode before stylesheets finish loading.
+    meta_ [name_ "color-scheme", content_ "light dark"]
     -- Disables HTMX's own boot-time inline <style> injection
     -- (AUDIT-07): a strict `style-src 'self'` CSP (Track B) would
     -- otherwise block it. The indicator styles it would have added live
@@ -91,16 +95,26 @@ csrfForm_ (CsrfToken tok) attrs inner =
     input_ [type_ "hidden", name_ "_csrf", value_ tok]
     inner
 
+-- | Theme-aware, non-color-reliant error alert (WCAG 1.4.1 / 1.4.3):
+-- Pico's calibrated @--pico-del-color@ token plus a structural border
+-- and an "Error: " text prefix, rather than a hardcoded red that fails
+-- contrast on Pico's dark background and relies on color alone.
 errorBanner :: Maybe Text -> Html ()
 errorBanner Nothing = mempty
-errorBanner (Just msg) = p_ [class_ "error"] (toHtml msg)
+errorBanner (Just msg) =
+  p_ [class_ "banner error", role_ "alert"] $ do
+    strong_ "Error: "
+    toHtml msg
 
 -- | Positive confirmation (e.g. "account reconciled") — same shape as
 -- 'errorBanner', styled differently so the two are never confused at a
 -- glance.
 successBanner :: Maybe Text -> Html ()
 successBanner Nothing = mempty
-successBanner (Just msg) = p_ [class_ "success"] (toHtml msg)
+successBanner (Just msg) =
+  p_ [class_ "banner success", role_ "status"] $ do
+    strong_ "OK: "
+    toHtml msg
 
 hxPost_ :: Text -> Attribute
 hxPost_ = makeAttribute "hx-post"
@@ -145,3 +159,7 @@ xRef_ = makeAttribute "x-ref"
 
 xModel_ :: Text -> Attribute
 xModel_ = makeAttribute "x-model"
+
+-- | @aria-label@ — not a Lucid built-in attribute helper.
+ariaLabel_ :: Text -> Attribute
+ariaLabel_ = makeAttribute "aria-label"

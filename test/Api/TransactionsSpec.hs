@@ -200,7 +200,7 @@ spec = withTestApp $ do
           , ("lineCategoryId", "2")
           , ("lineAmount", "24.30")
           ]
-      liftIO (bodyContains "Groceries, Household" response `shouldBe` True)
+      liftIO (bodyContains "Groceries (-40.00), Household (-24.30)" response `shouldBe` True)
       liftIO (bodyContains "-64.30" response `shouldBe` True) -- 40.00 + 24.30, derived, not stored separately
 
     it "splits an expense across five categories" $ do
@@ -229,7 +229,26 @@ spec = withTestApp $ do
           , ("lineCategoryId", "5")
           , ("lineAmount", "10.00")
           ]
-      liftIO (bodyContains "Cat1, Cat2, Cat3, Cat4, Cat5" response `shouldBe` True)
+      liftIO (bodyContains "Cat1 (-10.00), Cat2 (-10.00), Cat3 (-10.00), Cat4 (-10.00), Cat5 (-10.00)" response `shouldBe` True)
+      liftIO (bodyContains "-50.00" response `shouldBe` True)
+
+    it "shows a 2-line split against the same category, each with its own signed amount" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      day <- liftIO today
+      response <-
+        postHtmlForm
+          "/transactions/spending"
+          [ ("spendingAccountId", "1")
+          , ("spendingDate", day)
+          , ("spendingPayee", "Supermarket")
+          , ("lineCategoryId", "1")
+          , ("lineAmount", "30.00")
+          , ("lineCategoryId", "1")
+          , ("lineAmount", "20.00")
+          ]
+      liftIO (bodyContains "Groceries (-30.00), Groceries (-20.00)" response `shouldBe` True)
       liftIO (bodyContains "-50.00" response `shouldBe` True)
 
     it "accepts a negative line amount as a refund/credit against that category (S-2.3 fix)" $ do

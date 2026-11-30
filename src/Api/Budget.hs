@@ -26,7 +26,8 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Html
-  ( csrfForm_
+  ( ariaLabel_
+  , csrfForm_
   , errorBanner
   , hxPost_
   , hxSwap_
@@ -188,7 +189,7 @@ monthNav ym =
     monthLink m = "/budget?month=" <> yearMonthToText m
 
 readyToAssignBanner :: Cents -> Html ()
-readyToAssignBanner rta = p_ (toHtml ("Ready to Assign: " <> centsToEuroText rta))
+readyToAssignBanner rta = p_ [class_ "rta-banner"] (toHtml ("Ready to Assign: " <> centsToEuroText rta))
 
 -- | Categories are grouped visually under their 'CategoryGroup'
 -- heading instead of repeating the group name as a flat column. An
@@ -199,9 +200,17 @@ readyToAssignBanner rta = p_ (toHtml ("Ready to Assign: " <> centsToEuroText rta
 -- so invariant 1 keeps holding over the full ledger regardless of
 -- what's currently on screen.
 budgetTable :: CsrfToken -> YearMonth -> [CategoryGroup] -> [Category] -> [CategoryMonth] -> Html ()
-budgetTable csrf ym groups categories categoryMonths = table_ $ do
-  thead_ (tr_ (mapM_ (th_ . toHtml) (["Category", "Carried In", "Assigned", "Activity", "Available"] :: [Text])))
-  tbody_ (mapM_ groupSection visibleGroups)
+budgetTable csrf ym groups categories categoryMonths =
+  div_ [class_ "table-wrapper", tabindex_ "0", role_ "region", ariaLabel_ "Budget categories"] $
+    table_ $ do
+      thead_ $
+        tr_ $ do
+          th_ "Category"
+          th_ [class_ "amount"] "Carried In"
+          th_ [class_ "amount"] "Assigned"
+          th_ [class_ "amount"] "Activity"
+          th_ [class_ "amount"] "Available"
+      tbody_ (mapM_ groupSection visibleGroups)
   where
     visibleGroups =
       [ (g, visibleRows)
@@ -214,7 +223,7 @@ budgetTable csrf ym groups categories categoryMonths = table_ $ do
 
     groupSection :: (CategoryGroup, [CategoryMonth]) -> Html ()
     groupSection (g, rows) = do
-      tr_ (th_ [colspan_ "5"] (toHtml (cgName g)))
+      tr_ [class_ "group-header"] (th_ [colspan_ "5"] (toHtml (cgName g)))
       mapM_ (categoryMonthRow csrf ym categories) rows
 
 isVisible :: [Category] -> CategoryMonth -> Bool
@@ -273,9 +282,12 @@ assignedCell csrf ym cm =
     $ do
       input_ [type_ "hidden", name_ "assignCategoryId", value_ (categoryIdText (cmCategory cm))]
       input_ [type_ "hidden", name_ "assignMonth", value_ (yearMonthToText ym)]
-      span_ [xShow_ "notEditing", xOn_ "click" "startEdit()", xText_ "displayValue"] (toHtml displayText)
+      span_
+        [class_ "inline-assign-display", xShow_ "notEditing", xOn_ "click" "startEdit()", xText_ "displayValue"]
+        (toHtml displayText)
       input_
-        [ xShow_ "editing"
+        [ class_ "inline-assign-input"
+        , xShow_ "editing"
         , xRef_ "input"
         , type_ "text"
         , name_ "assignAmount"
