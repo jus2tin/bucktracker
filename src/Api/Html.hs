@@ -68,6 +68,7 @@ page (CsrfToken tok) title content = doctypehtml_ $ do
           li_ (a_ [href_ "/accounts"] "Accounts")
           li_ (a_ [href_ "/categories"] "Categories")
           li_ (a_ [href_ "/transactions"] "Transactions")
+          li_ (a_ [href_ "/import"] "Import")
     main_ [class_ "container"] content
 
 -- | Wraps @content@ in 'page' unless this came from an HTMX request
@@ -136,10 +137,9 @@ hxTrigger_ = makeAttribute "hx-trigger"
 
 -- | Alpine.js attribute helpers. Strictly for ephemeral local UI state
 -- — never persistent data, never floating-point currency math
--- (DECISIONS.md §12). Not used anywhere yet; added now so every later
--- Phase 2 Track A step (dynamic split lines, live reconciliation math,
--- inline editing) reaches for the same names instead of each
--- reinventing its own 'makeAttribute' calls.
+-- (DECISIONS.md §12). Shared by every Alpine component in 'Api.Accounts',
+-- 'Api.Budget' and 'Api.Transactions' so they all reach for the same
+-- names instead of each reinventing its own 'makeAttribute' calls.
 xData_ :: Text -> Attribute
 xData_ = makeAttribute "x-data"
 

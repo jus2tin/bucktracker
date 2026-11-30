@@ -11,6 +11,7 @@ module Db.Account
   , listAccounts
   , archiveAccount
   , unarchiveAccount
+  , setAccountIban
   ) where
 
 import Data.Maybe (listToMaybe)
@@ -27,36 +28,46 @@ import Database.SQLite.Simple
   , query_
   )
 import Db.Field ()
-import Domain.Account (Account, unsafeReconstructAccount)
+import Domain.Account (Account, normalizeIban, unsafeReconstructAccount)
 import Domain.Error (DomainError)
 import Domain.Types (AccountId (..), AccountType)
 import Domain.Validation (nonEmptyName)
 
 instance FromRow Account where
-  fromRow = unsafeReconstructAccount <$> field <*> field <*> field <*> field
+  fromRow = unsafeReconstructAccount <$> field <*> field <*> field <*> field <*> field
 
--- | Validates the name and, if it's valid, inserts a new account. The
--- real ID comes from SQLite (@rowid@), so validation happens before the
--- insert, without having to make up a fake ID to call
--- 'Domain.Account.mkAccount' (see Domain.Validation).
-insertAccount :: Connection -> Text -> AccountType -> IO (Either DomainError Account)
-insertAccount conn name ty = case nonEmptyName "account" name of
+-- | Validates the name and, if it's valid, inserts a new account
+-- (with an optional, 'Domain.Account.normalizeIban'-normalized IBAN —
+-- "" when the caller has none to link yet). The real ID comes from
+-- SQLite (@rowid@), so validation happens before the insert, without
+-- having to make up a fake ID to call 'Domain.Account.mkAccount' (see
+-- Domain.Validation).
+insertAccount :: Connection -> Text -> AccountType -> Text -> IO (Either DomainError Account)
+insertAccount conn name ty rawIban = case nonEmptyName "account" name of
   Left err -> pure (Left err)
   Right validName -> do
+    let iban = normalizeIban rawIban
     execute
       conn
-      "INSERT INTO accounts (name, type, archived_at) VALUES (?, ?, NULL)"
-      (validName, ty)
+      "INSERT INTO accounts (name, type, archived_at, iban) VALUES (?, ?, NULL, ?)"
+      (validName, ty, iban)
     rowId <- lastInsertRowId conn
-    pure (Right (unsafeReconstructAccount (AccountId rowId) validName ty Nothing))
+    pure (Right (unsafeReconstructAccount (AccountId rowId) validName ty Nothing iban))
 
 getAccount :: Connection -> AccountId -> IO (Maybe Account)
 getAccount conn aid = do
-  rows <- query conn "SELECT id, name, type, archived_at FROM accounts WHERE id = ?" (Only aid)
+  rows <- query conn "SELECT id, name, type, archived_at, iban FROM accounts WHERE id = ?" (Only aid)
   pure (listToMaybe rows)
 
 listAccounts :: Connection -> IO [Account]
-listAccounts conn = query_ conn "SELECT id, name, type, archived_at FROM accounts ORDER BY id"
+listAccounts conn = query_ conn "SELECT id, name, type, archived_at, iban FROM accounts ORDER BY id"
+
+-- | Sets (or clears, via 'Nothing') an account's linked IBAN —
+-- 'Domain.Account.normalizeIban' is the caller's job here (the raw
+-- form field is already normalized once, at the 'Api.Accounts' edge,
+-- same division of labor as every other validated field).
+setAccountIban :: Connection -> AccountId -> Maybe Text -> IO ()
+setAccountIban conn aid iban = execute conn "UPDATE accounts SET iban = ? WHERE id = ?" (iban, aid)
 
 -- | Idempotent (@AND archived_at IS NULL@): archiving an already-
 -- archived account a second time is a no-op rather than overwriting its

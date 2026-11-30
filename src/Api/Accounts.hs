@@ -7,6 +7,7 @@ module Api.Accounts
   ) where
 
 import Data.Int (Int64)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Database.SQLite.Simple (Connection)
@@ -38,7 +39,7 @@ import qualified Db.Account as Db
 import Db.Backup (createTimestampedBackup)
 import qualified Db.Transaction as Db
 import Db.Tx (withReadSnapshot)
-import Domain.Account (Account (accId, accName, accType), isArchived)
+import Domain.Account (Account (accIban, accId, accName, accType), isArchived, normalizeIban)
 import Domain.Budget (accountBalance, clearedBalance)
 import Domain.Error (DomainError (EmptyName))
 import Domain.Transaction (Transaction (txStatus))
@@ -60,13 +61,18 @@ type AccountsApi =
     :<|> Header "HX-Request" Text :> "accounts" :> Capture "id" Int64 :> "archive" :> Post '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "accounts" :> Capture "id" Int64 :> "unarchive" :> Post '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "accounts" :> Capture "id" Int64 :> "reconcile" :> ReqBody '[FormUrlEncoded] ReconcileForm :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> "accounts" :> Capture "id" Int64 :> "iban" :> ReqBody '[FormUrlEncoded] SetAccountIbanForm :> Post '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "accounts" :> "backup" :> Post '[HTML] (Html ())
 
 -- | Field names must match the @name@ attributes of 'newAccountForm'
--- below — 'FromForm' parses by field name.
+-- below — 'FromForm' parses by field name. @accountIban@ is optional
+-- (Track C §4.1): a blank value normalizes to 'Nothing' via
+-- 'Domain.Account.normalizeIban'/'Db.Account.insertAccount', not a
+-- validation error.
 data NewAccountForm = NewAccountForm
   { name        :: Text
   , accountType :: Text
+  , accountIban :: Maybe Text
   }
   deriving stock (Generic)
   deriving anyclass (FromForm)
@@ -78,6 +84,17 @@ newtype ReconcileForm = ReconcileForm
   deriving stock (Generic)
   deriving anyclass (FromForm)
 
+-- | Field name must match the @name@ attribute of 'ibanCell' below
+-- (Track C §4.1): links (or, on a blank submission, unlinks) an
+-- existing account's IBAN after the fact, independent of
+-- 'NewAccountForm' — so existing Checking\/Savings accounts can be
+-- linked before importing a statement, without having to recreate them.
+newtype SetAccountIbanForm = SetAccountIbanForm
+  { iban :: Text
+  }
+  deriving stock (Generic)
+  deriving anyclass (FromForm)
+
 accountsServer :: ServerT AccountsApi AppM
 accountsServer =
   listAccountsHandler
@@ -85,6 +102,7 @@ accountsServer =
     :<|> archiveAccountHandler
     :<|> unarchiveAccountHandler
     :<|> reconcileAccountHandler
+    :<|> setAccountIbanHandler
     :<|> createBackupHandler
 
 -- | Exactly one pool checkout per request (Track B §1.4): 'renderFragment'
@@ -101,7 +119,7 @@ createAccountHandler hx form = do
   withConn $ \conn -> case accountTypeFromText (accountType form) of
     Nothing -> withError conn csrf hx "Unknown account type."
     Just ty -> do
-      result <- Db.insertAccount conn (name form) ty
+      result <- Db.insertAccount conn (name form) ty (fromMaybe "" (accountIban form))
       case result of
         Left (EmptyName _) -> withError conn csrf hx "Name must not be empty."
         Left _ -> withError conn csrf hx "Could not create account."
@@ -178,6 +196,16 @@ reconcileAccountHandler hx rawId form = do
                     <> ". Nothing was changed — check for a missing, duplicate, or uncleared transaction."
                 )
 
+-- | Links (or, on a blank submission, unlinks) an account's IBAN
+-- after the fact (Track C §4.1) — a no-op write on an unknown id,
+-- consistent with every other per-account handler here.
+setAccountIbanHandler :: Maybe Text -> Int64 -> SetAccountIbanForm -> AppM (Html ())
+setAccountIbanHandler hx rawId form = do
+  csrf <- askCsrfToken
+  withConn $ \conn -> do
+    Db.setAccountIban conn (AccountId rawId) (normalizeIban (iban form))
+    renderFragment conn csrf hx Nothing Nothing
+
 -- | Manual, user-triggered backup from the Accounts page (Track B
 -- §3.2): a verified, timestamped snapshot alongside the database
 -- (@\<dbDir\>\/backups\/bucktracker-*.db@, keeping the newest 20). Takes
@@ -236,6 +264,7 @@ newAccountForm csrf =
     $ div_ [class_ "form-grid"] $ do
       input_ [type_ "text", name_ "name", placeholder_ "Name"]
       select_ [name_ "accountType"] (mapM_ accountTypeOption [minBound .. maxBound])
+      input_ [type_ "text", name_ "accountIban", placeholder_ "IBAN (optional)"]
       button_ [type_ "submit"] "Add"
 
 -- | A single-button form posting to @\/accounts\/backup@ — see
@@ -260,6 +289,7 @@ accountsTable csrf accounts txs =
           th_ "Type"
           th_ [class_ "amount"] "Balance"
           th_ "Status"
+          th_ "IBAN"
           th_ ""
           th_ ""
       tbody_ (mapM_ (accountRow csrf txs) accounts)
@@ -270,10 +300,31 @@ accountRow csrf txs acc = tr_ $ do
   td_ (toHtml (accountTypeToText (accType acc)))
   td_ [class_ "amount"] (toHtml (centsToEuroText (accountBalance (accId acc) txs)))
   td_ (toHtml (statusText (isArchived acc)))
+  td_ (ibanCell csrf acc)
   td_ (archiveToggleButton csrf acc)
   td_ (reconcileCell csrf txs acc)
   where
     statusText archived = if archived then "Archived" else "Active" :: Text
+
+-- | Inline IBAN link\/edit field (Track C §4.1) — a plain text input
+-- pre-filled with the account's current 'accIban' (if any), submitting
+-- to 'setAccountIbanHandler' on "Save". No Alpine component needed:
+-- there's no live preview math here, just a value to persist, so a
+-- bare progressive-enhancement @\<form\>@ is enough.
+ibanCell :: CsrfToken -> Account -> Html ()
+ibanCell csrf acc =
+  let routePath = "/accounts/" <> accountIdText (accId acc) <> "/iban"
+  in csrfForm_
+       csrf
+       [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#accounts-content", hxSwap_ "outerHTML"]
+       $ div_ [class_ "reconcile-inline"] $ do
+         input_
+           [ type_ "text"
+           , name_ "iban"
+           , placeholder_ "IBAN"
+           , value_ (fromMaybe "" (accIban acc))
+           ]
+         button_ [type_ "submit", class_ "secondary outline btn-sm"] "Save"
 
 -- | One button that flips between "Archive" and "Unarchive" depending
 -- on the account's current status (same toggle-label shape as

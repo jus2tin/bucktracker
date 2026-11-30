@@ -1,7 +1,13 @@
+-- | Transaction repository: insert, read, update, reconcile and delete
+-- for all three 'Domain.Transaction.Categorization' kinds, including
+-- the shared-'Domain.Types.TransferId' bookkeeping a transfer's two
+-- legs need.
 module Db.Transaction
   ( insertInflow
   , insertSpending
   , insertTransfer
+  , insertTransferWithHash
+  , attachImportHash
   , getTransaction
   , listTransactionsForAccount
   , listTransactionsInMonth
@@ -327,7 +333,44 @@ insertTransfer conn (fromAccId, toAccId) day status amount
       toAcc <- requireAccount conn toAccId
       if not (sameBudgetStatus fromAcc toAcc)
         then pure (Left TransferRequiresMatchingBudgetStatus)
-        else Right <$> insertTransferRows conn (fromAccId, toAccId) day (status, status) amount
+        else Right <$> insertTransferRows conn (fromAccId, toAccId) day (status, status) (Nothing, Nothing) amount
+
+-- | Like 'insertTransfer', but attaches @importHash@ to the source
+-- ("from") leg only, leaving the counterpart leg unhashed (Track C
+-- §4.1) — used by @\/import\/commit@ when an imported row turns out to
+-- be an internal transfer. The counterpart leg stays unhashed until
+-- (if ever) the *other* account's own statement import recognizes it
+-- as the same transfer and links it via 'attachImportHash', per the
+-- spec's "CRITICAL Internal-Transfer Deduplication Rule" (§4.2).
+insertTransferWithHash
+  :: Connection
+  -> (AccountId, AccountId) -- ^ (from, to)
+  -> Day
+  -> TransactionStatus
+  -> Cents -- ^ the transferred amount, as a positive value
+  -> Maybe ImportHash
+  -> IO (Either DomainError (Transaction, Transaction))
+insertTransferWithHash conn (fromAccId, toAccId) day status amount importHash
+  | fromAccId == toAccId = pure (Left TransferRequiresDistinctAccounts)
+  | amount <= zeroCents = pure (Left TransferAmountMustBePositive)
+  | otherwise = withImmediateTransaction conn $ do
+      fromAcc <- requireAccount conn fromAccId
+      toAcc <- requireAccount conn toAccId
+      if not (sameBudgetStatus fromAcc toAcc)
+        then pure (Left TransferRequiresMatchingBudgetStatus)
+        else Right <$> insertTransferRows conn (fromAccId, toAccId) day (status, status) (importHash, Nothing) amount
+
+-- | Links an existing, not-yet-hashed 'Domain.Transaction.TransferLeg'
+-- row to an imported statement row from the *other* account's own
+-- import (§4.2's internal-transfer dedup rule): Checking's own import
+-- created both legs via 'insertTransferWithHash' (hashing only its own
+-- leg); when Savings' statement is imported later and recognizes that
+-- existing, still-unhashed Savings leg as the same transfer, this
+-- attaches *its* hash to that leg instead of a second transfer pair
+-- ever being inserted.
+attachImportHash :: Connection -> TransactionId -> ImportHash -> IO ()
+attachImportHash conn txId' importHash =
+  execute conn "UPDATE transactions SET import_hash = ? WHERE id = ?" (importHash, txId')
 
 -- | No validation of its own — the raw helper behind both
 -- 'insertTransfer' and 'updateTransfer' (see "$editing"). Must already
@@ -342,10 +385,11 @@ insertTransferRows
   -> (AccountId, AccountId)
   -> Day
   -> (TransactionStatus, TransactionStatus)
+  -> (Maybe ImportHash, Maybe ImportHash) -- ^ (from leg's hash, to leg's hash)
   -> Cents
   -> IO (Transaction, Transaction)
-insertTransferRows conn (fromAccId, toAccId) day (fromStatus, toStatus) amount =
-  insertBothLegs conn fromAccId toAccId day fromStatus toStatus amount
+insertTransferRows conn (fromAccId, toAccId) day (fromStatus, toStatus) (fromHash, toHash) amount =
+  insertBothLegs conn fromAccId toAccId day fromStatus toStatus fromHash toHash amount
 
 newtype UnknownAccount = UnknownAccount AccountId deriving stock (Show)
 instance Exception UnknownAccount
@@ -362,15 +406,17 @@ insertBothLegs
   -> Day
   -> TransactionStatus
   -> TransactionStatus
+  -> Maybe ImportHash
+  -> Maybe ImportHash
   -> Cents
   -> IO (Transaction, Transaction)
-insertBothLegs conn fromAccId toAccId day fromStatus toStatus amount = do
+insertBothLegs conn fromAccId toAccId day fromStatus toStatus fromHash toHash amount = do
   transferId <- allocateTransferId conn
-  fromTxId <- insertTransferLeg conn transferId fromAccId day fromStatus (negateCents amount) toAccId
-  toTxId <- insertTransferLeg conn transferId toAccId day toStatus amount fromAccId
+  fromTxId <- insertTransferLeg conn transferId fromAccId day fromStatus (negateCents amount) toAccId fromHash
+  toTxId <- insertTransferLeg conn transferId toAccId day toStatus amount fromAccId toHash
   pure
-    ( Transaction fromTxId fromAccId day "Transfer" fromStatus (TransferLeg transferId toAccId (negateCents amount)) Nothing
-    , Transaction toTxId toAccId day "Transfer" toStatus (TransferLeg transferId fromAccId amount) Nothing
+    ( Transaction fromTxId fromAccId day "Transfer" fromStatus (TransferLeg transferId toAccId (negateCents amount)) fromHash
+    , Transaction toTxId toAccId day "Transfer" toStatus (TransferLeg transferId fromAccId amount) toHash
     )
 
 allocateTransferId :: Connection -> IO TransferId
@@ -380,14 +426,14 @@ allocateTransferId conn = do
   TransferId <$> lastInsertRowId conn
 
 insertTransferLeg
-  :: Connection -> TransferId -> AccountId -> Day -> TransactionStatus -> Cents -> AccountId -> IO TransactionId
-insertTransferLeg conn transferId accId day status amount counterpartId = do
+  :: Connection -> TransferId -> AccountId -> Day -> TransactionStatus -> Cents -> AccountId -> Maybe ImportHash -> IO TransactionId
+insertTransferLeg conn transferId accId day status amount counterpartId importHash = do
   execute
     conn
     ( "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
-      \VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)"
+      \VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
     )
-    (accId, day, "Transfer" :: Text, status, "transfer" :: Text, amount, transferId, counterpartId)
+    (accId, day, "Transfer" :: Text, status, "transfer" :: Text, amount, transferId, counterpartId, importHash)
   TransactionId <$> lastInsertRowId conn
 
 -- The column list is deliberately spelled out literally three times
@@ -691,12 +737,18 @@ updateTransfer conn txId' (fromAccId, toAccId) day amount
   | otherwise = withReplaceable conn txId' precheck $ \tx siblings conn' ->
       let oldLegs = tx : siblings
           statusForAccount aid = maybe Uncleared txStatus (find ((== aid) . txAccount) oldLegs)
+          -- AUDIT-03.1-style preservation (Track C §4.1): a leg whose
+          -- account didn't change keeps whatever import hash it had;
+          -- a leg newly swapped onto a different account starts
+          -- unhashed, same as a brand new transfer's leg would.
+          hashForAccount aid = find ((== aid) . txAccount) oldLegs >>= txImportHash
       in Right
            <$> insertTransferRows
                  conn'
                  (fromAccId, toAccId)
                  day
                  (statusForAccount fromAccId, statusForAccount toAccId)
+                 (hashForAccount fromAccId, hashForAccount toAccId)
                  amount
   where
     precheck tx siblings = case expectTransferLeg tx siblings of

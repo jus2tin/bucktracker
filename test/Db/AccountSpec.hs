@@ -11,13 +11,13 @@ spec :: Spec
 spec = around withTestDb $
   describe "Db.Account" $ do
     it "rejects an empty name without adding a row" $ \conn -> do
-      result <- insertAccount conn "   " Checking
+      result <- insertAccount conn "   " Checking ""
       result `shouldBe` Left (EmptyName "account")
       accounts <- listAccounts conn
       accounts `shouldBe` []
 
     it "round-trips a valid account" $ \conn -> do
-      acc <- insertAccount conn "Checking Account" Checking >>= expectRight
+      acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
       accName acc `shouldBe` "Checking Account"
       accType acc `shouldBe` Checking
       isArchived acc `shouldBe` False
@@ -25,13 +25,13 @@ spec = around withTestDb $
       found `shouldBe` Just acc
 
     it "listAccounts returns all accounts, sorted by id" $ \conn -> do
-      a1 <- insertAccount conn "A" Checking >>= expectRight
-      a2 <- insertAccount conn "B" Tracking >>= expectRight
+      a1 <- insertAccount conn "A" Checking "" >>= expectRight
+      a2 <- insertAccount conn "B" Tracking "" >>= expectRight
       accounts <- listAccounts conn
       accounts `shouldBe` [a1, a2]
 
     it "archiveAccount sets archived_at, which persists on re-fetch" $ \conn -> do
-      acc <- insertAccount conn "Old Account" Cash >>= expectRight
+      acc <- insertAccount conn "Old Account" Cash "" >>= expectRight
       archiveAccount conn (accId acc)
       maybeArchived <- getAccount conn (accId acc)
       case maybeArchived of
@@ -39,7 +39,7 @@ spec = around withTestDb $
         Nothing -> expectationFailure "account disappeared after archiveAccount"
 
     it "archiveAccount is idempotent: archiving twice doesn't move the timestamp" $ \conn -> do
-      acc <- insertAccount conn "Old Account" Cash >>= expectRight
+      acc <- insertAccount conn "Old Account" Cash "" >>= expectRight
       archiveAccount conn (accId acc)
       firstArchive <- getAccount conn (accId acc)
       archiveAccount conn (accId acc)
@@ -47,7 +47,7 @@ spec = around withTestDb $
       fmap accArchivedAt secondArchive `shouldBe` fmap accArchivedAt firstArchive
 
     it "unarchiveAccount clears archived_at" $ \conn -> do
-      acc <- insertAccount conn "Old Account" Cash >>= expectRight
+      acc <- insertAccount conn "Old Account" Cash "" >>= expectRight
       archiveAccount conn (accId acc)
       unarchiveAccount conn (accId acc)
       maybeActive <- getAccount conn (accId acc)

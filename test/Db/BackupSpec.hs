@@ -31,7 +31,7 @@ spec = do
   around withTestDb $ do
     describe "Db.Backup.backupTo (online backup API)" $ do
       it "copies the current database to another file" $ \conn -> do
-        acc <- insertAccount conn "Checking Account" Checking >>= expectRight
+        acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
         withTempFile $ \destPath -> do
           result <- backupTo conn ":memory:" destPath
           result `shouldBe` Right ()

@@ -49,6 +49,7 @@ import Network.Wai
   , responseLBS
   , setRequestBodyChunks
   )
+import Network.Wai.Parse (defaultParseRequestBodyOptions, lbsBackEnd, parseRequestBodyEx)
 
 -- | 256-bit per-boot secret (64 lowercase hex characters from two v4
 -- UUIDs). Deliberately omits a stock 'Show' instance so the token
@@ -133,11 +134,13 @@ csrfAndBodyLimitMiddleware cfg app req respond
         bodyResult <- readBodyUpTo (maxBodyBytesForPath (pathInfo req)) req
         case bodyResult of
           Left () -> respond tooLargeResponse
-          Right bodyBytes -> case checkFinalCsrf cfg req bodyBytes of
-            Left msg -> respond (forbiddenResponse msg)
-            Right () -> do
-              req' <- replayBody bodyBytes req
-              app req' respond
+          Right bodyBytes -> do
+            csrfResult <- checkFinalCsrf cfg req bodyBytes
+            case csrfResult of
+              Left msg -> respond (forbiddenResponse msg)
+              Right () -> do
+                req' <- replayBody bodyBytes req
+                app req' respond
 
 isSafeMethod :: BS.ByteString -> Bool
 isSafeMethod m = m == methodGet || m == methodHead
@@ -191,6 +194,7 @@ readBodyUpTo limit req = go [] 0
 
 maxBodyBytesForPath :: [Text] -> Int
 maxBodyBytesForPath ["import", "preview"] = 10 * 1024 * 1024
+maxBodyBytesForPath ["import", "commit"] = 2 * 1024 * 1024
 maxBodyBytesForPath _ = 65536
 
 -- | Replays the already-fully-read @bodyBytes@ downstream exactly
@@ -209,26 +213,55 @@ replayBody bodyBytes req = do
           writeIORef sentRef True
           pure bodyBytes
 
--- | Layer C2 (unsafe methods): the HTMX header path, or the non-JS
--- progressive-enhancement @_csrf@ form field.
-checkFinalCsrf :: SecurityConfig -> Request -> BS.ByteString -> Either BS.ByteString ()
+-- | Layer C2 (unsafe methods): the HTMX header path, the non-JS
+-- progressive-enhancement @_csrf@ form field (@application/x-www-form-urlencoded@),
+-- or that same hidden @_csrf@ field inside a @multipart/form-data@ body
+-- (Track C's @\/import\/preview@ and @\/import\/commit@ file uploads,
+-- which can't be @x-www-form-urlencoded@ once a file is attached).
+--
+-- The multipart branch must never read @req@'s own body stream again
+-- here — 'csrfAndBodyLimitMiddleware' already drained it once, in full,
+-- into @bodyBytes@ via 'readBodyUpTo', and the real downstream
+-- 'Network.Wai.Application' still needs its own untouched replay of
+-- those same bytes afterward ('replayBody', called once by the caller
+-- *after* this function returns). So this builds its own throwaway,
+-- one-shot replay of @bodyBytes@ purely for
+-- 'Network.Wai.Parse.parseRequestBodyEx' to consume — a second,
+-- independent 'replayBody' call, never the one the caller goes on to
+-- hand to Servant — leaving @bodyBytes@ itself, and the eventual
+-- downstream replay, completely unaffected.
+checkFinalCsrf :: SecurityConfig -> Request -> BS.ByteString -> IO (Either BS.ByteString ())
 checkFinalCsrf cfg req bodyBytes = case lookup "X-CSRF-Token" (requestHeaders req) of
   Just v
-    | constTimeEq v expected -> Right ()
-    | otherwise -> Left csrfError
-  Nothing
-    | formMatches -> Right ()
-    | otherwise -> Left csrfError
+    | constTimeEq v expected -> pure (Right ())
+    | otherwise -> pure (Left csrfError)
+  Nothing -> do
+    matches <- formOrMultipartCsrfMatches
+    pure (if matches then Right () else Left csrfError)
   where
     expected = tokenBytes (secCsrfToken cfg)
     csrfError = "Forbidden: missing or invalid CSRF token"
-    formMatches =
-      isFormUrlEncoded (lookup hContentType (requestHeaders req))
-        && maybe False (\v -> constTimeEq v expected) (lookup "_csrf" (parseSimpleQuery bodyBytes))
+    contentType = lookup hContentType (requestHeaders req)
+
+    formOrMultipartCsrfMatches
+      | isFormUrlEncoded contentType =
+          pure (maybe False (\v -> constTimeEq v expected) (lookup "_csrf" (parseSimpleQuery bodyBytes)))
+      | isMultipartFormData contentType = do
+          -- A fresh, independent one-shot stream over the *already*
+          -- fully-read bodyBytes — not req's own (exhausted) stream,
+          -- and not the stream the real app will later consume.
+          parseReq <- replayBody bodyBytes req
+          (params, _files) <- parseRequestBodyEx defaultParseRequestBodyOptions lbsBackEnd parseReq
+          pure (maybe False (\v -> constTimeEq v expected) (lookup "_csrf" params))
+      | otherwise = pure False
 
 isFormUrlEncoded :: Maybe BS.ByteString -> Bool
 isFormUrlEncoded Nothing = False
 isFormUrlEncoded (Just ct) = "application/x-www-form-urlencoded" `BS.isPrefixOf` lowerBS (trimSpaces ct)
+
+isMultipartFormData :: Maybe BS.ByteString -> Bool
+isMultipartFormData Nothing = False
+isMultipartFormData (Just ct) = "multipart/form-data" `BS.isPrefixOf` lowerBS (trimSpaces ct)
 
 -- | Layer C2 (safe methods): refreshes @bt_csrf@ on every @GET@\/@HEAD@
 -- outside @\/static\/*@ unless a valid cookie is already present, so a

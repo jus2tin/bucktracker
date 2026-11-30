@@ -1,9 +1,12 @@
 module Domain.BudgetSpec (spec) where
 
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.Time (fromGregorian)
+import Domain.Account (accId, mkAccount)
 import Domain.Budget
-import Domain.Category (catId)
+import Domain.Category (catId, mkCategory)
 import Domain.Gen
-import Domain.Transaction (transactionAmount, txAccount, txDate, txStatus)
+import Domain.Transaction (TransactionLine (..), mkSpendingTransaction, transactionAmount, txAccount, txDate, txStatus)
 import Domain.Types
 import Test.Hspec
 import Test.QuickCheck
@@ -57,6 +60,58 @@ spec = do
               ]
             rta = readyToAssign zeroCents (wAccounts w) (wMonth w) (wAssignments w) (wTransactions w)
         in budgetBalancesAccounts (wAccounts w) categoryMonths rta (wTransactions w)
+
+  describe "categoryActivity (explicit cross-month boundary and sign-mixing cases)" $ do
+    it "counts a transaction on the last day of a month in that month, and one on the 1st in the next, never both" $
+      case (mkAccount (AccountId 1) "Checking" Checking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries") of
+        (Right acc, Right cat) ->
+          case (mkYearMonth 2026 11, mkYearMonth 2026 12) of
+            (Right november, Right december) ->
+              let line amt = TransactionLine (catId cat) amt :| []
+                  txNov = mkSpendingTransaction (TransactionId 1) (accId acc)
+                            (fromGregorian 2026 11 30) "Albert Heijn" Cleared (line (cents (-1000))) Nothing
+                  txDec = mkSpendingTransaction (TransactionId 2) (accId acc)
+                            (fromGregorian 2026 12 1) "Albert Heijn" Cleared (line (cents (-500))) Nothing
+                  txs = [txNov, txDec]
+              in do
+                   categoryActivity [acc] (catId cat) november txs `shouldBe` cents (-1000)
+                   categoryActivity [acc] (catId cat) december txs `shouldBe` cents (-500)
+            _ -> expectationFailure "mkYearMonth should succeed for a valid year/month"
+        _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
+
+    it "nets a negative expense line against a positive refund line in the same category and month" $
+      case (mkAccount (AccountId 1) "Checking" Checking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries") of
+        (Right acc, Right cat) ->
+          case mkYearMonth 2026 11 of
+            Right november ->
+              let linesNE = TransactionLine (catId cat) (cents (-2000)) :| [TransactionLine (catId cat) (cents 500)]
+                  tx = mkSpendingTransaction (TransactionId 1) (accId acc)
+                         (fromGregorian 2026 11 15) "Store" Cleared linesNE Nothing
+              in categoryActivity [acc] (catId cat) november [tx] `shouldBe` cents (-1500)
+            Left _ -> expectationFailure "mkYearMonth 2026 11 should succeed"
+        _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
+
+  describe "nextCarriedIn / rolloverCategoryMonth across a calendar-year boundary (December -> January)" $ do
+    it "carries a positive December balance forward into January of the next year" $
+      case (mkYearMonth 2026 12, mkYearMonth 2027 1) of
+        (Right december, Right january) ->
+          let decCm = CategoryMonth (CategoryId 1) december (cents 5000) (cents (-2000)) zeroCents
+              janCarriedIn = nextCarriedIn decCm
+              janCm = CategoryMonth (CategoryId 1) january (cents 2000) zeroCents janCarriedIn
+          in do
+               janCarriedIn `shouldBe` cents 3000
+               available janCm `shouldBe` cents 5000
+        _ -> expectationFailure "mkYearMonth should succeed for a valid year/month"
+
+    it "resets an overspent December balance to zero going into January, deducting the shortfall from Ready to Assign instead" $
+      case mkYearMonth 2026 12 of
+        Right december ->
+          let decCm = CategoryMonth (CategoryId 1) december (cents 1000) (cents (-1500)) zeroCents
+              r = rolloverCategoryMonth decCm
+          in do
+               nextCarriedIn decCm `shouldBe` zeroCents
+               rolloverRtaAdjustment r `shouldBe` cents (-500)
+        Left _ -> expectationFailure "mkYearMonth 2026 12 should succeed"
 
   describe "rolloverMonths (multi-month regression for invariant 1, DECISIONS.md §8 H-5)" $
     it "balances at every month in the sequence, not just the first" $

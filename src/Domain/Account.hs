@@ -1,17 +1,24 @@
+-- | The 'Account' domain type and its smart constructors: 'mkAccount'
+-- validates a new account, 'unsafeReconstructAccount' rebuilds one
+-- already-valid from storage (DECISIONS.md §8, M-10).
 module Domain.Account
   ( Account
   , accId
   , accName
   , accType
   , accArchivedAt
+  , accIban
   , mkAccount
   , unsafeReconstructAccount
   , isOnBudget
   , isArchived
   , sameBudgetStatus
+  , normalizeIban
   ) where
 
+import Data.Char (isAlphaNum, toUpper)
 import Data.Text (Text)
+import qualified Data.Text as Text
 import Data.Time (UTCTime)
 import Domain.Error (DomainError)
 import Domain.Types (AccountId, AccountType (..), isOnBudgetType)
@@ -24,17 +31,27 @@ import Domain.Validation (nonEmptyName)
 -- 'accArchivedAt': soft delete (DECISIONS.md §7) — 'Nothing' means
 -- active; an archived account keeps existing for historical
 -- transactions, but no longer belongs in new pickers.
+--
+-- 'accIban': optional, normalized (see 'normalizeIban') IBAN linking
+-- this account to a real bank account, so Track C's importer can
+-- auto-match an uploaded statement to the right account and
+-- auto-detect internal transfers via a counterparty IBAN match.
+-- 'Nothing' means not linked yet.
 data Account = Account
   { accId         :: AccountId
   , accName       :: Text
   , accType       :: AccountType
   , accArchivedAt :: Maybe UTCTime
+  , accIban       :: Maybe Text
   } deriving stock (Eq, Show)
 
--- | A newly created account is, by definition, not archived yet.
-mkAccount :: AccountId -> Text -> AccountType -> Either DomainError Account
-mkAccount aid name ty =
-  (\n -> Account aid n ty Nothing) <$> nonEmptyName "account" name
+-- | A newly created account is, by definition, not archived yet. The
+-- IBAN is taken raw (as it arrived from an HTML form field, "" when
+-- left blank) and normalized via 'normalizeIban' rather than requiring
+-- the caller to do that first.
+mkAccount :: AccountId -> Text -> AccountType -> Text -> Either DomainError Account
+mkAccount aid name ty rawIban =
+  (\n -> Account aid n ty Nothing (normalizeIban rawIban)) <$> nonEmptyName "account" name
 
 -- | Rebuilds an 'Account' from data that's already valid — a row read
 -- back from storage, which only exists because 'mkAccount'/'nonEmptyName'
@@ -44,8 +61,20 @@ mkAccount aid name ty =
 -- into an 'Account' without re-running validation on every read; it is
 -- not a second smart constructor, and any other caller is responsible
 -- for the invariant itself.
-unsafeReconstructAccount :: AccountId -> Text -> AccountType -> Maybe UTCTime -> Account
+unsafeReconstructAccount :: AccountId -> Text -> AccountType -> Maybe UTCTime -> Maybe Text -> Account
 unsafeReconstructAccount = Account
+
+-- | Uppercase, alphanumeric-only, every whitespace character stripped
+-- (so "NL91 ABNA 0417 164300", copy-pasted with its usual grouping
+-- spaces, and the bank's own compact "NL91ABNA0417164300" both
+-- normalize identically) — 'Nothing' for an empty or whitespace-only
+-- input, since "" isn't a meaningful IBAN to store. Shared by
+-- 'Domain.Import' for matching an uploaded statement's own account
+-- IBAN and counterparty IBANs against this same normalized form.
+normalizeIban :: Text -> Maybe Text
+normalizeIban raw =
+  let cleaned = Text.map toUpper (Text.filter isAlphaNum raw)
+  in if Text.null cleaned then Nothing else Just cleaned
 
 isOnBudget :: Account -> Bool
 isOnBudget = isOnBudgetType . accType

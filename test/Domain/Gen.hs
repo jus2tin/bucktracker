@@ -134,7 +134,7 @@ instance Arbitrary CategoryMonth where
 
 genAccount :: Int -> AccountType -> Gen Account
 genAccount n ty =
-  case mkAccount (AccountId (fromIntegral n)) (Text.pack ("Account " ++ show n)) ty of
+  case mkAccount (AccountId (fromIntegral n)) (Text.pack ("Account " ++ show n)) ty "" of
     Right acc -> pure acc
     Left _    -> genAccount n ty -- unreachable: the name is never empty
 

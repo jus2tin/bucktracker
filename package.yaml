@@ -59,6 +59,7 @@ library:
   dependencies:
   - bytestring
   - containers
+  - cryptohash-sha256 # Domain.Import.ImportHash: pure SHA-256 for the dedup fingerprint
   - direct-sqlite    # for Db.Backup: the online backup API isn't in sqlite-simple itself
   - directory        # XDG data path for the default DB file
   - envparse
@@ -75,6 +76,8 @@ library:
   - uuid
   - wai
   - wai-app-static
+  - wai-extra         # Network.Wai.Parse.parseRequestBodyEx: multipart /import uploads + CSRF
+  - xml-conduit       # Text.XML.parseLBS: pure CAMT.053 XML parsing, no TemplateHaskell
 
 executables:
   bucktracker-exe:

@@ -12,6 +12,7 @@ import WaiAppStatic.Types (MaxAge (NoMaxAge))
 import Api.Accounts (AccountsApi, accountsServer)
 import Api.Budget (BudgetApi, budgetServer)
 import Api.Categories (CategoriesApi, categoriesServer)
+import Api.Import (ImportApi, importServer)
 import Api.Middleware (SecurityConfig (..), securityMiddleware)
 import Api.Monad (AppEnv (appCsrfToken, appPort, appStaticDir), AppM, runAppM)
 import Api.Transactions (TransactionsApi, transactionsServer)
@@ -22,6 +23,7 @@ type RootApi =
     :<|> CategoriesApi
     :<|> TransactionsApi
     :<|> BudgetApi
+    :<|> ImportApi
     :<|> "static" :> Raw
 
 rootApi :: Proxy RootApi
@@ -46,6 +48,7 @@ server env =
     :<|> categoriesServer
     :<|> transactionsServer
     :<|> budgetServer
+    :<|> importServer env
     :<|> serveDirectoryWith (defaultWebAppSettings (appStaticDir env)) {ssMaxAge = NoMaxAge}
 
 -- | "/" redirects to "/budget", the closest thing to a dashboard today.
