@@ -11,7 +11,7 @@ import Test.Hspec
 import Test.Hspec.Wai
 
 spec :: Spec
-spec = with withTestApp $ do
+spec = withTestApp $ do
   describe "GET /" $
     it "redirects to /budget" $ do
       response <- get "/"

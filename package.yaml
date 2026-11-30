@@ -66,6 +66,7 @@ library:
   - envparse
   - filepath
   - http-api-data     # Web.FormUrlEncoded (FromForm) for HTMX forms
+  - http-types        # Api.Middleware: Host/Origin/Cookie header handling
   - lucid
   - mtl
   - resource-pool

@@ -22,7 +22,7 @@ thisMonth = do
     pad2 n = let s = show n in if n < 10 then "0" <> s else s
 
 spec :: Spec
-spec = with withTestApp $ do
+spec = withTestApp $ do
   describe "GET /budget" $ do
     it "shows an empty budget as long as there are no categories" $ do
       response <- get "/budget"

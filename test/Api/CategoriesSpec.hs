@@ -31,7 +31,7 @@ nextMonth = do
     pad2 n = let s = show n in if n < 10 then "0" <> s else s
 
 spec :: Spec
-spec = with withTestApp $ do
+spec = withTestApp $ do
   describe "GET /categories" $ do
     it "shows empty tables as long as there are no category groups" $
       get "/categories" `shouldRespondWith` 200

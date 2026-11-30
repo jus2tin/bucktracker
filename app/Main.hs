@@ -1,6 +1,7 @@
 module Main (main) where
 
 import Api (application)
+import Api.Middleware (generateCsrfToken)
 import Api.Monad (AppEnv (AppEnv))
 import Config (Config (configDbPath, configPort), loadConfig)
 import Control.Exception (bracket)
@@ -20,13 +21,16 @@ main = do
   hSetEncoding stderr utf8
   config <- loadConfig
   staticDir <- (</> "static") <$> getDataDir
+  -- Generated once per process (Track B §2.2): every previously-issued
+  -- @bt_csrf@ cookie is invalidated the moment the server restarts.
+  csrfToken <- generateCsrfToken
   -- 'bracket' (not a bare 'createPool'/let-it-leak): on a graceful
   -- shutdown (Ctrl-C/SIGTERM) or a Warp startup failure (e.g. the port
   -- is already in use), 'closePool' still runs and checkpoints the WAL
   -- back into the main database file (Track B §1.2) instead of leaving
   -- a @.db-wal@ for the next start to deal with.
   bracket (createPool (configDbPath config)) closePool $ \pool -> do
-    let env = AppEnv pool staticDir
+    let env = AppEnv pool staticDir (configPort config) csrfToken
     putStrLn ("bucktracker: database ready at " <> configDbPath config <> " (migrations applied).")
     putStrLn ("bucktracker: listening on http://localhost:" <> show (configPort config))
     -- Warp's plain 'run' binds to every network interface (defaultSettings'

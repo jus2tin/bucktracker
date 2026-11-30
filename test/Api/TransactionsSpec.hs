@@ -19,7 +19,7 @@ today :: IO String
 today = showGregorian . utctDay <$> getCurrentTime
 
 spec :: Spec
-spec = with withTestApp $ do
+spec = withTestApp $ do
   describe "GET /transactions" $ do
     it "shows an empty register as long as there are no transactions" $
       get "/transactions" `shouldRespondWith` 200

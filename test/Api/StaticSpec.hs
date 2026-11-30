@@ -9,7 +9,7 @@ import Test.Hspec
 import Test.Hspec.Wai
 
 spec :: Spec
-spec = with withTestApp $ do
+spec = withTestApp $ do
   describe "GET /static/pico.min.css" $
     it "serves the vendored stylesheet with a CSS content type" $ do
       response <- get "/static/pico.min.css"

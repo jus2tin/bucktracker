@@ -26,7 +26,8 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Html
-  ( errorBanner
+  ( csrfForm_
+  , errorBanner
   , hxPost_
   , hxSwap_
   , hxTarget_
@@ -38,7 +39,8 @@ import Api.Html
   , xShow_
   , xText_
   )
-import Api.Monad (AppM, resolveViewedMonth, withConn)
+import Api.Middleware (CsrfToken)
+import Api.Monad (AppM, askCsrfToken, resolveViewedMonth, withConn)
 import Api.Money (centsToEuroText, parseSignedEuros)
 import qualified Db.Account as Db
 import qualified Db.Assignment as Db
@@ -95,9 +97,11 @@ budgetServer = listBudgetHandler :<|> assignHandler
 -- 'withReadSnapshot' — happens on the single 'Connection' 'withConn'
 -- borrows here, never a second checkout partway through.
 listBudgetHandler :: Maybe Text -> AppM (Html ())
-listBudgetHandler monthParam = withConn $ \conn -> do
-  ym <- resolveViewedMonth monthParam
-  renderFragment conn Nothing ym Nothing
+listBudgetHandler monthParam = do
+  csrf <- askCsrfToken
+  withConn $ \conn -> do
+    ym <- resolveViewedMonth monthParam
+    renderFragment conn csrf Nothing ym Nothing
 
 -- | Assigning is signed on purpose (DECISIONS.md §12, Architect review
 -- S-2): once money has rolled over into a category from a previous
@@ -111,24 +115,26 @@ listBudgetHandler monthParam = withConn $ \conn -> do
 -- ('Db.listCategories'), the write ('Db.setAssignment'), and the
 -- final re-render all share the one 'Connection' 'withConn' borrows.
 assignHandler :: Maybe Text -> NewAssignmentForm -> AppM (Html ())
-assignHandler hx form = withConn $ \conn -> do
-  ym <- resolveViewedMonth (Just (assignMonth form))
-  case parseCategoryId (assignCategoryId form) of
-    Nothing -> withError conn hx ym "Unknown category."
-    Just cid -> case parseSignedEuros (assignAmount form) of
-      Nothing -> withError conn hx ym "Invalid amount."
-      Just amt -> do
-        categories <- Db.listCategories conn
-        case find ((== cid) . catId) categories of
-          Nothing -> withError conn hx ym "Unknown category."
-          Just cat
-            | isArchivedCategory cat -> withError conn hx ym "Cannot assign money to an archived category."
-            | otherwise -> do
-                Db.setAssignment conn cid ym amt
-                renderFragment conn hx ym Nothing
+assignHandler hx form = do
+  csrf <- askCsrfToken
+  withConn $ \conn -> do
+    ym <- resolveViewedMonth (Just (assignMonth form))
+    case parseCategoryId (assignCategoryId form) of
+      Nothing -> withError conn csrf hx ym "Unknown category."
+      Just cid -> case parseSignedEuros (assignAmount form) of
+        Nothing -> withError conn csrf hx ym "Invalid amount."
+        Just amt -> do
+          categories <- Db.listCategories conn
+          case find ((== cid) . catId) categories of
+            Nothing -> withError conn csrf hx ym "Unknown category."
+            Just cat
+              | isArchivedCategory cat -> withError conn csrf hx ym "Cannot assign money to an archived category."
+              | otherwise -> do
+                  Db.setAssignment conn cid ym amt
+                  renderFragment conn csrf hx ym Nothing
 
-withError :: Connection -> Maybe Text -> YearMonth -> Text -> IO (Html ())
-withError conn hx ym msg = renderFragment conn hx ym (Just msg)
+withError :: Connection -> CsrfToken -> Maybe Text -> YearMonth -> Text -> IO (Html ())
+withError conn csrf hx ym msg = renderFragment conn csrf hx ym (Just msg)
 
 -- | Every handler renders back through this, on the one 'Connection'
 -- it was already given. A plain (non-HTMX) request gets a full page
@@ -139,8 +145,8 @@ withError conn hx ym msg = renderFragment conn hx ym (Just msg)
 -- wrapped in one 'withReadSnapshot' (Track B §1.4) so they all see the
 -- same point-in-time view of the ledger, instead of each potentially
 -- racing a write landing on a different connection in between.
-renderFragment :: Connection -> Maybe Text -> YearMonth -> Maybe Text -> IO (Html ())
-renderFragment conn hx ym err = withReadSnapshot conn $ do
+renderFragment :: Connection -> CsrfToken -> Maybe Text -> YearMonth -> Maybe Text -> IO (Html ())
+renderFragment conn csrf hx ym err = withReadSnapshot conn $ do
   accounts <- Db.listAccounts conn
   groups <- Db.listCategoryGroups conn
   categories <- Db.listCategories conn
@@ -152,17 +158,18 @@ renderFragment conn hx ym err = withReadSnapshot conn $ do
       viewedBudget = budgetFor ym budgets
   pure
     ( pageOrFragment
+        csrf
         hx
         "Budget"
-        (budgetContent err ym groups categories (mbCategoryMonths viewedBudget) (mbReadyToAssign viewedBudget))
+        (budgetContent csrf err ym groups categories (mbCategoryMonths viewedBudget) (mbReadyToAssign viewedBudget))
     )
 
-budgetContent :: Maybe Text -> YearMonth -> [CategoryGroup] -> [Category] -> [CategoryMonth] -> Cents -> Html ()
-budgetContent err ym groups categories categoryMonths rta = div_ [id_ "budget-content"] $ do
+budgetContent :: CsrfToken -> Maybe Text -> YearMonth -> [CategoryGroup] -> [Category] -> [CategoryMonth] -> Cents -> Html ()
+budgetContent csrf err ym groups categories categoryMonths rta = div_ [id_ "budget-content"] $ do
   errorBanner err
   monthNav ym
   readyToAssignBanner rta
-  budgetTable ym groups categories categoryMonths
+  budgetTable csrf ym groups categories categoryMonths
 
 -- | @\<- Prev | YYYY-MM | Next -\>@, each a plain link to
 -- @\/budget?month=YYYY-MM@ — no JS needed, and it degrades to normal
@@ -191,8 +198,8 @@ readyToAssignBanner rta = p_ (toHtml ("Ready to Assign: " <> centsToEuroText rta
 -- in @categoryMonths@ (built from *every* category, archived or not)
 -- so invariant 1 keeps holding over the full ledger regardless of
 -- what's currently on screen.
-budgetTable :: YearMonth -> [CategoryGroup] -> [Category] -> [CategoryMonth] -> Html ()
-budgetTable ym groups categories categoryMonths = table_ $ do
+budgetTable :: CsrfToken -> YearMonth -> [CategoryGroup] -> [Category] -> [CategoryMonth] -> Html ()
+budgetTable csrf ym groups categories categoryMonths = table_ $ do
   thead_ (tr_ (mapM_ (th_ . toHtml) (["Category", "Carried In", "Assigned", "Activity", "Available"] :: [Text])))
   tbody_ (mapM_ groupSection visibleGroups)
   where
@@ -208,7 +215,7 @@ budgetTable ym groups categories categoryMonths = table_ $ do
     groupSection :: (CategoryGroup, [CategoryMonth]) -> Html ()
     groupSection (g, rows) = do
       tr_ (th_ [colspan_ "5"] (toHtml (cgName g)))
-      mapM_ (categoryMonthRow ym categories) rows
+      mapM_ (categoryMonthRow csrf ym categories) rows
 
 isVisible :: [Category] -> CategoryMonth -> Bool
 isVisible categories cm = not (archived && allZero)
@@ -216,11 +223,11 @@ isVisible categories cm = not (archived && allZero)
     archived = maybe False isArchivedCategory (find ((== cmCategory cm) . catId) categories)
     allZero = cmCarriedIn cm == zeroCents && cmAssigned cm == zeroCents && cmActivity cm == zeroCents
 
-categoryMonthRow :: YearMonth -> [Category] -> CategoryMonth -> Html ()
-categoryMonthRow ym categories cm = tr_ $ do
+categoryMonthRow :: CsrfToken -> YearMonth -> [Category] -> CategoryMonth -> Html ()
+categoryMonthRow csrf ym categories cm = tr_ $ do
   td_ (toHtml (categoryNameFor categories (cmCategory cm)))
   td_ [class_ "amount"] (toHtml (centsToEuroText (cmCarriedIn cm)))
-  td_ [class_ "amount"] (assignedCell ym cm)
+  td_ [class_ "amount"] (assignedCell csrf ym cm)
   td_ [class_ "amount"] (toHtml (centsToEuroText (cmActivity cm)))
   td_ [class_ "amount"] (toHtml (centsToEuroText (available cm)))
 
@@ -250,9 +257,10 @@ categoryMonthRow ym categories cm = tr_ $ do
 -- ever runs — so the very first field here that *can* contain a quote
 -- (a payee, an account/category name) would have broken out of the
 -- @'...'@ argument straight into that parser.
-assignedCell :: YearMonth -> CategoryMonth -> Html ()
-assignedCell ym cm =
-  form_
+assignedCell :: CsrfToken -> YearMonth -> CategoryMonth -> Html ()
+assignedCell csrf ym cm =
+  csrfForm_
+    csrf
     [ method_ "post"
     , action_ "/budget/assign"
     , hxPost_ "/budget/assign"

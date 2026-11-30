@@ -39,6 +39,7 @@ library
       Api.Budget
       Api.Categories
       Api.Html
+      Api.Middleware
       Api.Monad
       Api.Money
       Api.Transactions
@@ -84,6 +85,7 @@ library
     , envparse
     , filepath
     , http-api-data
+    , http-types
     , lucid
     , mtl
     , resource-pool
@@ -133,6 +135,7 @@ test-suite bucktracker-test
       Api.BudgetSpec
       Api.CategoriesSpec
       Api.MoneySpec
+      Api.SecuritySpec
       Api.Setup
       Api.StaticSpec
       Api.TransactionsSpec
