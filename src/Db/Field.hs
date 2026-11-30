@@ -65,6 +65,12 @@ instance ToField ImportHash where
 instance FromField ImportHash where
   fromField f = ImportHash <$> fromField f
 
+instance ToField RecurringRuleId where
+  toField (RecurringRuleId i) = toField i
+
+instance FromField RecurringRuleId where
+  fromField f = RecurringRuleId <$> fromField f
+
 instance ToField Cents where
   toField = toField . centsValue
 
@@ -88,6 +94,12 @@ instance ToField TransactionStatus where
 
 instance FromField TransactionStatus where
   fromField = parseTextField "TransactionStatus" transactionStatusFromText
+
+instance ToField RecurringCadence where
+  toField = SQLText . cadenceToText
+
+instance FromField RecurringCadence where
+  fromField = parseTextField "RecurringCadence" cadenceFromText
 
 -- | Shared helper for "TEXT column with a fixed set of valid values".
 parseTextField :: Typeable a => String -> (Text.Text -> Maybe a) -> Field -> Ok a

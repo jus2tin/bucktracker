@@ -71,4 +71,19 @@ data DomainError
     -- decided entirely by which account is "from" and which is "to",
     -- never by the amount itself.
     TransferAmountMustBePositive
+  | -- | A 'Domain.Recurring.RecurringRule''s amount was zero or negative.
+    RecurringAmountMustBePositive
+  | -- | A 'Domain.Recurring.RecurringRule''s expected billing day was
+    -- outside [1,31]. The 'Int' is the rejected day.
+    InvalidExpectedDay Int
+  | -- | A 'Domain.Recurring.RecurringRule''s anchor month didn't match
+    -- its cadence: present (and outside [1,12]) for a monthly rule, or
+    -- missing (or outside [1,12]) for a quarterly/annual one. The
+    -- 'Maybe' 'Int' is the rejected value, as submitted.
+    InvalidAnchorMonth (Maybe Int)
+  | -- | A 'Domain.Recurring.RecurringRule' targeted a category that
+    -- doesn't exist, or that's already archived — mirrors
+    -- 'ArchivedCategoryGroup': an archived category is a dead end for
+    -- new recurring rules too.
+    ArchivedTargetCategory
   deriving stock (Eq, Show)

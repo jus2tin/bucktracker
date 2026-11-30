@@ -15,6 +15,7 @@ import Api.Categories (CategoriesApi, categoriesServer)
 import Api.Import (ImportApi, importServer)
 import Api.Middleware (SecurityConfig (..), securityMiddleware)
 import Api.Monad (AppEnv (appCsrfToken, appPort, appStaticDir), AppM, runAppM)
+import Api.Recurring (RecurringApi, recurringServer)
 import Api.Reports (ReportsApi, reportsServer)
 import Api.Transactions (TransactionsApi, transactionsServer)
 
@@ -24,6 +25,7 @@ type RootApi =
     :<|> CategoriesApi
     :<|> TransactionsApi
     :<|> BudgetApi
+    :<|> RecurringApi
     :<|> ReportsApi
     :<|> ImportApi
     :<|> "static" :> Raw
@@ -50,6 +52,7 @@ server env =
     :<|> categoriesServer
     :<|> transactionsServer
     :<|> budgetServer
+    :<|> recurringServer
     :<|> reportsServer
     :<|> importServer env
     :<|> serveDirectoryWith (defaultWebAppSettings (appStaticDir env)) {ssMaxAge = NoMaxAge}

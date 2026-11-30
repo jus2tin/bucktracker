@@ -31,6 +31,7 @@ module Domain.Types
   , TransactionId (..)
   , TransferId (..)
   , ImportHash (..)
+  , RecurringRuleId (..)
 
     -- * Enums
   , AccountType (..)
@@ -41,6 +42,9 @@ module Domain.Types
   , transactionStatusToText
   , transactionStatusFromText
   , toggleCleared
+  , RecurringCadence (..)
+  , cadenceToText
+  , cadenceFromText
   ) where
 
 import Data.Int (Int64)
@@ -177,6 +181,10 @@ newtype TransactionId = TransactionId Int64
 newtype TransferId = TransferId Int64
   deriving stock (Eq, Ord, Show)
 
+-- | A 'Domain.Recurring.RecurringRule''s identity.
+newtype RecurringRuleId = RecurringRuleId Int64
+  deriving stock (Eq, Ord, Show)
+
 -- | Hash of an imported source transaction (CSV/CAMT.053, a later
 -- phase), used to deduplicate re-imports. Still unused in v0.1.
 newtype ImportHash = ImportHash Text
@@ -230,3 +238,22 @@ toggleCleared :: TransactionStatus -> TransactionStatus
 toggleCleared Uncleared  = Cleared
 toggleCleared Cleared    = Uncleared
 toggleCleared Reconciled = Reconciled
+
+-- | How often a 'Domain.Recurring.RecurringRule' bills. Orthogonal to
+-- which category the money lands in (DECISIONS.md, Track E §1).
+data RecurringCadence
+  = CadenceMonthly
+  | CadenceQuarterly
+  | CadenceAnnual
+  deriving stock (Eq, Ord, Show, Enum, Bounded)
+
+cadenceToText :: RecurringCadence -> Text
+cadenceToText CadenceMonthly   = "monthly"
+cadenceToText CadenceQuarterly = "quarterly"
+cadenceToText CadenceAnnual    = "annual"
+
+cadenceFromText :: Text -> Maybe RecurringCadence
+cadenceFromText "monthly"   = Just CadenceMonthly
+cadenceFromText "quarterly" = Just CadenceQuarterly
+cadenceFromText "annual"    = Just CadenceAnnual
+cadenceFromText _           = Nothing

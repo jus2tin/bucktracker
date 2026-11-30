@@ -19,12 +19,12 @@ spec = do
     describe "runMigrations" $ do
       it "leaves every migration file applied behind" $ \conn -> do
         rows <- query_ conn "SELECT filename FROM schema_migrations" :: IO [Only String]
-        length rows `shouldBe` 3
+        length rows `shouldBe` 4
 
       it "is idempotent: running it a second time changes nothing and doesn't fail" $ \conn -> do
         runMigrations conn -- withTestDb already ran it once; this is the second time
         rows <- query_ conn "SELECT filename FROM schema_migrations" :: IO [Only String]
-        length rows `shouldBe` 3
+        length rows `shouldBe` 4
 
   describe "applyMigration (H-4 regression: explicit UTF-8, not the system locale)" $ do
     it "applies a file containing multi-byte UTF-8 content (e.g. an accented character) without failing" $ do

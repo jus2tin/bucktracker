@@ -114,7 +114,7 @@ spec =
 
       bracket (createPool dbPath) closePool $ \pool -> do
         rows <- withConnection pool (\conn -> query_ conn "SELECT filename FROM schema_migrations") :: IO [Only String]
-        length rows `shouldBe` 3 -- 0001 (already applied) + 0002 and 0003 (just applied)
+        length rows `shouldBe` 4 -- 0001 (already applied) + 0002, 0003, and 0004 (just applied)
 
       backupFiles <- listDirectory backupsDir
       filter ("pre-migration-" `isPrefixOf`) backupFiles `shouldSatisfy` (not . null)

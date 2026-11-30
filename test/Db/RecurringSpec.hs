@@ -1,0 +1,215 @@
+module Db.RecurringSpec (spec) where
+
+import Control.Exception (SomeException, try)
+import Database.SQLite.Simple (Connection, Only (Only), execute)
+import Db.Assignment (listAllAssignments, setAssignment)
+import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
+import Db.Recurring
+import Db.Setup (expectRight, withTestDb)
+import Domain.Budget (Assignment (asgAmount))
+import Domain.Category (catId, cgId)
+import Domain.Error (DomainError (ArchivedTargetCategory))
+import Domain.Recurring
+import Domain.Types
+import Test.Hspec
+
+-- | Any SQLite exception (a CHECK/FOREIGN KEY constraint violation) —
+-- deliberately broad: these tests only care that the row was rejected
+-- at the schema level, not the exact exception shape.
+expectSqlRejection :: IO () -> IO ()
+expectSqlRejection action = do
+  result <- try action :: IO (Either SomeException ())
+  case result of
+    Left _  -> pure ()
+    Right _ -> expectationFailure "expected the migration's CHECK constraint to reject this row, but the insert succeeded"
+
+-- | A valid category to hang raw CHECK-constraint rows off of.
+withCategory :: Connection -> IO CategoryId
+withCategory conn = do
+  group <- insertCategoryGroup conn "Fixed Costs" >>= expectRight
+  cat <- insertCategory conn (cgId group) "Rent" >>= expectRight
+  pure (catId cat)
+
+-- | @2026-11@ — the fixed month every 'applyFundingPlan' test uses.
+november :: YearMonth
+november = case mkYearMonth 2026 11 of
+  Right ym -> ym
+  Left _   -> november -- unreachable: 2026/11 is always a valid YearMonth
+
+spec :: Spec
+spec = around withTestDb $
+  describe "Db.Recurring" $ do
+    describe "migration 0004 CHECK constraints" $ do
+      it "rejects amount <= 0" $ \conn -> do
+        cid <- withCategory conn
+        expectSqlRejection $
+          execute
+            conn
+            "INSERT INTO recurring_rules (name, payee_match, target_category_id, amount, cadence, expected_day, anchor_month, is_fixed_obligation) \
+            \VALUES ('Test', 'Test', ?, 0, 'monthly', 1, NULL, 0)"
+            (Only cid)
+
+      it "rejects an expected_day outside [1,31]" $ \conn -> do
+        cid <- withCategory conn
+        expectSqlRejection $
+          execute
+            conn
+            "INSERT INTO recurring_rules (name, payee_match, target_category_id, amount, cadence, expected_day, anchor_month, is_fixed_obligation) \
+            \VALUES ('Test', 'Test', ?, 1000, 'monthly', 32, NULL, 0)"
+            (Only cid)
+
+      it "rejects an invalid cadence" $ \conn -> do
+        cid <- withCategory conn
+        expectSqlRejection $
+          execute
+            conn
+            "INSERT INTO recurring_rules (name, payee_match, target_category_id, amount, cadence, expected_day, anchor_month, is_fixed_obligation) \
+            \VALUES ('Test', 'Test', ?, 1000, 'weekly', 1, NULL, 0)"
+            (Only cid)
+
+      it "rejects a monthly rule with a non-null anchor_month" $ \conn -> do
+        cid <- withCategory conn
+        expectSqlRejection $
+          execute
+            conn
+            "INSERT INTO recurring_rules (name, payee_match, target_category_id, amount, cadence, expected_day, anchor_month, is_fixed_obligation) \
+            \VALUES ('Test', 'Test', ?, 1000, 'monthly', 1, 3, 0)"
+            (Only cid)
+
+      it "rejects a quarterly rule with anchor_month outside [1,12]" $ \conn -> do
+        cid <- withCategory conn
+        expectSqlRejection $
+          execute
+            conn
+            "INSERT INTO recurring_rules (name, payee_match, target_category_id, amount, cadence, expected_day, anchor_month, is_fixed_obligation) \
+            \VALUES ('Test', 'Test', ?, 1000, 'quarterly', 1, 13, 0)"
+            (Only cid)
+
+    describe "insertRecurringRule / updateRecurringRule" $ do
+      it "round-trips a valid rule" $ \conn -> do
+        cid <- withCategory conn
+        rule <- insertRecurringRule conn "Netflix" "Netflix" cid (cents 1500) CadenceMonthly 15 Nothing False >>= expectRight
+        rrName rule `shouldBe` "Netflix"
+        rrAmount rule `shouldBe` cents 1500
+        isArchivedRecurringRule rule `shouldBe` False
+        fetched <- getRecurringRule conn (rrId rule)
+        fetched `shouldBe` Just rule
+
+      it "rejects a target category that doesn't exist" $ \conn -> do
+        result <- insertRecurringRule conn "Netflix" "Netflix" (CategoryId 999) (cents 1500) CadenceMonthly 15 Nothing False
+        result `shouldBe` Left ArchivedTargetCategory
+
+      it "rejects a target category that's already archived" $ \conn -> do
+        group <- insertCategoryGroup conn "Fixed Costs" >>= expectRight
+        cat <- insertCategory conn (cgId group) "Old Category" >>= expectRight
+        archiveCategory conn (catId cat)
+        result <- insertRecurringRule conn "Netflix" "Netflix" (catId cat) (cents 1500) CadenceMonthly 15 Nothing False
+        result `shouldBe` Left ArchivedTargetCategory
+
+      it "updateRecurringRule changes every mutable field" $ \conn -> do
+        cid1 <- withCategory conn
+        rule <- insertRecurringRule conn "Netflix" "Netflix" cid1 (cents 1500) CadenceMonthly 15 Nothing False >>= expectRight
+        group2 <- insertCategoryGroup conn "Discretionary" >>= expectRight
+        cat2 <- insertCategory conn (cgId group2) "Entertainment" >>= expectRight
+        let cid2 = catId cat2
+        result <- updateRecurringRule conn (rrId rule) "Netflix Premium" "Netflix" cid2 (cents 1999) CadenceQuarterly 1 (Just 1) True
+        case result of
+          Right (Just updated) -> do
+            rrName updated `shouldBe` "Netflix Premium"
+            rrAmount updated `shouldBe` cents 1999
+            rrCategoryId updated `shouldBe` cid2
+            rrCadence updated `shouldBe` CadenceQuarterly
+            rrIsFixedObligation updated `shouldBe` True
+          _ -> expectationFailure ("updateRecurringRule should have succeeded, got " ++ show result)
+
+      it "updateRecurringRule on an unknown id returns Right Nothing (404), not an error" $ \conn -> do
+        cid <- withCategory conn
+        result <- updateRecurringRule conn (RecurringRuleId 999) "X" "X" cid (cents 100) CadenceMonthly 1 Nothing False
+        result `shouldBe` Right Nothing
+
+      it "updateRecurringRule rejects retargeting to an archived category" $ \conn -> do
+        cid1 <- withCategory conn
+        rule <- insertRecurringRule conn "Netflix" "Netflix" cid1 (cents 1500) CadenceMonthly 15 Nothing False >>= expectRight
+        group2 <- insertCategoryGroup conn "Discretionary" >>= expectRight
+        cat2 <- insertCategory conn (cgId group2) "Old" >>= expectRight
+        let cid2 = catId cat2
+        archiveCategory conn cid2
+        result <- updateRecurringRule conn (rrId rule) "Netflix" "Netflix" cid2 (cents 1500) CadenceMonthly 15 Nothing False
+        result `shouldBe` Left ArchivedTargetCategory
+
+    describe "archiveRecurringRule / unarchiveRecurringRule" $ do
+      it "archiveRecurringRule sets archived_at, which persists on re-fetch" $ \conn -> do
+        cid <- withCategory conn
+        rule <- insertRecurringRule conn "Netflix" "Netflix" cid (cents 1500) CadenceMonthly 15 Nothing False >>= expectRight
+        archiveRecurringRule conn (rrId rule)
+        maybeArchived <- getRecurringRule conn (rrId rule)
+        case maybeArchived of
+          Just archived -> isArchivedRecurringRule archived `shouldBe` True
+          Nothing       -> expectationFailure "rule disappeared after archiveRecurringRule"
+
+      it "archiveRecurringRule is idempotent: archiving twice doesn't move the timestamp" $ \conn -> do
+        cid <- withCategory conn
+        rule <- insertRecurringRule conn "Netflix" "Netflix" cid (cents 1500) CadenceMonthly 15 Nothing False >>= expectRight
+        archiveRecurringRule conn (rrId rule)
+        firstArchive <- getRecurringRule conn (rrId rule)
+        archiveRecurringRule conn (rrId rule)
+        secondArchive <- getRecurringRule conn (rrId rule)
+        fmap rrArchivedAt secondArchive `shouldBe` fmap rrArchivedAt firstArchive
+
+      it "unarchiveRecurringRule clears archived_at" $ \conn -> do
+        cid <- withCategory conn
+        rule <- insertRecurringRule conn "Netflix" "Netflix" cid (cents 1500) CadenceMonthly 15 Nothing False >>= expectRight
+        archiveRecurringRule conn (rrId rule)
+        unarchiveRecurringRule conn (rrId rule)
+        maybeActive <- getRecurringRule conn (rrId rule)
+        case maybeActive of
+          Just active -> isArchivedRecurringRule active `shouldBe` False
+          Nothing     -> expectationFailure "rule disappeared after unarchiveRecurringRule"
+
+      it "archiveRecurringRule / unarchiveRecurringRule are no-ops on an unknown id" $ \conn -> do
+        archiveRecurringRule conn (RecurringRuleId 999)
+        unarchiveRecurringRule conn (RecurringRuleId 999)
+        rules <- listRecurringRules conn
+        rules `shouldBe` []
+
+    describe "applyFundingPlan" $ do
+      it "writes the required accrual into every underfunded category's assignment this month" $ \conn -> do
+        cid <- withCategory conn
+        _ <- insertRecurringRule conn "Rent" "Rent" cid (cents 100000) CadenceMonthly 1 Nothing True >>= expectRight
+        n <- applyFundingPlan conn november FundAll
+        n `shouldBe` 1
+        assigns <- listAllAssignments conn
+        map asgAmount assigns `shouldBe` [cents 100000]
+
+      it "is atomic and idempotent: a second call right after the first returns 0" $ \conn -> do
+        cid <- withCategory conn
+        _ <- insertRecurringRule conn "Rent" "Rent" cid (cents 100000) CadenceMonthly 1 Nothing True >>= expectRight
+        _ <- applyFundingPlan conn november FundAll
+        n2 <- applyFundingPlan conn november FundAll
+        n2 `shouldBe` 0
+
+      it "FundFixedOnly ignores a discretionary rule" $ \conn -> do
+        cid <- withCategory conn
+        _ <- insertRecurringRule conn "Netflix" "Netflix" cid (cents 1500) CadenceMonthly 1 Nothing False >>= expectRight
+        n <- applyFundingPlan conn november FundFixedOnly
+        n `shouldBe` 0
+        assigns <- listAllAssignments conn
+        assigns `shouldBe` []
+
+      it "sums two rules targeting the same category into one assignment" $ \conn -> do
+        cid <- withCategory conn
+        _ <- insertRecurringRule conn "Rent" "Rent" cid (cents 100000) CadenceMonthly 1 Nothing True >>= expectRight
+        _ <- insertRecurringRule conn "Vattenfall" "Vattenfall" cid (cents 8000) CadenceMonthly 1 Nothing True >>= expectRight
+        n <- applyFundingPlan conn november FundAll
+        n `shouldBe` 1
+        assigns <- listAllAssignments conn
+        map asgAmount assigns `shouldBe` [cents 108000]
+
+      it "never lowers an existing assignment that already exceeds the required accrual" $ \conn -> do
+        cid <- withCategory conn
+        _ <- insertRecurringRule conn "Netflix" "Netflix" cid (cents 1500) CadenceMonthly 1 Nothing False >>= expectRight
+        setAssignment conn cid november (cents 5000)
+        n <- applyFundingPlan conn november FundAll
+        n `shouldBe` 0
+        assigns <- listAllAssignments conn
+        map asgAmount assigns `shouldBe` [cents 5000]

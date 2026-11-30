@@ -390,6 +390,34 @@ details.entry-drawer > summary[role="button"]:focus-visible {
   fill: var(--pico-muted-border-color);
 }
 
+/* Recurring rule status badges (/recurring, Api.Recurring.statusBadge). */
+.badge-status {
+  display: inline-block;
+  padding: 0.15rem 0.5rem;
+  border-radius: var(--pico-border-radius);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.badge-paid {
+  background-color: color-mix(in oklab, var(--pico-ins-color) 18%, transparent);
+  color: var(--pico-ins-color);
+}
+.badge-funded {
+  background-color: color-mix(in oklab, var(--pico-primary) 18%, transparent);
+  color: var(--pico-primary);
+}
+.badge-due {
+  background-color: color-mix(in oklab, var(--pico-del-color) 18%, transparent);
+  color: var(--pico-del-color);
+}
+
+/* Subtle payee-match subtitle under a rule's name, when it differs
+   from the name itself (Api.Recurring.ruleRow). */
+.rule-payee-subtitle {
+  font-size: 0.78rem;
+  color: var(--pico-muted-color);
+}
+
 /* Inline reconcile row on /accounts. */
 .reconcile-inline {
   display: flex;

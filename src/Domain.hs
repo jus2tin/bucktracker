@@ -9,11 +9,13 @@ module Domain
   , module Domain.Category
   , module Domain.Transaction
   , module Domain.Budget
+  , module Domain.Recurring
   ) where
 
 import Domain.Account
 import Domain.Budget
 import Domain.Category
 import Domain.Error
+import Domain.Recurring
 import Domain.Transaction
 import Domain.Types

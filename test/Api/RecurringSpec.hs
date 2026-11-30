@@ -1,0 +1,181 @@
+module Api.RecurringSpec (spec) where
+
+import Api.Middleware (CsrfToken (unCsrfToken))
+import Api.Setup (bodyContains, bodyContainsCI, withRawTestApp, withTestApp)
+import qualified Data.ByteString.Lazy as LBS
+import qualified Data.Text.Encoding as TextEncoding
+import Network.HTTP.Types
+  ( hCookie
+  , hLocation
+  , methodPost
+  , status303
+  , status400
+  , status403
+  , status404
+  )
+import Network.HTTP.Types.URI (renderSimpleQuery)
+import Network.Wai (Application, defaultRequest, requestHeaderHost, requestHeaders, requestMethod)
+import Network.Wai.Test (SRequest (SRequest), SResponse (simpleBody, simpleHeaders, simpleStatus), runSession, setPath, srequest)
+import Test.Hspec
+import Test.Hspec.Wai
+
+spec :: Spec
+spec = do
+  withTestApp mainSpec
+  csrfSpec
+
+mainSpec :: SpecWith ((), Application)
+mainSpec = do
+  describe "GET /recurring" $ do
+    it "shows the empty state with KPI cards" $ do
+      response <- get "/recurring"
+      liftIO (bodyContains "Fixed Obligations / mo" response `shouldBe` True)
+      liftIO (bodyContains "None yet." response `shouldBe` True)
+
+    it "is a full page linking the vendored static assets, and the site nav links to it" $ do
+      response <- get "/recurring"
+      liftIO (bodyContains "/static/pico.min.css" response `shouldBe` True)
+      liftIO (bodyContainsCI "<!doctype html" response `shouldBe` True)
+      liftIO (bodyContains "href=\"/recurring\"" response `shouldBe` True)
+
+    it "shows a newly created fixed rule in the Fixed Obligations table" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Housing")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Rent"), ("groupId", "1")]
+      _ <-
+        postHtmlForm
+          "/recurring"
+          [ ("rfName", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00")
+          , ("rfCadence", "monthly"), ("rfExpectedDay", "1"), ("rfIsFixed", "true")
+          ]
+      response <- get "/recurring"
+      liftIO (bodyContains "Rent" response `shouldBe` True)
+      liftIO (bodyContains "1000.00" response `shouldBe` True)
+
+  describe "full CRUD roundtrip" $
+    it "creates, edits, archives, and unarchives a recurring rule" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Entertainment")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Streaming"), ("groupId", "1")]
+
+      createResp <-
+        postHtmlForm
+          "/recurring"
+          [("rfName", "Netflix"), ("rfCategoryId", "1"), ("rfAmount", "15.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "15")]
+      liftIO (simpleStatus createResp `shouldBe` status303)
+      afterCreate <- get "/recurring"
+      liftIO (bodyContains "Netflix" afterCreate `shouldBe` True)
+
+      editResp <-
+        postHtmlForm
+          "/recurring/1/edit"
+          [("rfName", "Netflix Premium"), ("rfCategoryId", "1"), ("rfAmount", "19.99"), ("rfCadence", "monthly"), ("rfExpectedDay", "15")]
+      liftIO (simpleStatus editResp `shouldBe` status303)
+      afterEdit <- get "/recurring"
+      liftIO (bodyContains "Netflix Premium" afterEdit `shouldBe` True)
+      liftIO (bodyContains "19.99" afterEdit `shouldBe` True)
+
+      archiveResp <- postHtmlForm "/recurring/1/archive" []
+      liftIO (simpleStatus archiveResp `shouldBe` status303)
+      afterArchive <- get "/recurring"
+      liftIO (bodyContains "Archived Rules" afterArchive `shouldBe` True)
+
+      unarchiveResp <- postHtmlForm "/recurring/1/unarchive" []
+      liftIO (simpleStatus unarchiveResp `shouldBe` status303)
+      afterUnarchive <- get "/recurring"
+      liftIO (bodyContains "Netflix Premium" afterUnarchive `shouldBe` True)
+
+  describe "validation errors (never a bare 500)" $ do
+    it "rejects an unknown category with a 400 and an error banner" $ do
+      response <-
+        postHtmlForm
+          "/recurring"
+          [("rfName", "X"), ("rfCategoryId", "999"), ("rfAmount", "10.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
+      liftIO (simpleStatus response `shouldBe` status400)
+      liftIO (bodyContains "Unknown category" response `shouldBe` True)
+
+    it "editing an unknown rule id returns 404" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Housing")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Rent"), ("groupId", "1")]
+      response <-
+        postHtmlForm
+          "/recurring/999/edit"
+          [("rfName", "X"), ("rfCategoryId", "1"), ("rfAmount", "10.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
+      liftIO (simpleStatus response `shouldBe` status404)
+
+    it "rejects an invalid /recurring/fund month with a 400" $ do
+      response <- postHtmlForm "/recurring/fund" [("frfMonth", "not-a-month"), ("frfMode", "fixed")]
+      liftIO (simpleStatus response `shouldBe` status400)
+
+  describe "POST /recurring/fund" $
+    it "funds fixed obligations into the budget, idempotently" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Housing")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Rent"), ("groupId", "1")]
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("inflowAccountId", "1"), ("inflowDate", "2026-11-01"), ("inflowPayee", "Salary"), ("inflowAmount", "2000.00")]
+      _ <-
+        postHtmlForm
+          "/recurring"
+          [ ("rfName", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00")
+          , ("rfCadence", "monthly"), ("rfExpectedDay", "1"), ("rfIsFixed", "true")
+          ]
+
+      fundResp <- postHtmlForm "/recurring/fund" [("frfMonth", "2026-11"), ("frfMode", "fixed")]
+      liftIO (simpleStatus fundResp `shouldBe` status303)
+      liftIO (lookup hLocation (simpleHeaders fundResp) `shouldBe` Just "/recurring?month=2026-11&funded=1")
+
+      afterFund <- get "/recurring?month=2026-11&funded=1"
+      liftIO (bodyContains "Funded 1 categories for 2026-11." afterFund `shouldBe` True)
+
+      budgetAfterFirst <- get "/budget?month=2026-11"
+      liftIO (bodyContains "1000.00" budgetAfterFirst `shouldBe` True)
+
+      -- A second click is a no-op: nothing left to fund, and the
+      -- budget page (in particular Ready to Assign) is byte-identical.
+      fundResp2 <- postHtmlForm "/recurring/fund" [("frfMonth", "2026-11"), ("frfMode", "fixed")]
+      liftIO (simpleStatus fundResp2 `shouldBe` status303)
+      liftIO (lookup hLocation (simpleHeaders fundResp2) `shouldBe` Just "/recurring?month=2026-11&funded=0")
+
+      afterFund2 <- get "/recurring?month=2026-11&funded=0"
+      liftIO (bodyContains "All recurring categories already funded for 2026-11." afterFund2 `shouldBe` True)
+
+      budgetAfterSecond <- get "/budget?month=2026-11"
+      liftIO (simpleBody budgetAfterSecond `shouldBe` simpleBody budgetAfterFirst)
+
+  describe "CSP compliance" $
+    it "never renders an inline style=\" attribute, even with rules and status badges present" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Housing")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Rent"), ("groupId", "1")]
+      _ <-
+        postHtmlForm
+          "/recurring"
+          [ ("rfName", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00")
+          , ("rfCadence", "monthly"), ("rfExpectedDay", "1"), ("rfIsFixed", "true")
+          ]
+      response <- get "/recurring"
+      liftIO (bodyContains "style=\"" response `shouldBe` False)
+
+csrfSpec :: Spec
+csrfSpec =
+  describe "CSRF enforcement" $
+    it "rejects a POST with no CSRF proof at all (no X-CSRF-Token header, no _csrf field) with 403" $
+      withRawTestApp $ \(csrf, app) -> do
+        let body =
+              LBS.fromStrict
+                ( renderSimpleQuery
+                    False
+                    [("rfName", "Netflix"), ("rfCategoryId", "1"), ("rfAmount", "10.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
+                )
+            req =
+              defaultRequest
+                { requestMethod = methodPost
+                , requestHeaderHost = Just "localhost:8080"
+                , requestHeaders =
+                    [ ("Host", "localhost:8080")
+                    , (hCookie, "bt_csrf=" <> TextEncoding.encodeUtf8 (unCsrfToken csrf))
+                    , ("Content-Type", "application/x-www-form-urlencoded")
+                    ]
+                }
+        resp <- runSession (srequest (SRequest (setPath req "/recurring") body)) app
+        simpleStatus resp `shouldBe` status403

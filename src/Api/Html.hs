@@ -65,6 +65,7 @@ page (CsrfToken tok) title content = doctypehtml_ $ do
         ul_ (li_ (strong_ "Bucktracker"))
         ul_ $ do
           li_ (a_ [href_ "/budget"] "Budget")
+          li_ (a_ [href_ "/recurring"] "Recurring")
           li_ (a_ [href_ "/reports"] "Reports")
           li_ (a_ [href_ "/accounts"] "Accounts")
           li_ (a_ [href_ "/categories"] "Categories")
