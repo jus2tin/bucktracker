@@ -11,7 +11,8 @@ tells you which of them to open and why:
   current "how it fits together, and where to change it" reference.
   This guide quotes it a lot, but when the two ever disagree, trust
   `ARCHITECTURE.md` — it's updated every time the system changes;
-  this guide is a snapshot written to teach, not to track drift.
+  this guide is maintained alongside major milestones as a teaching map,
+  while `ARCHITECTURE.md` stays the line-by-line source of truth.
 - **[`DECISIONS.md`](../../DECISIONS.md)** is *why* each choice was
   made, written down **before** the code existed, with running notes
   on what's still open.
@@ -281,6 +282,8 @@ that `POST`s.
 app/Main.hs          Entry point: loads Config, opens the connection
                       pool inside `bracket`, handles --integrity-check
                       / --backup CLI flags, starts Warp on 127.0.0.1.
+src/Config.hs        Loads BUCKTRACKER_PORT and BUCKTRACKER_DB_PATH via
+                      `envparse` with a platform-independent XDG default.
 
 src/Api/              <- Servant routes + handlers. HTTP in, HTML out.
   Api.hs                 RootApi: the combined route type, and `application`.
@@ -292,6 +295,7 @@ src/Api/              <- Servant routes + handlers. HTTP in, HTML out.
   Api/Categories.hs      /categories routes + handlers.
   Api/Transactions.hs    /transactions routes + handlers (the biggest one).
   Api/Budget.hs          /budget routes + handlers.
+  Api/Import.hs          /import upload, preview & batch commit.
 
 src/Domain/           <- Pure business logic. No IO, no SQL, no HTTP.
   Domain.hs               Re-exports every submodule for Api/Db to import.
@@ -302,6 +306,8 @@ src/Domain/           <- Pure business logic. No IO, no SQL, no HTTP.
   Domain/Category.hs      CategoryGroup, Category + their smart constructors.
   Domain/Transaction.hs   Transaction, Categorization, the three invariants.
   Domain/Budget.hs        The whole money engine: rollover, Ready to Assign.
+  Domain/Import.hs        Shared importer types & window-invariant ImportHash.
+  Domain/Import/          CAMT.053 XML & ABN AMRO .TAB pure statement parsers.
 
 src/Db/               <- SQLite queries. Talks to Domain's types.
   Db/Pool.hs              Connection pool, pragmas, pre-migration backups.
@@ -313,6 +319,7 @@ src/Db/               <- SQLite queries. Talks to Domain's types.
   Db/Category.hs          Categories & groups: same shape as Db/Account.hs.
   Db/Assignment.hs        The smallest Db module — read this one first.
   Db/Transaction.hs       The biggest: insert/update/delete/reconcile.
+  Db/Import.hs            Duplicate classification & atomic commitImportBatch.
 
 migrations/           Numbered, hand-written .sql files. Never edited
                        once merged — a schema change is always a new file.
@@ -326,6 +333,7 @@ test/                 hspec + QuickCheck. Mirrors src/'s structure.
                           shared Arbitrary instances and generators.
   Db/*Spec.hs             Fresh in-memory SQLite per test.
   Api/*Spec.hs            hspec-wai, full middleware stack, in-memory DB.
+  fixtures/               Synthetic, anonymized bank-statement fixtures.
 ```
 
 **If you only remember one navigation trick:** a module's test file
@@ -500,8 +508,8 @@ transaction's lines don't always divide evenly — splitting €10.00
 always, exactly, the original amount:
 
 ```haskell
-splitEvenly (cents 1000) 3  ==  [cents 334, cents 333, cents 333] :| []
---           ^^^^^^^^^^ sums back to exactly 1000, not 999 or 1001
+splitEvenly (cents 1000) 3  ==  cents 334 :| [cents 333, cents 333]
+--                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ sums back to exactly 1000, not 999 or 1001
 ```
 
 This isn't just a happy coincidence of the algorithm — it's a
@@ -521,23 +529,24 @@ using the exact same `negateCents` convention that turns a typed
 `40.00` into a stored `-€40` for an ordinary expense. An inflow is
 normally positive (income); a *negative* inflow is an **opening
 balance correction**. A transfer's amount, by contrast, is always
-entered and stored strictly positive — its direction is already
-chosen by which account is "from" and which is "to", so letting the
-amount's sign *also* mean something would be two conflicting ways to
-say the same thing. (This exact rule — a transfer's amount must be
-strictly positive — is `TransferAmountMustBePositive`, enforced in
-`mkTransferPair`.)
+entered strictly positive (and stored as `-amount` on the outgoing leg
+and `+amount` on the incoming leg) — its direction is already chosen by
+which account is "from" and which is "to", so letting the amount's sign
+*also* mean something would be two conflicting ways to say the same
+thing. (This exact rule — a transfer's amount must be strictly positive
+— is `TransferAmountMustBePositive`, enforced in `mkTransferPair`.)
 
 **Why this all matters in practice:** none of the arithmetic above
 ever touches a `Double`. If you ever catch yourself about to write
 `fromIntegral cents / 100.0` to display a euro amount, stop — the
 euro-formatting helpers already exist in `Api.Money`
 (`centsToEuroText` and friends), and they stay in integer arithmetic
-the whole way. The one place floating point is allowed to exist at all
-is as a **live preview** in the browser, in `static/app.js`
-(`parseEuroCents`/`formatEuroCents`) — and even there, it works in
-integer cents internally, never `parseFloat` addition; see
-`DECISIONS.md` §12 for why that boundary is non-negotiable.
+the whole way. The one place JavaScript handles amounts at all is as a
+**live preview** in the browser, in `static/app.js`
+(`parseEuroCents`/`formatEuroCents`) — and even there, it parses strings
+directly into integer cents internally and never does floating-point
+addition; see `DECISIONS.md` §12 for why that boundary is
+non-negotiable.
 
 ---
 
@@ -632,9 +641,11 @@ see below). All three, plus our own `static/app.js` and
 and need no network access at all once `stack build` has run once.
 
 **The one Alpine rule that matters, and why.** The page sets
-`script-src 'self'` in its Content-Security-Policy — no inline
-scripts, and (because of the CSP Alpine build) no `eval`'d expressions
-either. That means an `x-data="..."` attribute can **never** contain a
+`script-src 'self'; style-src 'self'` in its Content-Security-Policy —
+no inline scripts, no inline `<style>` or `style="..."` attributes
+(HTMX's boot-time indicator style injection is disabled via
+`<meta name="htmx-config">` and supplied in `static/app.css` instead),
+and (because of the CSP Alpine build) no `eval`'d expressions either. That means an `x-data="..."` attribute can **never** contain a
 dynamically interpolated server value — `x-data="{ value: '<%=
 someUserInput %>' }"` is exactly the kind of thing a CSP is designed to
 make impossible, and also exactly the kind of thing that's tempting to
@@ -699,11 +710,7 @@ through the usual code-review path.
 This is a strict **file-ownership firewall**, not a suggestion — it
 exists to avoid duplicated token spend, avoid two concurrent sessions
 colliding on the same files, and make sure every line of code gets
-reviewed by something that didn't write it. (This very guide is an
-explicit, one-off exception the Product Owner asked for — note it's
-scoped to a brand-new folder, not an edit to any file either model
-already owns, and it was written to the *same* standard of grounding
-in real source that everything else here is held to.)
+reviewed by something that didn't write it.
 
 **The milestone loop** a feature actually goes through:
 
@@ -823,6 +830,7 @@ between test and production configuration.
 ```sh
 stack test --fast --test-arguments="--format=progress"      # the normal way
 stack test --fast --ghc-options="-Werror"                   # exactly what CI runs
+hlint src app test                                          # CI lint gate (HLint 3.10, fail-on: warning)
 stack test --fast --test-arguments="--format=specdoc"       # readable output, while debugging
 stack test --fast --test-arguments='-m "rolloverCategoryMonth"'  # one describe/it block
 ```
@@ -922,34 +930,37 @@ you're most likely to bump into early. That's the whole goal.
   SQLite WAL concurrency + online backups + `--integrity-check`/
   `--backup` CLI flags, and a zero-warning `-Werror` CI pipeline.
 - **`v0.1.1` UI & UX polish:** horizontal month navigation, dark-mode-
-  aware banners, compact per-row actions, and the `:has()`-based
-  inline edit sub-row.
-
-**In progress — Track C: ABN AMRO bank statement import.** Parses
-`CAMT.053` (ISO 20022 XML) and ABN AMRO's `.TAB` export format into a
-preview, lets you pick categories/transfers/inflows per row before
-committing, and deduplicates re-imports via a deterministic
-`ImportHash` — the `txImportHash` field has existed on `Transaction`
-since Phase 1 specifically so this track wouldn't need a schema
-migration to retrofit it. Spec: `docs/phases/track-c-abn-amro-import-spec.md`.
+  aware banners, compact per-row actions, unframed `Edit >` buttons,
+  and the `:has()`-based inline edit sub-row.
+- **Track C — ABN AMRO bank statement import (`/import`):** pure
+  `CAMT.053` (ISO 20022 XML) and ABN AMRO `.TAB`/`.TXT` parsers
+  (`Domain.Import.*`), window-invariant SHA-256 `ImportHash`
+  deduplication, optional `accounts.iban` matching (`0003_account_iban.sql`),
+  stateless preview → atomic batch commit (`Db.Import.commitImportBatch`),
+  multipart CSRF verification, and CSP-safe `applyToSamePayee` fill-down
+  (`79c8bc9`, `d005635`).
 
 **Planned next, in order:**
 
-- **Track D — Reporting.** Zero-JS, inline-SVG Net-Worth and Monthly
-  Spending views at `/reports`, plus `/forecast` — a *pure simulation*
-  layered on top of the real ledger, never a write to `transactions`.
-  This is the architectural reason `Domain.Transaction`/`Domain.Budget`
-  must never be taught to understand "future" data: the real ledger
-  stays strictly historical forever, and a forecast is read-only, fed
-  synthetic activity through the *same* `rolloverCategoryMonth`/
-  `available` functions the real budget uses.
-- **Track E — Recurring obligations & sinking funds.** `/recurring`,
-  targeting each recurring item's *natural* budget category (Netflix
+- **Track D — Reporting (`/reports`).** Zero-JS, inline-SVG Net-Worth
+  and Monthly Spending views (`src/Domain/Report.hs` + `src/Api/Svg.hs`),
+  summarizing historical `OnBudget` cash and `Tracking` assets/debts
+  with strict integer `BasisPoints` math.
+- **Track E — Recurring obligations & sinking funds (`/recurring`).**
+  Targets each recurring item's *natural* budget category (Netflix
   under Entertainment, rent under Housing — never a catch-all
   "Subscriptions" group) with an orthogonal `is_fixed_obligation` flag
   separating non-negotiable bills from cancellable subscriptions, plus
   `1/3`-quarterly and `1/12`-annual integer-cent sinking-fund accruals
   and a one-click idempotent "Fund Recurring" action.
+- **Track F — Future projections & saved scenarios (`/forecast`).** A
+  *pure simulation* (`src/Domain/Projection.hs`) layered on top of the
+  real ledger and Track E's recurring rules — never writing to
+  `transactions` — supporting `3m..24m` monthly cash-flow/envelope
+  runways, `5y..20y` multi-year net-worth compounding in integer
+  `BasisPoints`, saved named scenarios (e.g. "Baseline" vs. "Buy a Car"),
+  emergency runway KPI, and a zero-JS SVG continuation chart. Spec:
+  `docs/phases/track-f-projections-spec.md`.
 
 **Deliberately out of scope for now** (and why): multi-currency (EUR
 only — a `Currency` field would be real work with zero current demand

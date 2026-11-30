@@ -16,10 +16,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Run HLint
-        uses: haskell-actions/hlint-scan@v2
+      - name: Set up HLint
+        uses: haskell-actions/hlint-setup@v2
         with:
-          path: "src/ app/ test/"
+          version: "3.10"
+      - name: Run HLint
+        uses: haskell-actions/hlint-run@v2
+        with:
+          path: '["src/", "app/", "test/"]'
+          fail-on: warning
 
   build-and-test:
     name: Build & Test (${{ matrix.os }})
@@ -29,15 +34,22 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     env:
-      STACK_ROOT: ${{ runner.os == 'Windows' && 'C:\sr' || '/home/runner/.stack' }}
+      STACK_ROOT: ${{ matrix.os == 'windows-latest' && 'C:\sr' || '/home/runner/.stack' }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Cache Stack root & snapshot dependencies
+      - name: Set up Haskell Stack
+        uses: haskell-actions/setup@v2
+        with:
+          enable-stack: true
+          stack-no-global: true
+
+      - name: Cache Stack root, programs & snapshot dependencies
         uses: actions/cache@v4
         with:
           path: |
             ${{ env.STACK_ROOT }}
+            ~/AppData/Local/Programs/stack
             .stack-work
           key: stack-${{ runner.os }}-${{ hashFiles('stack.yaml', 'stack.yaml.lock', 'package.yaml') }}
           restore-keys: |
@@ -49,8 +61,9 @@ jobs:
       - name: Verify CLI integrity-check and backup flags on fresh DB
         shell: bash
         run: |
-          TMP_DB="$(mktemp -u).db"
-          TMP_BACKUP="$(mktemp -u).db"
+          TMP_DB="$RUNNER_TEMP/bucktracker-ci-smoke.db"
+          TMP_BACKUP="$RUNNER_TEMP/bucktracker-ci-backup.db"
+          rm -f "$TMP_DB" "$TMP_DB-wal" "$TMP_DB-shm" "$TMP_BACKUP"
           BUCKTRACKER_DB_PATH="$TMP_DB" stack exec bucktracker-exe -- --integrity-check
           BUCKTRACKER_DB_PATH="$TMP_DB" stack exec bucktracker-exe -- --backup "$TMP_BACKUP"
           rm -f "$TMP_DB" "$TMP_DB-wal" "$TMP_DB-shm" "$TMP_BACKUP"

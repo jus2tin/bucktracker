@@ -122,31 +122,29 @@
 
 ---
 
-## Track C — Bank Statement Import
+## Track C — ABN AMRO Bank Statement Import (`/import`)
 
-**Goal:** Eliminate manual data-entry drudgery via CSV / CAMT.053 bank statement import, with deterministic deduplication so re-importing the same statement is always safe. Split out from the original Track B (2026-11-27 amendment above) so this sizable, self-contained feature gets its own review/merge unit instead of riding along with security and concurrency hardening. Does not block the `v0.1.0` tag — it may land before or after that tag.
+**Goal:** Eliminate manual data-entry drudgery via ABN AMRO (`CAMT.053` & `.TAB`/`.TXT`) bank statement import, with window-invariant SHA-256 deduplication so re-importing overlapping 18-month exports is always safe (`79c8bc9`, `d005635`).
 
-### Step 10 — Bank Statement Import: CSV & CAMT.053 with `ImportHash` Deduplication (`DECISIONS.md` §12)
-- [ ] **Pure Import Engine (`src/Domain/Import.hs`, `Domain/Import/Csv.hs`, `Domain/Import/Camt053.hs`):**
-  - Define `RawStatementRow` (`rsrDate :: Day`, `rsrAmount :: Cents`, `rsrPayee :: Text`, `rsrDescription :: Text`, `rsrBankRef :: Maybe Text`, `rsrImportHash :: ImportHash`).
-  - **CAMT.053 parser (ISO 20022 XML):** Parse `<BkToCstmrStmt>` / `<Stmt>` / `<Ntry>` entries (booking/value date, EUR `<Amt>` signed via `<CdtDbtInd>` `CRDT`/`DBIT`, debtor/creditor `<RltdPties>` name, `<RmtInf>` remittance description, and `<AcctSvcrRef>` / `<EndToEndId>`), using a lightweight pure XML package from `lts-24.68` (e.g., `xml` or `xml-conduit`, no TemplateHaskell). Reject non-EUR statements with a clear `DomainError`.
-  - **CSV parser:** Total parser supporting `,` and `;` delimiters, quoted fields, ISO (`YYYY-MM-DD`) and European (`DD-MM-YYYY` / `DD/MM/YYYY`) dates, and `.` / `,` decimal amounts (single signed column or separate Debit/Credit columns) via clean column-mapping presets.
-  - **Collision-safe deterministic `ImportHash`:** Compute a canonical SHA-256 hex digest (e.g., via `crypton` / `cryptohash-sha256` in `lts-24.68`) over `(accountId, isoDate, centsValue, bankRefOrPayeeAndDesc, occurrenceIndexInFile)`. Including `occurrenceIndexInFile` (0th, 1st, 2nd identical tuple in that statement) ensures two real €2.50 coffees on the same day are **both** imported, while uploading the exact same statement file a second time skips 100% of rows!
-- [ ] **Database Deduplication & Atomic Batch Commit (`src/Db/Import.hs` or `Db.Transaction`):**
-  - `findExistingImportHashes :: Connection -> AccountId -> [ImportHash] -> IO (Set ImportHash)` to flag already-imported rows during preview.
-  - `commitImportedTransactions` inside a single `BEGIN IMMEDIATE` transaction: inserts selected rows as `Cleared` (`Inflow`, `Categorized`, or `Transfer` via `insertTransfer` when matched to another account), skipping any row whose `(account_id, import_hash)` already exists, and upholding `isOnBudget` / `sameBudgetStatus` invariants.
-- [ ] **Import Preview & Categorization UI (`src/Api/Import.hs`, mounted at `/import` + nav link):**
-  - **Step 1 (Upload):** Select target `Account`, format (`CAMT.053 XML` or `CSV` preset), and upload statement file (via bounded `wai-extra` multipart parsing or `servant-multipart`, no TH).
-  - **Step 2 (Interactive Preview & Categorize):** Render parsed rows in a Pico table showing new rows vs. *"Already imported — will skip"* badges:
-    - On `Tracking` accounts, new rows default directly to `Inflow` adjustments (one click to import).
-    - On `OnBudget` accounts, inflows default to `Ready to Assign` (or an optional category), while expenses require selecting a `Category` (or `Transfer` counterpart account) — preserving Invariant 5! Include an Alpine convenience helper so picking a category for `"Albert Heijn"` offers to auto-fill the same category on other `"Albert Heijn"` rows in the preview before submitting.
-  - **Step 3 (Commit):** `POST /import/commit` persists all categorized rows atomically and redirects/renders a summary banner (`"Imported N transactions (M duplicates skipped)"`).
-- [ ] **Tests:** `test/Domain/ImportSpec.hs` (CAMT.053 sample fixtures, CSV dialect fixtures, QuickCheck idempotency + same-day identical coffee preservation), `test/Db/ImportSpec.hs` (re-import deduplication, cross-account isolation), and `test/Api/ImportSpec.hs`.
-- [ ] **Track C Exit Gate:** Write `docs/handoffs/YYYY-MM-DD-phase-02-track-c.md`. No version tag of its own — ships whenever it's ready, independent of `v0.1.0`.
+### Step 10 — Bank Statement Import (`CAMT.053` & `.TAB`/`.TXT`) with `ImportHash` Deduplication ([`track-c-abn-amro-import-spec.md`](track-c-abn-amro-import-spec.md), `DECISIONS.md` §12)
+- [x] **Pure Import Engine (`src/Domain/Import.hs`, `Domain/Import/Camt053.hs`, `Domain/Import/AbnTab.hs`):**
+  - Implemented `ParsedStatement` / `ImportedRow`, namespace-agnostic `CAMT.053` XML parsing (`xml-conduit`), `.TAB`/`.TXT` parsing (UTF-8 + Windows-1252 fallback + `startBal <> amt == endBal`), `[1900, 2200]` year bounds, and window-invariant SHA-256 `ImportHash` (`camt053:v1:`, `camt053-fallback:v1:`, `abntab:v1:` via `cryptohash-sha256`).
+- [x] **Database Deduplication & Atomic Batch Commit (`src/Db/Import.hs`, `Db/Transaction.hs`, `Db/Account.hs`, `migrations/0003_account_iban.sql`):**
+  - Added `accounts.iban`, `Db.Import.classifyDuplicates` (`ExactDuplicate`, `PossibleDuplicate`, `NewEntry`), single-transaction `Db.Import.commitImportBatch` (idempotent duplicate skipping), target-side `insertTransferWithHashes`, and scoped `attachImportHash`.
+- [x] **Import Preview & Categorization UI (`src/Api/Import.hs`, `Api/Middleware.hs`, `static/app.js`):**
+  - Mounted `GET /import`, `POST /import/preview`, and `POST /import/commit` (`wai-extra`), multipart CSRF verification + `2 MiB` `/import/commit` cap, `"Import"` nav link, `/accounts` IBAN UI, and CSP-safe `importPreview` (`applyToSamePayee`).
+- [x] **Tests & Audit Closure:** `test/Domain/ImportSpec.hs`, `test/Db/ImportSpec.hs`, `test/Api/ImportSpec.hs` covering all 8 golden-fixture cases plus `AUDIT-09`..`AUDIT-15` regression tests (336 examples, 0 failures, 0 warnings).
+- [x] **Track C Exit Gate:** Recorded in [`docs/handoffs/2026-11-30-phase-02-track-c.md`](../handoffs/2026-11-30-phase-02-track-c.md).
 
 ---
 
-## Track D — Scheduled Transactions & Cash-Flow Projections (`v0.2.0`, `DECISIONS.md` §10)
+## Track D — Reporting & Historical Analytics (`/reports`)
+
+> **Track Split Note (2026-11-30):** Reporting (`/reports`, [`track-d-reporting-spec.md`](track-d-reporting-spec.md)) is Track D, Recurring Obligations (`/recurring`, [`track-e-recurring-spec.md`](track-e-recurring-spec.md)) is Track E, and Future Projections & Saved Scenarios (`/forecast`, [`track-f-projections-spec.md`](track-f-projections-spec.md)) is **Track F** — separating `/reports` and `/recurring` cleanly ahead of `/forecast` so projections reuse `Api.Svg`, `BasisPoints`, and Track E's `RecurringRule`s directly.
+
+*(Original early draft below retained for historical reference; `/forecast` execution now lives in Track F.)*
+
+### Scheduled Transactions & Cash-Flow Projections (Early Draft, Superseded by Track F)
 
 **Goal:** Deliver recurring bills/income and future cash-flow/envelope simulation on `/forecast` while keeping `/budget` and `transactions` 100% strictly historical/present-tense.
 
@@ -182,3 +180,18 @@
 1. **Natural Category Placement + Orthogonal `is_fixed_obligation` Flag:** Every `recurring_rule` (`amount`, `cadence`: `Monthly | Quarterly | Annual`, `expected_day`, `target_category_id`) lands in its natural budget envelope (e.g., *Netflix*/*Crunchyroll* in *Entertainment*, *Basic-Fit* in *Sport*) so subscriptions compete directly with one-off purchases in that category, while `is_fixed_obligation :: Bool` distinguishes mandatory baseline bills (rent/mortgage, health insurance, utilities, internet, municipal/vehicle taxes) from discretionary subscriptions.
 2. **Dedicated `/recurring` View & Monthly Baseline Summary:** Displays all recurring rules with derived monthly status (`Funded` / `Paid` / `Due`, matched via category activity/imports) and reports the **monthly mandatory fixed-obligation baseline** (including `1/3` quarterly and `1/12` annual integer-cent sinking-fund accruals) separately from **discretionary recurring subscriptions**.
 3. **One-Click "Fund Recurring" Action:** Atomically and idempotently tops up each active recurring rule's target category `Assignment` for the active month (aggregating multiple rules targeting the same category) without manual data entry across 10+ rows.
+
+---
+
+## Track F — Future Projections, Cash-Flow Runway & Saved Scenarios (`/forecast`, `DECISIONS.md` §10)
+
+**Status:** Turnkey engineering specification ready in [`docs/phases/track-f-projections-spec.md`](track-f-projections-spec.md) (depends on Track D's `Api.Svg`/`BasisPoints` and Track E's `RecurringRule`s).
+
+### Core Scope Locked In
+1. **Reuses Track E + Planned Events:** Automatically pulls Track E's `recurring_rules` as the recurring outflow backbone and adds expected recurring income, transfers, one-off planned events (`forecast_events`), per-rule overrides (`forecast_rule_overrides`), and optional per-account annual growth/interest rates (`forecast_account_rates` in `BasisPoints`).
+2. **Dual-Mode Horizon & Zero-JS Continuation Chart:** Supports **Monthly Runway** (`3m | 6m | 12m | 24m`, default `6m`) for envelope rollover & overdraft/shortfall warnings, plus **Multi-Year Net-Worth** (`5y | 10y | 20y`, up to `240` months of pure `Integer`-safe compounding), plotted seamlessly from historical actuals into a dashed projection line via `Api.Svg`.
+3. **Saved Named Scenarios & Emergency Runway:** Persists named scenarios in `migrations/0005_forecast_scenarios.sql` (`"Baseline"`, cloneable into `"Buy a Car"`, `"Job Change"`, etc., with side-by-side comparison and a one-click *"Exclude discretionary subscriptions"* toggle), plus an integer-tenths Emergency Runway KPI (`liquidOnBudgetCash ÷ fixedObligationMonthlyBaseline`).
+- [ ] **Step F-1:** Pure `src/Domain/Projection.hs` + QuickCheck invariants `F-1`..`F-6` (`test/Domain/ProjectionSpec.hs`).
+- [ ] **Step F-2:** `migrations/0005_forecast_scenarios.sql` + `src/Db/Forecast.hs` (`test/Db/ForecastSpec.hs`).
+- [ ] **Step F-3:** `src/Api/Forecast.hs` (`/forecast` + scenario CRUD + continuation SVG + `test/Api/ForecastSpec.hs`).
+- [ ] **Step F-4:** Architect audit & docs sync (`ARCHITECTURE.md`, `DECISIONS.md`, `CHANGELOG.md`, `docs/onboarding/README.md`, `docs/handoffs/`).

@@ -8,8 +8,15 @@ and this project adheres to the
 
 ## [Unreleased]
 
+### Added
+- **ABN AMRO Bank Statement Importer (`Track C`, `Domain.Import.*`, `Db.Import`, `Api.Import`, `migrations/0003_account_iban.sql`):**
+  - Pure `CAMT.053` (ISO 20022 XML via `xml-conduit`) and ABN AMRO `.TAB`/`.TXT` (UTF-8 + Windows-1252 fallback, running-balance integrity check) parsers with window-invariant SHA-256 `ImportHash` formulas (`camt053:v1:`, `camt053-fallback:v1:`, `abntab:v1:`) that keep identical same-day purchases distinct while deduplicating overlapping 18-month exports.
+  - Optional normalized `accounts.iban` linking on `/accounts` (`0003_account_iban.sql`, `setAccountIban`) for statement-account mismatch guards and automatic internal-transfer counterparty matching.
+  - Stateless two-step `/import` workflow (`GET /import`, `POST /import/preview`, `POST /import/commit` via `wai-extra`, plus `"Import"` nav link and CSP-safe `importPreview` `applyToSamePayee` fill-down in `static/app.js`), duplicate classification (`ExactDuplicate` / `PossibleDuplicate` / `NewEntry`), and single-transaction atomic `commitImportBatch` (`AUDIT-09`..`AUDIT-15` hardened: target-side transfer leg hashing, scoped `attachImportHash`, idempotent duplicate skipping, archived-entity guards, and `[1900, 2200]` date bounds).
+  - Multipart `_csrf` validation in `Api.Middleware.checkFinalCsrf` (via independent `replayBody` + `try @SomeException`) and explicit `2 MiB` `/import/commit` + `10 MiB` `/import/preview` body-size caps.
+
 ### Changed
-- **UI & UX polish across tables, forms, and dark mode (`Api.*`, `static/app.css`, `static/app.js`):** Added `<meta name="color-scheme" content="light dark">` and accessible dark/light-calibrated `.banner` alerts (`role="alert"` / `role="status"`), horizontal `ul.month-nav` bars, right-aligned `tabular-nums` numeric headers, keyboard-scrollable `.table-wrapper` regions, compact `.entry-toolbar` drawer buttons with `<kbd>` hints, compact `.btn-sm` / `.btn-danger` row actions, full-width `:has()` sub-row transaction edit panels (`tr.tx-edit-row`), and per-line signed euro amounts on multi-line splits.
+- **UI & UX polish across tables, forms, and dark mode (`Api.*`, `static/app.css`, `static/app.js`):** Added `<meta name="color-scheme" content="light dark">` and accessible dark/light-calibrated `.banner` alerts (`role="alert"` / `role="status"`), horizontal `ul.month-nav` bars, right-aligned `tabular-nums` numeric headers, keyboard-scrollable `.table-wrapper` regions, compact `.entry-toolbar` drawer buttons with `<kbd>` hints, compact `.btn-sm` / `.btn-danger` row actions, unframed `Edit >` disclosure buttons matching `Clear` / `Delete` height and focus rings, full-width `:has()` sub-row transaction edit panels (`tr.tx-edit-row`), and per-line signed euro amounts on multi-line splits.
 
 ## [0.1.0.0] - 2026-11-30
 

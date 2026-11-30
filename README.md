@@ -2,7 +2,10 @@
 
 A personal zero-based / envelope budget and money tracker (a YNAB
 alternative), built in Haskell with Servant, Lucid and HTMX. Runs
-locally, no account, no cloud, no auth.
+locally, no account, no cloud, no auth. Every amount is stored and
+computed in whole integer cents — never floating point — and the
+SQLite database runs in WAL mode for safe concurrent reads during
+writes.
 
 ## Quickstart
 
@@ -13,7 +16,7 @@ Requires [Stack](https://docs.haskellstack.org/) (resolver
 stack build --fast                                    # compile (library + executable)
 stack test                                            # hspec + QuickCheck: Domain, Db, Api
 stack run                                             # start the server (http://localhost:8080)
-stack exec bucktracker-exe -- --backup                # create a verified snapshot in backups/
+stack exec bucktracker-exe -- --backup                # create a verified, timestamped backup (in a backups/ folder beside the database)
 stack exec bucktracker-exe -- --integrity-check       # run SQLite PRAGMA integrity_check
 ```
 

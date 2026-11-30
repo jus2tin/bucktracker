@@ -571,10 +571,20 @@ sides:
   `onboardingBanner` prompts explaining what to create first instead of
   bare empty tables.
 
+### Bank statement import (`/import`)
+
+The ABN AMRO bank-statement importer (`Track C`) is structured around pure parsing, window-invariant SHA-256 deduplication, and stateless two-step preview → commit:
+
+- **Pure parsers & `ImportHash` (`src/Domain/Import.hs`, `src/Domain/Import/Camt053.hs`, `src/Domain/Import/AbnTab.hs`):** `parseCamt053` (namespace-agnostic `xml-conduit`, `OPBD`/`PRCD`/`CLBD` balances, `BOOK` entries, single & batch `TxDtls`, direction-sensitive `RltdPties`, `<Amt Ccy="EUR">` validation on every entry/balance, `<DtTm>` fallback, `AddtlNtryInf` POS extraction) and `parseAbnTab` (UTF-8 with total CP1252 fallback, 8-column validation, `startBal <> amt == endBal` integrity check, `/TRTP/`, `BEA`/`GEA`, and legacy descriptions) compute deterministic `camt053:v1:`, `camt053-fallback:v1:`, and `abntab:v1:` hashes via `cryptohash-sha256` without `IO` or `Db`.
+- **Account IBAN linking (`migrations/0003_account_iban.sql`, `Domain.Account.normalizeIban`, `Db.Account.setAccountIban`, `Api.Accounts`):** Optional normalized `accounts.iban` blocks mismatched statement uploads on `/import/preview` (`ibanConflict`) and pre-selects active, same-budget-status internal `Transfer -> <Account>` matches (`matchingAccount`).
+- **Duplicate classification & atomic batch commit (`src/Db/Import.hs`, `src/Db/Transaction.hs`, `src/Api/Import.hs`):** `GET /import` → `POST /import/preview` (`classifyDuplicates`: `ExactDuplicate` by `import_hash`, `PossibleDuplicate` by signed amount within `±2` days) → `POST /import/commit` (`Db.Import.commitImportBatch`, running inside one `withImmediateTransaction` via `insertSpendingInTx` / `insertTransferWithHashesInTx`, idempotently skipping already-hashed rows, hashing only `targetAccount`'s own leg on transfers, and scoping `attachImportHash` to `WHERE id = ? AND account_id = ? AND kind = 'transfer' AND import_hash IS NULL`).
+- **Multipart CSRF, body caps & CSP-safe preview (`src/Api/Middleware.hs`, `static/app.js`):** `Api.Middleware.checkFinalCsrf` validates `_csrf` inside `multipart/form-data` bodies using an independent throwaway `replayBody` wrapped in `try @SomeException` (`403` on malformed multipart), with `maxBodyBytesForPath` allowing `10 MiB` on `/import/preview` and `2 MiB` on `/import/commit`. In `static/app.js`, `importPreview` (`applyToSamePayee`) fills matching-payee category `<select>`s without CSS selector interpolation.
+
 ## Where do I change X?
 
 | I want to... | Touch these files |
 |---|---|
+| Parse a new bank statement format, change `ImportHash` rules, or edit `/import` preview/commit | `src/Domain/Import.hs` and `src/Domain/Import/{Camt053,AbnTab}.hs` (pure parsers & hashes); `src/Db/Import.hs` (`classifyDuplicates`, `commitImportBatch`); `src/Api/Import.hs` (multipart upload/preview/commit, `ibanConflict`, `matchingAccount`); `src/Api/Middleware.hs` (multipart CSRF & body caps); `static/app.js` (`importPreview`); `test/{Domain,Db,Api}/ImportSpec.hs` |
 | Add a field to `Account` (or `Category`/`CategoryGroup`) | New numbered file in `migrations/` (the column); `src/Domain/Account.hs` (the field, `mkAccount`, `unsafeReconstructAccount`); `src/Db/Field.hs` if it's a new scalar type; `src/Db/Account.hs` (the `FromRow` instance and every `SELECT`/`INSERT`); `src/Api/Accounts.hs` (the form field and the HTML table column) |
 | Change what happens at month rollover (e.g. partial carry, a cap) | `src/Domain/Budget.hs` (`rolloverCategoryMonth`, `rolloverMonths`); `test/Domain/BudgetSpec.hs` (the QuickCheck properties — change the law, change the test); `DECISIONS.md` §3/§5 (the invariant is written down there — keep it honest) |
 | Add a brand-new page/route (e.g. a Reports page) | New `src/Api/<Name>.hs`, same shape as `src/Api/Budget.hs` (routes type + handlers + a `render*`/`*Content` function using `Api.Html.csrfForm_` on every POST form); wire it into `RootApi`/`server` in `src/Api.hs`; add the nav link in `src/Api/Html.hs`; new `test/Api/<Name>Spec.hs` |
