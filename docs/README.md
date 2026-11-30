@@ -44,6 +44,7 @@ To keep root documentation crisp while preserving a full historical audit trail,
 - **[`CHANGELOG.md`](../CHANGELOG.md)** — User-visible changes per tagged version.
 
 ### Chronological Paper Trail & Operational Guides (`docs/`)
+- **[`docs/onboarding/README.md`](onboarding/README.md)** — New-developer welcome guide: the codebase's architecture, reasoning, and conventions walked through with worked examples, plus a concrete first-week reading/exploration plan.
 - **[`docs/RUNBOOK.md`](RUNBOOK.md)** — Daily-driver operator's guide (SQLite DB + WAL sidecar rules, online backup & step-by-step restore, `PRAGMA integrity_check` & SQL invariant queries, isolated scratch DB testing).
 - **`docs/reviews/`** — Point-in-time adversarial and architectural audits by the Architect (`YYYY-MM-DD-<milestone>-review.md`, immutable snapshots):
   - [`reviews/2026-11-27-mvp-adversarial-review.md`](reviews/2026-11-27-mvp-adversarial-review.md) — Phase 1 MVP audit
