@@ -9,6 +9,10 @@ and this project adheres to the
 ## [Unreleased]
 
 ### Added
+- **Zero-JS Net-Worth & Monthly Spending Reports (`Track D`, `Domain.Report`, `Api.Svg`, `Api.Reports`):**
+  - Pure integer reporting engine (`src/Domain/Report.hs`) with largest-remainder `BasisPoints` allocation, `buildNetWorthSeries` (Historical Truth preservation including archived accounts), `buildSpendingBreakdown` (refund-netted on-budget categories and groups), and `buildCashFlowSeries` (`excludeOpening` toggle), backed by QuickCheck coverage of invariants `R-1`..`R-5`.
+  - Reusable pure-`Integer` Lucid SVG combinators (`src/Api/Svg.hs`) with zero new Cabal dependencies and strict CSP compliance (zero inline `style="..."` attributes).
+  - Mounted `GET /reports` (`src/Api/Reports.hs`, `"Reports"` nav link, `Api.Money.basisPointsToPercentText`, and `.kpi-*`/`.chart-*` CSS classes in `static/app.css`) executing within a single `withConn` + `withReadSnapshot` for KPI cards, Net-Worth SVG chart, Account Snapshot table, Monthly Spending bar/breakdown, and Cash-Flow table.
 - **ABN AMRO Bank Statement Importer (`Track C`, `Domain.Import.*`, `Db.Import`, `Api.Import`, `migrations/0003_account_iban.sql`):**
   - Pure `CAMT.053` (ISO 20022 XML via `xml-conduit`) and ABN AMRO `.TAB`/`.TXT` (UTF-8 + Windows-1252 fallback, running-balance integrity check) parsers with window-invariant SHA-256 `ImportHash` formulas (`camt053:v1:`, `camt053-fallback:v1:`, `abntab:v1:`) that keep identical same-day purchases distinct while deduplicating overlapping 18-month exports.
   - Optional normalized `accounts.iban` linking on `/accounts` (`0003_account_iban.sql`, `setAccountIban`) for statement-account mismatch guards and automatic internal-transfer counterparty matching.

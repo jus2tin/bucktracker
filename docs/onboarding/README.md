@@ -296,6 +296,8 @@ src/Api/              <- Servant routes + handlers. HTTP in, HTML out.
   Api/Transactions.hs    /transactions routes + handlers (the biggest one).
   Api/Budget.hs          /budget routes + handlers.
   Api/Import.hs          /import upload, preview & batch commit.
+  Api/Reports.hs         /reports zero-JS KPI cards, SVG charts & tables.
+  Api/Svg.hs             Pure-Integer Lucid SVG combinators (reused by Track F).
 
 src/Domain/           <- Pure business logic. No IO, no SQL, no HTTP.
   Domain.hs               Re-exports every submodule for Api/Db to import.
@@ -308,6 +310,7 @@ src/Domain/           <- Pure business logic. No IO, no SQL, no HTTP.
   Domain/Budget.hs        The whole money engine: rollover, Ready to Assign.
   Domain/Import.hs        Shared importer types & window-invariant ImportHash.
   Domain/Import/          CAMT.053 XML & ABN AMRO .TAB pure statement parsers.
+  Domain/Report.hs        Pure reporting series & integer BasisPoints math.
 
 src/Db/               <- SQLite queries. Talks to Domain's types.
   Db/Pool.hs              Connection pool, pragmas, pre-migration backups.
@@ -939,13 +942,15 @@ you're most likely to bump into early. That's the whole goal.
   stateless preview → atomic batch commit (`Db.Import.commitImportBatch`),
   multipart CSRF verification, and CSP-safe `applyToSamePayee` fill-down
   (`79c8bc9`, `d005635`).
+- **Track D — Reporting (`/reports`):** zero-JS, inline-SVG Net-Worth,
+  Monthly Spending, and Cash-Flow views (`Domain.Report`, `Api.Svg`,
+  `Api.Reports`, `Api.Money.basisPointsToPercentText`), strict integer
+  `BasisPoints` largest-remainder math, Historical Truth preservation for
+  archived accounts, single-snapshot DB reads, and zero-inline-style CSP
+  compliance (`8395816`).
 
 **Planned next, in order:**
 
-- **Track D — Reporting (`/reports`).** Zero-JS, inline-SVG Net-Worth
-  and Monthly Spending views (`src/Domain/Report.hs` + `src/Api/Svg.hs`),
-  summarizing historical `OnBudget` cash and `Tracking` assets/debts
-  with strict integer `BasisPoints` math.
 - **Track E — Recurring obligations & sinking funds (`/recurring`).**
   Targets each recurring item's *natural* budget category (Netflix
   under Entertainment, rent under Housing — never a catch-all

@@ -135,10 +135,10 @@ data CashFlowMonth = CashFlowMonth
 
 ## 4. Implementation Steps (Self-Contained Checklist)
 
-- [ ] **Step R-1 — Pure `src/Domain/Report.hs` + `test/Domain/ReportSpec.hs`:** Implement `BasisPoints` (largest-remainder allocator), `buildNetWorthSeries`, `buildSpendingBreakdown`, `buildCashFlowSeries`, and all 5 QuickCheck invariants (`R-1`..`R-5`). Zero `IO`, zero `Double`/`Float`.
-- [ ] **Step R-2 — Pure Integer SVG Helper (`src/Api/Svg.hs`) & `/static/app.css` Chart Styles:** Small Lucid `<svg>` element/attribute combinators (`svg_`, `rect_`, `line_`, `polyline_`, `g_`, `text_`, `title_`, `viewBox_`, etc. via `Lucid.Base.makeElement`/`makeAttribute` — **zero new Cabal dependencies!**) emitting presentation attributes + semantic CSS classes (`.chart-networth`, `.chart-bar-cash`, `.chart-bar-tracking`, `.chart-bar-debt`, `.chart-line`).
-- [ ] **Step R-3 — Routes & Page (`src/Api/Reports.hs`, mounted at `/reports` + `Api.Html` nav link):**
+- [x] **Step R-1 — Pure `src/Domain/Report.hs` + `test/Domain/ReportSpec.hs`:** Implement `BasisPoints` (largest-remainder allocator), `buildNetWorthSeries`, `buildSpendingBreakdown`, `buildCashFlowSeries`, and all 5 QuickCheck invariants (`R-1`..`R-5`). Zero `IO`, zero `Double`/`Float`.
+- [x] **Step R-2 — Pure Integer SVG Helper (`src/Api/Svg.hs`) & `/static/app.css` Chart Styles:** Small Lucid `<svg>` element/attribute combinators (`svg_`, `rect_`, `line_`, `polyline_`, `g_`, `text_`, `title_`, `viewBox_`, etc. via `Lucid.Base.makeElement`/`makeAttribute` — **zero new Cabal dependencies!**) emitting presentation attributes + semantic CSS classes (`.chart-networth`, `.chart-bar-cash`, `.chart-bar-tracking`, `.chart-bar-debt`, `.chart-line`).
+- [x] **Step R-3 — Routes & Page (`src/Api/Reports.hs`, mounted at `/reports` + `Api.Html` nav link):**
   - `GET /reports?month=YYYY-MM&range=6|12|24` (default: current local month, trailing `12` months, capped at `60` months).
   - Single `withConn` + `withReadSnapshot` loading `accounts`, `groups`, `categories`, and `transactions` once.
   - Renders KPI summary cards, Net-Worth SVG chart + account snapshot table, Monthly Spending SVG stacked bar + grouped category breakdown, and Cash-Flow / Savings-Rate table.
-- [ ] **Step R-4 — `test/Api/ReportsSpec.hs` & `ARCHITECTURE.md` Update:** End-to-end tests verifying On-Budget + Tracking net-worth math, refund netting, strict CSP compliance (zero `style="` attributes in response HTML!), and updated `"Where do I change X?"` entry.
+- [x] **Step R-4 — `test/Api/ReportsSpec.hs` & `ARCHITECTURE.md` Update:** End-to-end tests verifying On-Budget + Tracking net-worth math, refund netting, strict CSP compliance (zero `style="` attributes in response HTML!), and updated `"Where do I change X?"` entry.

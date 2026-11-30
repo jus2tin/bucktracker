@@ -138,8 +138,10 @@
 
 ---
 
-## Track D — Reporting & Historical Analytics (`/reports`)
+## Track D — Reporting & Historical Analytics (`/reports`) — ✅ COMPLETE
 
+> **Implemented (`8395816`, housekeeping `e7fb4ca`):** Track D is complete, audited clean, and documented in [`../handoffs/2026-11-30-phase-02-track-d.md`](../handoffs/2026-11-30-phase-02-track-d.md).
+>
 > **Track Split Note (2026-11-30):** Reporting (`/reports`, [`track-d-reporting-spec.md`](track-d-reporting-spec.md)) is Track D, Recurring Obligations (`/recurring`, [`track-e-recurring-spec.md`](track-e-recurring-spec.md)) is Track E, and Future Projections & Saved Scenarios (`/forecast`, [`track-f-projections-spec.md`](track-f-projections-spec.md)) is **Track F** — separating `/reports` and `/recurring` cleanly ahead of `/forecast` so projections reuse `Api.Svg`, `BasisPoints`, and Track E's `RecurringRule`s directly.
 
 *(Original early draft below retained for historical reference; `/forecast` execution now lives in Track F.)*
