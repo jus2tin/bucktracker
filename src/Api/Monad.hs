@@ -7,10 +7,13 @@ module Api.Monad
   , AppM
   , runAppM
   , withConn
+  , askCsrfToken
+  , askDbPath
   , localToday
   , resolveViewedMonth
   ) where
 
+import Api.Middleware (CsrfToken)
 import Control.Monad.Except (MonadError)
 import Control.Monad.IO.Class (MonadIO, liftIO)
 import Control.Monad.Reader (MonadReader, ReaderT, asks, runReaderT)
@@ -31,6 +34,18 @@ data AppEnv = AppEnv
     -- @Paths_bucktracker.getDataDir@, the same mechanism already used
     -- for @migrations/@ (DECISIONS.md §7/§12). Served by 'Api.application'
     -- at @\/static\/*@.
+  , appPort      :: Int
+    -- ^ The port Warp actually binds to — 'Api.Middleware's @Host@\/
+    -- @Origin@ allowlists need it to accept @localhost:\<port\>@.
+  , appCsrfToken :: CsrfToken
+    -- ^ The one per-boot CSRF secret, generated once in @app\/Main.hs@
+    -- (Track B §2.2).
+  , appDbPath :: FilePath
+    -- ^ The SQLite file 'appPool' is connected to — needed by the
+    -- @POST \/accounts\/backup@ handler (Track B §3.2), which calls
+    -- 'Db.Backup.createTimestampedBackup' directly on it rather than
+    -- taking any path from the request (there is no path parameter to
+    -- validate: path traversal is eliminated by construction).
   }
 
 newtype AppM a = AppM (ReaderT AppEnv Handler a)
@@ -46,6 +61,14 @@ withConn :: (Connection -> IO a) -> AppM a
 withConn action = do
   pool <- asks appPool
   liftIO (Pool.withConnection pool action)
+
+-- | The current boot's CSRF secret — see 'appCsrfToken'.
+askCsrfToken :: AppM CsrfToken
+askCsrfToken = asks appCsrfToken
+
+-- | The SQLite file in use — see 'appDbPath'.
+askDbPath :: AppM FilePath
+askDbPath = asks appDbPath
 
 -- | Today's date in the system's *local* timezone, not UTC
 -- ('getCurrentTime'/'utctDay' alone) — a user west of UTC (anywhere in

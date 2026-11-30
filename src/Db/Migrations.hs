@@ -8,6 +8,7 @@
 module Db.Migrations
   ( runMigrations
   , applyMigration
+  , hasPendingUpgrade
   , InvalidMigrationEncoding (..)
   ) where
 
@@ -55,6 +56,25 @@ runMigrations conn = do
   forM_ pendingFiles $ \fileName ->
     unless (fileName `Set.member` applied) $
       applyMigration conn migrationsDir fileName
+
+-- | 'True' iff @schema_migrations@ already has at least one applied
+-- migration /and/ at least one @.sql@ file in @migrations\/@ is not yet
+-- among them — i.e. this is a genuine upgrade of an existing database,
+-- not its very first-ever open. Deliberately not based on the db
+-- file's size: 'Db.Pool.createPool' sets @PRAGMA journal_mode = WAL@
+-- (which writes a header to a brand-new file) before this ever runs, so
+-- a size check alone would wrongly treat every fresh database as
+-- needing an upgrade backup.
+hasPendingUpgrade :: Connection -> IO Bool
+hasPendingUpgrade conn = do
+  ensureMigrationsTable conn
+  applied <- appliedMigrations conn
+  if Set.null applied
+    then pure False
+    else do
+      migrationsDir <- (</> "migrations") <$> getDataDir
+      allFiles <- sort . filter (\f -> takeExtension f == ".sql") <$> listDirectory migrationsDir
+      pure (any (`Set.notMember` applied) allFiles)
 
 ensureMigrationsTable :: Connection -> IO ()
 ensureMigrationsTable conn =

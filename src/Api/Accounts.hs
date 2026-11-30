@@ -17,7 +17,8 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Html
-  ( errorBanner
+  ( csrfForm_
+  , errorBanner
   , hxConfirm_
   , hxPost_
   , hxSwap_
@@ -29,9 +30,11 @@ import Api.Html
   , xOn_
   , xText_
   )
-import Api.Monad (AppM, withConn)
+import Api.Middleware (CsrfToken)
+import Api.Monad (AppM, askCsrfToken, askDbPath, withConn)
 import Api.Money (centsToEuroText, parseSignedEuros)
 import qualified Db.Account as Db
+import Db.Backup (createTimestampedBackup)
 import qualified Db.Transaction as Db
 import Db.Tx (withReadSnapshot)
 import Domain.Account (Account (accId, accName, accType), isArchived)
@@ -47,6 +50,7 @@ import Domain.Types
   , centsValue
   , zeroCents
   )
+import System.FilePath (takeFileName)
 import Web.FormUrlEncoded (FromForm)
 
 type AccountsApi =
@@ -55,6 +59,7 @@ type AccountsApi =
     :<|> Header "HX-Request" Text :> "accounts" :> Capture "id" Int64 :> "archive" :> Post '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "accounts" :> Capture "id" Int64 :> "unarchive" :> Post '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "accounts" :> Capture "id" Int64 :> "reconcile" :> ReqBody '[FormUrlEncoded] ReconcileForm :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> "accounts" :> "backup" :> Post '[HTML] (Html ())
 
 -- | Field names must match the @name@ attributes of 'newAccountForm'
 -- below — 'FromForm' parses by field name.
@@ -79,22 +84,27 @@ accountsServer =
     :<|> archiveAccountHandler
     :<|> unarchiveAccountHandler
     :<|> reconcileAccountHandler
+    :<|> createBackupHandler
 
 -- | Exactly one pool checkout per request (Track B §1.4): 'renderFragment'
 -- folds its own several reads into one 'withReadSnapshot' on the single
 -- 'Connection' 'withConn' borrows here.
 listAccountsHandler :: AppM (Html ())
-listAccountsHandler = withConn $ \conn -> renderFragment conn Nothing Nothing Nothing
+listAccountsHandler = do
+  csrf <- askCsrfToken
+  withConn $ \conn -> renderFragment conn csrf Nothing Nothing Nothing
 
 createAccountHandler :: Maybe Text -> NewAccountForm -> AppM (Html ())
-createAccountHandler hx form = withConn $ \conn -> case accountTypeFromText (accountType form) of
-  Nothing -> withError conn hx "Unknown account type."
-  Just ty -> do
-    result <- Db.insertAccount conn (name form) ty
-    case result of
-      Left (EmptyName _) -> withError conn hx "Name must not be empty."
-      Left _ -> withError conn hx "Could not create account."
-      Right _ -> renderFragment conn hx Nothing Nothing
+createAccountHandler hx form = do
+  csrf <- askCsrfToken
+  withConn $ \conn -> case accountTypeFromText (accountType form) of
+    Nothing -> withError conn csrf hx "Unknown account type."
+    Just ty -> do
+      result <- Db.insertAccount conn (name form) ty
+      case result of
+        Left (EmptyName _) -> withError conn csrf hx "Name must not be empty."
+        Left _ -> withError conn csrf hx "Could not create account."
+        Right _ -> renderFragment conn csrf hx Nothing Nothing
 
 -- | Blocks archiving an account that still has a non-zero balance, or
 -- that still has any not-yet-'Reconciled' transaction even at a zero
@@ -105,22 +115,26 @@ createAccountHandler hx form = withConn $ \conn -> case accountTypeFromText (acc
 -- (not an error) on an unknown id, consistent with every other
 -- archive/unarchive handler.
 archiveAccountHandler :: Maybe Text -> Int64 -> AppM (Html ())
-archiveAccountHandler hx rawId = withConn $ \conn -> do
-  let aid = AccountId rawId
-  txs <- Db.listTransactionsForAccount conn aid
-  if accountBalance aid txs /= zeroCents
-    then withError conn hx "Cannot archive an account with a non-zero balance."
-    else
-      if any ((/= Reconciled) . txStatus) txs
-        then withError conn hx "Cannot archive an account with unreconciled transactions."
-        else do
-          Db.archiveAccount conn aid
-          renderFragment conn hx Nothing Nothing
+archiveAccountHandler hx rawId = do
+  csrf <- askCsrfToken
+  withConn $ \conn -> do
+    let aid = AccountId rawId
+    txs <- Db.listTransactionsForAccount conn aid
+    if accountBalance aid txs /= zeroCents
+      then withError conn csrf hx "Cannot archive an account with a non-zero balance."
+      else
+        if any ((/= Reconciled) . txStatus) txs
+          then withError conn csrf hx "Cannot archive an account with unreconciled transactions."
+          else do
+            Db.archiveAccount conn aid
+            renderFragment conn csrf hx Nothing Nothing
 
 unarchiveAccountHandler :: Maybe Text -> Int64 -> AppM (Html ())
-unarchiveAccountHandler hx rawId = withConn $ \conn -> do
-  Db.unarchiveAccount conn (AccountId rawId)
-  renderFragment conn hx Nothing Nothing
+unarchiveAccountHandler hx rawId = do
+  csrf <- askCsrfToken
+  withConn $ \conn -> do
+    Db.unarchiveAccount conn (AccountId rawId)
+    renderFragment conn csrf hx Nothing Nothing
 
 -- | The reconciliation workflow (DECISIONS.md §4/§3): compares
 -- 'Domain.Budget.clearedBalance' (everything the register has marked
@@ -138,30 +152,49 @@ unarchiveAccountHandler hx rawId = withConn $ \conn -> do
 -- them and get silently marked Reconciled without ever having been
 -- compared against the statement.
 reconcileAccountHandler :: Maybe Text -> Int64 -> ReconcileForm -> AppM (Html ())
-reconcileAccountHandler hx rawId form = withConn $ \conn -> case parseSignedEuros (statementBalance form) of
-  Nothing -> withError conn hx "Invalid statement balance."
-  Just stmt -> do
-    let aid = AccountId rawId
-    accounts <- Db.listAccounts conn
-    if not (any ((== aid) . accId) accounts)
-      then withError conn hx "Unknown account."
-      else do
-        result <- Db.reconcileAccountIfMatches conn aid stmt
-        case result of
-          Right () -> renderFragment conn hx Nothing (Just "Account reconciled.")
-          Left cleared ->
-            withError
-              conn
-              hx
-              ( "Doesn't match: your cleared transactions add up to "
-                  <> centsToEuroText cleared
-                  <> ", not "
-                  <> centsToEuroText stmt
-                  <> ". Nothing was changed — check for a missing, duplicate, or uncleared transaction."
-              )
+reconcileAccountHandler hx rawId form = do
+  csrf <- askCsrfToken
+  withConn $ \conn -> case parseSignedEuros (statementBalance form) of
+    Nothing -> withError conn csrf hx "Invalid statement balance."
+    Just stmt -> do
+      let aid = AccountId rawId
+      accounts <- Db.listAccounts conn
+      if not (any ((== aid) . accId) accounts)
+        then withError conn csrf hx "Unknown account."
+        else do
+          result <- Db.reconcileAccountIfMatches conn aid stmt
+          case result of
+            Right () -> renderFragment conn csrf hx Nothing (Just "Account reconciled.")
+            Left cleared ->
+              withError
+                conn
+                csrf
+                hx
+                ( "Doesn't match: your cleared transactions add up to "
+                    <> centsToEuroText cleared
+                    <> ", not "
+                    <> centsToEuroText stmt
+                    <> ". Nothing was changed — check for a missing, duplicate, or uncleared transaction."
+                )
 
-withError :: Connection -> Maybe Text -> Text -> IO (Html ())
-withError conn hx msg = renderFragment conn hx (Just msg) Nothing
+-- | Manual, user-triggered backup from the Accounts page (Track B
+-- §3.2): a verified, timestamped snapshot alongside the database
+-- (@\<dbDir\>\/backups\/bucktracker-*.db@, keeping the newest 20). Takes
+-- no path from the request at all — eliminating path traversal by
+-- construction, not by validating one.
+createBackupHandler :: Maybe Text -> AppM (Html ())
+createBackupHandler hx = do
+  csrf <- askCsrfToken
+  dbPath <- askDbPath
+  withConn $ \conn -> do
+    result <- createTimestampedBackup conn dbPath "bucktracker" 20
+    case result of
+      Left _ -> withError conn csrf hx "Could not create backup."
+      Right path ->
+        renderFragment conn csrf hx Nothing (Just ("Backup created and verified: " <> Text.pack (takeFileName path)))
+
+withError :: Connection -> CsrfToken -> Maybe Text -> Text -> IO (Html ())
+withError conn csrf hx msg = renderFragment conn csrf hx (Just msg) Nothing
 
 -- | Every handler renders back through this, on the one 'Connection'
 -- it was already given. A plain (non-HTMX) request gets a full page
@@ -172,19 +205,20 @@ withError conn hx msg = renderFragment conn hx (Just msg) Nothing
 -- (Track B §1.4), so the balance/status figures and the full
 -- transaction list can never be a mismatched pair from two different
 -- points in time.
-renderFragment :: Connection -> Maybe Text -> Maybe Text -> Maybe Text -> IO (Html ())
-renderFragment conn hx err successMsg = withReadSnapshot conn $ do
+renderFragment :: Connection -> CsrfToken -> Maybe Text -> Maybe Text -> Maybe Text -> IO (Html ())
+renderFragment conn csrf hx err successMsg = withReadSnapshot conn $ do
   accounts <- Db.listAccounts conn
   txs <- Db.listAllTransactions conn
-  pure (pageOrFragment hx "Accounts" (accountsContent err successMsg accounts txs))
+  pure (pageOrFragment csrf hx "Accounts" (accountsContent csrf err successMsg accounts txs))
 
-accountsContent :: Maybe Text -> Maybe Text -> [Account] -> [Transaction] -> Html ()
-accountsContent err successMsg accounts txs = div_ [id_ "accounts-content"] $ do
+accountsContent :: CsrfToken -> Maybe Text -> Maybe Text -> [Account] -> [Transaction] -> Html ()
+accountsContent csrf err successMsg accounts txs = div_ [id_ "accounts-content"] $ do
   errorBanner err
   successBanner successMsg
-  newAccountForm
+  newAccountForm csrf
   onboardingBanner accounts
-  accountsTable accounts txs
+  accountsTable csrf accounts txs
+  backupButton csrf
 
 -- | Shown instead of a bare, empty table the very first time Bucktracker
 -- is opened (Track A Step 6) — a blank table with no accounts and no
@@ -193,31 +227,41 @@ onboardingBanner :: [Account] -> Html ()
 onboardingBanner [] = p_ "No accounts yet — add your checking account, savings, or cash above to get started."
 onboardingBanner _  = mempty
 
-newAccountForm :: Html ()
-newAccountForm =
-  form_
+newAccountForm :: CsrfToken -> Html ()
+newAccountForm csrf =
+  csrfForm_
+    csrf
     [method_ "post", action_ "/accounts", hxPost_ "/accounts", hxTarget_ "#accounts-content", hxSwap_ "outerHTML"]
     $ do
       input_ [type_ "text", name_ "name", placeholder_ "Name"]
       select_ [name_ "accountType"] (mapM_ accountTypeOption [minBound .. maxBound])
       button_ [type_ "submit"] "Add"
 
+-- | A single-button form posting to @\/accounts\/backup@ — see
+-- 'createBackupHandler'.
+backupButton :: CsrfToken -> Html ()
+backupButton csrf =
+  csrfForm_
+    csrf
+    [method_ "post", action_ "/accounts/backup", hxPost_ "/accounts/backup", hxTarget_ "#accounts-content", hxSwap_ "outerHTML"]
+    (button_ [type_ "submit"] "Create Backup")
+
 accountTypeOption :: AccountType -> Html ()
 accountTypeOption ty = option_ [value_ (accountTypeToText ty)] (toHtml (accountTypeToText ty))
 
-accountsTable :: [Account] -> [Transaction] -> Html ()
-accountsTable accounts txs = table_ $ do
+accountsTable :: CsrfToken -> [Account] -> [Transaction] -> Html ()
+accountsTable csrf accounts txs = table_ $ do
   thead_ (tr_ (mapM_ (th_ . toHtml) (["Name", "Type", "Balance", "Status", "", ""] :: [Text])))
-  tbody_ (mapM_ (accountRow txs) accounts)
+  tbody_ (mapM_ (accountRow csrf txs) accounts)
 
-accountRow :: [Transaction] -> Account -> Html ()
-accountRow txs acc = tr_ $ do
+accountRow :: CsrfToken -> [Transaction] -> Account -> Html ()
+accountRow csrf txs acc = tr_ $ do
   td_ (a_ [href_ ("/transactions?account=" <> accountIdText (accId acc))] (toHtml (accName acc)))
   td_ (toHtml (accountTypeToText (accType acc)))
   td_ [class_ "amount"] (toHtml (centsToEuroText (accountBalance (accId acc) txs)))
   td_ (toHtml (statusText (isArchived acc)))
-  td_ (archiveToggleButton acc)
-  td_ (reconcileCell txs acc)
+  td_ (archiveToggleButton csrf acc)
+  td_ (reconcileCell csrf txs acc)
   where
     statusText archived = if archived then "Archived" else "Active" :: Text
 
@@ -227,17 +271,17 @@ accountRow txs acc = tr_ $ do
 -- action", plus an @hx-confirm@ prompt before archiving (not before
 -- un-archiving, which is always harmless) so one misclick doesn't
 -- silently hide an account.
-archiveToggleButton :: Account -> Html ()
-archiveToggleButton acc
+archiveToggleButton :: CsrfToken -> Account -> Html ()
+archiveToggleButton csrf acc
   | isArchived acc =
       let routePath = "/accounts/" <> accountIdText (accId acc) <> "/unarchive"
-      in form_ [method_ "post", action_ routePath] $
+      in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
              [type_ "submit", hxPost_ routePath, hxTarget_ "#accounts-content", hxSwap_ "outerHTML"]
              "Unarchive"
   | otherwise =
       let routePath = "/accounts/" <> accountIdText (accId acc) <> "/archive"
-      in form_ [method_ "post", action_ routePath] $
+      in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
              [ type_ "submit"
              , hxPost_ routePath
@@ -251,10 +295,10 @@ archiveToggleButton acc
 -- §11) — reconciling only ever matters for an account still receiving
 -- new activity, and an archived account's balance is required to
 -- already be zero (see 'archiveAccountHandler').
-reconcileCell :: [Transaction] -> Account -> Html ()
-reconcileCell txs acc
+reconcileCell :: CsrfToken -> [Transaction] -> Account -> Html ()
+reconcileCell csrf txs acc
   | isArchived acc = mempty
-  | otherwise = reconcileForm txs acc
+  | otherwise = reconcileForm csrf txs acc
 
 -- | Compares against 'Domain.Budget.clearedBalance' server-side
 -- (reconcileAccountHandler) — now signed (an overdrawn checking
@@ -264,11 +308,12 @@ reconcileCell txs acc
 -- even click "Reconcile" — purely a preview; the server-side
 -- comparison in 'reconcileAccountHandler' is still what decides
 -- whether anything actually gets written.
-reconcileForm :: [Transaction] -> Account -> Html ()
-reconcileForm txs acc =
+reconcileForm :: CsrfToken -> [Transaction] -> Account -> Html ()
+reconcileForm csrf txs acc =
   let routePath = "/accounts/" <> accountIdText (accId acc) <> "/reconcile"
       cleared = clearedBalance (accId acc) txs
-  in form_
+  in csrfForm_
+       csrf
        [ method_ "post"
        , action_ routePath
        , hxPost_ routePath

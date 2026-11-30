@@ -4,8 +4,9 @@ import Control.Exception (try)
 import qualified Data.ByteString as BS
 import qualified Data.Text as Text
 import Data.Text.Encoding (encodeUtf8)
-import Database.SQLite.Simple (Connection, Only, execute_, open, query_)
-import Db.Migrations (InvalidMigrationEncoding, applyMigration, runMigrations)
+import Data.Time (getCurrentTime)
+import Database.SQLite.Simple (Connection, Only, execute, execute_, open, query_)
+import Db.Migrations (InvalidMigrationEncoding, applyMigration, hasPendingUpgrade, runMigrations)
 import Db.Setup (withTestDb)
 import System.Directory (getTemporaryDirectory)
 import System.FilePath (takeFileName)
@@ -16,14 +17,14 @@ spec :: Spec
 spec = do
   around withTestDb $
     describe "runMigrations" $ do
-      it "leaves exactly one applied migration behind" $ \conn -> do
+      it "leaves every migration file applied behind" $ \conn -> do
         rows <- query_ conn "SELECT filename FROM schema_migrations" :: IO [Only String]
-        length rows `shouldBe` 1
+        length rows `shouldBe` 2
 
       it "is idempotent: running it a second time changes nothing and doesn't fail" $ \conn -> do
         runMigrations conn -- withTestDb already ran it once; this is the second time
         rows <- query_ conn "SELECT filename FROM schema_migrations" :: IO [Only String]
-        length rows `shouldBe` 1
+        length rows `shouldBe` 2
 
   describe "applyMigration (H-4 regression: explicit UTF-8, not the system locale)" $ do
     it "applies a file containing multi-byte UTF-8 content (e.g. an accented character) without failing" $ do
@@ -36,6 +37,20 @@ spec = do
       (dir, fileName) <- tempMigrationFile (BS.pack [0xFF, 0xFE, 0x00])
       result <- try (applyMigration conn dir fileName) :: IO (Either InvalidMigrationEncoding ())
       result `shouldSatisfy` isLeftEncodingError
+
+  describe "hasPendingUpgrade (Track B §3.2: the pre-migration auto-backup trigger)" $ do
+    it "is False on a brand-new database with no schema_migrations rows at all (the fresh-DB trap)" $ do
+      conn <- open ":memory:"
+      hasPendingUpgrade conn `shouldReturn` False
+
+    it "is False once every migration file is already applied" $
+      withTestDb (\conn -> hasPendingUpgrade conn `shouldReturn` False)
+
+    it "is True once some migrations are applied but a newer migration file isn't yet" $ do
+      conn <- openWithMigrationsTable
+      now <- getCurrentTime
+      execute conn "INSERT INTO schema_migrations (filename, applied_at) VALUES (?, ?)" ("0001_initial.sql" :: Text.Text, now)
+      hasPendingUpgrade conn `shouldReturn` True
 
 -- | A bare connection with just the @schema_migrations@ table that
 -- 'applyMigration' writes to — everything 'runMigrations' itself would

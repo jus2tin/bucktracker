@@ -69,7 +69,8 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Html
-  ( errorBanner
+  ( csrfForm_
+  , errorBanner
   , hxConfirm_
   , hxPost_
   , hxSwap_
@@ -81,7 +82,8 @@ import Api.Html
   , xRef_
   , xText_
   )
-import Api.Monad (AppM, localToday, resolveViewedMonth, withConn)
+import Api.Middleware (CsrfToken)
+import Api.Monad (AppM, askCsrfToken, localToday, resolveViewedMonth, withConn)
 import Api.Money (centsToEuroText, parseNonZeroSignedEuros, parsePositiveEuros)
 import qualified Db.Account as Db
 import qualified Db.Category as Db
@@ -188,10 +190,12 @@ transactionsServer =
 -- folds its own several reads into one 'withReadSnapshot' on the single
 -- 'Connection' 'withConn' borrows here.
 listTransactionsHandler :: Maybe Text -> Maybe Text -> AppM (Html ())
-listTransactionsHandler monthParam accountParam = withConn $ \conn -> do
-  ym <- resolveViewedMonth monthParam
-  let accountFilter = accountParam >>= parseAccountFilterText
-  renderFragment conn Nothing ym accountFilter Nothing
+listTransactionsHandler monthParam accountParam = do
+  csrf <- askCsrfToken
+  withConn $ \conn -> do
+    ym <- resolveViewedMonth monthParam
+    let accountFilter = accountParam >>= parseAccountFilterText
+    renderFragment conn csrf Nothing ym accountFilter Nothing
 
 -- | @""@ (an absent @?account=@, or the hidden "clear filter" link's
 -- empty value) means "no filter" — a bad id is treated the same way,
@@ -210,45 +214,50 @@ parseAccountFilterText t
 -- the module header).
 withValidInflow
   :: Connection
+  -> CsrfToken
   -> Maybe Text
   -> NewInflowForm
   -> ([Account] -> AccountId -> Day -> Text -> Cents -> IO (Html ()))
   -> IO (Html ())
-withValidInflow conn hx form go = case parseAccountId (inflowAccountId form) of
-  Nothing -> withError conn hx "Unknown account."
+withValidInflow conn csrf hx form go = case parseAccountId (inflowAccountId form) of
+  Nothing -> withError conn csrf hx "Unknown account."
   Just aid -> case parseIsoDate (inflowDate form) of
-    Nothing -> withError conn hx "Invalid date."
+    Nothing -> withError conn csrf hx "Invalid date."
     Just day -> case parseNonZeroSignedEuros (inflowAmount form) of
-      Nothing -> withError conn hx "Invalid amount."
+      Nothing -> withError conn csrf hx "Invalid amount."
       Just amt -> case validatePayee (inflowPayee form) of
-        Left _ -> withError conn hx "Invalid payee."
+        Left _ -> withError conn csrf hx "Invalid payee."
         Right payee -> do
           accounts <- Db.listAccounts conn
           if not (any ((== aid) . accId) accounts)
-            then withError conn hx "Unknown account."
+            then withError conn csrf hx "Unknown account."
             else go accounts aid day payee amt
 
 createInflowHandler :: Maybe Text -> NewInflowForm -> AppM (Html ())
-createInflowHandler hx form = withConn $ \conn -> withValidInflow conn hx form $ \accounts aid day payee amt ->
-  case find ((== aid) . accId) accounts of
-    Just acc | isArchived acc -> withError conn hx "Cannot add a transaction to an archived account."
-    _ -> do
-      _ <- Db.insertInflow conn aid day payee defaultStatus amt Nothing
-      renderDefault conn hx
+createInflowHandler hx form = do
+  csrf <- askCsrfToken
+  withConn $ \conn -> withValidInflow conn csrf hx form $ \accounts aid day payee amt ->
+    case find ((== aid) . accId) accounts of
+      Just acc | isArchived acc -> withError conn csrf hx "Cannot add a transaction to an archived account."
+      _ -> do
+        _ <- Db.insertInflow conn aid day payee defaultStatus amt Nothing
+        renderDefault conn csrf hx
 
 editInflowHandler :: Maybe Text -> Int64 -> NewInflowForm -> AppM (Html ())
-editInflowHandler hx rawId form = withConn $ \conn -> withValidInflow conn hx form $ \accounts aid day payee amt -> do
-  let txId' = TransactionId rawId
-  existing <- Db.getTransaction conn txId'
-  if maybe False (movesOntoArchivedAccount accounts aid) existing
-    then withError conn hx "Cannot move a transaction onto an archived account."
-    else do
-      result <- Db.updateInflow conn txId' aid day payee amt
-      case result of
-        Left CannotModifyReconciledTransaction -> withError conn hx "Cannot edit a reconciled transaction."
-        Left TransactionKindMismatch -> withError conn hx "This is no longer that kind of transaction; refresh and try again."
-        Left _ -> withError conn hx "Could not update transaction."
-        Right _ -> renderDefault conn hx
+editInflowHandler hx rawId form = do
+  csrf <- askCsrfToken
+  withConn $ \conn -> withValidInflow conn csrf hx form $ \accounts aid day payee amt -> do
+    let txId' = TransactionId rawId
+    existing <- Db.getTransaction conn txId'
+    if maybe False (movesOntoArchivedAccount accounts aid) existing
+      then withError conn csrf hx "Cannot move a transaction onto an archived account."
+      else do
+        result <- Db.updateInflow conn txId' aid day payee amt
+        case result of
+          Left CannotModifyReconciledTransaction -> withError conn csrf hx "Cannot edit a reconciled transaction."
+          Left TransactionKindMismatch -> withError conn csrf hx "This is no longer that kind of transaction; refresh and try again."
+          Left _ -> withError conn csrf hx "Could not update transaction."
+          Right _ -> renderDefault conn csrf hx
 
 -- | True when @aid@ differs from @existing@'s current account and is
 -- itself archived (AUDIT-03.3): an edit form always keeps showing a
@@ -266,68 +275,75 @@ movesOntoArchivedAccount accounts aid existing =
 -- module header.
 withValidSpending
   :: Connection
+  -> CsrfToken
   -> Maybe Text
   -> NewSpendingForm
   -> ([Account] -> [Category] -> AccountId -> Day -> Text -> NonEmpty TransactionLine -> IO (Html ()))
   -> IO (Html ())
-withValidSpending conn hx form go = case parseAccountId (spendingAccountId form) of
-  Nothing -> withError conn hx "Unknown account."
+withValidSpending conn csrf hx form go = case parseAccountId (spendingAccountId form) of
+  Nothing -> withError conn csrf hx "Unknown account."
   Just aid -> case parseIsoDate (spendingDate form) of
-    Nothing -> withError conn hx "Invalid date."
+    Nothing -> withError conn csrf hx "Invalid date."
     -- AUDIT-03.4: a crafted POST submitting unequal numbers of
     -- lineCategoryId/lineAmount fields would otherwise have 'zip'
     -- silently drop whichever trailing fields don't pair up.
     Just _day | length (spendingLineCategoryIds form) /= length (spendingLineAmounts form) ->
-      withError conn hx "Mismatched category/amount fields."
+      withError conn csrf hx "Mismatched category/amount fields."
+    Just _day | length (spendingLineCategoryIds form) > 50 ->
+      withError conn csrf hx "Too many split lines (maximum 50)."
     Just day ->
       case parseSplitLines (zip (spendingLineCategoryIds form) (spendingLineAmounts form)) of
-        Left err -> withError conn hx err
-        Right [] -> withError conn hx "A split needs at least one line."
+        Left err -> withError conn csrf hx err
+        Right [] -> withError conn csrf hx "A split needs at least one line."
         Right (line1 : restLines) -> case validatePayee (spendingPayee form) of
-          Left _ -> withError conn hx "Invalid payee."
+          Left _ -> withError conn csrf hx "Invalid payee."
           Right payee -> do
             let lines' = line1 :| restLines
             accounts <- Db.listAccounts conn
             categories <- Db.listCategories conn
             if not (any ((== aid) . accId) accounts)
-              then withError conn hx "Unknown account."
+              then withError conn csrf hx "Unknown account."
               else
                 if not (all (\l -> any ((== tlCategory l) . catId) categories) (toList lines'))
-                  then withError conn hx "Unknown category."
+                  then withError conn csrf hx "Unknown category."
                   else go accounts categories aid day payee lines'
 
 createSpendingHandler :: Maybe Text -> NewSpendingForm -> AppM (Html ())
-createSpendingHandler hx form = withConn $ \conn -> withValidSpending conn hx form $ \accounts categories aid day payee lines' ->
-  case find ((== aid) . accId) accounts of
-    Just acc | isArchived acc -> withError conn hx "Cannot add a transaction to an archived account."
-    _
-      | any (isArchivedLine categories) (toList lines') ->
-          withError conn hx "Cannot categorize a transaction against an archived category."
-      | otherwise -> do
-          result <- Db.insertSpending conn aid day payee defaultStatus lines' Nothing
-          case result of
-            Left CategorizedTransactionRequiresOnBudgetAccount ->
-              withError conn hx "Categorized transactions are not allowed on tracking accounts."
-            Left _ -> withError conn hx "Could not create transaction."
-            Right _ -> renderDefault conn hx
+createSpendingHandler hx form = do
+  csrf <- askCsrfToken
+  withConn $ \conn -> withValidSpending conn csrf hx form $ \accounts categories aid day payee lines' ->
+    case find ((== aid) . accId) accounts of
+      Just acc | isArchived acc -> withError conn csrf hx "Cannot add a transaction to an archived account."
+      _
+        | any (isArchivedLine categories) (toList lines') ->
+            withError conn csrf hx "Cannot categorize a transaction against an archived category."
+        | otherwise -> do
+            result <- Db.insertSpending conn aid day payee defaultStatus lines' Nothing
+            case result of
+              Left CategorizedTransactionRequiresOnBudgetAccount ->
+                withError conn csrf hx "Categorized transactions are not allowed on tracking accounts."
+              Left _ -> withError conn csrf hx "Could not create transaction."
+              Right _ -> renderDefault conn csrf hx
 
 editSpendingHandler :: Maybe Text -> Int64 -> NewSpendingForm -> AppM (Html ())
-editSpendingHandler hx rawId form = withConn $ \conn -> withValidSpending conn hx form $ \accounts categories aid day payee lines' -> do
-  let txId' = TransactionId rawId
-  existing <- Db.getTransaction conn txId'
-  if maybe False (movesOntoArchivedAccount accounts aid) existing
-    then withError conn hx "Cannot move a transaction onto an archived account."
-    else if maybe False (movesOntoArchivedCategory categories lines') existing
-      then withError conn hx "Cannot categorize a transaction against a newly chosen archived category."
-      else do
-        result <- Db.updateSpending conn txId' aid day payee lines'
-        case result of
-          Left CategorizedTransactionRequiresOnBudgetAccount ->
-            withError conn hx "Categorized transactions are not allowed on tracking accounts."
-          Left CannotModifyReconciledTransaction -> withError conn hx "Cannot edit a reconciled transaction."
-          Left TransactionKindMismatch -> withError conn hx "This is no longer that kind of transaction; refresh and try again."
-          Left _ -> withError conn hx "Could not update transaction."
-          Right _ -> renderDefault conn hx
+editSpendingHandler hx rawId form = do
+  csrf <- askCsrfToken
+  withConn $ \conn -> withValidSpending conn csrf hx form $ \accounts categories aid day payee lines' -> do
+    let txId' = TransactionId rawId
+    existing <- Db.getTransaction conn txId'
+    if maybe False (movesOntoArchivedAccount accounts aid) existing
+      then withError conn csrf hx "Cannot move a transaction onto an archived account."
+      else if maybe False (movesOntoArchivedCategory categories lines') existing
+        then withError conn csrf hx "Cannot categorize a transaction against a newly chosen archived category."
+        else do
+          result <- Db.updateSpending conn txId' aid day payee lines'
+          case result of
+            Left CategorizedTransactionRequiresOnBudgetAccount ->
+              withError conn csrf hx "Categorized transactions are not allowed on tracking accounts."
+            Left CannotModifyReconciledTransaction -> withError conn csrf hx "Cannot edit a reconciled transaction."
+            Left TransactionKindMismatch -> withError conn csrf hx "This is no longer that kind of transaction; refresh and try again."
+            Left _ -> withError conn csrf hx "Could not update transaction."
+            Right _ -> renderDefault conn csrf hx
 
 -- | Same reasoning as 'movesOntoArchivedAccount' (AUDIT-03.3), but for
 -- each split line's category: a line keeping one of the transaction's
@@ -355,53 +371,58 @@ isArchivedLine categories l = maybe False isArchivedCategory (find ((== tlCatego
 -- shared by 'createTransferHandler' and 'editTransferHandler'.
 withValidTransfer
   :: Connection
+  -> CsrfToken
   -> Maybe Text
   -> NewTransferForm
   -> ([Account] -> AccountId -> AccountId -> Day -> Cents -> IO (Html ()))
   -> IO (Html ())
-withValidTransfer conn hx form go = case parseAccountId (transferFromAccountId form) of
-  Nothing -> withError conn hx "Unknown account."
+withValidTransfer conn csrf hx form go = case parseAccountId (transferFromAccountId form) of
+  Nothing -> withError conn csrf hx "Unknown account."
   Just fromAid -> case parseAccountId (transferToAccountId form) of
-    Nothing -> withError conn hx "Unknown account."
+    Nothing -> withError conn csrf hx "Unknown account."
     Just toAid -> case parseIsoDate (transferDate form) of
-      Nothing -> withError conn hx "Invalid date."
+      Nothing -> withError conn csrf hx "Invalid date."
       Just day -> case parsePositiveEuros (transferAmount form) of
-        Nothing -> withError conn hx "Invalid amount."
+        Nothing -> withError conn csrf hx "Invalid amount."
         Just amt -> do
           accounts <- Db.listAccounts conn
           if not (all (`elem` map accId accounts) [fromAid, toAid])
-            then withError conn hx "Unknown account."
+            then withError conn csrf hx "Unknown account."
             else go accounts fromAid toAid day amt
 
 createTransferHandler :: Maybe Text -> NewTransferForm -> AppM (Html ())
-createTransferHandler hx form = withConn $ \conn -> withValidTransfer conn hx form $ \accounts fromAid toAid day amt ->
-  if any (\acc -> accId acc `elem` [fromAid, toAid] && isArchived acc) accounts
-    then withError conn hx "Cannot add a transaction to an archived account."
-    else do
-      result <- Db.insertTransfer conn (fromAid, toAid) day defaultStatus amt
-      case result of
-        Left TransferRequiresDistinctAccounts -> withError conn hx "A transfer needs two different accounts."
-        Left TransferRequiresMatchingBudgetStatus ->
-          withError conn hx "Cannot transfer between an on-budget and a tracking account."
-        Left _ -> withError conn hx "Could not create transfer."
-        Right _ -> renderDefault conn hx
+createTransferHandler hx form = do
+  csrf <- askCsrfToken
+  withConn $ \conn -> withValidTransfer conn csrf hx form $ \accounts fromAid toAid day amt ->
+    if any (\acc -> accId acc `elem` [fromAid, toAid] && isArchived acc) accounts
+      then withError conn csrf hx "Cannot add a transaction to an archived account."
+      else do
+        result <- Db.insertTransfer conn (fromAid, toAid) day defaultStatus amt
+        case result of
+          Left TransferRequiresDistinctAccounts -> withError conn csrf hx "A transfer needs two different accounts."
+          Left TransferRequiresMatchingBudgetStatus ->
+            withError conn csrf hx "Cannot transfer between an on-budget and a tracking account."
+          Left _ -> withError conn csrf hx "Could not create transfer."
+          Right _ -> renderDefault conn csrf hx
 
 editTransferHandler :: Maybe Text -> Int64 -> NewTransferForm -> AppM (Html ())
-editTransferHandler hx rawId form = withConn $ \conn -> withValidTransfer conn hx form $ \accounts fromAid toAid day amt -> do
-  let txId' = TransactionId rawId
-  existing <- Db.getTransaction conn txId'
-  if maybe False (movesOntoArchivedTransferAccount accounts fromAid toAid) existing
-    then withError conn hx "Cannot move a transfer onto an archived account."
-    else do
-      result <- Db.updateTransfer conn txId' (fromAid, toAid) day amt
-      case result of
-        Left TransferRequiresDistinctAccounts -> withError conn hx "A transfer needs two different accounts."
-        Left TransferRequiresMatchingBudgetStatus ->
-          withError conn hx "Cannot transfer between an on-budget and a tracking account."
-        Left CannotModifyReconciledTransaction -> withError conn hx "Cannot edit a reconciled transaction."
-        Left TransactionKindMismatch -> withError conn hx "This is no longer that kind of transaction; refresh and try again."
-        Left _ -> withError conn hx "Could not update transfer."
-        Right _ -> renderDefault conn hx
+editTransferHandler hx rawId form = do
+  csrf <- askCsrfToken
+  withConn $ \conn -> withValidTransfer conn csrf hx form $ \accounts fromAid toAid day amt -> do
+    let txId' = TransactionId rawId
+    existing <- Db.getTransaction conn txId'
+    if maybe False (movesOntoArchivedTransferAccount accounts fromAid toAid) existing
+      then withError conn csrf hx "Cannot move a transfer onto an archived account."
+      else do
+        result <- Db.updateTransfer conn txId' (fromAid, toAid) day amt
+        case result of
+          Left TransferRequiresDistinctAccounts -> withError conn csrf hx "A transfer needs two different accounts."
+          Left TransferRequiresMatchingBudgetStatus ->
+            withError conn csrf hx "Cannot transfer between an on-budget and a tracking account."
+          Left CannotModifyReconciledTransaction -> withError conn csrf hx "Cannot edit a reconciled transaction."
+          Left TransactionKindMismatch -> withError conn csrf hx "This is no longer that kind of transaction; refresh and try again."
+          Left _ -> withError conn csrf hx "Could not update transfer."
+          Right _ -> renderDefault conn csrf hx
 
 -- | Same reasoning as 'movesOntoArchivedAccount' (AUDIT-03.3), but for
 -- a transfer's two accounts: either side keeping one of the transfer's
@@ -422,9 +443,11 @@ movesOntoArchivedTransferAccount accounts fromAid toAid existing = case txCatego
 -- unknown id or an already-Reconciled transaction
 -- (Domain.Types.toggleCleared).
 toggleClearedHandler :: Maybe Text -> Int64 -> AppM (Html ())
-toggleClearedHandler hx rawId = withConn $ \conn -> do
-  Db.setTransactionCleared conn (TransactionId rawId)
-  renderDefault conn hx
+toggleClearedHandler hx rawId = do
+  csrf <- askCsrfToken
+  withConn $ \conn -> do
+    Db.setTransactionCleared conn (TransactionId rawId)
+    renderDefault conn csrf hx
 
 -- | Deletes a transaction (both legs, for a transfer) via
 -- 'Db.deleteTransaction'. Blocked server-side on an already-'Reconciled'
@@ -432,12 +455,14 @@ toggleClearedHandler hx rawId = withConn $ \conn -> do
 -- (see 'deleteButton'), so this is defense in depth, not the only
 -- guard.
 deleteTransactionHandler :: Maybe Text -> Int64 -> AppM (Html ())
-deleteTransactionHandler hx rawId = withConn $ \conn -> do
-  result <- Db.deleteTransaction conn (TransactionId rawId)
-  case result of
-    Left CannotModifyReconciledTransaction -> withError conn hx "Cannot delete a reconciled transaction."
-    Left _ -> withError conn hx "Could not delete transaction."
-    Right () -> renderDefault conn hx
+deleteTransactionHandler hx rawId = do
+  csrf <- askCsrfToken
+  withConn $ \conn -> do
+    result <- Db.deleteTransaction conn (TransactionId rawId)
+    case result of
+      Left CannotModifyReconciledTransaction -> withError conn csrf hx "Cannot delete a reconciled transaction."
+      Left _ -> withError conn csrf hx "Could not delete transaction."
+      Right () -> renderDefault conn csrf hx
 
 defaultStatus :: TransactionStatus
 defaultStatus = Uncleared
@@ -445,16 +470,16 @@ defaultStatus = Uncleared
 -- | Every mutating handler's error path. Always re-renders the default
 -- view (today's month, no account filter) — see the module header for
 -- why a mutation doesn't thread the viewed month/filter back through.
-withError :: Connection -> Maybe Text -> Text -> IO (Html ())
-withError conn hx msg = do
+withError :: Connection -> CsrfToken -> Maybe Text -> Text -> IO (Html ())
+withError conn csrf hx msg = do
   today <- localToday
-  renderFragment conn hx (dayToYearMonth today) Nothing (Just msg)
+  renderFragment conn csrf hx (dayToYearMonth today) Nothing (Just msg)
 
 -- | Every mutating handler's success path — see 'withError'.
-renderDefault :: Connection -> Maybe Text -> IO (Html ())
-renderDefault conn hx = do
+renderDefault :: Connection -> CsrfToken -> Maybe Text -> IO (Html ())
+renderDefault conn csrf hx = do
   today <- localToday
-  renderFragment conn hx (dayToYearMonth today) Nothing Nothing
+  renderFragment conn csrf hx (dayToYearMonth today) Nothing Nothing
 
 -- | The one place that actually renders the register, for both a
 -- freshly-viewed @?month=@/@?account=@ (via 'listTransactionsHandler')
@@ -467,8 +492,8 @@ renderDefault conn hx = do
 -- reads below share one 'withReadSnapshot' (Track B §1.4), so the
 -- register, its account/category pickers, and the account filter can
 -- never disagree with each other from two different points in time.
-renderFragment :: Connection -> Maybe Text -> YearMonth -> Maybe AccountId -> Maybe Text -> IO (Html ())
-renderFragment conn hx ym accountFilter err = withReadSnapshot conn $ do
+renderFragment :: Connection -> CsrfToken -> Maybe Text -> YearMonth -> Maybe AccountId -> Maybe Text -> IO (Html ())
+renderFragment conn csrf hx ym accountFilter err = withReadSnapshot conn $ do
   today <- localToday
   transactionsInMonth <- Db.listTransactionsInMonth conn ym
   let transactions = maybe transactionsInMonth (\aid -> filter ((== aid) . txAccount) transactionsInMonth) accountFilter
@@ -476,9 +501,10 @@ renderFragment conn hx ym accountFilter err = withReadSnapshot conn $ do
   categories <- Db.listCategories conn
   pure
     ( pageOrFragment
+        csrf
         hx
         "Transactions"
-        (transactionsContent err today ym accountFilter accounts categories transactionsInMonth transactions)
+        (transactionsContent csrf err today ym accountFilter accounts categories transactionsInMonth transactions)
     )
 
 -- | @allTxsInMonth@ is deliberately *not* narrowed by @accountFilter@
@@ -488,7 +514,8 @@ renderFragment conn hx ym accountFilter err = withReadSnapshot conn $ do
 -- 'isLockedTransaction' needs to see to catch a part-reconciled
 -- transfer (AUDIT-02.4).
 transactionsContent
-  :: Maybe Text
+  :: CsrfToken
+  -> Maybe Text
   -> Day
   -> YearMonth
   -> Maybe AccountId
@@ -497,15 +524,15 @@ transactionsContent
   -> [Transaction]
   -> [Transaction]
   -> Html ()
-transactionsContent err today ym accountFilter accounts categories allTxsInMonth transactions =
+transactionsContent csrf err today ym accountFilter accounts categories allTxsInMonth transactions =
   div_ [id_ "transactions-content"] $ do
     errorBanner err
     monthNav ym accountFilter
     accountFilterBanner accounts accountFilter
-    newInflowForm today accounts
-    newSpendingForm today accounts categories
-    newTransferForm today accounts
-    transactionsTable accounts categories allTxsInMonth transactions
+    newInflowForm csrf today accounts
+    newSpendingForm csrf today accounts categories
+    newTransferForm csrf today accounts
+    transactionsTable csrf accounts categories allTxsInMonth transactions
 
 -- | @\<- Prev | YYYY-MM | Next -\>@, each a plain link to
 -- @\/transactions?month=YYYY-MM@ (carrying the account filter along, if
@@ -593,11 +620,12 @@ dataArchivedExtra_ = makeAttribute "data-archived-extra"
 -- @\<dialog\>@: plain, native, no JS needed for open/close, no focus-
 -- trap to get wrong — "lightweight ... drawers" was explicitly offered
 -- as the plan's simpler alternative (Track A Step 4).
-newInflowForm :: Day -> [Account] -> Html ()
-newInflowForm today accounts =
+newInflowForm :: CsrfToken -> Day -> [Account] -> Html ()
+newInflowForm csrf today accounts =
   details_ [id_ "new-inflow-details"] $ do
     summary_ "New Inflow"
-    form_
+    csrfForm_
+      csrf
       [ method_ "post"
       , action_ "/transactions/inflow"
       , hxPost_ "/transactions/inflow"
@@ -614,9 +642,10 @@ newInflowForm today accounts =
 -- | The same shape as 'newInflowForm', pre-filled and pointed at the
 -- @edit-inflow@ route instead of @inflow@ — the "Edit" control inside
 -- 'editControls'.
-editInflowForm :: [Account] -> Transaction -> Cents -> Html ()
-editInflowForm accounts tx amt =
-  form_
+editInflowForm :: CsrfToken -> [Account] -> Transaction -> Cents -> Html ()
+editInflowForm csrf accounts tx amt =
+  csrfForm_
+    csrf
     [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#transactions-content", hxSwap_ "outerHTML"]
     $ do
       select_ [name_ "inflowAccountId"] (mapM_ (accountOption (Just (txAccount tx))) (accountChoices False (Just (txAccount tx)) accounts))
@@ -642,11 +671,12 @@ editInflowForm accounts tx amt =
 -- arrive (invariant 3).
 -- | Wrapped in @\<details\>@ (id @new-expense-details@, the @n@
 -- keyboard shortcut) — see 'newInflowForm'.
-newSpendingForm :: Day -> [Account] -> [Category] -> Html ()
-newSpendingForm today accounts categories =
+newSpendingForm :: CsrfToken -> Day -> [Account] -> [Category] -> Html ()
+newSpendingForm csrf today accounts categories =
   details_ [id_ "new-expense-details"] $ do
     summary_ "New Expense"
-    form_
+    csrfForm_
+      csrf
       [ method_ "post"
       , action_ "/transactions/spending"
       , hxPost_ "/transactions/spending"
@@ -672,9 +702,10 @@ newSpendingForm today accounts categories =
 -- | The same shape as 'newSpendingForm', pre-filled (one row per
 -- existing split line) and pointed at @edit-spending@ instead of
 -- @spending@.
-editSpendingForm :: [Account] -> [Category] -> Transaction -> NonEmpty TransactionLine -> Html ()
-editSpendingForm accounts categories tx lines' =
-  form_
+editSpendingForm :: CsrfToken -> [Account] -> [Category] -> Transaction -> NonEmpty TransactionLine -> Html ()
+editSpendingForm csrf accounts categories tx lines' =
+  csrfForm_
+    csrf
     [ method_ "post"
     , action_ routePath
     , hxPost_ routePath
@@ -717,11 +748,12 @@ splitLineRow categories prefill =
 
 -- | Wrapped in @\<details\>@ (id @new-transfer-details@, the @t@
 -- keyboard shortcut) — see 'newInflowForm'.
-newTransferForm :: Day -> [Account] -> Html ()
-newTransferForm today accounts =
+newTransferForm :: CsrfToken -> Day -> [Account] -> Html ()
+newTransferForm csrf today accounts =
   details_ [id_ "new-transfer-details"] $ do
     summary_ "New Transfer"
-    form_
+    csrfForm_
+      csrf
       [ method_ "post"
       , action_ "/transactions/transfer"
       , hxPost_ "/transactions/transfer"
@@ -742,9 +774,10 @@ newTransferForm today accounts =
 -- loses money) and which is "to" (positive), since both legs of the
 -- *same* transfer get replaced together either way (there's no single
 -- "the" leg being edited independently of the other).
-editTransferForm :: [Account] -> Transaction -> AccountId -> Cents -> Html ()
-editTransferForm accounts tx counterpartAcc legAmount =
-  form_
+editTransferForm :: CsrfToken -> [Account] -> Transaction -> AccountId -> Cents -> Html ()
+editTransferForm csrf accounts tx counterpartAcc legAmount =
+  csrfForm_
+    csrf
     [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#transactions-content", hxSwap_ "outerHTML"]
     $ do
       select_ [name_ "transferFromAccountId"] (mapM_ (accountOption (Just fromAccId)) (accountChoices False (Just fromAccId) accounts))
@@ -758,35 +791,35 @@ editTransferForm accounts tx counterpartAcc legAmount =
       | legAmount < zeroCents = (txAccount tx, counterpartAcc, negateCents legAmount)
       | otherwise = (counterpartAcc, txAccount tx, legAmount)
 
-transactionsTable :: [Account] -> [Category] -> [Transaction] -> [Transaction] -> Html ()
-transactionsTable accounts categories allTxsInMonth transactions = table_ $ do
+transactionsTable :: CsrfToken -> [Account] -> [Category] -> [Transaction] -> [Transaction] -> Html ()
+transactionsTable csrf accounts categories allTxsInMonth transactions = table_ $ do
   thead_
     (tr_ (mapM_ (th_ . toHtml) (["Date", "Account", "Payee", "Category", "Amount", "Status", "", "", ""] :: [Text])))
-  tbody_ (mapM_ (transactionRow accounts categories allTxsInMonth) transactions)
+  tbody_ (mapM_ (transactionRow csrf accounts categories allTxsInMonth) transactions)
 
-transactionRow :: [Account] -> [Category] -> [Transaction] -> Transaction -> Html ()
-transactionRow accounts categories allTxsInMonth tx = tr_ $ do
+transactionRow :: CsrfToken -> [Account] -> [Category] -> [Transaction] -> Transaction -> Html ()
+transactionRow csrf accounts categories allTxsInMonth tx = tr_ $ do
   td_ (toHtml (dayText (txDate tx)))
   td_ (toHtml (accountNameFor accounts (txAccount tx)))
   td_ (toHtml (txPayee tx))
   td_ (toHtml (categorizationText accounts categories (txCategorization tx)))
   td_ [class_ "amount"] (toHtml (centsToEuroText (transactionAmount tx)))
   td_ (toHtml (transactionStatusToText (txStatus tx)))
-  td_ (clearButton tx)
-  td_ (editControls accounts categories allTxsInMonth tx)
-  td_ (deleteButton allTxsInMonth tx)
+  td_ (clearButton csrf tx)
+  td_ (editControls csrf accounts categories allTxsInMonth tx)
+  td_ (deleteButton csrf allTxsInMonth tx)
 
 -- | Lets the register mark a transaction as seen on the bank statement
 -- (Uncleared <-> Cleared, see Domain.Types.toggleCleared) — the first
 -- step toward reconciling. No button once a transaction is
 -- Reconciled: that status only changes via Api.Accounts' account-wide
 -- reconcile action, never a single click here.
-clearButton :: Transaction -> Html ()
-clearButton tx
+clearButton :: CsrfToken -> Transaction -> Html ()
+clearButton csrf tx
   | txStatus tx == Reconciled = mempty
   | otherwise =
       let routePath = "/transactions/" <> transactionIdText (txId tx) <> "/clear"
-      in form_ [method_ "post", action_ routePath] $
+      in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
              [type_ "submit", hxPost_ routePath, hxTarget_ "#transactions-content", hxSwap_ "outerHTML"]
              (if txStatus tx == Uncleared then "Clear" else "Unclear")
@@ -818,27 +851,27 @@ isLockedTransaction allTxsInMonth tx
 -- Step 4. Nothing renders here once 'isLockedTransaction': there's
 -- nothing a submit could do but fail server-side anyway (see
 -- 'Db.updateInflow' and friends).
-editControls :: [Account] -> [Category] -> [Transaction] -> Transaction -> Html ()
-editControls accounts categories allTxsInMonth tx
+editControls :: CsrfToken -> [Account] -> [Category] -> [Transaction] -> Transaction -> Html ()
+editControls csrf accounts categories allTxsInMonth tx
   | isLockedTransaction allTxsInMonth tx = mempty
   | otherwise =
       details_ [id_ ("edit-details-" <> transactionIdText (txId tx))] $ do
         summary_ "Edit"
         case txCategorization tx of
-          Inflow amt -> editInflowForm accounts tx amt
-          TransferLeg _ counterpartAcc amt -> editTransferForm accounts tx counterpartAcc amt
-          Categorized ls -> editSpendingForm accounts categories tx ls
+          Inflow amt -> editInflowForm csrf accounts tx amt
+          TransferLeg _ counterpartAcc amt -> editTransferForm csrf accounts tx counterpartAcc amt
+          Categorized ls -> editSpendingForm csrf accounts categories tx ls
 
 -- | No button once 'isLockedTransaction' — the server-side guard in
 -- 'Db.deleteTransaction' is the real enforcement
 -- ('CannotModifyReconciledTransaction'), this is just not offering a
 -- control that can only ever fail.
-deleteButton :: [Transaction] -> Transaction -> Html ()
-deleteButton allTxsInMonth tx
+deleteButton :: CsrfToken -> [Transaction] -> Transaction -> Html ()
+deleteButton csrf allTxsInMonth tx
   | isLockedTransaction allTxsInMonth tx = mempty
   | otherwise =
       let routePath = "/transactions/" <> transactionIdText (txId tx) <> "/delete"
-      in form_ [method_ "post", action_ routePath] $
+      in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
              [ type_ "submit"
              , hxPost_ routePath

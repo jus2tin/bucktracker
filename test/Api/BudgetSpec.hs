@@ -1,11 +1,7 @@
 module Api.BudgetSpec (spec) where
 
-import Api.Setup (postHtmlFormHx, withTestApp)
-import qualified Data.ByteString.Lazy.Char8 as BSL8
-import Data.Char (toLower)
-import Data.List (isInfixOf)
+import Api.Setup (bodyContains, bodyContainsCI, postHtmlFormHx, withTestApp)
 import Data.Time (getCurrentTime, toGregorian, utctDay)
-import Network.Wai.Test (SResponse (simpleBody))
 import Test.Hspec
 import Test.Hspec.Wai
 
@@ -22,7 +18,7 @@ thisMonth = do
     pad2 n = let s = show n in if n < 10 then "0" <> s else s
 
 spec :: Spec
-spec = with withTestApp $ do
+spec = withTestApp $ do
   describe "GET /budget" $ do
     it "shows an empty budget as long as there are no categories" $ do
       response <- get "/budget"
@@ -156,11 +152,3 @@ spec = with withTestApp $ do
       response <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "50.00"), ("assignMonth", month)]
       liftIO (bodyContains "archived category" response `shouldBe` True)
       liftIO (bodyContains "50.00" response `shouldBe` False)
-
-bodyContains :: String -> SResponse -> Bool
-bodyContains needle = (needle `isInfixOf`) . BSL8.unpack . simpleBody
-
--- | Case-insensitive: Lucid's exact casing for the doctype declaration
--- isn't a contract worth pinning a test to.
-bodyContainsCI :: String -> SResponse -> Bool
-bodyContainsCI needle = (map toLower needle `isInfixOf`) . map toLower . BSL8.unpack . simpleBody

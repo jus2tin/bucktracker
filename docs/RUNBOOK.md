@@ -9,15 +9,15 @@ This runbook covers day-to-day operation of a local Bucktracker instance: where 
 ### Default Database Locations
 When `BUCKTRACKER_DB_PATH` is not set, Bucktracker resolves the platform XDG data directory via `System.Directory.getXdgDirectory XdgData "bucktracker"` (`src/Config.hs`):
 
-| Platform | Default Database Path | Default Backup Directory (Track B+) |
+| Platform | Default Database Path | Default Backup Directory |
 |---|---|---|
 | **Windows** | `%APPDATA%\bucktracker\bucktracker.db`<br>*(typically `C:\Users\<You>\AppData\Roaming\bucktracker\bucktracker.db`)* | `%APPDATA%\bucktracker\backups\` |
 | **Linux** | `${XDG_DATA_HOME:-~/.local/share}/bucktracker/bucktracker.db` | `${XDG_DATA_HOME:-~/.local/share}/bucktracker/backups/` |
 | **macOS** | `~/Library/Application Support/bucktracker/bucktracker.db` | `~/Library/Application Support/bucktracker/backups/` |
 
 ### Environment Variables
-- `BUCKTRACKER_PORT` — Loopback HTTP port on `127.0.0.1` (default: `8080`). The server binds strictly to `127.0.0.1` and is never exposed on LAN interfaces.
-- `BUCKTRACKER_DB_PATH` — Explicit path to the SQLite `.db` file. Parent directories are created automatically on first run.
+- `BUCKTRACKER_PORT` — Loopback HTTP port on `127.0.0.1` (`1–65535`, default: `8080`). The server binds strictly to `127.0.0.1` and is never exposed on LAN interfaces.
+- `BUCKTRACKER_DB_PATH` — Explicit non-empty path to the SQLite `.db` file. Parent directories are created automatically on first run.
 
 ### Crucial Rule: Understand SQLite WAL Sidecar Files
 Bucktracker runs SQLite in **Write-Ahead Logging (`WAL`)** mode. While the server is running (or after an unclean kill), three files exist side by side:
@@ -35,17 +35,18 @@ Bucktracker runs SQLite in **Write-Ahead Logging (`WAL`)** mode. While the serve
 ### 2.1 Taking a Safe Backup
 
 #### Option A — Online Backup While Running (Recommended)
-Uses SQLite's online backup API (`src/Db/Backup.hs`), which copies a consistent point-in-time snapshot into a standalone, self-contained `.db` file (with no `-wal` needed on the backup) even while Bucktracker is running:
-- **Web UI (Track B Step 11+):** Click **Create Backup** on `/accounts` → writes `<dbDir>/backups/bucktracker-YYYYMMDD-HHMMSS.db` and runs `PRAGMA integrity_check` automatically.
-- **CLI (Track B Step 11+):**
+Uses SQLite's online backup API (`src/Db/Backup.hs`), staging in `<dest>.tmp` in 100-page chunks (with 10 ms yields and `SQLITE_BUSY` retries), verifying `PRAGMA integrity_check(10)` on the copy, and atomically renaming it into place with zero `-wal` sidecar needed:
+- **Automatic pre-migration backups (`Db.Pool.createPool`):** Whenever an already-initialized database has pending `.sql` migrations (`Db.Migrations.hasPendingUpgrade`), Bucktracker automatically writes `<dbDir>/backups/pre-migration-YYYYMMDD-HHMMSS-NN.db` (retaining the newest `10`) *before* applying any migration, aborting startup if the backup fails.
+- **Web UI:** Click **Create Backup** on `/accounts` (`POST /accounts/backup`) → writes `<dbDir>/backups/bucktracker-YYYYMMDD-HHMMSS-NN.db` (retaining the newest `20`) and verifies `PRAGMA integrity_check` automatically.
+- **CLI:**
   ```powershell
-  # Writes to default backups/ directory
+  # Writes <dbDir>/backups/manual-YYYYMMDD-HHMMSS-NN.db (retains newest 20)
   stack exec bucktracker-exe -- --backup
 
   # Or write to a specific external/cloud-synced folder (e.g. OneDrive / USB)
-  stack exec bucktracker-exe -- --backup "D:\Backups\bucktracker-2026-11-27.db"
+  stack exec bucktracker-exe -- --backup "D:\Backups\bucktracker-2026-11-30.db"
   ```
-- **SQLite CLI alternative (works today on any SQLite ≥ 3.27):**
+- **SQLite CLI alternative (on any SQLite ≥ 3.27):**
   ```powershell
   sqlite3 "$env:APPDATA\bucktracker\bucktracker.db" "VACUUM INTO 'D:/Backups/bucktracker-manual.db';"
   ```
@@ -82,7 +83,7 @@ Uses SQLite's online backup API (`src/Db/Backup.hs`), which copies a consistent 
 ## 3. Database & Financial Integrity Checks
 
 ### 3.1 Physical & Referential Integrity
-Run via CLI (Track B Step 11+):
+Run via CLI:
 ```powershell
 stack exec bucktracker-exe -- --integrity-check
 ```

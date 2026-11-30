@@ -46,6 +46,18 @@ function formatEuroCents(cents) {
   return sign + whole + '.' + String(frac).padStart(2, '0');
 }
 
+// Sends the per-boot CSRF token (Api.Html.page's <meta name="csrf-token">)
+// as X-CSRF-Token on every HTMX request — both <form hx-post> and bare
+// <button hx-post> alike (Track B §2.4). The server's final CSRF check
+// (Api.Middleware) accepts this header OR a non-JS form's hidden _csrf
+// field (Api.Html.csrfForm_); this is what the HTMX path actually sends.
+document.addEventListener('htmx:configRequest', (event) => {
+  const meta = document.querySelector('meta[name="csrf-token"]');
+  if (meta) {
+    event.detail.headers['X-CSRF-Token'] = meta.getAttribute('content') || '';
+  }
+});
+
 document.addEventListener('alpine:init', () => {
   // Backs the inline click-to-edit "Assigned" cell on /budget
   // (Api.Budget.assignedCell). Takes no arguments (AUDIT-06.1: never
@@ -216,6 +228,6 @@ document.addEventListener('keydown', (event) => {
   const details = document.getElementById(detailsId);
   if (!details) return;
   details.open = true;
-  const firstField = details.querySelector('input, select');
+  const firstField = details.querySelector('input:not([type="hidden"]), select');
   if (firstField) firstField.focus();
 });

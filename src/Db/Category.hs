@@ -1,3 +1,7 @@
+-- | 'FromRow' here is an unavoidable orphan — see 'Db.Account''s
+-- pragma note; same reasoning for both 'Domain.Category.CategoryGroup'
+-- and 'Domain.Category.Category'.
+{-# OPTIONS_GHC -Wno-orphans #-}
 module Db.Category
   ( insertCategoryGroup
   , listCategoryGroups

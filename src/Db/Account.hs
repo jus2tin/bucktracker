@@ -1,3 +1,10 @@
+-- | 'FromRow' here is an unavoidable orphan: 'Domain.Account.Account''s
+-- constructor is deliberately private (see 'unsafeReconstructAccount'),
+-- so a non-orphan instance would need a private row type purely to
+-- re-shape four plain columns into the existing constructor — not worth
+-- it for a straight 1:1 mapping (contrast "Db.Transaction", whose rows
+-- need real per-kind assembly logic).
+{-# OPTIONS_GHC -Wno-orphans #-}
 module Db.Account
   ( insertAccount
   , getAccount

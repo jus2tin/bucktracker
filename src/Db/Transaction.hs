@@ -13,12 +13,14 @@ module Db.Transaction
   , updateInflow
   , updateSpending
   , updateTransfer
+  , CorruptRow (..)
   ) where
 
 import Control.Exception (Exception, throwIO)
 import Control.Monad (forM_)
 import Data.List (find)
 import Data.List.NonEmpty (NonEmpty (..), toList)
+import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (Day, fromGregorian, getCurrentTime)
@@ -47,6 +49,7 @@ import Domain.Transaction
   )
 import Domain.Types
   ( AccountId
+  , CategoryId
   , Cents
   , ImportHash
   , TransactionId (TransactionId)
@@ -109,11 +112,38 @@ instance FromRow TransactionRow where
       <$> field <*> field <*> field <*> field <*> field
       <*> field <*> field <*> field <*> field <*> field
 
-instance FromRow TransactionLine where
-  fromRow = TransactionLine <$> field <*> field
+-- | A private row shape for @transaction_lines@ (category_id, amount)
+-- — kept separate from 'Domain.Transaction.TransactionLine' itself so
+-- that type never needs its own 'FromRow' instance (which would be an
+-- orphan: neither 'FromRow' nor 'TransactionLine' come from this
+-- module).
+data LineRow = LineRow CategoryId Cents
 
-rowToTransaction :: Connection -> TransactionRow -> IO Transaction
-rowToTransaction conn row = do
+instance FromRow LineRow where
+  fromRow = LineRow <$> field <*> field
+
+toTransactionLine :: LineRow -> TransactionLine
+toTransactionLine (LineRow cid amt) = TransactionLine cid amt
+
+-- | Same idea, for the batched @SELECT@ in 'fetchLinesGrouped' below,
+-- which additionally needs @transaction_id@ to group by.
+data GroupedLineRow = GroupedLineRow TransactionId LineRow
+
+instance FromRow GroupedLineRow where
+  fromRow = GroupedLineRow <$> field <*> fromRow
+
+-- | Assembles one 'Transaction' from its plain row plus however the
+-- caller chooses to produce this row's lines (only ever actually run
+-- when @trKind row == "categorized"@) — shared by the single-row path
+-- ('rowToTransaction', via 'fetchLines') and the batched path
+-- ('rowsToTransactions', via a pre-fetched 'Map.Map'), so both apply
+-- the exact same kind dispatch. Any @trKind@ other than
+-- @"inflow"@\/@"transfer"@\/@"categorized"@ throws 'CorruptRow' instead
+-- of silently treating it as categorized — the migrations' own @CHECK@
+-- constraint should make this unreachable, but a later migration
+-- relaxing that constraint must fail loudly here, not misread the row.
+assembleTransaction :: IO (NonEmpty TransactionLine) -> TransactionRow -> IO Transaction
+assembleTransaction fetchCategorizedLines row = do
   categorization <- case trKind row of
     "inflow" -> Inflow <$> requireField "transactions.amount (kind=inflow)" (trAmount row)
     "transfer" ->
@@ -121,7 +151,8 @@ rowToTransaction conn row = do
         <$> requireField "transactions.transfer_id (kind=transfer)" (trTransferId row)
         <*> requireField "transactions.counterpart_account_id (kind=transfer)" (trCounterpart row)
         <*> requireField "transactions.amount (kind=transfer)" (trAmount row)
-    _ -> Categorized <$> fetchLines conn (trId row)
+    "categorized" -> Categorized <$> fetchCategorizedLines
+    other -> throwIO (CorruptRow ("unknown transactions.kind: " <> other))
   pure
     Transaction
       { txId = trId row
@@ -133,6 +164,14 @@ rowToTransaction conn row = do
       , txImportHash = trImportHash row
       }
 
+-- | One row at a time, each with its own @SELECT@ for its lines (if
+-- any) — fine for 'getTransaction'\/'transferSiblingsOf', which only
+-- ever handle a single row or a one-element sibling list. See
+-- 'rowsToTransactions' for the batched equivalent used by every
+-- multi-row listing.
+rowToTransaction :: Connection -> TransactionRow -> IO Transaction
+rowToTransaction conn row = assembleTransaction (fetchLines conn (trId row)) row
+
 fetchLines :: Connection -> TransactionId -> IO (NonEmpty TransactionLine)
 fetchLines conn txId' = do
   rows <-
@@ -140,11 +179,47 @@ fetchLines conn txId' = do
       conn
       "SELECT category_id, amount FROM transaction_lines WHERE transaction_id = ? ORDER BY id"
       (Only txId')
-  case rows of
+  case map toTransactionLine rows of
     (x : xs) -> pure (x :| xs)
     [] ->
       throwIO
         (CorruptRow ("transaction_lines has none for kind='categorized' transaction " <> Text.pack (show txId')))
+
+-- | The batched equivalent of calling 'rowToTransaction' once per row
+-- (Track B §1.2): replaces what would otherwise be one @SELECT@ per
+-- 'Categorized' row — an O(N) round trip in a loop — with at most one
+-- single @SELECT@ for the whole batch, used by
+-- 'listTransactionsForAccount'\/'listTransactionsInMonth'\/'listAllTransactions'.
+-- Skips that @SELECT@ entirely when none of @rows@ is 'Categorized' in
+-- the first place.
+rowsToTransactions :: Connection -> [TransactionRow] -> IO [Transaction]
+rowsToTransactions conn rows = do
+  linesMap <-
+    if any ((== "categorized") . trKind) rows
+      then fetchLinesGrouped conn
+      else pure Map.empty
+  traverse (\row -> assembleTransaction (lookupLinesOrThrow linesMap row) row) rows
+
+lookupLinesOrThrow :: Map.Map TransactionId (NonEmpty TransactionLine) -> TransactionRow -> IO (NonEmpty TransactionLine)
+lookupLinesOrThrow linesMap row =
+  maybe
+    ( throwIO
+        (CorruptRow ("transaction_lines has none for kind='categorized' transaction " <> Text.pack (show (trId row))))
+    )
+    pure
+    (Map.lookup (trId row) linesMap)
+
+-- | Every row of @transaction_lines@, in one round trip, grouped by
+-- 'TransactionId' — rows for the same transaction stay in the same
+-- ascending-@id@ order 'fetchLines' itself relies on (@O(N log N)@ via
+-- repeated 'Map.insertWith', not a concern at this data volume).
+fetchLinesGrouped :: Connection -> IO (Map.Map TransactionId (NonEmpty TransactionLine))
+fetchLinesGrouped conn = do
+  rows <- query_ conn "SELECT transaction_id, category_id, amount FROM transaction_lines ORDER BY transaction_id, id"
+  pure (foldl' addLine Map.empty rows)
+  where
+    addLine acc (GroupedLineRow tid lineRow) =
+      Map.insertWith (\new old -> old <> new) tid (toTransactionLine lineRow :| []) acc
 
 -- | Amount and payee come from 'Domain.Transaction.mkInflowTransaction'
 -- — the insert only builds the row, the domain object comes from the
@@ -178,7 +253,10 @@ insertInflow conn accId day payee status amount importHash = do
 -- 'Domain.Budget.onBudgetBalanceTotal', so letting categorized spending
 -- land there would make money silently appear/disappear in the budget.
 -- (See 'Domain.Budget.categoryActivity' for the matching defense-in-depth
--- check on the read side.)
+-- check on the read side.) The account lookup and the insert itself
+-- both run inside the same 'withImmediateTransaction' (Track B §1.2):
+-- otherwise a concurrent archive/type-change on @accId@ could land in
+-- the narrow window between a separate check and this insert.
 insertSpending
   :: Connection
   -> AccountId
@@ -188,11 +266,12 @@ insertSpending
   -> NonEmpty TransactionLine
   -> Maybe ImportHash
   -> IO (Either DomainError Transaction)
-insertSpending conn accId day payee status lines' importHash = do
-  acc <- requireAccount conn accId
-  if not (isOnBudget acc)
-    then pure (Left CategorizedTransactionRequiresOnBudgetAccount)
-    else Right <$> withImmediateTransaction conn (insertSpendingRows conn accId day payee status lines' importHash)
+insertSpending conn accId day payee status lines' importHash =
+  withImmediateTransaction conn $ do
+    acc <- requireAccount conn accId
+    if not (isOnBudget acc)
+      then pure (Left CategorizedTransactionRequiresOnBudgetAccount)
+      else Right <$> insertSpendingRows conn accId day payee status lines' importHash
 
 -- | No validation of its own — the raw helper behind both
 -- 'insertSpending' and 'updateSpending' (see "$editing"). Must already
@@ -228,10 +307,11 @@ insertSpendingRows conn accId day payee status lines' importHash = do
 -- @mkTransferPair@); (2) the amount must be strictly positive
 -- (AUDIT-08, defense in depth beneath 'Api.Money.parsePositiveEuros');
 -- (3) they must have the same budget status ('sameBudgetStatus') — the
--- rule newly enforced in Phase 2 from DECISIONS.md §3/§7. Both legs are
--- inserted in one transaction, both starting at @status@ (a freshly
--- created transfer has no prior, independent leg statuses to preserve
--- — contrast 'updateTransfer').
+-- rule newly enforced in Phase 2 from DECISIONS.md §3/§7. The two
+-- account lookups and both legs' insert all run inside the same
+-- 'withImmediateTransaction' (Track B §1.2), both starting at @status@
+-- (a freshly created transfer has no prior, independent leg statuses
+-- to preserve — contrast 'updateTransfer').
 insertTransfer
   :: Connection
   -> (AccountId, AccountId) -- ^ (from, to)
@@ -242,12 +322,12 @@ insertTransfer
 insertTransfer conn (fromAccId, toAccId) day status amount
   | fromAccId == toAccId = pure (Left TransferRequiresDistinctAccounts)
   | amount <= zeroCents = pure (Left TransferAmountMustBePositive)
-  | otherwise = do
+  | otherwise = withImmediateTransaction conn $ do
       fromAcc <- requireAccount conn fromAccId
       toAcc <- requireAccount conn toAccId
       if not (sameBudgetStatus fromAcc toAcc)
         then pure (Left TransferRequiresMatchingBudgetStatus)
-        else Right <$> withImmediateTransaction conn (insertTransferRows conn (fromAccId, toAccId) day (status, status) amount)
+        else Right <$> insertTransferRows conn (fromAccId, toAccId) day (status, status) amount
 
 -- | No validation of its own — the raw helper behind both
 -- 'insertTransfer' and 'updateTransfer' (see "$editing"). Must already
@@ -335,7 +415,7 @@ listTransactionsForAccount conn accId = do
       "SELECT id, account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash \
       \FROM transactions WHERE account_id = ? ORDER BY date, id"
       (Only accId)
-  traverse (rowToTransaction conn) rows
+  rowsToTransactions conn rows
 
 -- | All transactions dated within the given calendar month. Needed to
 -- feed 'Domain.Budget.categoryActivity'/'accountInflows' (the Db layer
@@ -349,7 +429,7 @@ listTransactionsInMonth conn ym = do
       "SELECT id, account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash \
       \FROM transactions WHERE date >= ? AND date < ? ORDER BY date, id"
       (firstDay, firstDayNextMonth)
-  traverse (rowToTransaction conn) rows
+  rowsToTransactions conn rows
   where
     firstDay = fromGregorian (fromIntegral (ymYear ym)) (ymMonth ym) 1
     nextYm = nextYearMonth ym
@@ -367,7 +447,7 @@ listAllTransactions conn = do
       conn
       "SELECT id, account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash \
       \FROM transactions ORDER BY date, id"
-  traverse (rowToTransaction conn) rows
+  rowsToTransactions conn rows
 
 -- | Flips a transaction between 'Domain.Types.Uncleared' and
 -- 'Domain.Types.Cleared' from the register ('Domain.Types.toggleCleared').
@@ -426,13 +506,23 @@ reconcileAccountIfMatches conn aid statementBalance = withImmediateTransaction c
 -- too. A no-op on an unknown id, consistent with 'setTransactionCleared'.
 deleteTransaction :: Connection -> TransactionId -> IO (Either DomainError ())
 deleteTransaction conn txId' = do
-  result <- withReplaceable conn txId' noKindCheck (\tx _siblings conn' -> Right <$> deleteRowsFor conn' tx)
+  result <- withReplaceable conn txId' (pureCheck noKindCheck) (\tx _siblings conn' -> Right <$> deleteRowsFor conn' tx)
   pure (() <$ result)
 
 -- | A no-op 'precheck' for 'withReplaceable': 'deleteTransaction' is the
 -- one caller that doesn't care what kind of transaction it's deleting.
 noKindCheck :: Transaction -> [Transaction] -> Either DomainError ()
 noKindCheck _ _ = Right ()
+
+-- | Lifts a pure 'precheck' (one that needs no further database read)
+-- into the 'IO'-based shape 'withReplaceable' takes — see its own
+-- Haddock for why that shape exists.
+pureCheck
+  :: (Transaction -> [Transaction] -> Either DomainError ())
+  -> Transaction
+  -> [Transaction]
+  -> IO (Either DomainError ())
+pureCheck f tx siblings = pure (f tx siblings)
 
 -- | Deletes whatever row(s) back a transaction, without the
 -- 'Reconciled' guard or any surrounding transaction — a raw helper
@@ -481,14 +571,19 @@ lockCheck tx siblings
 -- where two concurrent double-click requests could otherwise both see
 -- "not yet deleted" and each insert their own replacement, duplicating
 -- the edit), block with 'lockCheck' (AUDIT-02), run @precheck@ (e.g.
--- "is this actually the kind of transaction this edit expects",
--- AUDIT-03.2) *before* touching any row, and only once both pass delete
--- the old row(s) and run @replaceWith@. 'Nothing' means the id doesn't
--- exist: a no-op, not an error.
+-- "is this actually the kind of transaction this edit expects"
+-- (AUDIT-03.2), or 'updateSpending'\/'updateTransfer''s own account
+-- existence/type checks, Track B §1.2) *before* touching any row, and
+-- only once both pass delete the old row(s) and run @replaceWith@.
+-- @precheck@ runs in 'IO' (not a pure 'Either') precisely so a check
+-- that itself needs a database read (e.g. 'requireAccount') still
+-- happens inside this same transaction, before 'deleteRowsFor' — see
+-- 'pureCheck' for callers that don't need that. 'Nothing' means the id
+-- doesn't exist: a no-op, not an error.
 withReplaceable
   :: Connection
   -> TransactionId
-  -> (Transaction -> [Transaction] -> Either DomainError ())
+  -> (Transaction -> [Transaction] -> IO (Either DomainError ()))
   -> (Transaction -> [Transaction] -> Connection -> IO (Either DomainError a))
   -> IO (Either DomainError (Maybe a))
 withReplaceable conn txId' precheck replaceWith = withImmediateTransaction conn $ do
@@ -497,12 +592,16 @@ withReplaceable conn txId' precheck replaceWith = withImmediateTransaction conn 
     Nothing -> pure (Right Nothing)
     Just tx -> do
       siblings <- transferSiblingsOf conn tx
-      case lockCheck tx siblings >> precheck tx siblings of
+      case lockCheck tx siblings of
         Left err -> pure (Left err)
         Right () -> do
-          deleteRowsFor conn tx
-          result <- replaceWith tx siblings conn
-          pure (fmap Just result)
+          precheckResult <- precheck tx siblings
+          case precheckResult of
+            Left err -> pure (Left err)
+            Right () -> do
+              deleteRowsFor conn tx
+              result <- replaceWith tx siblings conn
+              pure (fmap Just result)
 
 -- | AUDIT-03.1: an edit that keeps the transaction on the *same*
 -- account preserves its 'txImportHash' (so Track C's bank-statement
@@ -537,13 +636,16 @@ expectTransferLeg tx _ = case txCategorization tx of
 updateInflow
   :: Connection -> TransactionId -> AccountId -> Day -> Text -> Cents -> IO (Either DomainError (Maybe Transaction))
 updateInflow conn txId' accId day payee amount =
-  withReplaceable conn txId' expectInflow $ \tx _siblings conn' ->
+  withReplaceable conn txId' (pureCheck expectInflow) $ \tx _siblings conn' ->
     Right <$> insertInflow conn' accId day payee (txStatus tx) amount (preservedImportHash accId tx)
 
 -- | Edits a split transaction's date/payee/account/lines in place (same
 -- shape, new 'TransactionId'). Repeats 'insertSpending's own
 -- on-budget-only validation before touching anything, since the raw
--- row helper it reuses underneath does not.
+-- row helper it reuses underneath does not — and, like 'insertSpending'
+-- (Track B §1.2), that account lookup runs as part of @precheck@, so it
+-- happens inside 'withReplaceable''s single transaction rather than
+-- before it.
 updateSpending
   :: Connection
   -> TransactionId
@@ -552,18 +654,25 @@ updateSpending
   -> Text
   -> NonEmpty TransactionLine
   -> IO (Either DomainError (Maybe Transaction))
-updateSpending conn txId' accId day payee lines' = do
-  acc <- requireAccount conn accId
-  if not (isOnBudget acc)
-    then pure (Left CategorizedTransactionRequiresOnBudgetAccount)
-    else withReplaceable conn txId' expectCategorized $ \tx _siblings conn' ->
-           Right <$> insertSpendingRows conn' accId day payee (txStatus tx) lines' (preservedImportHash accId tx)
+updateSpending conn txId' accId day payee lines' =
+  withReplaceable conn txId' precheck $ \tx _siblings conn' ->
+    Right <$> insertSpendingRows conn' accId day payee (txStatus tx) lines' (preservedImportHash accId tx)
+  where
+    precheck tx siblings = case expectCategorized tx siblings of
+      Left err -> pure (Left err)
+      Right () -> do
+        acc <- requireAccount conn accId
+        pure (if isOnBudget acc then Right () else Left CategorizedTransactionRequiresOnBudgetAccount)
 
 -- | Edits a transfer's date/amount/both accounts in place — both legs
 -- and the @transfers@ row are replaced together (there's no single
 -- "the" leg being edited; editing either side's form edits the whole
 -- pair). Repeats 'insertTransfer's own distinct-accounts/positive-
--- amount/matching-budget-status validation before touching anything.
+-- amount/matching-budget-status validation before touching anything —
+-- the two account lookups run as part of @precheck@, inside
+-- 'withReplaceable''s single transaction (Track B §1.2), same reasoning
+-- as 'updateSpending'; the pure distinct-accounts/positive-amount
+-- checks stay as fast-fail guards before any database access at all.
 -- Preserves each side's own prior 'TransactionStatus' individually
 -- (AUDIT-02) by matching the new "from"/"to" accounts back to whichever
 -- old leg (if any) was already on that account — a newly swapped-in
@@ -579,18 +688,20 @@ updateTransfer
 updateTransfer conn txId' (fromAccId, toAccId) day amount
   | fromAccId == toAccId = pure (Left TransferRequiresDistinctAccounts)
   | amount <= zeroCents = pure (Left TransferAmountMustBePositive)
-  | otherwise = do
-      fromAcc <- requireAccount conn fromAccId
-      toAcc <- requireAccount conn toAccId
-      if not (sameBudgetStatus fromAcc toAcc)
-        then pure (Left TransferRequiresMatchingBudgetStatus)
-        else withReplaceable conn txId' expectTransferLeg $ \tx siblings conn' ->
-               let oldLegs = tx : siblings
-                   statusForAccount aid = maybe Uncleared txStatus (find ((== aid) . txAccount) oldLegs)
-               in Right
-                    <$> insertTransferRows
-                          conn'
-                          (fromAccId, toAccId)
-                          day
-                          (statusForAccount fromAccId, statusForAccount toAccId)
-                          amount
+  | otherwise = withReplaceable conn txId' precheck $ \tx siblings conn' ->
+      let oldLegs = tx : siblings
+          statusForAccount aid = maybe Uncleared txStatus (find ((== aid) . txAccount) oldLegs)
+      in Right
+           <$> insertTransferRows
+                 conn'
+                 (fromAccId, toAccId)
+                 day
+                 (statusForAccount fromAccId, statusForAccount toAccId)
+                 amount
+  where
+    precheck tx siblings = case expectTransferLeg tx siblings of
+      Left err -> pure (Left err)
+      Right () -> do
+        fromAcc <- requireAccount conn fromAccId
+        toAcc <- requireAccount conn toAccId
+        pure (if sameBudgetStatus fromAcc toAcc then Right () else Left TransferRequiresMatchingBudgetStatus)

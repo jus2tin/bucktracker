@@ -7,7 +7,7 @@
 
 > **Note on Phase Naming:** Earlier sections of [`DECISIONS.md`](../../DECISIONS.md) referred to the three internal layers of the initial build (`Domain`, `Db`, `Api`) as "Phase 1/2/3". At the product level, that initial MVP candidate was **Product Phase 1**. This document defines **Product Phase 2+**, organized into sequential tracks of concrete, commit-sized steps:
 > - **Track A (Steps 1–6 — ✅ Complete):** Frontend & UX Foundation (Servant `/static/*`, Pico CSS, Alpine.js micro-interactions, inline `/budget` editing) + MVP showstopper remediation + post-Track-A `AUDIT-01..08` hardening (`c599309`, `9ae5492`).
-> - **Track B (Steps 7–9, 11–12):** Security middleware, SQLite WAL concurrency, online backups, and zero-warning `-Werror` CI — **`v0.1.0` sign-off gate** (turnkey spec: [`track-b-spec.md`](track-b-spec.md)).
+> - **Track B (Steps 7–9, 11–12 — ✅ Complete):** Security middleware, SQLite WAL concurrency, online backups, and zero-warning `-Werror` CI — **`v0.1.0` sign-off gate** (spec: [`track-b-spec.md`](track-b-spec.md), handoff: [`../handoffs/2026-11-30-phase-02-track-b.md`](../handoffs/2026-11-30-phase-02-track-b.md)).
 > - **Track C (Step 10):** ABN AMRO `CAMT.053` / `.TAB` bank statement import (turnkey spec: [`track-c-abn-amro-import-spec.md`](track-c-abn-amro-import-spec.md)).
 > - **Track D (Steps 13–17 + R-1..R-4):** Zero-JS Net-Worth & Monthly Spending Reports (`/reports`, spec: [`track-d-reporting-spec.md`](track-d-reporting-spec.md)) + Scheduled Cash-Flow Projections (`/forecast`).
 > - **Track E (Planned — Post-Tracks B–D):** Recurring Obligations & Fixed Bills (`/recurring`, charter: [`track-e-recurring-spec.md`](track-e-recurring-spec.md)).
@@ -93,34 +93,32 @@
 
 **Goal:** Harden localhost security and SQLite concurrency, deliver automatic/manual backups, and lock everything behind `-Werror` CI. **This track's exit gate is the `v0.1.0` release tag** (see the 2026-11-27 amendment above) — Track C (bank import, below) is split out and does not block it.
 
-### Step 7 — Localhost Security Middleware: CSRF, DNS Rebinding, Body Limits & Strict CSP (`H-4`, `H-5`)
-- [ ] Create `src/Api/Middleware.hs` and wrap `Api.application`:
-  1. **`Host` allowlist (DNS-rebinding defense):** Accept only `localhost`, `localhost:<port>`, `127.0.0.1`, or `127.0.0.1:<port>` (`403 Forbidden` otherwise).
-  2. **Same-origin mutation check (CSRF defense):** On `POST`/`PUT`/`PATCH`/`DELETE`, require `Sec-Fetch-Site: same-origin` (or `Origin` matching `http://localhost:<port>` / `http://127.0.0.1:<port>`).
-  3. **Request body size cap:** Enforce a reasonable body limit (e.g., 64 KB on standard form routes, 10 MB strictly on the Step 10 statement-import route; `413 Payload Too Large` otherwise).
-  4. **Security headers:** `Content-Security-Policy` (`default-src 'self'; script-src 'self'` with `@alpinejs/csp`, `style-src 'self' 'unsafe-inline'; frame-ancestors 'none'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`.
-- [ ] **Tests:** `test/Api/SecuritySpec.hs` covering forged `Host`, cross-origin `POST`, oversized payloads, and CSP headers.
+### Step 7 — Localhost Security Middleware: CSRF, DNS Rebinding, Body Limits & Strict CSP (`H-4`, `H-5`, `track-b-spec.md` §2 — **Batch 1**) ✅ Done (`52dc4d6`, `d7ac10d`)
+- [x] Created `src/Api/Middleware.hs` and wrapped `Api.application` (`http-types` added to `library.dependencies` in `package.yaml`; `appPort` & `appCsrfToken` added to `AppEnv`):
+  1. **`Host` allowlist (DNS-rebinding defense):** Accepts only `localhost`, `localhost:<port>`, `127.0.0.1`, or `127.0.0.1:<port>` (`403 Forbidden` otherwise, including `Nothing`).
+  2. **Same-origin + Stateless CSRF defense:** On unsafe methods, enforces `Sec-Fetch-Site` / `Origin` checks plus constant-time `bt_csrf` (`HttpOnly; SameSite=Strict`, multi-cookie aware via `lookupCookies`) verification paired with either `X-CSRF-Token` (set via `htmx:configRequest` in `static/app.js` from `<meta name="csrf-token">`) or hidden `_csrf` form field (`csrfForm_` across all mutating `Api.*` forms).
+  3. **Streaming request body size cap:** Enforces 64 KB on standard routes via `getRequestBodyChunk`/`setRequestBodyChunks` (10 MB reserved on `/import/preview` for Track C; `413 Payload Too Large` otherwise).
+  4. **Security headers:** `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`.
+- [x] **Test Harness & Security Suite:** Refactored `test/Api/Setup.hs` (`withRawTestApp` + `withTestApp` using `around` + `bracket` `closePool` and temp-dir cleanup), resolved `AUDIT-09` & `AUDIT-10` (`d7ac10d`), and added `test/Api/SecuritySpec.hs`.
 
-### Step 8 — SQLite WAL Concurrency, Single-Checkout Snapshots & Batched Reads (`H-6`, `M-2`, `M-5`) ✅ Core Concurrency Done (`c90b7cf`)
+### Step 8 — SQLite WAL Concurrency, Single-Checkout Snapshots & Batched Reads (`H-6`, `M-2`, `M-5`) ✅ Done (`c90b7cf`, `effb6f5`)
 - [x] Fixed `src/Db/Pool.hs` & `app/Main.hs` (`c90b7cf`): `PRAGMA busy_timeout = 5000` **first** in `openConfigured` (wrapped in `bracketOnError`), single-stripe `setNumStripes (Just 1)` pool (`maxResources = 4`), one-time `PRAGMA journal_mode = WAL` + `wal_autocheckpoint = 1000` in `createPool`, `PRAGMA wal_checkpoint(TRUNCATE)` in `closePool`, and `bracket (createPool ...) closePool` in `Main.hs`.
-- [x] Added `src/Db/Tx.hs` (`withImmediateTransaction` `BEGIN IMMEDIATE` + `withReadSnapshot` `BEGIN DEFERRED`, masked against async exceptions) across all write paths (`insertSpending`, `insertTransfer`, `withReplaceable`, `setTransactionCleared`, `reconcileAccountIfMatches`, `applyMigration`), tested in `Db.PoolSpec` and `Db.TxSpec` (227 passing tests).
+- [x] Added `src/Db/Tx.hs` (`withImmediateTransaction` `BEGIN IMMEDIATE` + `withReadSnapshot` `BEGIN DEFERRED`, masked against async exceptions) across all write paths (`insertSpending`, `insertTransfer`, `withReplaceable`, `setTransactionCleared`, `reconcileAccountIfMatches`, `applyMigration`), tested in `Db.PoolSpec` and `Db.TxSpec`.
 - [x] Collapsed every `src/Api/*` handler (`Transactions`, `Budget`, `Categories`, `Accounts`) to **one `withConn` checkout per HTTP request** with `Db.Tx.withReadSnapshot` for consistent multi-table reads, and switched `localToday` / `resolveViewedMonth` to `IO`.
-- [ ] *(Optional Step 12 cleanup items)*: Export `CorruptRow` & match `"categorized"` explicitly in `rowToTransaction`, and batch `fetchLines` in `Db.Transaction` if touching `Db.Transaction` during Step 12.
+- [x] Exported `CorruptRow`, matched `"categorized"` explicitly in `assembleTransaction`, folded `requireAccount` inside `withImmediateTransaction` (including `IO` `precheck` in `withReplaceable`), and batched `transaction_lines` loading via `fetchLinesGrouped` (`effb6f5`).
 
-### Step 9 — Domain, Validation, Config & Schema Guardrails (`M-1`, `M-3`, `M-4`, `M-5`, `L-3`)
-- [ ] *(Note: `TransferAmountMustBePositive` in `mkTransferPair`/`insertTransfer`/`updateTransfer`, `[1900, 2200]` year bounds in `mkYearMonth`/`parseIsoDate`, and trimmed/length-bounded `nonEmptyName`/`validatePayee` already landed in `9ae5492`!)* Complete remaining items: bound `splitEvenly`, and validate `BUCKTRACKER_PORT` (`1..65535`) + non-empty `BUCKTRACKER_DB_PATH` in `Config.hs`.
-- [ ] Add `migrations/0002_import_index_and_constraints.sql` creating:
-  - `CREATE UNIQUE INDEX idx_transactions_account_import_hash ON transactions (account_id, import_hash) WHERE import_hash IS NOT NULL;` (scoped per account so importing statements across multiple accounts never collides, while guaranteeing DB-level idempotency per account!).
-  - Index on `assignments (year, month)`.
+### Step 9 — Domain, Validation, Config & Schema Guardrails (`M-1`, `M-3`, `M-4`, `M-5`, `L-3`) ✅ Done (`9ae5492`, `7ac07aa`)
+- [x] Bounded `splitEvenly` (`<= 10,000`), capped `NewSpendingForm` split lines (`<= 50`), and validated `BUCKTRACKER_PORT` (`1..65535`) + non-empty `BUCKTRACKER_DB_PATH` in `Config.hs` (`ConfigSpec.hs`), building on `9ae5492`'s `TransferAmountMustBePositive`, `[1900, 2200]` year bounds, and trimmed/bounded names & payees.
+- [x] Added `migrations/0002_import_index_and_constraints.sql` (`idx_transactions_account_import_hash` partial unique index + `idx_assignments_year_month`).
 
-### Step 11 — Harden & Wire Online Backups (`H-3`, `DECISIONS.md` §7)
-- [ ] Refactor `src/Db/Backup.hs` to step in bounded chunks (`100` pages) with brief backoff on contention, reject `destPath == sourcePath`, create parent directories, and write to `<destPath>.tmp` + atomic `renameFile`.
-- [ ] Take an automatic pre-migration backup (`<dbDir>/backups/pre-migration-<timestamp>.db`) when pending migrations exist on a non-empty DB, and add a `POST /backups` UI button saving timestamped snapshots into `<dbDir>/backups/`.
+### Step 11 — Harden & Wire Online Backups (`H-3`, `DECISIONS.md` §7) ✅ Done (`7ac07aa`, `effb6f5`)
+- [x] Refactored `src/Db/Backup.hs` to step in bounded `100`-page chunks with `10 ms` yield and `ErrorBusy`/`ErrorLocked` retry, reject self-overwrites (`equalFilePath` case-insensitive on Windows), create parent directories, stage in `<destPath>.tmp`, verify `PRAGMA integrity_check(10)`, atomically `renameFile`, and prune older timestamped snapshots (`-NN` zero-padded collision suffix).
+- [x] Wired `hasPendingUpgrade`-gated automatic pre-migration backups (`pre-migration-*.db`, keep 10) in `Db.Pool.createPool`, CLI `--integrity-check` & `--backup [DEST]` flags in `app/Main.hs`, and `POST /accounts/backup` ("Create Backup" button) on `/accounts`.
 
-### Step 12 — Test Suite Cleanup, Zero-Warning Build & GitHub Actions CI (`M-6`, `L-4`, `L-5`)
-- [ ] Clean up leaked pools and temp `.db`/`.db-wal`/`.db-shm` files in `test/Api/Setup.hs` (`around` + `bracket`), replace `BSL8.unpack` with UTF-8 `Text` helpers, verify non-mutation on rejected POSTs, and expand `Domain.Gen` edge cases.
-- [ ] Prune unused dependencies in `package.yaml`, resolve `-Worphans` cleanly, verify `stack test --ghc-options=-Werror` passes with **0 warnings**, and add `.github/workflows/ci.yml` (Windows + Ubuntu).
-- [ ] **Track B Exit Gate:** Write `docs/handoffs/YYYY-MM-DD-phase-02-track-b.md` and tag **`v0.1.0`**!
+### Step 12 — Test Suite Cleanup, Zero-Warning Build & GitHub Actions CI (`M-6`, `L-4`, `L-5`) ✅ Done (`52dc4d6`, `effb6f5`)
+- [x] Cleaned up leaked pools and temp `.db`/`.db-wal`/`.db-shm` directories in `test/Api/Setup.hs` (`around` + nested `bracket`), centralized UTF-8 `bodyContains`/`bodyContainsCI` helpers, verified non-mutation on rejected POSTs, and expanded `Domain.Gen` boundary cases (`zeroCents`, `±1` cent, 28–31 month lengths).
+- [x] Pruned unused dependencies in `package.yaml`, resolved all `-Worphans` warnings, verified `stack test --fast --ghc-options="-Werror"` passes from `stack clean` with **0 warnings** (268 examples, 0 failures), and enabled `--ghc-options="-Werror"` + CLI smoke tests in `.github/workflows/ci.yml`.
+- [x] **Track B Exit Gate:** Recorded in [`docs/handoffs/2026-11-30-phase-02-track-b.md`](../handoffs/2026-11-30-phase-02-track-b.md) — ready to merge and tag **`v0.1.0`**!
 
 ---
 

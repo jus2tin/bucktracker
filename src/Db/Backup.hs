@@ -1,32 +1,225 @@
 -- | Backup via SQLite's online backup API (see DECISIONS.md §7): copies
 -- the database to another file while the app is still using it, without
 -- locking the source against writers (unlike a plain file copy of the
--- .db file).
+-- .db file). Track B §3.2 hardens this into something safe to run
+-- automatically (before a schema migration) and from user-triggered
+-- actions (the CLI, the web UI): atomic (a @.tmp@ staging file, renamed
+-- into place only once verified), chunked and yielding (never holds the
+-- writer lock for the whole copy at once), retried under contention, and
+-- always paired with @PRAGMA integrity_check@ before it's trusted.
 --
--- sqlite-simple itself doesn't have this API; we go via
+-- sqlite-simple itself doesn't have the online backup API; we go via
 -- 'connectionHandle' to the underlying direct-sqlite 'Database' —
 -- explicitly sanctioned by sqlite-simple for exactly this kind of
 -- functionality.
 module Db.Backup
-  ( backupTo
+  ( BackupError (..)
+  , backupTo
+  , createTimestampedBackup
+  , pruneBackups
+  , checkIntegrity
   ) where
 
-import Control.Exception (bracket)
+import Control.Concurrent (threadDelay)
+import Control.Exception (SomeException, bracket, onException, try)
+import Control.Monad (forM_, void, when)
+import Data.List (isPrefixOf, isSuffixOf, sortOn)
+import Data.Ord (Down (Down))
+import Data.Text (Text)
 import qualified Data.Text as Text
-import Database.SQLite.Simple (Connection, connectionHandle)
+import Data.Time (defaultTimeLocale, formatTime, getCurrentTime)
+import Database.SQLite.Simple (Connection, Only (Only), close, connectionHandle, open, query_)
 import qualified Database.SQLite3 as Raw
+import System.Directory
+  ( canonicalizePath
+  , createDirectoryIfMissing
+  , doesDirectoryExist
+  , doesFileExist
+  , listDirectory
+  , removeFile
+  , renameFile
+  )
+import System.FilePath (equalFilePath, takeDirectory, takeFileName, (<.>), (</>))
 
--- | Makes a consistent copy of the database at the given path.
-backupTo :: Connection -> FilePath -> IO ()
-backupTo conn destPath =
-  bracket (Raw.open (Text.pack destPath)) Raw.close $ \dest ->
-    bracket
-      (Raw.backupInit dest "main" (connectionHandle conn) "main")
-      Raw.backupFinish
-      stepUntilDone
+-- | Everything that can go wrong making or verifying a backup —
+-- distinct from a bare exception so callers (the CLI, the pre-migration
+-- auto-backup, the web UI handler) can show/act on each case instead of
+-- a bare string.
+data BackupError
+  = -- | @sourceDbPath@ and @destPath@ resolve to the same file.
+    BackupDestinationMatchesSource
+  | -- | 'checkIntegrity' on the finished copy didn't return @[Only
+    -- "ok"]@ — the rows it did return.
+    BackupIntegrityFailed [Text]
+  | -- | The online backup API itself failed, e.g. it stayed locked past
+    -- the retry budget.
+    BackupFailed Text
+  deriving stock (Eq, Show)
+
+-- | Makes a verified, consistent copy of the database @conn@ is
+-- connected to (at @sourceDbPath@) at @destPath@. Steps the backup
+-- 100 pages at a time with a 10ms yield in between, so a concurrent
+-- HTMX writer on @conn@ is never starved for long; retries on
+-- @SQLITE_BUSY@\/@SQLITE_LOCKED@ for up to ~5s. The copy is staged at
+-- @destPath <.> "tmp"@ and only 'renameFile'd into place once
+-- @PRAGMA integrity_check@ confirms it — @destPath@ itself is therefore
+-- either absent/unchanged or a fully-verified backup, never a
+-- half-written one. Refuses outright to "back up" a database onto
+-- itself.
+backupTo :: Connection -> FilePath -> FilePath -> IO (Either BackupError ())
+backupTo conn sourceDbPath destPath = do
+  selfOverwrite <- isSelfOverwrite sourceDbPath destPath
+  if selfOverwrite
+    then pure (Left BackupDestinationMatchesSource)
+    else do
+      createDirectoryIfMissing True (takeDirectory destPath)
+      let tmpPath = destPath <.> "tmp"
+      removeIfExists tmpPath
+      stepResult <- runRawBackup conn tmpPath `onException` ignoringExceptions (removeFile tmpPath)
+      case stepResult of
+        Left err -> do
+          ignoringExceptions (removeFile tmpPath)
+          pure (Left err)
+        Right () -> do
+          verified <- bracket (open tmpPath) close checkIntegrity
+          case verified of
+            Left reasons -> do
+              ignoringExceptions (removeFile tmpPath)
+              pure (Left (BackupIntegrityFailed reasons))
+            Right () -> do
+              renameFile tmpPath destPath
+              pure (Right ())
+
+-- | A plain file copy would never collide with itself, but the online
+-- backup API opens @destPath@ as a second, independent connection to
+-- what could be the exact same file as @sourceDbPath@ — corrupting
+-- both. @:memory:@ can never collide with a real file path, and
+-- 'canonicalizePath' would fail outright on that literal string anyway.
+-- Compared via 'equalFilePath', not plain @==@: Windows paths are
+-- case-insensitive, and 'canonicalizePath' does not itself normalize
+-- case, so two differently-cased spellings of the same real path (e.g.
+-- from a @BUCKTRACKER_DB_PATH@ typed in a different case than the OS
+-- returns) must still be caught here.
+isSelfOverwrite :: FilePath -> FilePath -> IO Bool
+isSelfOverwrite sourceDbPath destPath
+  | sourceDbPath == ":memory:" = pure False
+  | otherwise = do
+      createDirectoryIfMissing True (takeDirectory sourceDbPath)
+      createDirectoryIfMissing True (takeDirectory destPath)
+      sourceDir <- canonicalizePath (takeDirectory sourceDbPath)
+      destDir <- canonicalizePath (takeDirectory destPath)
+      pure
+        ( equalFilePath sourceDir destDir
+            && equalFilePath (takeFileName sourceDbPath) (takeFileName destPath)
+        )
+
+-- | Opens the destination @.tmp@ file as a raw direct-sqlite
+-- 'Raw.Database' (the online backup API needs that, not a sqlite-simple
+-- 'Connection') and steps the backup to completion.
+runRawBackup :: Connection -> FilePath -> IO (Either BackupError ())
+runRawBackup conn tmpPath =
+  bracket (Raw.open (Text.pack tmpPath)) Raw.close $ \dest ->
+    bracket (Raw.backupInit dest "main" (connectionHandle conn) "main") Raw.backupFinish $ \backup ->
+      stepLoop backup 0
+
+stepLoop :: Raw.Backup -> Int -> IO (Either BackupError ())
+stepLoop backup retries = do
+  attempt <- try @Raw.SQLError (Raw.backupStep backup pagesPerStep)
+  case attempt of
+    Left sqlErr
+      | isBusyOrLocked sqlErr && retries < maxRetries -> do
+          threadDelay retryDelayMicros
+          stepLoop backup (retries + 1)
+      | otherwise -> pure (Left (BackupFailed (Text.pack (show sqlErr))))
+    Right Raw.BackupDone -> pure (Right ())
+    Right Raw.BackupOK -> do
+      threadDelay stepYieldMicros
+      stepLoop backup retries
+
+isBusyOrLocked :: Raw.SQLError -> Bool
+isBusyOrLocked err = Raw.sqlError err `elem` [Raw.ErrorBusy, Raw.ErrorLocked]
+
+pagesPerStep :: Int
+pagesPerStep = 100
+
+-- | 10ms between successful steps, so an active HTMX writer on @conn@
+-- is never starved for long by a backup running at the same time.
+stepYieldMicros :: Int
+stepYieldMicros = 10000
+
+-- | 50ms between retries on @SQLITE_BUSY@\/@SQLITE_LOCKED@, up to
+-- 'maxRetries' (~5s total) before giving up.
+retryDelayMicros :: Int
+retryDelayMicros = 50000
+
+maxRetries :: Int
+maxRetries = 100
+
+-- | 'Right' iff @PRAGMA integrity_check@ reports exactly @"ok"@;
+-- otherwise every problem line it reported.
+checkIntegrity :: Connection -> IO (Either [Text] ())
+checkIntegrity conn = do
+  rows <- query_ conn "PRAGMA integrity_check(10)" :: IO [Only Text]
+  case rows of
+    [Only "ok"] -> pure (Right ())
+    _ -> pure (Left [r | Only r <- rows])
+
+-- | A verified backup of @sourceDbPath@, named @\<prefix\>-\<timestamp\>.db@
+-- inside @\<dir of sourceDbPath\>\/backups\/@ (collision-safe: suffixed
+-- with @-1@, @-2@, ... if that exact name is already taken, so two
+-- backups started within the same second never overwrite each other),
+-- pruning every older @\<prefix\>-*.db@ snapshot beyond the newest
+-- @keepCount@ once the new one is verified.
+createTimestampedBackup :: Connection -> FilePath -> Text -> Int -> IO (Either BackupError FilePath)
+createTimestampedBackup conn sourceDbPath prefix keepCount = do
+  now <- getCurrentTime
+  let backupsDir = takeDirectory sourceDbPath </> "backups"
+      baseName = Text.unpack prefix <> "-" <> formatTime defaultTimeLocale "%Y%m%d-%H%M%S" now
+  createDirectoryIfMissing True backupsDir
+  destPath <- uniqueBackupPath backupsDir baseName
+  result <- backupTo conn sourceDbPath destPath
+  case result of
+    Left err -> pure (Left err)
+    Right () -> do
+      pruneBackups backupsDir prefix keepCount
+      pure (Right destPath)
+
+-- | @\<baseName\>-00.db@, or the first of @-01.db@, @-02.db@, ... that
+-- doesn't already exist — always zero-padded and present (never a bare
+-- @\<baseName\>.db@), so two backups started within the same second
+-- never collide, and so every name this ever produces keeps sorting
+-- lexicographically in the same order it was created in (see
+-- 'pruneBackups': a bare, suffix-less name would otherwise sort *after*
+-- any @-NN@-suffixed one, since @.@ > @-@).
+uniqueBackupPath :: FilePath -> String -> IO FilePath
+uniqueBackupPath backupsDir baseName = go (0 :: Int)
   where
-    stepUntilDone backup = do
-      result <- Raw.backupStep backup (-1) -- -1: as many pages as possible at once
-      case result of
-        Raw.BackupDone -> pure ()
-        Raw.BackupOK   -> stepUntilDone backup
+    go n = do
+      let candidate = backupsDir </> (baseName <> "-" <> pad2 n) <.> "db"
+      exists <- doesFileExist candidate
+      if exists then go (n + 1) else pure candidate
+    pad2 n = let s = show n in replicate (max 0 (2 - length s)) '0' ++ s
+
+-- | Deletes every @\<prefix\>-*.db@ file in @backupsDir@ beyond the
+-- newest @keepCount@ — the timestamp-plus-zero-padded-counter naming
+-- 'uniqueBackupPath' always produces sorts lexicographically in the
+-- same order as chronologically, so a plain descending text sort is
+-- enough to find the newest ones. A no-op if @backupsDir@ doesn't exist
+-- (nothing to prune).
+pruneBackups :: FilePath -> Text -> Int -> IO ()
+pruneBackups backupsDir prefix keepCount = do
+  exists <- doesDirectoryExist backupsDir
+  when exists $ do
+    files <- listDirectory backupsDir
+    let matching = filter (\f -> (Text.unpack prefix <> "-") `isPrefixOf` f && ".db" `isSuffixOf` f) files
+        newestFirst = sortOn Down matching
+        stale = drop (max 0 keepCount) newestFirst
+    forM_ stale (removeIfExists . (backupsDir </>))
+
+removeIfExists :: FilePath -> IO ()
+removeIfExists path = do
+  exists <- doesFileExist path
+  when exists (removeFile path)
+
+ignoringExceptions :: IO () -> IO ()
+ignoringExceptions io = void (try @SomeException io)

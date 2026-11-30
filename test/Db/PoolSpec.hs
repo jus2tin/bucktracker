@@ -1,15 +1,19 @@
 module Db.PoolSpec (spec) where
 
 import Control.Exception (bracket)
+import Data.List (isPrefixOf)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Database.SQLite.Simple (Only (Only), query_)
+import Database.SQLite.Simple (Only (Only), close, execute_, open, query_)
 import Db.Account (listAccounts)
+import Db.Migrations (applyMigration)
 import Db.Pool (closePool, createPool, withConnection)
+import Paths_bucktracker (getDataDir)
 import System.Directory
   ( doesDirectoryExist
   , doesFileExist
   , getTemporaryDirectory
+  , listDirectory
   , removeDirectoryRecursive
   , removeFile
   )
@@ -57,6 +61,68 @@ spec =
       removeFileIfExists dbPath
       removeFileIfExists (dbPath <> "-wal")
       removeFileIfExists (dbPath <> "-shm")
+
+    -- | Track B §3.2: a brand-new database (no @schema_migrations@ rows
+    -- at all yet) must never trigger the pre-migration auto-backup —
+    -- 'Db.Migrations.hasPendingUpgrade' is what tells this apart from a
+    -- genuine upgrade, deliberately not the db file's size (the "fresh-DB
+    -- trap": @PRAGMA journal_mode = WAL@ already wrote a header to it by
+    -- the time this check runs).
+    it "creates zero pre-migration-*.db backups when opening a brand-new database" $ do
+      tmpDir <- getTemporaryDirectory
+      let dbPath = tmpDir </> "bucktracker-pool-fresh-test.db"
+          backupsDir = tmpDir </> "backups"
+      removeFileIfExists dbPath
+      removeFileIfExists (dbPath <> "-wal")
+      removeFileIfExists (dbPath <> "-shm")
+      removeIfExists backupsDir
+
+      bracket (createPool dbPath) closePool $ \_ -> pure ()
+
+      backupsDirExists <- doesDirectoryExist backupsDir
+      if backupsDirExists
+        then do
+          files <- listDirectory backupsDir
+          filter ("pre-migration-" `isPrefixOf`) files `shouldBe` []
+        else pure () -- no backups/ directory at all is equally fine
+
+      removeFileIfExists dbPath
+      removeFileIfExists (dbPath <> "-wal")
+      removeFileIfExists (dbPath <> "-shm")
+      removeIfExists backupsDir
+
+    -- | Track B §3.2: opening 'createPool' on a database that only has
+    -- @0001_initial.sql@ applied (simulating an existing v0.1
+    -- installation being upgraded) must snapshot it with a verified
+    -- @backups\/pre-migration-*.db@ *before* 'Db.Migrations.runMigrations'
+    -- applies @0002_import_index_and_constraints.sql@.
+    it "backs up a database with a pending migration before applying it" $ do
+      tmpDir <- getTemporaryDirectory
+      let dbPath = tmpDir </> "bucktracker-pool-upgrade-test.db"
+          backupsDir = tmpDir </> "backups"
+      removeFileIfExists dbPath
+      removeFileIfExists (dbPath <> "-wal")
+      removeFileIfExists (dbPath <> "-shm")
+      removeIfExists backupsDir
+
+      migrationsDir <- (</> "migrations") <$> getDataDir
+      bracket (open dbPath) close $ \conn -> do
+        execute_
+          conn
+          "CREATE TABLE IF NOT EXISTS schema_migrations (filename TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
+        applyMigration conn migrationsDir "0001_initial.sql"
+
+      bracket (createPool dbPath) closePool $ \pool -> do
+        rows <- withConnection pool (\conn -> query_ conn "SELECT filename FROM schema_migrations") :: IO [Only String]
+        length rows `shouldBe` 2 -- 0001 (already applied) + 0002 (just applied)
+
+      backupFiles <- listDirectory backupsDir
+      filter ("pre-migration-" `isPrefixOf`) backupFiles `shouldSatisfy` (not . null)
+
+      removeFileIfExists dbPath
+      removeFileIfExists (dbPath <> "-wal")
+      removeFileIfExists (dbPath <> "-shm")
+      removeIfExists backupsDir
 
 removeIfExists :: FilePath -> IO ()
 removeIfExists dir = do

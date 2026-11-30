@@ -1,12 +1,15 @@
 module Db.TransactionSpec (spec) where
 
+import Control.Exception (try)
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import Data.Time (fromGregorian)
+import Database.SQLite.Simple (execute_, open)
 import Db.Account (insertAccount)
 import Db.Category (insertCategory, insertCategoryGroup)
 import Db.Setup (expectRight, withTestDb)
 import Db.Transaction
-  ( deleteTransaction
+  ( CorruptRow
+  , deleteTransaction
   , getTransaction
   , insertInflow
   , insertSpending
@@ -41,6 +44,7 @@ import Domain.Transaction
 import Domain.Types
   ( AccountType (Checking, Tracking)
   , ImportHash (ImportHash)
+  , TransactionId (TransactionId)
   , TransactionStatus (Cleared, Reconciled, Uncleared)
   , cents
   , mkYearMonth
@@ -49,7 +53,12 @@ import Domain.Types
 import Test.Hspec
 
 spec :: Spec
-spec = around withTestDb $
+spec = do
+  transactionCrudSpec
+  corruptRowSpec
+
+transactionCrudSpec :: Spec
+transactionCrudSpec = around withTestDb $
   describe "Db.Transaction" $ do
     it "insertInflow round-trips fully (Inflow, no category)" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking >>= expectRight
@@ -395,3 +404,31 @@ spec = around withTestDb $
       result `shouldBe` Left (cents 10000)
       afterAttempt <- getTransaction conn (txId tx)
       fmap txStatus afterAttempt `shouldBe` Just Cleared
+
+-- | Db.Transaction.CorruptRow (Track B §4.1.3): the migrations' own
+-- CHECK constraint on transactions.kind makes an unknown kind value
+-- unreachable through the real schema, so this builds its own
+-- ad-hoc, constraint-free "transactions" table to simulate exactly
+-- that — e.g. a future migration relaxing the CHECK, or a maintenance
+-- script writing a bad row directly.
+corruptRowSpec :: Spec
+corruptRowSpec =
+  describe "rowToTransaction (unknown transactions.kind)" $
+    it "throws CorruptRow instead of silently treating it as categorized" $ do
+      conn <- open ":memory:"
+      execute_
+        conn
+        "CREATE TABLE transactions \
+        \(id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL, date TEXT NOT NULL, payee TEXT NOT NULL, \
+        \status TEXT NOT NULL, kind TEXT NOT NULL, amount INTEGER, transfer_id INTEGER, \
+        \counterpart_account_id INTEGER, import_hash TEXT)"
+      execute_
+        conn
+        "INSERT INTO transactions (id, account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
+        \VALUES (1, 1, '2026-01-01', 'Bogus', 'uncleared', 'bogus-kind', NULL, NULL, NULL, NULL)"
+      result <- try (getTransaction conn (TransactionId 1)) :: IO (Either CorruptRow (Maybe Transaction))
+      result `shouldSatisfy` isLeftCorruptRow
+
+isLeftCorruptRow :: Either CorruptRow (Maybe Transaction) -> Bool
+isLeftCorruptRow (Left _) = True
+isLeftCorruptRow (Right _) = False

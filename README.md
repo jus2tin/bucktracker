@@ -10,9 +10,11 @@ Requires [Stack](https://docs.haskellstack.org/) (resolver
 `lts-24.68`, GHC 9.10.3 — Stack installs the right GHC for you).
 
 ```sh
-stack build --fast   # compile (library + executable)
-stack test            # hspec + QuickCheck: Domain, Db, Api
-stack run              # start the server (http://localhost:8080)
+stack build --fast                                    # compile (library + executable)
+stack test                                            # hspec + QuickCheck: Domain, Db, Api
+stack run                                             # start the server (http://localhost:8080)
+stack exec bucktracker-exe -- --backup                # create a verified snapshot in backups/
+stack exec bucktracker-exe -- --integrity-check       # run SQLite PRAGMA integrity_check
 ```
 
 The database and its migrations are set up automatically on first run

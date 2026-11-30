@@ -7,6 +7,7 @@
 module Api.Html
   ( page
   , pageOrFragment
+  , csrfForm_
   , errorBanner
   , successBanner
   , hxPost_
@@ -27,8 +28,10 @@ import Data.Text (Text)
 import Lucid
 import Lucid.Base (makeAttribute)
 
-page :: Text -> Html () -> Html ()
-page title content = doctypehtml_ $ do
+import Api.Middleware (CsrfToken (CsrfToken))
+
+page :: CsrfToken -> Text -> Html () -> Html ()
+page (CsrfToken tok) title content = doctypehtml_ $ do
   head_ $ do
     meta_ [charset_ "utf-8"]
     meta_ [name_ "viewport", content_ "width=device-width, initial-scale=1"]
@@ -37,6 +40,9 @@ page title content = doctypehtml_ $ do
     -- otherwise block it. The indicator styles it would have added live
     -- in /static/app.css instead.
     meta_ [name_ "htmx-config", content_ "{\"includeIndicatorStyles\":false}"]
+    -- Read by static/app.js's htmx:configRequest listener and sent back
+    -- as the X-CSRF-Token header on every HTMX request (Track B §2.4).
+    meta_ [name_ "csrf-token", content_ tok]
     title_ (toHtml title)
     link_ [rel_ "stylesheet", href_ "/static/pico.min.css"]
     link_ [rel_ "stylesheet", href_ "/static/app.css"]
@@ -70,9 +76,20 @@ page title content = doctypehtml_ $ do
 -- have to duplicate that branch (and can't accidentally always return
 -- a full page into an @hx-swap="outerHTML"@ target, which is what
 -- happened before — see ARCHITECTURE.md "Request lifecycle").
-pageOrFragment :: Maybe Text -> Text -> Html () -> Html ()
-pageOrFragment (Just "true") _     content = content
-pageOrFragment _             title content = page title content
+pageOrFragment :: CsrfToken -> Maybe Text -> Text -> Html () -> Html ()
+pageOrFragment _    (Just "true") _     content = content
+pageOrFragment csrf _             title content = page csrf title content
+
+-- | Every mutating @POST \<form\>@ in Bucktracker goes through
+-- 'csrfForm_' rather than bare 'Lucid.form_' so non-JS
+-- progressive-enhancement submissions carry @_csrf@ automatically
+-- (Track B §2.4) — the HTMX path instead relies on @static/app.js@'s
+-- @htmx:configRequest@ listener sending @X-CSRF-Token@.
+csrfForm_ :: CsrfToken -> [Attribute] -> Html () -> Html ()
+csrfForm_ (CsrfToken tok) attrs inner =
+  form_ attrs $ do
+    input_ [type_ "hidden", name_ "_csrf", value_ tok]
+    inner
 
 errorBanner :: Maybe Text -> Html ()
 errorBanner Nothing = mempty

@@ -1,3 +1,7 @@
+-- | 'FromRow' here is an unavoidable orphan — see 'Db.Account''s
+-- pragma note; 'Domain.Budget.Assignment' is a plain, already-public
+-- record with no invariant a row type would need to protect.
+{-# OPTIONS_GHC -Wno-orphans #-}
 module Db.Assignment
   ( setAssignment
   , listAssignmentsForMonth

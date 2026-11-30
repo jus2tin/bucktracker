@@ -1,17 +1,14 @@
 module Api.AccountsSpec (spec) where
 
-import Api.Setup (postHtmlFormHx, withTestApp)
-import qualified Data.ByteString.Lazy.Char8 as BSL8
-import Data.Char (toLower)
-import Data.List (isInfixOf)
+import Api.Setup (bodyContains, bodyContainsCI, postHtmlFormHx, withTestApp)
 import Data.Time (getCurrentTime, showGregorian, utctDay)
 import Network.HTTP.Types (hLocation)
-import Network.Wai.Test (SResponse (simpleBody, simpleHeaders))
+import Network.Wai.Test (simpleHeaders)
 import Test.Hspec
 import Test.Hspec.Wai
 
 spec :: Spec
-spec = with withTestApp $ do
+spec = withTestApp $ do
   describe "GET /" $
     it "redirects to /budget" $ do
       response <- get "/"
@@ -175,10 +172,7 @@ spec = with withTestApp $ do
       response <- postHtmlForm "/accounts/1/reconcile" [("statementBalance", "-30.00")]
       liftIO (bodyContains "reconciled" response `shouldBe` True)
 
-bodyContains :: String -> SResponse -> Bool
-bodyContains needle = (needle `isInfixOf`) . BSL8.unpack . simpleBody
-
--- | Case-insensitive: Lucid's exact casing for the doctype declaration
--- isn't a contract worth pinning a test to.
-bodyContainsCI :: String -> SResponse -> Bool
-bodyContainsCI needle = (map toLower needle `isInfixOf`) . map toLower . BSL8.unpack . simpleBody
+  describe "POST /accounts/backup (Track B §3.2)" $
+    it "creates a verified backup file and shows a success banner" $ do
+      response <- postHtmlForm "/accounts/backup" []
+      liftIO (bodyContains "Backup created and verified: bucktracker-" response `shouldBe` True)

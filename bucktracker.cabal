@@ -22,6 +22,7 @@ extra-source-files:
     CHANGELOG.md
 data-files:
     migrations/0001_initial.sql
+    migrations/0002_import_index_and_constraints.sql
     static/app.css
     static/pico.min.css
     static/alpine-csp.min.js
@@ -39,6 +40,7 @@ library
       Api.Budget
       Api.Categories
       Api.Html
+      Api.Middleware
       Api.Monad
       Api.Money
       Api.Transactions
@@ -75,8 +77,7 @@ library
       DeriveAnyClass
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages
   build-depends:
-      aeson
-    , base >=4.7 && <5
+      base >=4.7 && <5
     , bytestring
     , containers
     , direct-sqlite
@@ -84,20 +85,18 @@ library
     , envparse
     , filepath
     , http-api-data
+    , http-types
     , lucid
     , mtl
     , resource-pool
-    , servant
     , servant-lucid
     , servant-server
     , sqlite-simple
     , text
     , time
-    , transformers
     , uuid
     , wai
     , wai-app-static
-    , warp
   default-language: GHC2021
 
 executable bucktracker-exe
@@ -121,7 +120,6 @@ executable bucktracker-exe
     , bucktracker
     , filepath
     , text
-    , time
     , warp
   default-language: GHC2021
 
@@ -133,9 +131,11 @@ test-suite bucktracker-test
       Api.BudgetSpec
       Api.CategoriesSpec
       Api.MoneySpec
+      Api.SecuritySpec
       Api.Setup
       Api.StaticSpec
       Api.TransactionsSpec
+      ConfigSpec
       Db.AccountSpec
       Db.AssignmentSpec
       Db.BackupSpec

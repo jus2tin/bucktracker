@@ -23,8 +23,19 @@ spec = do
     it "always sums back to the original" $
       property $ \amount n -> mconcat (toList (splitEvenly amount n)) == amount
 
-    it "has exactly 'max 1 n' lines" $
-      property $ \amount n -> length (toList (splitEvenly amount n)) == max 1 n
+    it "has exactly 'min 10000 (max 1 n)' lines" $
+      property $ \amount n -> length (toList (splitEvenly amount n)) == min 10000 (max 1 n)
+
+    it "caps at 10,000 lines for an arbitrarily huge n, while still summing exactly (Track B §3.1, Step 9)" $
+      property $ \amount (Positive extra) ->
+        let hugeN = 10000 + extra
+            parts = toList (splitEvenly amount hugeN)
+        in length parts == 10000 && mconcat parts == amount
+
+    it "caps at 10,000 lines even at maxBound, without allocating a multi-gigabyte list" $ do
+      let parts = toList (splitEvenly (cents 100) maxBound)
+      length parts `shouldBe` 10000
+      mconcat parts `shouldBe` cents 100
 
   describe "mkYearMonth" $ do
     it "rejects months outside [1,12] with InvalidMonth, regardless of the year" $

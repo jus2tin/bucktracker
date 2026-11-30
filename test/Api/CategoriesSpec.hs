@@ -1,9 +1,6 @@
 module Api.CategoriesSpec (spec) where
 
-import Api.Setup (postHtmlFormHx, withTestApp)
-import qualified Data.ByteString.Lazy.Char8 as BSL8
-import Data.Char (toLower)
-import Data.List (isInfixOf)
+import Api.Setup (bodyContains, bodyContainsCI, postHtmlFormHx, withTestApp)
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
 import Data.Time (getCurrentTime, toGregorian, utctDay)
@@ -31,7 +28,7 @@ nextMonth = do
     pad2 n = let s = show n in if n < 10 then "0" <> s else s
 
 spec :: Spec
-spec = with withTestApp $ do
+spec = withTestApp $ do
   describe "GET /categories" $ do
     it "shows empty tables as long as there are no category groups" $
       get "/categories" `shouldRespondWith` 200
@@ -152,14 +149,6 @@ spec = with withTestApp $ do
       _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
       response <- get "/categories"
       liftIO (bodyContains "No categories yet" response `shouldBe` True)
-
-bodyContains :: String -> SResponse -> Bool
-bodyContains needle = (needle `isInfixOf`) . BSL8.unpack . simpleBody
-
--- | Case-insensitive: Lucid's exact casing for the doctype declaration
--- isn't a contract worth pinning a test to.
-bodyContainsCI :: String -> SResponse -> Bool
-bodyContainsCI needle = (map toLower needle `isInfixOf`) . map toLower . BSL8.unpack . simpleBody
 
 countOccurrences :: TL.Text -> SResponse -> Int
 countOccurrences needle = fromIntegral . TL.count needle . TLE.decodeUtf8 . simpleBody

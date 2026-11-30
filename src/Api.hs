@@ -3,7 +3,6 @@ module Api
   ( application
   ) where
 
-import Control.Monad.Except (throwError)
 import Lucid (Html)
 import Network.Wai.Application.Static (defaultWebAppSettings, ssMaxAge)
 import Servant
@@ -13,7 +12,8 @@ import WaiAppStatic.Types (MaxAge (NoMaxAge))
 import Api.Accounts (AccountsApi, accountsServer)
 import Api.Budget (BudgetApi, budgetServer)
 import Api.Categories (CategoriesApi, categoriesServer)
-import Api.Monad (AppEnv (appStaticDir), AppM, runAppM)
+import Api.Middleware (SecurityConfig (..), securityMiddleware)
+import Api.Monad (AppEnv (appCsrfToken, appPort, appStaticDir), AppM, runAppM)
 import Api.Transactions (TransactionsApi, transactionsServer)
 
 type RootApi =
@@ -52,5 +52,16 @@ server env =
 rootHandler :: AppM (Html ())
 rootHandler = throwError err303 {errHeaders = [("Location", "/budget")]}
 
+-- | Wraps the Servant 'Application' directly in 'securityMiddleware'
+-- (Track B §2.2) so @app\/Main.hs@ and every @test\/Api\/*@ spec
+-- exercise the exact same middleware stack — wrapping inside
+-- 'application' rather than only in @app\/Main.hs@ is what guarantees
+-- that.
 application :: AppEnv -> Application
-application env = serve rootApi (hoistServer rootApi (runAppM env) (server env))
+application env =
+  securityMiddleware
+    SecurityConfig
+      { secPort = appPort env
+      , secCsrfToken = appCsrfToken env
+      }
+    (serve rootApi (hoistServer rootApi (runAppM env) (server env)))

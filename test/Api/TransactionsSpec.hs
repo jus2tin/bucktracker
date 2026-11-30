@@ -1,9 +1,6 @@
 module Api.TransactionsSpec (spec) where
 
-import Api.Setup (postHtmlFormHx, withTestApp)
-import qualified Data.ByteString.Lazy.Char8 as BSL8
-import Data.Char (toLower)
-import Data.List (isInfixOf)
+import Api.Setup (bodyContains, bodyContainsCI, postHtmlFormHx, withTestApp)
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
 import Data.Time (getCurrentTime, showGregorian, utctDay)
@@ -19,7 +16,7 @@ today :: IO String
 today = showGregorian . utctDay <$> getCurrentTime
 
 spec :: Spec
-spec = with withTestApp $ do
+spec = withTestApp $ do
   describe "GET /transactions" $ do
     it "shows an empty register as long as there are no transactions" $
       get "/transactions" `shouldRespondWith` 200
@@ -533,6 +530,22 @@ spec = with withTestApp $ do
       liftIO (bodyContains "Mismatched category/amount fields" response `shouldBe` True)
       liftIO (bodyContains "Supermarket" response `shouldBe` False)
 
+  describe "split line upper bound (Track B §3.1 Step 9)" $
+    it "rejects a spending POST with more than 50 split lines, without adding a row" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      day <- liftIO today
+      let manyLines = concat (replicate 51 [("lineCategoryId", "1"), ("lineAmount", "1.00")])
+      response <-
+        postHtmlForm
+          "/transactions/spending"
+          ( [("spendingAccountId", "1"), ("spendingDate", day), ("spendingPayee", "TooManyLines")]
+              ++ manyLines
+          )
+      liftIO (bodyContains "Too many split lines" response `shouldBe` True)
+      liftIO (bodyContains "TooManyLines" response `shouldBe` False)
+
   describe "transfer reconciliation lock applies to both legs (AUDIT-02)" $
     it "blocks editing/deleting the not-yet-reconciled leg once its sibling leg is Reconciled, and hides its Edit control" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
@@ -577,14 +590,6 @@ singleLineSpending day accountId categoryId amount =
   , ("lineCategoryId", categoryId)
   , ("lineAmount", amount)
   ]
-
-bodyContains :: String -> SResponse -> Bool
-bodyContains needle = (needle `isInfixOf`) . BSL8.unpack . simpleBody
-
--- | Case-insensitive: Lucid's exact casing for the doctype declaration
--- isn't a contract worth pinning a test to.
-bodyContainsCI :: String -> SResponse -> Bool
-bodyContainsCI needle = (map toLower needle `isInfixOf`) . map toLower . BSL8.unpack . simpleBody
 
 countOccurrences :: TL.Text -> SResponse -> Int
 countOccurrences needle = fromIntegral . TL.count needle . TLE.decodeUtf8 . simpleBody

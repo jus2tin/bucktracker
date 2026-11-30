@@ -5,6 +5,7 @@
 -- "fail" (e.g. a smart constructor returning an 'Either') simply retry
 -- instead of crashing — they're always called with valid input, so that
 -- path is unreachable but never unsafe.
+{-# OPTIONS_GHC -Wno-orphans #-}
 module Domain.Gen
   ( genCents
   , genYearMonth
@@ -19,7 +20,7 @@ module Domain.Gen
 
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Text as Text
-import Data.Time (Day, fromGregorian)
+import Data.Time (Day, fromGregorian, gregorianMonthLength)
 import Domain.Account (Account, accId, mkAccount)
 import Domain.Budget (Assignment (..), CategoryMonth (..))
 import Domain.Category (Category, catId, mkCategory)
@@ -37,9 +38,18 @@ import Test.QuickCheck
 -- * Basic types
 
 -- | Bounded to +/- 1,000,000.00 EUR so sums over lists of reasonable
--- length never approach the limits of 'Data.Int.Int64'.
+-- length never approach the limits of 'Data.Int.Int64'. Weighted so
+-- 'zeroCents' and the +/-1 cent boundary come up regularly rather than
+-- only by chance in a uniform range — exactly the values most likely to
+-- trip up an off-by-one in rounding/rollover arithmetic.
 genCents :: Gen Cents
-genCents = cents <$> choose (-100000000, 100000000)
+genCents =
+  frequency
+    [ (1, pure zeroCents)
+    , (1, pure (cents 1))
+    , (1, pure (cents (-1)))
+    , (7, cents <$> choose (-100000000, 100000000))
+    ]
 
 instance Arbitrary Cents where
   arbitrary = genCents
@@ -61,9 +71,13 @@ genYearMonth = do
 instance Arbitrary YearMonth where
   arbitrary = genYearMonth
 
+-- | Samples the whole real length of @ym@'s month (28/29/30/31, via
+-- 'gregorianMonthLength') rather than a fixed, always-safe @1..28@ — so
+-- month-end dates (including a leap-year February 29th) are actually
+-- exercised instead of systematically never generated.
 genDayIn :: YearMonth -> Gen Day
 genDayIn ym = do
-  d <- choose (1, 28) -- 28: valid in every month, no calendar arithmetic needed
+  d <- choose (1, gregorianMonthLength (fromIntegral (ymYear ym)) (ymMonth ym))
   pure (fromGregorian (fromIntegral (ymYear ym)) (ymMonth ym) d)
 
 instance Arbitrary Day where
