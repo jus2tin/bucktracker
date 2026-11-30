@@ -58,8 +58,8 @@ genAnyActiveFixedRule = do
 archivedCopy :: RecurringRule -> RecurringRule
 archivedCopy r =
   unsafeReconstructRecurringRule
-    (rrId r) (rrName r) (rrPayeeMatch r) (rrCategoryId r) (rrAmount r) (rrCadence r)
-    (rrExpectedDay r) (rrAnchorMonth r) (rrIsFixedObligation r) (Just someUtcTime)
+    r.id r.name r.payeeMatch r.categoryId r.amount r.cadence
+    r.expectedDay r.anchorMonth r.isFixedObligation (Just someUtcTime)
 
 someUtcTime :: UTCTime
 someUtcTime = UTCTime (fromGregorian 2026 1 1) 0
@@ -96,9 +96,9 @@ spec = do
     it "summing across one full billing cycle equals the rule's amount exactly, from any starting month" $
       forAll genAnyActiveRule $ \r ->
         forAll genYearMonth $ \startYm ->
-          let n = cadencePeriodMonths (rrCadence r)
+          let n = cadencePeriodMonths r.cadence
               months = take n (iterate nextYearMonth startYm)
-          in mconcat (map (monthlyAccrualForMonth r) months) === rrAmount r
+          in mconcat (map (monthlyAccrualForMonth r) months) === r.amount
 
   describe "clampDayInMonth (E-2: totality & bounds)" $
     it "always produces a Day within the target year/month, with day in [1,31]" $
@@ -182,7 +182,7 @@ spec = do
               tx = mkSpendingTransaction (TransactionId 1) (accId acc) (fromGregorian 2026 11 10) "NETFLIX.COM" Cleared line Nothing
               mb = MonthlyBudget november [] zeroCents
               rms = evaluateRecurringMonth november [rule] mb [tx]
-          in map rrvStatus (rmsDiscretionaryRules rms) `shouldBe` [StatusPaid]
+          in map (.status) rms.discretionaryRules `shouldBe` [StatusPaid]
         _ -> expectationFailure "mkCategory/mkAccount/mkYearMonth should succeed for valid input"
 
     it "never marks StatusPaid from a refund (positive) line, even with a matching payee and category" $
@@ -193,7 +193,7 @@ spec = do
               tx = mkSpendingTransaction (TransactionId 1) (accId acc) (fromGregorian 2026 11 10) "Netflix refund" Cleared line Nothing
               mb = MonthlyBudget november [] zeroCents
               rms = evaluateRecurringMonth november [rule] mb [tx]
-          in map rrvStatus (rmsDiscretionaryRules rms) `shouldBe` [StatusDue]
+          in map (.status) rms.discretionaryRules `shouldBe` [StatusDue]
         _ -> expectationFailure "mkCategory/mkAccount/mkYearMonth should succeed for valid input"
 
     it "partial multi-rule funding: a funded category's rule is StatusFunded, an underfunded one's is StatusDue" $
@@ -205,7 +205,7 @@ spec = do
               cm2 = CategoryMonth (catId cat2) november (cents 1000) zeroCents zeroCents
               mb = MonthlyBudget november [cm1, cm2] zeroCents
               rms = evaluateRecurringMonth november [rule1, rule2] mb []
-              statusFor rid = lookup rid [(rrId (rrvRule v), rrvStatus v) | v <- rmsDiscretionaryRules rms]
+              statusFor rid = lookup rid [(v.rule.id, v.status) | v <- rms.discretionaryRules]
           in do
                statusFor (RecurringRuleId 1) `shouldBe` Just StatusFunded
                statusFor (RecurringRuleId 2) `shouldBe` Just StatusDue

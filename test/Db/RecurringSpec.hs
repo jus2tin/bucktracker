@@ -89,10 +89,10 @@ spec = around withTestDb $
       it "round-trips a valid rule" $ \conn -> do
         cid <- withCategory conn
         rule <- insertRecurringRule conn "Netflix" "Netflix" cid (cents 1500) CadenceMonthly 15 Nothing False >>= expectRight
-        rrName rule `shouldBe` "Netflix"
-        rrAmount rule `shouldBe` cents 1500
+        rule.name `shouldBe` "Netflix"
+        rule.amount `shouldBe` cents 1500
         isArchivedRecurringRule rule `shouldBe` False
-        fetched <- getRecurringRule conn (rrId rule)
+        fetched <- getRecurringRule conn rule.id
         fetched `shouldBe` Just rule
 
       it "rejects a target category that doesn't exist" $ \conn -> do
@@ -112,14 +112,14 @@ spec = around withTestDb $
         group2 <- insertCategoryGroup conn "Discretionary" >>= expectRight
         cat2 <- insertCategory conn (cgId group2) "Entertainment" >>= expectRight
         let cid2 = catId cat2
-        result <- updateRecurringRule conn (rrId rule) "Netflix Premium" "Netflix" cid2 (cents 1999) CadenceQuarterly 1 (Just 1) True
+        result <- updateRecurringRule conn rule.id "Netflix Premium" "Netflix" cid2 (cents 1999) CadenceQuarterly 1 (Just 1) True
         case result of
           Right (Just updated) -> do
-            rrName updated `shouldBe` "Netflix Premium"
-            rrAmount updated `shouldBe` cents 1999
-            rrCategoryId updated `shouldBe` cid2
-            rrCadence updated `shouldBe` CadenceQuarterly
-            rrIsFixedObligation updated `shouldBe` True
+            updated.name `shouldBe` "Netflix Premium"
+            updated.amount `shouldBe` cents 1999
+            updated.categoryId `shouldBe` cid2
+            updated.cadence `shouldBe` CadenceQuarterly
+            updated.isFixedObligation `shouldBe` True
           _ -> expectationFailure ("updateRecurringRule should have succeeded, got " ++ show result)
 
       it "updateRecurringRule on an unknown id returns Right Nothing (404), not an error" $ \conn -> do
@@ -134,15 +134,15 @@ spec = around withTestDb $
         cat2 <- insertCategory conn (cgId group2) "Old" >>= expectRight
         let cid2 = catId cat2
         archiveCategory conn cid2
-        result <- updateRecurringRule conn (rrId rule) "Netflix" "Netflix" cid2 (cents 1500) CadenceMonthly 15 Nothing False
+        result <- updateRecurringRule conn rule.id "Netflix" "Netflix" cid2 (cents 1500) CadenceMonthly 15 Nothing False
         result `shouldBe` Left ArchivedTargetCategory
 
     describe "archiveRecurringRule / unarchiveRecurringRule" $ do
       it "archiveRecurringRule sets archived_at, which persists on re-fetch" $ \conn -> do
         cid <- withCategory conn
         rule <- insertRecurringRule conn "Netflix" "Netflix" cid (cents 1500) CadenceMonthly 15 Nothing False >>= expectRight
-        archiveRecurringRule conn (rrId rule)
-        maybeArchived <- getRecurringRule conn (rrId rule)
+        archiveRecurringRule conn rule.id
+        maybeArchived <- getRecurringRule conn rule.id
         case maybeArchived of
           Just archived -> isArchivedRecurringRule archived `shouldBe` True
           Nothing       -> expectationFailure "rule disappeared after archiveRecurringRule"
@@ -150,18 +150,18 @@ spec = around withTestDb $
       it "archiveRecurringRule is idempotent: archiving twice doesn't move the timestamp" $ \conn -> do
         cid <- withCategory conn
         rule <- insertRecurringRule conn "Netflix" "Netflix" cid (cents 1500) CadenceMonthly 15 Nothing False >>= expectRight
-        archiveRecurringRule conn (rrId rule)
-        firstArchive <- getRecurringRule conn (rrId rule)
-        archiveRecurringRule conn (rrId rule)
-        secondArchive <- getRecurringRule conn (rrId rule)
-        fmap rrArchivedAt secondArchive `shouldBe` fmap rrArchivedAt firstArchive
+        archiveRecurringRule conn rule.id
+        firstArchive <- getRecurringRule conn rule.id
+        archiveRecurringRule conn rule.id
+        secondArchive <- getRecurringRule conn rule.id
+        fmap (.archivedAt) secondArchive `shouldBe` fmap (.archivedAt) firstArchive
 
       it "unarchiveRecurringRule clears archived_at" $ \conn -> do
         cid <- withCategory conn
         rule <- insertRecurringRule conn "Netflix" "Netflix" cid (cents 1500) CadenceMonthly 15 Nothing False >>= expectRight
-        archiveRecurringRule conn (rrId rule)
-        unarchiveRecurringRule conn (rrId rule)
-        maybeActive <- getRecurringRule conn (rrId rule)
+        archiveRecurringRule conn rule.id
+        unarchiveRecurringRule conn rule.id
+        maybeActive <- getRecurringRule conn rule.id
         case maybeActive of
           Just active -> isArchivedRecurringRule active `shouldBe` False
           Nothing     -> expectationFailure "rule disappeared after unarchiveRecurringRule"
