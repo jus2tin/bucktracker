@@ -23,7 +23,7 @@ spec = around withTestDb $ do
       acc <- insertAccount conn "Checking" Checking "" >>= expectRight
       let row = mkRow (fromGregorian 2026 11 15) (cents (-340)) "hash-b"
       _ <-
-        Db.insertInflow conn (acc.id) (fromGregorian 2026 11 15) "Coffee" Cleared (cents (-340)) (Just (irImportHash row))
+        Db.insertInflow conn (acc.id) (fromGregorian 2026 11 15) "Coffee" Cleared (cents (-340)) (Just (row.importHash))
       [(_, status)] <- classifyDuplicates conn (acc.id) [row]
       status `shouldBe` ExactDuplicate
 
@@ -50,7 +50,7 @@ spec = around withTestDb $ do
       acc1 <- insertAccount conn "Checking" Checking "" >>= expectRight
       acc2 <- insertAccount conn "Savings" Checking "" >>= expectRight
       let row = mkRow (fromGregorian 2026 11 15) (cents (-340)) "hash-e"
-      _ <- Db.insertInflow conn (acc1.id) (fromGregorian 2026 11 15) "Coffee" Cleared (cents (-340)) (Just (irImportHash row))
+      _ <- Db.insertInflow conn (acc1.id) (fromGregorian 2026 11 15) "Coffee" Cleared (cents (-340)) (Just (row.importHash))
       [(_, status)] <- classifyDuplicates conn (acc2.id) [row]
       status `shouldBe` NewEntry
 
@@ -140,12 +140,12 @@ expectJust = maybe (expectationFailure "expected Just, got Nothing" >> fail "unr
 mkRow :: Day -> Cents -> Text -> ImportedRow
 mkRow day amt hash =
   ImportedRow
-    { irBookingDate = day
-    , irValueDate = day
-    , irAmount = amt
-    , irSuggestedPayee = "Test Payee"
-    , irCounterpartyIban = Nothing
-    , irRemittance = "Test remittance"
-    , irBankTxCode = Nothing
-    , irImportHash = ImportHash hash
+    { bookingDate = day
+    , valueDate = day
+    , amount = amt
+    , suggestedPayee = "Test Payee"
+    , counterpartyIban = Nothing
+    , remittance = "Test remittance"
+    , bankTxCode = Nothing
+    , importHash = ImportHash hash
     }

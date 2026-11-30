@@ -49,7 +49,7 @@ import qualified Db.Category as Db
 import qualified Db.Transaction as Db
 import Db.Tx (withReadSnapshot)
 import Domain.Budget
-  ( CategoryMonth (cmActivity, cmAssigned, cmCarriedIn, cmCategory)
+  ( CategoryMonth (..)
   , MonthlyBudget (..)
   , available
   , budgetFor
@@ -162,7 +162,7 @@ renderFragment conn csrf hx ym err = withReadSnapshot conn $ do
         csrf
         hx
         "Budget"
-        (budgetContent csrf err ym groups categories (mbCategoryMonths viewedBudget) (mbReadyToAssign viewedBudget))
+        (budgetContent csrf err ym groups categories viewedBudget.categoryMonths viewedBudget.readyToAssign)
     )
 
 budgetContent :: CsrfToken -> Maybe Text -> YearMonth -> [CategoryGroup] -> [Category] -> [CategoryMonth] -> Cents -> Html ()
@@ -193,7 +193,7 @@ readyToAssignBanner rta = p_ [class_ "rta-banner"] (toHtml ("Ready to Assign: " 
 
 -- | Categories are grouped visually under their 'CategoryGroup'
 -- heading instead of repeating the group name as a flat column. An
--- archived category whose 'cmCarriedIn'/'cmAssigned'/'cmActivity' (and
+-- archived category whose carried-in/assigned/activity amounts (and
 -- therefore 'available') are all zero is hidden entirely — it's not
 -- carrying any money and has nothing left to clean up — but it stays
 -- in @categoryMonths@ (built from *every* category, archived or not)
@@ -218,7 +218,7 @@ budgetTable csrf ym groups categories categoryMonths =
       , let visibleRows = filter (isVisible categories) (rowsForGroup g)
       , not (null visibleRows)
       ]
-    rowsForGroup g = [cm | cm <- categoryMonths, groupIdOf (cmCategory cm) == Just g.id]
+    rowsForGroup g = [cm | cm <- categoryMonths, groupIdOf cm.categoryId == Just g.id]
     groupIdOf cid = (.groupId) <$> find ((== cid) . (.id)) categories
 
     groupSection :: (CategoryGroup, [CategoryMonth]) -> Html ()
@@ -229,15 +229,15 @@ budgetTable csrf ym groups categories categoryMonths =
 isVisible :: [Category] -> CategoryMonth -> Bool
 isVisible categories cm = not (archived && allZero)
   where
-    archived = maybe False isArchivedCategory (find ((== cmCategory cm) . (.id)) categories)
-    allZero = cmCarriedIn cm == zeroCents && cmAssigned cm == zeroCents && cmActivity cm == zeroCents
+    archived = maybe False isArchivedCategory (find ((== cm.categoryId) . (.id)) categories)
+    allZero = cm.carriedIn == zeroCents && cm.assigned == zeroCents && cm.activity == zeroCents
 
 categoryMonthRow :: CsrfToken -> YearMonth -> [Category] -> CategoryMonth -> Html ()
 categoryMonthRow csrf ym categories cm = tr_ $ do
-  td_ (toHtml (categoryNameFor categories (cmCategory cm)))
-  td_ [class_ "amount"] (toHtml (centsToEuroText (cmCarriedIn cm)))
+  td_ (toHtml (categoryNameFor categories cm.categoryId))
+  td_ [class_ "amount"] (toHtml (centsToEuroText cm.carriedIn))
   td_ [class_ "amount"] (assignedCell csrf ym cm)
-  td_ [class_ "amount"] (toHtml (centsToEuroText (cmActivity cm)))
+  td_ [class_ "amount"] (toHtml (centsToEuroText cm.activity))
   td_ [class_ "amount"] (toHtml (centsToEuroText (available cm)))
 
 -- | Inline click-to-edit "Assigned" amount (replacing the old detached
@@ -280,7 +280,7 @@ assignedCell csrf ym cm =
     , xRef_ "form"
     ]
     $ do
-      input_ [type_ "hidden", name_ "assignCategoryId", value_ (categoryIdText (cmCategory cm))]
+      input_ [type_ "hidden", name_ "assignCategoryId", value_ (categoryIdText cm.categoryId)]
       input_ [type_ "hidden", name_ "assignMonth", value_ (yearMonthToText ym)]
       span_
         [class_ "inline-assign-display", xShow_ "notEditing", xOn_ "click" "startEdit()", xText_ "displayValue"]
@@ -297,7 +297,7 @@ assignedCell csrf ym cm =
         , xOn_ "change" "submitEdit()"
         ]
   where
-    displayText = centsToEuroText (cmAssigned cm)
+    displayText = centsToEuroText cm.assigned
 
 -- | @data-initial-value@ — see the AUDIT-06.1 note on 'assignedCell'.
 dataInitialValue_ :: Text -> Attribute

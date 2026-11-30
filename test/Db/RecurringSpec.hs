@@ -6,7 +6,7 @@ import Db.Assignment (listAllAssignments, setAssignment)
 import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
 import Db.Recurring
 import Db.Setup (expectRight, withTestDb)
-import Domain.Budget (Assignment (asgAmount))
+import Domain.Budget (Assignment (..))
 import Domain.Error (DomainError (ArchivedTargetCategory))
 import Domain.Recurring
 import Domain.Types
@@ -178,7 +178,7 @@ spec = around withTestDb $
         n <- applyFundingPlan conn november FundAll
         n `shouldBe` 1
         assigns <- listAllAssignments conn
-        map asgAmount assigns `shouldBe` [cents 100000]
+        map (.amount) assigns `shouldBe` [cents 100000]
 
       it "is atomic and idempotent: a second call right after the first returns 0" $ \conn -> do
         cid <- withCategory conn
@@ -202,7 +202,7 @@ spec = around withTestDb $
         n <- applyFundingPlan conn november FundAll
         n `shouldBe` 1
         assigns <- listAllAssignments conn
-        map asgAmount assigns `shouldBe` [cents 108000]
+        map (.amount) assigns `shouldBe` [cents 108000]
 
       it "never lowers an existing assignment that already exceeds the required accrual" $ \conn -> do
         cid <- withCategory conn
@@ -211,4 +211,4 @@ spec = around withTestDb $
         n <- applyFundingPlan conn november FundAll
         n `shouldBe` 0
         assigns <- listAllAssignments conn
-        map asgAmount assigns `shouldBe` [cents 5000]
+        map (.amount) assigns `shouldBe` [cents 5000]

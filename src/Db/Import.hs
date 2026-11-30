@@ -56,7 +56,7 @@ classifyDuplicates conn aid rows = do
 
 classifyOne :: [Transaction] -> ImportedRow -> (ImportedRow, DuplicateStatus)
 classifyOne existing row
-  | any (hashMatches (irImportHash row)) existing = (row, ExactDuplicate)
+  | any (hashMatches row.importHash) existing = (row, ExactDuplicate)
   | otherwise = case possibleMatch existing row of
       Just (tid, day, payee) -> (row, PossibleDuplicate tid day payee)
       Nothing -> (row, NewEntry)
@@ -80,8 +80,8 @@ possibleMatch txs row =
   listToMaybe
     [ (tx.id, tx.date, tx.payee)
     | tx <- txs
-    , transactionAmount tx == irAmount row
-    , abs (diffDays tx.date (irBookingDate row)) <= 2
+    , transactionAmount tx == row.amount
+    , abs (diffDays tx.date row.bookingDate) <= 2
     ]
 
 -- * Committing a batch (AUDIT-10)

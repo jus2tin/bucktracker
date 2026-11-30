@@ -54,11 +54,11 @@ parseAbnTab lbs
         (firstRow : _, finalRow : _) ->
           Right
             ParsedStatement
-              { psFormat = FormatAbnAmroTab
-              , psAccountRef = normalizeAccountDigits (trAcctRaw firstRow)
-              , psOpeningBalance = Just (trStartBal firstRow)
-              , psClosingBalance = Just (trEndBal finalRow)
-              , psRows = map toImportedRow rows
+              { format = FormatAbnAmroTab
+              , accountRef = normalizeAccountDigits (trAcctRaw firstRow)
+              , openingBalance = Just (trStartBal firstRow)
+              , closingBalance = Just (trEndBal finalRow)
+              , rows = map toImportedRow rows
               }
         _ -> Left EmptyStatement -- unreachable: nonEmptyLines is non-null here, and traverse preserves length
   where
@@ -110,14 +110,14 @@ dateFromDigitParts yText mText dText = do
 toImportedRow :: TabRow -> ImportedRow
 toImportedRow row =
   ImportedRow
-    { irBookingDate = trBookDay row
-    , irValueDate = trValDay row
-    , irAmount = trAmount row
-    , irSuggestedPayee = payee
-    , irCounterpartyIban = iban >>= normalizeIban
-    , irRemittance = remittance
-    , irBankTxCode = Nothing
-    , irImportHash =
+    { bookingDate = trBookDay row
+    , valueDate = trValDay row
+    , amount = trAmount row
+    , suggestedPayee = payee
+    , counterpartyIban = iban >>= normalizeIban
+    , remittance = remittance
+    , bankTxCode = Nothing
+    , importHash =
         abnTabHash (trAcctRaw row) (trBookDay row) (trValDay row) (trAmount row) (trStartBal row) (trEndBal row) (trDesc row)
     }
   where

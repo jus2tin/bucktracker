@@ -26,8 +26,8 @@ import qualified Db.Category as Db
 import qualified Db.Transaction as Db
 import Db.Tx (withReadSnapshot)
 import Domain.Budget
-  ( CategoryMonth (cmCategory)
-  , MonthlyBudget (mbCategoryMonths, mbMonth)
+  ( CategoryMonth (..)
+  , MonthlyBudget (..)
   , available
   , monthsThrough
   , rolloverMonths
@@ -188,8 +188,8 @@ hasNonZeroBalanceFromNowOn conn cid = withReadSnapshot conn $ do
   let categoryIds = map (.id) categories
       months = monthsThrough ym assignments txs
       budgets = rolloverMonths accounts categoryIds months assignments txs
-      fromNowOn = filter ((>= ym) . mbMonth) budgets
-      balanceIn mb = maybe zeroCents available (find ((== cid) . cmCategory) (mbCategoryMonths mb))
+      fromNowOn = filter ((>= ym) . (.month)) budgets
+      balanceIn mb = maybe zeroCents available (find ((== cid) . (.categoryId)) mb.categoryMonths)
   pure (any ((/= zeroCents) . balanceIn) fromNowOn)
 
 withError :: Connection -> CsrfToken -> Maybe Text -> Text -> IO (Html ())

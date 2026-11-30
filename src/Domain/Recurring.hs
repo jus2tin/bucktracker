@@ -42,7 +42,7 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (Day, UTCTime, fromGregorian, gregorianMonthLength)
-import Domain.Budget (Assignment (..), CategoryMonth (cmAssigned, cmCategory), MonthlyBudget (mbCategoryMonths))
+import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..))
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (..))
 import Domain.Transaction (Categorization (Categorized), Transaction, TransactionLine (..))
@@ -338,7 +338,7 @@ evaluateRecurringMonth ym rules mb txs = RecurringMonthSummary
     categoryRequiredMap = Map.fromListWith (<>) [(r.categoryId, monthlyAccrualForMonth r ym) | r <- activeRules]
 
     assignedMap :: Map.Map CategoryId Cents
-    assignedMap = Map.fromList [(cmCategory cm, cmAssigned cm) | cm <- mbCategoryMonths mb]
+    assignedMap = Map.fromList [(cm.categoryId, cm.assigned) | cm <- mb.categoryMonths]
 
     remainingUnfunded = mconcat
       [ cents (max 0 (centsValue req - centsValue (Map.findWithDefault zeroCents cid assignedMap)))
@@ -384,4 +384,4 @@ computeFundingPlan ym mode rules cats assigns =
           FundAll       -> True
       ]
     requiredByCat = Map.fromListWith (<>) [(r.categoryId, monthlyAccrualForMonth r ym) | r <- matchingRules]
-    existingAssigned = Map.fromList [(asgCategory a, asgAmount a) | a <- assigns, asgMonth a == ym]
+    existingAssigned = Map.fromList [(a.categoryId, a.amount) | a <- assigns, a.month == ym]

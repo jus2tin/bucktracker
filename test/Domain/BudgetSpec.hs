@@ -17,13 +17,13 @@ spec = do
     it "never loses or creates money: carry <> rtaAdjustment == available" $
       property $ \cm ->
         let r = rolloverCategoryMonth cm
-        in rolloverCarry r <> rolloverRtaAdjustment r == available cm
+        in r.carry <> r.rtaAdjustment == available cm
 
     it "carry is never negative" $
-      property $ \cm -> rolloverCarry (rolloverCategoryMonth cm) >= zeroCents
+      property $ \cm -> (rolloverCategoryMonth cm).carry >= zeroCents
 
     it "the Ready to Assign adjustment is never positive" $
-      property $ \cm -> rolloverRtaAdjustment (rolloverCategoryMonth cm) <= zeroCents
+      property $ \cm -> (rolloverCategoryMonth cm).rtaAdjustment <= zeroCents
 
     it "a non-negative balance carries forward unchanged, with no RTA impact" $
       property $ \cm ->
@@ -111,7 +111,7 @@ spec = do
               r = rolloverCategoryMonth decCm
           in do
                nextCarriedIn decCm `shouldBe` zeroCents
-               rolloverRtaAdjustment r `shouldBe` cents (-500)
+               r.rtaAdjustment `shouldBe` cents (-500)
         Left _ -> expectationFailure "mkYearMonth 2026 12 should succeed"
 
   describe "rolloverMonths (multi-month regression for invariant 1, DECISIONS.md §8 H-5)" $
@@ -121,7 +121,7 @@ spec = do
             monthlyBudgets =
               rolloverMonths (mmwAccounts w) categoryIds (mmwMonths w) (mmwAssignments w) (mmwTransactions w)
             balancesAt mb =
-              let txsUpTo = filter ((<= mbMonth mb) . dayToYearMonth . (.date)) (mmwTransactions w)
+              let txsUpTo = filter ((<= mb.month) . dayToYearMonth . (.date)) (mmwTransactions w)
               in onBudgetBalanceTotal (mmwAccounts w) txsUpTo
-                   == mconcat (map available (mbCategoryMonths mb)) <> mbReadyToAssign mb
+                   == mconcat (map available mb.categoryMonths) <> mb.readyToAssign
         in conjoin (map balancesAt monthlyBudgets)

@@ -205,7 +205,7 @@ handlePreview env req conn = do
               Right stmt -> case ibanConflict acc stmt of
                 Just msg -> pure (htmlResponse (wrapPage env req (Just msg) Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
                 Nothing -> do
-                  classified <- classifyDuplicates conn aid (psRows stmt)
+                  classified <- classifyDuplicates conn aid (stmt.rows)
                   categories <- filter (not . isArchivedCategory) <$> Db.listCategories conn
                   pure (htmlResponse (wrapPage env req Nothing Nothing (previewTable (appCsrfToken env) acc accounts categories classified)))
 
@@ -226,14 +226,14 @@ looksLikeXml bytes = "<?xml" `LBS8.isPrefixOf` trimmed || "<Document" `LBS8.isPr
 ibanConflict :: Account -> ParsedStatement -> Maybe Text
 ibanConflict acc stmt = do
   accountIban <- acc.iban
-  let normalize = case psFormat stmt of
+  let normalize = case stmt.format of
         FormatCamt053 -> normalizeAccountId
         FormatAbnAmroTab -> normalizeAccountDigits
-  if normalize (psAccountRef stmt) == normalize accountIban
+  if normalize (stmt.accountRef) == normalize accountIban
     then Nothing
     else
       Just
-        (acc.name <> " is linked to a different IBAN than this statement (" <> psAccountRef stmt <> "). Nothing was imported.")
+        (acc.name <> " is linked to a different IBAN than this statement (" <> stmt.accountRef <> "). Nothing was imported.")
 
 previewTable :: CsrfToken -> Account -> [Account] -> [Category] -> [(ImportedRow, DuplicateStatus)] -> Html ()
 previewTable csrf targetAccount otherAccounts categories classified =
@@ -260,19 +260,19 @@ previewTable csrf targetAccount otherAccounts categories classified =
     duplicateRow :: ImportedRow -> Html ()
     duplicateRow row = tr_ [class_ "import-row-duplicate"] $ do
       td_ ""
-      td_ (toHtml (show (irBookingDate row)))
-      td_ [class_ "amount"] (toHtml (centsToEuroText (irAmount row)))
-      td_ (toHtml (irSuggestedPayee row))
+      td_ (toHtml (show (row.bookingDate)))
+      td_ [class_ "amount"] (toHtml (centsToEuroText (row.amount)))
+      td_ (toHtml (row.suggestedPayee))
       td_ "Already imported — skipped"
 
     previewRow :: Int -> (ImportedRow, DuplicateStatus) -> Html ()
     previewRow i (row, status) = tr_ $ do
       td_ (input_ ([type_ "checkbox", name_ (fieldName i "selected"), value_ "on"] ++ [checked_ | isNewEntry status]))
-      td_ (hiddenAnd (fieldName i "date") (Text.pack (show (irBookingDate row))) (toHtml (show (irBookingDate row))))
-      td_ [class_ "amount"] (hiddenAnd (fieldName i "amount") (centsToEuroText (irAmount row)) (toHtml (centsToEuroText (irAmount row))))
-      td_ (hiddenAnd (fieldName i "payee") (irSuggestedPayee row) (toHtml (irSuggestedPayee row)))
+      td_ (hiddenAnd (fieldName i "date") (Text.pack (show (row.bookingDate))) (toHtml (show (row.bookingDate))))
+      td_ [class_ "amount"] (hiddenAnd (fieldName i "amount") (centsToEuroText (row.amount)) (toHtml (centsToEuroText (row.amount))))
+      td_ (hiddenAnd (fieldName i "payee") (row.suggestedPayee) (toHtml (row.suggestedPayee)))
       td_ $ do
-        input_ [type_ "hidden", name_ (fieldName i "hash"), value_ (hashText (irImportHash row))]
+        input_ [type_ "hidden", name_ (fieldName i "hash"), value_ (hashText (row.importHash))]
         input_ [type_ "hidden", name_ (fieldName i "existingId"), value_ (existingIdText status)]
         if isOnBudget targetAccount
           then actionSelect i row
@@ -299,16 +299,16 @@ previewTable csrf targetAccount otherAccounts categories classified =
     -- themselves are never auto-selected, so @mapM_ categoryOption@
     -- below can never add a second @selected@ to the same @\<select\>@.
     actionSelect :: Int -> ImportedRow -> Html ()
-    actionSelect i row = select_ [name_ (fieldName i "action"), dataPayee_ (irSuggestedPayee row), xOn_ "change" "applyToSamePayee($event)"] $ do
+    actionSelect i row = select_ [name_ (fieldName i "action"), dataPayee_ (row.suggestedPayee), xOn_ "change" "applyToSamePayee($event)"] $ do
       case matchingAccount row of
         Just other ->
           option_ [value_ ("transfer:" <> idText other.id), selected_ ""] (toHtml ("Transfer -> " <> other.name))
         Nothing -> mempty
       let noTransferMatch = isNothing (matchingAccount row)
-      if irAmount row > zeroCents
+      if row.amount > zeroCents
         then option_ ([value_ "inflow"] ++ [selected_ "" | noTransferMatch]) "Inflow (Ready to Assign)"
         else mempty
-      when (noTransferMatch && irAmount row <= zeroCents) $
+      when (noTransferMatch && row.amount <= zeroCents) $
         option_ [value_ "", selected_ "", disabled_ ""] "-- Choose a category --"
       mapM_ categoryOption categories
 
@@ -324,7 +324,7 @@ previewTable csrf targetAccount otherAccounts categories classified =
     -- just as silently reject).
     matchingAccount :: ImportedRow -> Maybe Account
     matchingAccount row = do
-      iban <- irCounterpartyIban row
+      iban <- row.counterpartyIban
       let normalized = normalizeAccountId iban
       find
         (\acc -> acc.iban == Just normalized && acc.id /= targetAccount.id && not (isArchived acc) && sameBudgetStatus acc targetAccount)
