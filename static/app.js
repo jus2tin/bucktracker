@@ -228,6 +228,6 @@ document.addEventListener('keydown', (event) => {
   const details = document.getElementById(detailsId);
   if (!details) return;
   details.open = true;
-  const firstField = details.querySelector('input, select');
+  const firstField = details.querySelector('input:not([type="hidden"]), select');
   if (firstField) firstField.focus();
 });

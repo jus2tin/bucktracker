@@ -153,6 +153,16 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
         simpleStatus resp `shouldBe` status200
         bodyContains "HtmxAccount" resp `shouldBe` True
 
+    it "accepts a valid bt_csrf cookie preceded by another cookie or a stale bt_csrf pair" $
+      withRawTestApp $ \(csrf, app) -> do
+        let multiCookie = (hCookie, "other=1; bt_csrf=stale; bt_csrf=" <> tokenBytes csrf)
+        resp <-
+          srequest'
+            app
+            (postAccounts [hostHeader "localhost:8080", multiCookie, csrfHeader csrf] "MultiCookieAccount")
+        simpleStatus resp `shouldBe` status200
+        bodyContains "MultiCookieAccount" resp `shouldBe` True
+
     it "accepts the non-JS progressive-enhancement _csrf form field" $
       withRawTestApp $ \(csrf, app) -> do
         let body =

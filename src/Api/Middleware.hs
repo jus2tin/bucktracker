@@ -167,9 +167,10 @@ allowedOrigins port =
     portBytes = BS8.pack (show port)
 
 checkCookie :: SecurityConfig -> Request -> Either BS.ByteString ()
-checkCookie cfg req = case lookupCookie "bt_csrf" (requestHeaders req) of
-  Just v | constTimeEq v (tokenBytes (secCsrfToken cfg)) -> Right ()
-  _ -> Left "Forbidden: missing or invalid CSRF cookie"
+checkCookie cfg req
+  | any (\v -> constTimeEq v (tokenBytes (secCsrfToken cfg))) (lookupCookies "bt_csrf" (requestHeaders req)) =
+      Right ()
+  | otherwise = Left "Forbidden: missing or invalid CSRF cookie"
 
 -- | Layer D: reads chunks via 'getRequestBodyChunk' (never the
 -- deprecated 'Network.Wai.requestBody' field, never unbounded
@@ -211,20 +212,19 @@ replayBody bodyBytes req = do
 -- | Layer C2 (unsafe methods): the HTMX header path, or the non-JS
 -- progressive-enhancement @_csrf@ form field.
 checkFinalCsrf :: SecurityConfig -> Request -> BS.ByteString -> Either BS.ByteString ()
-checkFinalCsrf cfg req bodyBytes
-  | headerMatches = Right ()
-  | formMatches = Right ()
-  | otherwise = Left "Forbidden: missing or invalid CSRF token"
+checkFinalCsrf cfg req bodyBytes = case lookup "X-CSRF-Token" (requestHeaders req) of
+  Just v
+    | constTimeEq v expected -> Right ()
+    | otherwise -> Left csrfError
+  Nothing
+    | formMatches -> Right ()
+    | otherwise -> Left csrfError
   where
     expected = tokenBytes (secCsrfToken cfg)
-    headerMatches = case lookup "X-CSRF-Token" (requestHeaders req) of
-      Just v -> constTimeEq v expected
-      Nothing -> False
+    csrfError = "Forbidden: missing or invalid CSRF token"
     formMatches =
       isFormUrlEncoded (lookup hContentType (requestHeaders req))
-        && case lookup "_csrf" (parseSimpleQuery bodyBytes) of
-          Just v -> constTimeEq v expected
-          Nothing -> False
+        && maybe False (\v -> constTimeEq v expected) (lookup "_csrf" (parseSimpleQuery bodyBytes))
 
 isFormUrlEncoded :: Maybe BS.ByteString -> Bool
 isFormUrlEncoded Nothing = False
@@ -247,9 +247,8 @@ isStaticPath ("static" : _) = True
 isStaticPath _ = False
 
 hasValidCsrfCookie :: SecurityConfig -> Request -> Bool
-hasValidCsrfCookie cfg req = case lookupCookie "bt_csrf" (requestHeaders req) of
-  Just v -> constTimeEq v (tokenBytes (secCsrfToken cfg))
-  Nothing -> False
+hasValidCsrfCookie cfg req =
+  any (\v -> constTimeEq v (tokenBytes (secCsrfToken cfg))) (lookupCookies "bt_csrf" (requestHeaders req))
 
 -- * Shared helpers
 
@@ -260,10 +259,16 @@ lowerBS :: BS.ByteString -> BS.ByteString
 lowerBS = BS8.map toLower
 
 trimSpaces :: BS.ByteString -> BS.ByteString
-trimSpaces = BS8.dropWhile (== ' ') . BS8.reverse . BS8.dropWhile (== ' ') . BS8.reverse
+trimSpaces = BS8.dropWhileEnd (== ' ') . BS8.dropWhile (== ' ')
 
-lookupCookie :: BS.ByteString -> [Header] -> Maybe BS.ByteString
-lookupCookie name hdrs = lookup hCookie hdrs >>= lookup name . parseCookies
+-- | All values of cookie @name@ across every @Cookie@ header present
+-- (RFC 6265 cookies are shared across ports on @localhost@, and
+-- HTTP\/2 may split @Cookie@ into several headers), so a stale or
+-- unrelated cookie ahead of the valid @bt_csrf@ pair never causes a
+-- false-negative '403'.
+lookupCookies :: BS.ByteString -> [Header] -> [BS.ByteString]
+lookupCookies name hdrs =
+  [v | (k, hv) <- hdrs, k == hCookie, (k', v) <- parseCookies hv, k' == name]
 
 parseCookies :: BS.ByteString -> [(BS.ByteString, BS.ByteString)]
 parseCookies = map (splitOnEquals . trimSpaces) . BS8.split ';'
