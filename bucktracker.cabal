@@ -45,6 +45,8 @@ library
       Api.Middleware
       Api.Monad
       Api.Money
+      Api.Reports
+      Api.Svg
       Api.Transactions
       Config
       Db.Account
@@ -65,6 +67,7 @@ library
       Domain.Import
       Domain.Import.AbnTab
       Domain.Import.Camt053
+      Domain.Report
       Domain.Transaction
       Domain.Types
       Domain.Validation
@@ -141,6 +144,7 @@ test-suite bucktracker-test
       Api.CategoriesSpec
       Api.ImportSpec
       Api.MoneySpec
+      Api.ReportsSpec
       Api.SecuritySpec
       Api.Setup
       Api.StaticSpec
@@ -161,6 +165,7 @@ test-suite bucktracker-test
       Domain.CategorySpec
       Domain.Gen
       Domain.ImportSpec
+      Domain.ReportSpec
       Domain.TransactionSpec
       Domain.TypesSpec
       Domain.ValidationSpec

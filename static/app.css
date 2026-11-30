@@ -302,6 +302,94 @@ details.entry-drawer > summary[role="button"]:focus-visible {
   outline-offset: 2px;
 }
 
+/* Reports (/reports) KPI summary cards (Api.Reports.kpiCard/periodChangeCard). */
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.75rem;
+  margin-block-end: var(--pico-spacing);
+}
+.kpi-card {
+  padding: 0.85rem 1rem;
+  background-color: var(--pico-card-background-color);
+  border: 1px solid var(--pico-muted-border-color);
+  border-radius: var(--pico-border-radius);
+}
+.kpi-card > .kpi-label {
+  display: block;
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--pico-muted-color);
+  margin-block-end: 0.2rem;
+}
+.kpi-card > .kpi-value {
+  display: block;
+  font-size: 1.35rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.kpi-card > .kpi-change {
+  display: block;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  margin-block-start: 0.15rem;
+}
+.kpi-change.positive,
+.savings-rate.positive {
+  color: var(--pico-ins-color);
+}
+.kpi-change.negative,
+.savings-rate.negative {
+  color: var(--pico-del-color);
+}
+
+/* Net-worth chart (Api.Reports.netWorthChart, via Api.Svg). Sized by
+   its viewBox and CSS width alone (no fixed width_/height_ attributes)
+   so it scales with its container. */
+.chart-networth {
+  width: 100%;
+  height: auto;
+}
+.chart-bar-cash {
+  fill: var(--pico-primary);
+}
+.chart-bar-tracking {
+  fill: color-mix(in oklab, var(--pico-primary) 55%, var(--pico-card-background-color));
+}
+.chart-bar-debt {
+  fill: var(--pico-del-color);
+}
+.chart-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+.chart-zero-line {
+  stroke: var(--pico-muted-border-color);
+  stroke-width: 1;
+}
+
+/* Monthly spending breakdown bar (Api.Reports.spendingBar/smallProportionBar)
+   — a fixed, accessible 6-color categorical palette cycled by
+   position, so it stays stable regardless of how many groups exist. */
+.chart-spend-bar {
+  width: 100%;
+  height: auto;
+}
+.chart-spend-0 { fill: var(--pico-primary); }
+.chart-spend-1 { fill: var(--pico-del-color); }
+.chart-spend-2 { fill: var(--pico-ins-color); }
+.chart-spend-3 { fill: color-mix(in oklab, var(--pico-primary) 40%, var(--pico-del-color)); }
+.chart-spend-4 { fill: color-mix(in oklab, var(--pico-primary) 40%, var(--pico-ins-color)); }
+.chart-spend-5 { fill: var(--pico-muted-color); }
+
+/* Track behind each small per-category proportion bar
+   (Api.Reports.smallProportionBar). */
+.spend-bar-track {
+  fill: var(--pico-muted-border-color);
+}
+
 /* Inline reconcile row on /accounts. */
 .reconcile-inline {
   display: flex;

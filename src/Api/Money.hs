@@ -9,12 +9,14 @@ module Api.Money
   , parseNonZeroSignedEuros
   , parsePositiveEuros
   , centsToEuroText
+  , basisPointsToPercentText
   ) where
 
 import Data.Int (Int64)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Read as TextRead
+import Domain.Report (BasisPoints, basisPointsValue)
 import Domain.Types (Cents, cents, centsValue, negateCents, zeroCents)
 
 -- | Parses a decimal euro amount with an optional leading @-@ and
@@ -84,6 +86,21 @@ centsToEuroText amt =
   sign <> Text.pack (show whole) <> "." <> pad2 frac
   where
     raw = toInteger (centsValue amt)
+    sign = if raw < 0 then "-" else ""
+    absValue = abs raw
+    (whole, frac) = absValue `quotRem` 100
+    pad2 n =
+      let s = Text.pack (show n)
+      in if Text.length s < 2 then "0" <> s else s
+
+-- | Formats basis points as a signed percentage string (@"42.37%"@,
+-- @"-2.50%"@) — the display counterpart to 'Domain.Report.BasisPoints',
+-- same shape as 'centsToEuroText'.
+basisPointsToPercentText :: BasisPoints -> Text
+basisPointsToPercentText bp =
+  sign <> Text.pack (show whole) <> "." <> pad2 frac <> "%"
+  where
+    raw = toInteger (basisPointsValue bp)
     sign = if raw < 0 then "-" else ""
     absValue = abs raw
     (whole, frac) = absValue `quotRem` 100
