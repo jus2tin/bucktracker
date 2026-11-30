@@ -3,7 +3,6 @@ module Api
   ( application
   ) where
 
-import Control.Monad.Except (throwError)
 import Lucid (Html)
 import Network.Wai.Application.Static (defaultWebAppSettings, ssMaxAge)
 import Servant

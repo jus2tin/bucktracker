@@ -29,7 +29,6 @@ description:         Please see the README on GitHub at <https://github.com/jus2
 dependencies:
 - base >= 4.7 && < 5
 - text
-- time
 
 language: GHC2021
 
@@ -58,7 +57,6 @@ ghc-options:
 library:
   source-dirs: src
   dependencies:
-  - aeson
   - bytestring
   - containers
   - direct-sqlite    # for Db.Backup: the online backup API isn't in sqlite-simple itself
@@ -70,15 +68,13 @@ library:
   - lucid
   - mtl
   - resource-pool
-  - servant
   - servant-lucid     # MimeRender HTML (Html ()) for Servant handlers
-  - servant-server
+  - servant-server    # also re-exports the bare "Servant" convenience module every Api.* imports
   - sqlite-simple
-  - transformers
+  - time
   - uuid
   - wai
   - wai-app-static
-  - warp
 
 executables:
   bucktracker-exe:
@@ -115,3 +111,4 @@ tests:
     - http-types
     - bytestring
     - filepath
+    - time

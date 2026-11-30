@@ -1,12 +1,11 @@
 module Api.SecuritySpec (spec) where
 
 import Api.Middleware (CsrfToken (unCsrfToken))
-import Api.Setup (withRawTestApp)
+import Api.Setup (bodyContains, withRawTestApp)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.ByteString.Lazy.Char8 as BSL8
-import Data.List (isInfixOf)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
 import Network.HTTP.Types
@@ -25,7 +24,7 @@ import Network.HTTP.Types
   )
 import Network.HTTP.Types.URI (renderSimpleQuery)
 import Network.Wai (Application, Request, defaultRequest, requestHeaderHost, requestHeaders, requestMethod)
-import Network.Wai.Test (SRequest (SRequest), SResponse (simpleBody, simpleHeaders, simpleStatus), runSession, setPath, srequest)
+import Network.Wai.Test (SRequest (SRequest), SResponse (simpleHeaders, simpleStatus), runSession, setPath, srequest)
 import Test.Hspec
 
 -- | The exact CSP string 'Api.Middleware.securityHeaders' sends — kept
@@ -257,6 +256,3 @@ tokenString = Text.unpack . unCsrfToken
 
 setCookieOf :: SResponse -> Maybe BS.ByteString
 setCookieOf = lookup "Set-Cookie" . simpleHeaders
-
-bodyContains :: String -> SResponse -> Bool
-bodyContains needle = (needle `isInfixOf`) . BSL8.unpack . simpleBody

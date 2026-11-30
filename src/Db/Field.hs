@@ -7,6 +7,7 @@
 -- one place. 'YearMonth' doesn't get its own instance: it's stored as
 -- two columns (year, month) (see DECISIONS.md §7), hence
 -- 'yearMonthField' below instead of a 'FromField'/'ToField' pair.
+{-# OPTIONS_GHC -Wno-orphans #-}
 module Db.Field
   ( yearMonthField
   ) where

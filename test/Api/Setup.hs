@@ -31,6 +31,8 @@ module Api.Setup
   ( withTestApp
   , withRawTestApp
   , postHtmlFormHx
+  , bodyContains
+  , bodyContainsCI
   ) where
 
 import Api (application)
@@ -42,11 +44,13 @@ import Data.Bifunctor (bimap)
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.Text.Encoding as TextEncoding
+import qualified Data.Text.Lazy as TL
+import qualified Data.Text.Lazy.Encoding as TLE
 import Db.Pool (closePool, createPool)
 import Network.HTTP.Types (hContentType, hCookie, methodPost)
 import Network.HTTP.Types.URI (renderSimpleQuery)
 import Network.Wai (Application, Middleware, requestHeaderHost, requestHeaders)
-import Network.Wai.Test (SResponse)
+import Network.Wai.Test (SResponse (simpleBody))
 import Paths_bucktracker (getDataDir)
 import System.Directory (createDirectory, getTemporaryDirectory, removeFile, removePathForcibly)
 import System.FilePath ((</>))
@@ -123,3 +127,15 @@ postHtmlFormHx path formParams =
   request methodPost path [(hContentType, "application/x-www-form-urlencoded"), ("HX-Request", "true")] body
   where
     body = LBS.fromStrict (renderSimpleQuery False (map (bimap BS8.pack BS8.pack) formParams))
+
+-- | Whether a response body contains @needle@ — decoded as UTF-8
+-- ('Data.Text.Lazy.Encoding.decodeUtf8'), not 'Data.ByteString.Lazy.Char8.unpack'
+-- (which mis-decodes any multi-byte character, e.g. an accented payee
+-- or category name, as several garbled Latin-1 characters instead).
+bodyContains :: String -> SResponse -> Bool
+bodyContains needle = (TL.pack needle `TL.isInfixOf`) . TLE.decodeUtf8 . simpleBody
+
+-- | Case-insensitive 'bodyContains' — e.g. Lucid's exact casing for the
+-- doctype declaration isn't a contract worth pinning a test to.
+bodyContainsCI :: String -> SResponse -> Bool
+bodyContainsCI needle = (TL.toLower (TL.pack needle) `TL.isInfixOf`) . TL.toLower . TLE.decodeUtf8 . simpleBody

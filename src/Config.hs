@@ -11,7 +11,6 @@ module Config
   , validateDbPath
   ) where
 
-import Control.Monad ((>=>))
 import Data.Char (isSpace)
 import Env
 import System.Directory (XdgDirectory (XdgData), getXdgDirectory)

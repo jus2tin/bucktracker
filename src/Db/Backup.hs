@@ -39,7 +39,7 @@ import System.Directory
   , removeFile
   , renameFile
   )
-import System.FilePath (takeDirectory, takeFileName, (<.>), (</>))
+import System.FilePath (equalFilePath, takeDirectory, takeFileName, (<.>), (</>))
 
 -- | Everything that can go wrong making or verifying a backup —
 -- distinct from a bare exception so callers (the CLI, the pre-migration
@@ -95,6 +95,11 @@ backupTo conn sourceDbPath destPath = do
 -- what could be the exact same file as @sourceDbPath@ — corrupting
 -- both. @:memory:@ can never collide with a real file path, and
 -- 'canonicalizePath' would fail outright on that literal string anyway.
+-- Compared via 'equalFilePath', not plain @==@: Windows paths are
+-- case-insensitive, and 'canonicalizePath' does not itself normalize
+-- case, so two differently-cased spellings of the same real path (e.g.
+-- from a @BUCKTRACKER_DB_PATH@ typed in a different case than the OS
+-- returns) must still be caught here.
 isSelfOverwrite :: FilePath -> FilePath -> IO Bool
 isSelfOverwrite sourceDbPath destPath
   | sourceDbPath == ":memory:" = pure False
@@ -103,7 +108,10 @@ isSelfOverwrite sourceDbPath destPath
       createDirectoryIfMissing True (takeDirectory destPath)
       sourceDir <- canonicalizePath (takeDirectory sourceDbPath)
       destDir <- canonicalizePath (takeDirectory destPath)
-      pure (sourceDir == destDir && takeFileName sourceDbPath == takeFileName destPath)
+      pure
+        ( equalFilePath sourceDir destDir
+            && equalFilePath (takeFileName sourceDbPath) (takeFileName destPath)
+        )
 
 -- | Opens the destination @.tmp@ file as a raw direct-sqlite
 -- 'Raw.Database' (the online backup API needs that, not a sqlite-simple

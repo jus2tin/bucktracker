@@ -1,6 +1,7 @@
 module Db.BackupSpec (spec) where
 
 import Control.Exception (bracket)
+import Data.Char (isUpper, toLower, toUpper)
 import Data.List (isPrefixOf)
 import Database.SQLite.Simple (close, open)
 import Db.Account (getAccount, insertAccount)
@@ -87,7 +88,7 @@ spec = do
         removeDirIfExists backupsDir
         removeFileIfExists sourceDbPath
 
-  describe "Db.Backup.backupTo (self-overwrite guard)" $
+  describe "Db.Backup.backupTo (self-overwrite guard)" $ do
     it "rejects backing a file-backed database up onto itself" $ do
       tmpDir <- getTemporaryDirectory
       (path, handle) <- openTempFile tmpDir "bucktracker-backup-self-test.db"
@@ -95,6 +96,19 @@ spec = do
       removeFileIfExists path
       bracket (open path) close $ \conn -> do
         result <- backupTo conn path path
+        result `shouldBe` Left BackupDestinationMatchesSource
+      removeFileIfExists path
+      removeFileIfExists (path <> "-wal")
+      removeFileIfExists (path <> "-shm")
+
+    it "rejects a case-different spelling of the same path as self-overwrite (Windows path case-insensitivity)" $ do
+      tmpDir <- getTemporaryDirectory
+      (path, handle) <- openTempFile tmpDir "bucktracker-backup-selfcase-test.db"
+      hClose handle
+      removeFileIfExists path
+      let differentCasePath = map flipCase path
+      bracket (open path) close $ \conn -> do
+        result <- backupTo conn path differentCasePath
         result `shouldBe` Left BackupDestinationMatchesSource
       removeFileIfExists path
       removeFileIfExists (path <> "-wal")
@@ -120,3 +134,8 @@ removeDirIfExists dir = do
 
 unique :: Eq a => [a] -> [a]
 unique = foldr (\x acc -> if x `elem` acc then acc else x : acc) []
+
+flipCase :: Char -> Char
+flipCase c
+  | isUpper c = toLower c
+  | otherwise = toUpper c
