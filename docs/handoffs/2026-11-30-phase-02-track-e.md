@@ -42,6 +42,6 @@
 
 - Track E exit gate is complete (`311b299` on `main`, spec checklist `Step E-1`..`E-4` closed, docs synced).
 - **Next Up (Queued Order):**
-  1. Domain Encapsulation & `lens` Optics (`AUDIT-16`..`AUDIT-19`, [`2026-11-30-domain-encapsulation-and-optics-audit.md`](../reviews/2026-11-30-domain-encapsulation-and-optics-audit.md)).
+  1. Domain Encapsulation & `OverloadedRecordDot` (`AUDIT-16`..`AUDIT-19`, [`2026-11-30-domain-encapsulation-and-optics-audit.md`](../reviews/2026-11-30-domain-encapsulation-and-optics-audit.md)).
   2. 3-Wave Hardening, Module Decomposition & Type-Safety Queue (`AUDIT-20`..`AUDIT-33`, [`2026-11-30-hardening-and-decomposition-queue.md`](../reviews/2026-11-30-hardening-and-decomposition-queue.md)) plus Track E follow-ups (`AUDIT-34`..`AUDIT-35`).
   3. **Track F — Future Projections, Cash-Flow Runway & Saved Scenarios (`/forecast`)** ([`track-f-projections-spec.md`](../phases/track-f-projections-spec.md)).

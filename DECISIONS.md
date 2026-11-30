@@ -614,3 +614,18 @@ domain boundaries were preserved across intermediate tracks, and shipped in Trac
   least one active fixed rule exists**.
 - `RecurringRule`, `RecurringRuleId`, `clampDayInMonth`, and
   `fixedObligationMonthlyBaseline` are ready for direct reuse by Track F (`/forecast`).
+
+---
+
+## 14. Domain Encapsulation (`OverloadedRecordDot`) & Hardening Architecture (2026-11-30)
+
+1. **GHC 9.10 `OverloadedRecordDot` + `NoFieldSelectors` over `lens` (`AUDIT-16`–`AUDIT-19`, commits `21e1ec4`..`c3e671a`):**
+   - Exporting raw record field selectors (`rrAmount`, `accName`, `ymMonth`) in Haskell still leaks unvalidated record-update syntax (`x { field = ... }`) even when the data constructor is omitted, and `Domain.Transaction` previously exported `Transaction (..)` directly.
+   - Instead of pulling in `lens` (~40+ transitive packages) and `TemplateHaskell` for a codebase that performs ~99% flat reads and ~0% deeply nested immutable updates, Bucktracker enables `OverloadedRecordDot` globally in `package.yaml` and uses module-local `DuplicateRecordFields, NoFieldSelectors` in `src/Domain/**`:
+     - All 6 invariant-guarded entities (`Account`, `CategoryGroup`, `Category`, `YearMonth`, `Transaction`, `RecurringRule`) hide their constructors and `_`-prefixed internal fields behind explicit read-only `GHC.Records.HasField` instances (`acc.name`, `rule.amount`, `tx.id`, computed `tx.amount`), making unvalidated record-update syntax a compile error outside each defining module.
+     - Pure DTOs (`Assignment`, `CategoryMonth`, `Rollover`, `MonthlyBudget`, `NetWorthPoint`, `CategorySpending`, `GroupSpending`, `CashFlowMonth`, `ImportedRow`, `ParsedStatement`, `RecurringRuleView`, `RecurringMonthSummary`) use unprefixed `NoFieldSelectors` fields accessed cleanly with dot syntax (`pt.netWorth`, `cm.assigned`, `row.bookingDate`), eliminating prefix soup with **zero new Hackage dependencies** and **zero TemplateHaskell**.
+2. **Approved Hardening, Decomposition & Type-Safety Stack (`AUDIT-20`–`AUDIT-35`):**
+   - **Control flow & effects (`D-1A`, `D-2A`):** Keep `mtl` (`ReaderT AppEnv`, `ExceptT`, `MaybeT`) to flatten nested `case`/`if`/CPS validation pyramids, paired with opaque `ReadTx` / `WriteTx` tokens (`withReadTx`, `withWriteTx`, `withWriteTxE`) for compile-time read-snapshot vs. `BEGIN IMMEDIATE` separation and automatic SQLite rollback on `Left`.
+   - **Safe sync exceptions & HTTP (`D-3B`, `D-5A`):** Adopt `safe-exceptions` (`tryAny`/`catchAny`), `vault` (parse multipart uploads once on WAI `Request` `vault`), and `cookie` (`Web.Cookie.parseCookies`).
+   - **Domain value wrappers & SQLite persistence (`D-4A`, `D-7A`):** Keep smart-constructed `newtype`s (`NonEmptyName`, `Iban`, `PositiveCents`, `DayOfMonth`, `MonthOfYear`, `RecurringSchedule`) + read-only `HasField`, keep `sqlite-simple` decomposed into `Db.Transaction.{Row,Query,Write,Edit}`, extract Lucid partials into `Api.View.*`, and ship trigger-based `0005_schema_check_constraints.sql` (`AUDIT-32`) ahead of Track F's `0006_forecast_scenarios.sql`.
+   - **Test harness (`D-6A`):** Keep `QuickCheck` plus test-only `async` and `temporary` (`lts-24.68`) for multi-threaded WAL contention tests and race-free temporary directories.
