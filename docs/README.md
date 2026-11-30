@@ -51,6 +51,7 @@ To keep root documentation crisp while preserving a full historical audit trail,
 - **`docs/phases/`** — Actionable implementation plans & turnkey engineering specs:
   - [`phases/phase-02-hardening-and-forecasting.md`](phases/phase-02-hardening-and-forecasting.md) — Master Phase 2+ roadmap & checklist (Tracks A–E)
   - [`phases/track-b-spec.md`](phases/track-b-spec.md) — Track B Engineering Spec (SQLite WAL concurrency, CSRF/CSP middleware, online backups, CI)
+  - [`phases/ui-polish-v011-spec.md`](phases/ui-polish-v011-spec.md) — `v0.1.1` UI & UX Polish Spec (horizontal month nav, dark-mode banners, compact row actions, full-width `:has()` edit sub-row, per-line split amounts)
   - [`phases/track-c-abn-amro-import-spec.md`](phases/track-c-abn-amro-import-spec.md) — Track C ABN AMRO Importer Spec (`CAMT.053` + `.TAB`, window-invariant `ImportHash` + `test/fixtures/abn-amro/`)
   - [`phases/track-d-reporting-spec.md`](phases/track-d-reporting-spec.md) — Track D Reporting Spec (Zero-JS inline SVG Net-Worth & Monthly Spending `/reports`, alongside `/forecast`)
   - [`phases/track-e-recurring-spec.md`](phases/track-e-recurring-spec.md) — Track E Recurring Obligations & Fixed Bills Charter (`/recurring`, `is_fixed_obligation`, sinking-fund accruals & one-click "Fund Recurring"; full spec after Tracks B–D)

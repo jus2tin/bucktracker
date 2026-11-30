@@ -8,6 +8,9 @@ and this project adheres to the
 
 ## [Unreleased]
 
+### Changed
+- **UI & UX polish across tables, forms, and dark mode (`Api.*`, `static/app.css`, `static/app.js`):** Added `<meta name="color-scheme" content="light dark">` and accessible dark/light-calibrated `.banner` alerts (`role="alert"` / `role="status"`), horizontal `ul.month-nav` bars, right-aligned `tabular-nums` numeric headers, keyboard-scrollable `.table-wrapper` regions, compact `.entry-toolbar` drawer buttons with `<kbd>` hints, compact `.btn-sm` / `.btn-danger` row actions, full-width `:has()` sub-row transaction edit panels (`tr.tx-edit-row`), and per-line signed euro amounts on multi-line splits.
+
 ## [0.1.0.0] - 2026-11-30
 
 ### Added
