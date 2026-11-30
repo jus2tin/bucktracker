@@ -428,25 +428,33 @@ yourself.
 
 ### Entry drawers and keyboard shortcuts
 
-The three entry forms on the Transactions page (Inflow, Expense,
-Transfer) are each wrapped in a plain `<details>`/`<summary>` rather
-than a `<dialog>` modal — native, no JS required for open/close, and no
-focus-trap behavior to get wrong. A document-level `keydown` listener
-in `static/app.js` (not an Alpine component — it has no per-element
-state, just global key handling) opens the matching drawer on `n`
-(Expense), `i` (Inflow), or `t` (Transfer) and focuses its first field,
-ignoring the shortcut entirely while focus is already in an input/
-textarea/select or a modifier key is held; `Escape` closes whichever
-drawer is open, everywhere on the page.
+The three entry forms on the Transactions page (Expense, Inflow,
+Transfer) live in a horizontal `.entry-toolbar` as mutually exclusive
+`<details class="entry-drawer" name="entry-drawer">` disclosures with
+button-styled `<summary role="button">` triggers rather than `<dialog>`
+modals — native, no JS required for open/close, and no focus-trap
+behavior to get wrong. A document-level `keydown` listener in
+`static/app.js` (not an Alpine component — it has no per-element state,
+just global key handling) opens the matching drawer on `n` (Expense), `i`
+(Inflow), or `t` (Transfer), closes any other open `.entry-drawer`, and
+focuses its first non-hidden field (`input:not([type="hidden"]),
+select`), ignoring the shortcut entirely while focus is already in an
+input/textarea/select or a modifier key is held; `Escape` closes
+whichever drawer is open, everywhere on the page.
 
 ### Editing and deleting a transaction
 
-A transaction's row on `/transactions` has an "Edit" `<details>`
-drawer (pre-filled, reusing the same create-form renderers and the
-split editor) and a "Delete" button with `hx-confirm`; neither renders
-once the transaction is locked (`isLockedTransaction`: either the row
-itself is `Reconciled`, or it is a `TransferLeg` whose sibling leg on
-the counterpart account is already `Reconciled`).
+A transaction's row on `/transactions` (`<tr class="tx-row">`) carries a
+compact trailing actions cell (`Clear`/`Unclear`, an `<details
+class="edit-toggle"><summary>Edit</summary></details>` toggle, and a
+`Delete` button with `hx-confirm`), paired with an immediately-following
+`<tr class="tx-edit-row"><td colspan="7">` holding the pre-filled edit
+form (revealed purely via CSS `tr.tx-row:has(details.edit-toggle[open]) +
+tr.tx-edit-row` so opening an edit form never squishes table columns or
+depends on JS); neither `Edit` nor `Delete` renders once the transaction
+is locked (`isLockedTransaction`: either the row itself is `Reconciled`,
+or it is a `TransferLeg` whose sibling leg on the counterpart account is
+already `Reconciled`).
 `Db.Transaction.deleteTransaction` and the `update*` family
 (`updateInflow`/`updateSpending`/`updateTransfer`) all go through a
 shared `withReplaceable` inside one SQLite transaction: look up the
