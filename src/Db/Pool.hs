@@ -14,11 +14,13 @@ module Db.Pool
   , closePool
   ) where
 
-import Control.Exception (SomeException, bracketOnError, onException, try)
+import Control.Exception (Exception, SomeException, bracketOnError, onException, throwIO, try)
+import Control.Monad (when)
 import Data.Pool (Pool, defaultPoolConfig, destroyAllResources, newPool, setNumStripes, withResource)
 import Data.Text (Text)
 import Database.SQLite.Simple (Connection, Only, close, execute_, open, query_)
-import Db.Migrations (runMigrations)
+import Db.Backup (BackupError, createTimestampedBackup)
+import Db.Migrations (hasPendingUpgrade, runMigrations)
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath (takeDirectory)
 
@@ -63,7 +65,21 @@ createPool dbPath = do
     setUpOnce conn = do
       _ <- query_ conn "PRAGMA journal_mode = WAL" :: IO [Only Text]
       execute_ conn "PRAGMA wal_autocheckpoint = 1000"
+      when (dbPath /= ":memory:") $ do
+        pending <- hasPendingUpgrade conn
+        when pending $ do
+          backupResult <- createTimestampedBackup conn dbPath "pre-migration" 10
+          either (throwIO . PreMigrationBackupFailed) (const (pure ())) backupResult
       runMigrations conn
+
+-- | Thrown from 'createPool' when the pre-migration auto-backup itself
+-- fails (Track B §3.2): a failing backup must abort the schema upgrade
+-- outright, before 'runMigrations' touches user data, rather than
+-- silently upgrading with no safety net.
+newtype PreMigrationBackupFailed = PreMigrationBackupFailed BackupError
+  deriving stock (Show)
+
+instance Exception PreMigrationBackupFailed
 
 -- | Every pooled connection gets the same pragma sequence, in this
 -- exact order (Track B §1.2): @busy_timeout@ MUST be set first — it's

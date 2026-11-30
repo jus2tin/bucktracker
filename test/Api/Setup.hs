@@ -68,7 +68,7 @@ withRawTestApp action =
     bracket (createPool (dir </> "test.db")) closePool $ \pool -> do
       staticDir <- (</> "static") <$> getDataDir
       csrfToken <- generateCsrfToken
-      let env = AppEnv pool staticDir testPort csrfToken
+      let env = AppEnv pool staticDir testPort csrfToken (dir </> "test.db")
       action (csrfToken, application env)
   where
     -- 'openTempFile' (not 'System.Directory.createTempDirectory',

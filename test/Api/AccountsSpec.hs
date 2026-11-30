@@ -175,6 +175,11 @@ spec = withTestApp $ do
       response <- postHtmlForm "/accounts/1/reconcile" [("statementBalance", "-30.00")]
       liftIO (bodyContains "reconciled" response `shouldBe` True)
 
+  describe "POST /accounts/backup (Track B §3.2)" $
+    it "creates a verified backup file and shows a success banner" $ do
+      response <- postHtmlForm "/accounts/backup" []
+      liftIO (bodyContains "Backup created and verified: bucktracker-" response `shouldBe` True)
+
 bodyContains :: String -> SResponse -> Bool
 bodyContains needle = (needle `isInfixOf`) . BSL8.unpack . simpleBody
 

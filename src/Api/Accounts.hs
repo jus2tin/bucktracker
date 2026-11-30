@@ -31,9 +31,10 @@ import Api.Html
   , xText_
   )
 import Api.Middleware (CsrfToken)
-import Api.Monad (AppM, askCsrfToken, withConn)
+import Api.Monad (AppM, askCsrfToken, askDbPath, withConn)
 import Api.Money (centsToEuroText, parseSignedEuros)
 import qualified Db.Account as Db
+import Db.Backup (createTimestampedBackup)
 import qualified Db.Transaction as Db
 import Db.Tx (withReadSnapshot)
 import Domain.Account (Account (accId, accName, accType), isArchived)
@@ -49,6 +50,7 @@ import Domain.Types
   , centsValue
   , zeroCents
   )
+import System.FilePath (takeFileName)
 import Web.FormUrlEncoded (FromForm)
 
 type AccountsApi =
@@ -57,6 +59,7 @@ type AccountsApi =
     :<|> Header "HX-Request" Text :> "accounts" :> Capture "id" Int64 :> "archive" :> Post '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "accounts" :> Capture "id" Int64 :> "unarchive" :> Post '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "accounts" :> Capture "id" Int64 :> "reconcile" :> ReqBody '[FormUrlEncoded] ReconcileForm :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> "accounts" :> "backup" :> Post '[HTML] (Html ())
 
 -- | Field names must match the @name@ attributes of 'newAccountForm'
 -- below — 'FromForm' parses by field name.
@@ -81,6 +84,7 @@ accountsServer =
     :<|> archiveAccountHandler
     :<|> unarchiveAccountHandler
     :<|> reconcileAccountHandler
+    :<|> createBackupHandler
 
 -- | Exactly one pool checkout per request (Track B §1.4): 'renderFragment'
 -- folds its own several reads into one 'withReadSnapshot' on the single
@@ -173,6 +177,22 @@ reconcileAccountHandler hx rawId form = do
                     <> ". Nothing was changed — check for a missing, duplicate, or uncleared transaction."
                 )
 
+-- | Manual, user-triggered backup from the Accounts page (Track B
+-- §3.2): a verified, timestamped snapshot alongside the database
+-- (@\<dbDir\>\/backups\/bucktracker-*.db@, keeping the newest 20). Takes
+-- no path from the request at all — eliminating path traversal by
+-- construction, not by validating one.
+createBackupHandler :: Maybe Text -> AppM (Html ())
+createBackupHandler hx = do
+  csrf <- askCsrfToken
+  dbPath <- askDbPath
+  withConn $ \conn -> do
+    result <- createTimestampedBackup conn dbPath "bucktracker" 20
+    case result of
+      Left _ -> withError conn csrf hx "Could not create backup."
+      Right path ->
+        renderFragment conn csrf hx Nothing (Just ("Backup created and verified: " <> Text.pack (takeFileName path)))
+
 withError :: Connection -> CsrfToken -> Maybe Text -> Text -> IO (Html ())
 withError conn csrf hx msg = renderFragment conn csrf hx (Just msg) Nothing
 
@@ -198,6 +218,7 @@ accountsContent csrf err successMsg accounts txs = div_ [id_ "accounts-content"]
   newAccountForm csrf
   onboardingBanner accounts
   accountsTable csrf accounts txs
+  backupButton csrf
 
 -- | Shown instead of a bare, empty table the very first time Bucktracker
 -- is opened (Track A Step 6) — a blank table with no accounts and no
@@ -215,6 +236,15 @@ newAccountForm csrf =
       input_ [type_ "text", name_ "name", placeholder_ "Name"]
       select_ [name_ "accountType"] (mapM_ accountTypeOption [minBound .. maxBound])
       button_ [type_ "submit"] "Add"
+
+-- | A single-button form posting to @\/accounts\/backup@ — see
+-- 'createBackupHandler'.
+backupButton :: CsrfToken -> Html ()
+backupButton csrf =
+  csrfForm_
+    csrf
+    [method_ "post", action_ "/accounts/backup", hxPost_ "/accounts/backup", hxTarget_ "#accounts-content", hxSwap_ "outerHTML"]
+    (button_ [type_ "submit"] "Create Backup")
 
 accountTypeOption :: AccountType -> Html ()
 accountTypeOption ty = option_ [value_ (accountTypeToText ty)] (toHtml (accountTypeToText ty))

@@ -289,6 +289,8 @@ withValidSpending conn csrf hx form go = case parseAccountId (spendingAccountId 
     -- silently drop whichever trailing fields don't pair up.
     Just _day | length (spendingLineCategoryIds form) /= length (spendingLineAmounts form) ->
       withError conn csrf hx "Mismatched category/amount fields."
+    Just _day | length (spendingLineCategoryIds form) > 50 ->
+      withError conn csrf hx "Too many split lines (maximum 50)."
     Just day ->
       case parseSplitLines (zip (spendingLineCategoryIds form) (spendingLineAmounts form)) of
         Left err -> withError conn csrf hx err

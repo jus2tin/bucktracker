@@ -8,6 +8,7 @@ module Api.Monad
   , runAppM
   , withConn
   , askCsrfToken
+  , askDbPath
   , localToday
   , resolveViewedMonth
   ) where
@@ -39,6 +40,12 @@ data AppEnv = AppEnv
   , appCsrfToken :: CsrfToken
     -- ^ The one per-boot CSRF secret, generated once in @app\/Main.hs@
     -- (Track B §2.2).
+  , appDbPath :: FilePath
+    -- ^ The SQLite file 'appPool' is connected to — needed by the
+    -- @POST \/accounts\/backup@ handler (Track B §3.2), which calls
+    -- 'Db.Backup.createTimestampedBackup' directly on it rather than
+    -- taking any path from the request (there is no path parameter to
+    -- validate: path traversal is eliminated by construction).
   }
 
 newtype AppM a = AppM (ReaderT AppEnv Handler a)
@@ -58,6 +65,10 @@ withConn action = do
 -- | The current boot's CSRF secret — see 'appCsrfToken'.
 askCsrfToken :: AppM CsrfToken
 askCsrfToken = asks appCsrfToken
+
+-- | The SQLite file in use — see 'appDbPath'.
+askDbPath :: AppM FilePath
+askDbPath = asks appDbPath
 
 -- | Today's date in the system's *local* timezone, not UTC
 -- ('getCurrentTime'/'utctDay' alone) — a user west of UTC (anywhere in

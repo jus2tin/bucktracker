@@ -86,11 +86,13 @@ scaleCents factor (Cents c) = Cents (factor * c)
 -- transaction). The sum of the result is always *exactly* equal to the
 -- original; any rounding cents go to the first lines. For @n <= 0@ the
 -- whole amount ends up in a single line — "splitting into nothing"
--- doesn't exist, so this is the only sensible, total meaning.
+-- doesn't exist, so this is the only sensible, total meaning. Capped at
+-- @10,000@ lines (Track B §3.1, Step 9): an arbitrary huge @n@ would
+-- otherwise allocate a multi-gigabyte list for no realistic split.
 splitEvenly :: Cents -> Int -> NonEmpty Cents
 splitEvenly total n = fromMaybe (total :| []) (NE.nonEmpty parts)
   where
-    count = max 1 n
+    count = min 10000 (max 1 n)
     totalValue = centsValue total
     (base, remainder) = totalValue `quotRem` fromIntegral count
     bumps = replicate (fromIntegral (abs remainder)) (signum remainder) ++ repeat 0

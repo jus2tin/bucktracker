@@ -533,6 +533,22 @@ spec = withTestApp $ do
       liftIO (bodyContains "Mismatched category/amount fields" response `shouldBe` True)
       liftIO (bodyContains "Supermarket" response `shouldBe` False)
 
+  describe "split line upper bound (Track B §3.1 Step 9)" $
+    it "rejects a spending POST with more than 50 split lines, without adding a row" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      day <- liftIO today
+      let manyLines = concat (replicate 51 [("lineCategoryId", "1"), ("lineAmount", "1.00")])
+      response <-
+        postHtmlForm
+          "/transactions/spending"
+          ( [("spendingAccountId", "1"), ("spendingDate", day), ("spendingPayee", "TooManyLines")]
+              ++ manyLines
+          )
+      liftIO (bodyContains "Too many split lines" response `shouldBe` True)
+      liftIO (bodyContains "TooManyLines" response `shouldBe` False)
+
   describe "transfer reconciliation lock applies to both legs (AUDIT-02)" $
     it "blocks editing/deleting the not-yet-reconciled leg once its sibling leg is Reconciled, and hides its Edit control" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
