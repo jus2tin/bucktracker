@@ -250,6 +250,58 @@ details.edit-toggle {
   margin: 0;
 }
 
+/* Edit > disclosure button polish: unreset the <details>/<summary> chrome,
+   cap Pico's 1.5rem ::after chevron box to fit .btn-sm, and stop the
+   mouse-click :focus ring from double-framing the button (see
+   docs/phases/track-c-abn-amro-import-spec.md §4.3). */
+details.entry-drawer,
+details.edit-toggle {
+  border: 0;
+  outline: 0;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+}
+details.edit-toggle > summary[role="button"].btn-sm {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem 0.6rem;
+  font-size: 0.8125rem;
+  line-height: 1.2;
+  inline-size: auto;
+  margin: 0;
+}
+details.edit-toggle > summary[role="button"]::after {
+  width: 0.85em;
+  height: 0.85em;
+  flex-shrink: 0;
+  margin-inline-start: 0.1rem;
+  background-position: center;
+  background-size: 0.85em auto;
+}
+details.edit-toggle > summary[role="button"]:focus:not(:focus-visible),
+details.entry-drawer > summary[role="button"]:focus:not(:focus-visible) {
+  --pico-box-shadow: none;
+  box-shadow: none;
+}
+details.edit-toggle > summary[role="button"].outline.secondary:focus:not(:focus-visible):not(:hover),
+details.entry-drawer > summary[role="button"].outline.secondary:focus:not(:focus-visible):not(:hover) {
+  --pico-color: var(--pico-secondary);
+  --pico-border-color: var(--pico-secondary);
+}
+details.entry-drawer > summary[role="button"].outline:not(.secondary):focus:not(:focus-visible):not(:hover) {
+  --pico-color: var(--pico-primary);
+  --pico-border-color: var(--pico-primary);
+}
+details.edit-toggle > summary[role="button"]:focus-visible,
+details.entry-drawer > summary[role="button"]:focus-visible {
+  --pico-box-shadow: none;
+  box-shadow: none;
+  outline: 2px solid CanvasText;
+  outline-offset: 2px;
+}
+
 /* Inline reconcile row on /accounts. */
 .reconcile-inline {
   display: flex;
