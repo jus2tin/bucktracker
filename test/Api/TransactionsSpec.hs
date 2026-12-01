@@ -1,10 +1,15 @@
 module Api.TransactionsSpec (spec) where
 
 import Api.Setup (bodyContains, bodyContainsCI, postHtmlFormHx, withTestApp)
+import Data.Bifunctor (bimap)
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as BS8
+import qualified Data.ByteString.Lazy as LBS
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
 import Data.Time (getCurrentTime, showGregorian, utctDay)
-import Network.HTTP.Types (status200)
+import Network.HTTP.Types (hContentType, methodPost, status200)
+import Network.HTTP.Types.URI (renderSimpleQuery)
 import Network.Wai.Test (SResponse (simpleBody, simpleStatus))
 import Test.Hspec
 import Test.Hspec.Wai
@@ -15,6 +20,21 @@ import Test.Hspec.Wai
 -- tests passing regardless of which real month they happen to run in.
 today :: IO String
 today = showGregorian . utctDay <$> getCurrentTime
+
+-- | Like 'Api.Setup.postHtmlFormHx', but also sends @HX-Current-URL@
+-- (HTMX's own header, carrying the full URL of whichever page
+-- triggered the request) — for testing that a mutation re-renders
+-- that page's own @?month=@\/@?account=@ view afterward, instead of
+-- always snapping back to today's month.
+postHtmlFormHxWithCurrentUrl :: BS.ByteString -> BS.ByteString -> [(String, String)] -> WaiSession st SResponse
+postHtmlFormHxWithCurrentUrl currentUrl path formParams =
+  request
+    methodPost
+    path
+    [(hContentType, "application/x-www-form-urlencoded"), ("HX-Request", "true"), ("HX-Current-URL", currentUrl)]
+    body
+  where
+    body = LBS.fromStrict (renderSimpleQuery False (map (bimap BS8.pack BS8.pack) formParams))
 
 spec :: Spec
 spec = withTestApp $ do
@@ -395,6 +415,34 @@ spec = withTestApp $ do
 
       afterSecondToggle <- postHtmlForm "/transactions/1/clear" []
       liftIO (bodyContains "uncleared" afterSecondToggle `shouldBe` True)
+
+  describe "view-context snap-back fix: HX-Current-URL (fix/ux2-pico-and-cache)" $ do
+    it "clearing a transaction while viewing ?month=2026-11&account=1 re-renders that exact month and account filter, not today's month" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/accounts" [("name", "Savings"), ("accountType", "savings")]
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("inflowAccountId", "1"), ("inflowDate", "2026-11-15"), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+      response <-
+        postHtmlFormHxWithCurrentUrl
+          "http://localhost:8080/transactions?month=2026-11&account=1"
+          "/transactions/1/clear"
+          []
+      liftIO (bodyContains "2026-11" response `shouldBe` True)
+      liftIO (bodyContains "Showing: Checking" response `shouldBe` True)
+
+    it "falls back to today's local month with no account filter on a malformed or missing HX-Current-URL" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      day <- liftIO today
+      let thisMonth = take 7 day
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+      response <- postHtmlFormHxWithCurrentUrl "not a url" "/transactions/1/clear" []
+      liftIO (bodyContains thisMonth response `shouldBe` True)
+      liftIO (bodyContains "Showing:" response `shouldBe` False)
 
   describe "POST /transactions/:id/delete" $ do
     it "removes the transaction from the register" $ do

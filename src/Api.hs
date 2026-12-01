@@ -13,7 +13,7 @@ import Api.Accounts (AccountsApi, accountsServer)
 import Api.Budget (BudgetApi, budgetServer)
 import Api.Categories (CategoriesApi, categoriesServer)
 import Api.Import (ImportApi, importServer)
-import Api.Middleware (SecurityConfig (..), securityMiddleware)
+import Api.Middleware (SecurityConfig (..), securityMiddleware, staticNoCacheMiddleware)
 import Api.Monad (AppEnv (appCsrfToken, appMultipartVaultKey, appPort, appStaticDir), AppM, runAppM)
 import Api.Recurring (RecurringApi, recurringServer)
 import Api.Reports (ReportsApi, reportsServer)
@@ -44,7 +44,11 @@ rootApi = Proxy
 -- time a Track A step touches @static/app.js@; a year-long browser
 -- cache silently kept serving a stale script past several rebuilds
 -- during Step 4's own live-browser verification (ARCHITECTURE.md
--- "Static assets").
+-- "Static assets"). 'NoMaxAge' alone only omits the header, which
+-- still leaves a browser free to cache heuristically — 'fmap'ping
+-- 'Api.Middleware.staticNoCacheMiddleware' over the @Raw@ handler
+-- (@'Tagged' m 'Application'@'s own 'Functor' instance) explicitly
+-- sends @Cache-Control: no-cache@ instead, so every load revalidates.
 server :: AppEnv -> ServerT RootApi AppM
 server env =
   rootHandler
@@ -55,7 +59,7 @@ server env =
     :<|> recurringServer
     :<|> reportsServer
     :<|> importServer env
-    :<|> serveDirectoryWith (defaultWebAppSettings (appStaticDir env)) {ssMaxAge = NoMaxAge}
+    :<|> fmap staticNoCacheMiddleware (serveDirectoryWith (defaultWebAppSettings (appStaticDir env)) {ssMaxAge = NoMaxAge})
 
 -- | "/" redirects to "/budget", the closest thing to a dashboard today.
 rootHandler :: AppM (Html ())

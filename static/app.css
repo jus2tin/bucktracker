@@ -310,6 +310,8 @@ details.entry-drawer > summary[role="button"]:focus-visible {
   margin-block-end: var(--pico-spacing);
 }
 .kpi-card {
+  display: flex;
+  flex-direction: column;
   padding: 0.85rem 1rem;
   background-color: var(--pico-card-background-color);
   border: 1px solid var(--pico-muted-border-color);
@@ -328,6 +330,7 @@ details.entry-drawer > summary[role="button"]:focus-visible {
   font-size: 1.35rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+  margin-block-start: auto;
 }
 .kpi-card > .kpi-change {
   display: block;
@@ -438,23 +441,45 @@ details.nav-more {
 details.nav-more > summary {
   inline-size: auto;
 }
+
+/* Active-page indicator in the top-level/Tools nav
+   (Api.Html.topNavLink/navMoreMenu/toolsNavLink) — aria-current="page"
+   is the WCAG-recommended hook; nav-more-active mirrors it on the
+   whole Tools menu when the active page is collapsed inside it. */
+header nav a[aria-current="page"],
+header nav details.nav-more.nav-more-active > summary {
+  font-weight: 700;
+  color: var(--pico-primary);
+  text-decoration: underline;
+  text-underline-offset: 0.3rem;
+  text-decoration-thickness: 2px;
+}
 .nav-add-tx {
   inline-size: auto;
   margin: 0;
   padding: 0.35rem 0.85rem;
+  white-space: nowrap;
 }
 
 /* Persistent Accounts Strip (Api.View.Common.accountsStripAside) — an
    <aside>, never a second <nav> (fragment-vs-page tests tell the two
-   apart by that element's absence). */
+   apart by that element's absence). The <aside> itself stays
+   full-bleed (its background/border span the full viewport width, the
+   usual look for a sticky bar); the inner .container is what aligns
+   its actual content with <nav>/<main>'s own inset margins. Renders
+   with zero children (see Api.View.Common.accountsStripAsideWithBanner)
+   until there's at least one account — this rule only ever applies
+   once that inner .container actually exists. */
 #accounts-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 1.25rem;
-  padding: 0.6rem 1rem;
   margin-block-end: var(--pico-spacing);
   background-color: var(--pico-card-background-color);
   border-block-end: 1px solid var(--pico-muted-border-color);
+}
+#accounts-strip > .container {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.25rem;
+  padding-block: 0.6rem;
 }
 .strip-group {
   display: flex;
@@ -501,9 +526,12 @@ details.strip-reconcile-drawer > form {
 }
 
 /* Global "+ Transaction" dialog (Api.Html.globalTxDialog, Track UX
-   Step UX-2) — Pico v2 already styles a bare <dialog>; just enough
-   here to position its own header/close button. */
-dialog.quick-tx-dialog > header {
+   Step UX-2) — Pico v2 styles a <dialog> as a centered modal card only
+   when its content sits inside a direct <article> child
+   (dialog > article); without it, <dialog> renders as a bare, unstyled
+   box with no backdrop. Just enough here on top of that to position
+   the card's own header/close button. */
+dialog.quick-tx-dialog > article > header {
   display: flex;
   align-items: center;
   justify-content: space-between;

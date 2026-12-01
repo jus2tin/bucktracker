@@ -28,14 +28,19 @@ module Api.Transactions
   , transactionsServer
   ) where
 
-import Control.Monad (void)
+import Control.Monad (join, void)
+import Control.Monad.IO.Class (MonadIO)
+import qualified Data.ByteString as BS
 import Data.List (find)
 import Data.List.NonEmpty (NonEmpty ((:|)), toList)
-import Data.Maybe (listToMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as TextEncoding
+import qualified Data.Text.Encoding.Error as TextEncodingError
 import Data.Time (Day)
 import Lucid (Html)
+import Network.HTTP.Types.URI (Query, parseQuery)
 import Servant
 import Servant.HTML.Lucid (HTML)
 
@@ -67,20 +72,21 @@ import Domain.Types
   , YearMonth
   , dayToYearMonth
   , negateCents
+  , parseYearMonth
   )
 import Web.FormUrlEncoded (Form, FromForm (fromForm), lookupAll, parseUnique)
 
 type TransactionsApi =
   "transactions" :> QueryParam "month" Text :> QueryParam "account" Text :> Get '[HTML] (Html ())
     :<|> "transactions" :> "quick-add" :> Get '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "transactions" :> "inflow" :> ReqBody '[FormUrlEncoded] NewInflowForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "transactions" :> "spending" :> ReqBody '[FormUrlEncoded] NewSpendingForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "transactions" :> "transfer" :> ReqBody '[FormUrlEncoded] NewTransferForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "transactions" :> Capture "id" TransactionId :> "clear" :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "transactions" :> Capture "id" TransactionId :> "delete" :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "transactions" :> Capture "id" TransactionId :> "edit-inflow" :> ReqBody '[FormUrlEncoded] NewInflowForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "transactions" :> Capture "id" TransactionId :> "edit-spending" :> ReqBody '[FormUrlEncoded] NewSpendingForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "transactions" :> Capture "id" TransactionId :> "edit-transfer" :> ReqBody '[FormUrlEncoded] NewTransferForm :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "transactions" :> "inflow" :> ReqBody '[FormUrlEncoded] NewInflowForm :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "transactions" :> "spending" :> ReqBody '[FormUrlEncoded] NewSpendingForm :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "transactions" :> "transfer" :> ReqBody '[FormUrlEncoded] NewTransferForm :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "transactions" :> Capture "id" TransactionId :> "clear" :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "transactions" :> Capture "id" TransactionId :> "delete" :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "transactions" :> Capture "id" TransactionId :> "edit-inflow" :> ReqBody '[FormUrlEncoded] NewInflowForm :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "transactions" :> Capture "id" TransactionId :> "edit-spending" :> ReqBody '[FormUrlEncoded] NewSpendingForm :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "transactions" :> Capture "id" TransactionId :> "edit-transfer" :> ReqBody '[FormUrlEncoded] NewTransferForm :> Post '[HTML] (Html ())
 
 -- | Fields are prefixed so the three forms on one page never collide
 -- on a shared @name@ attribute — 'FromForm' parses by field name (and
@@ -191,10 +197,52 @@ parseAccountFilterText t
 -- global quick-add dialog rather than the @\/transactions@ toolbar —
 -- see 'withError'\/'renderDefault'. Every non-create mutation
 -- (clear\/delete\/edit) always passes 'Nothing': none of those are
--- reachable from the quick-add dialog.
-renderOutcome :: Maybe Text -> Maybe Text -> Either Text () -> ConnM (Html ())
-renderOutcome hx qas (Left msg) = withError hx qas msg
-renderOutcome hx qas (Right ()) = renderDefault hx qas
+-- reachable from the quick-add dialog. @viewedCtx@ is whichever
+-- month\/account filter the triggering page was actually showing (see
+-- 'viewedContextFromCurrentUrl'), so re-rendering after the mutation
+-- lands back on that same view instead of always snapping to today's
+-- month.
+renderOutcome :: Maybe Text -> (YearMonth, Maybe AccountId) -> Maybe Text -> Either Text () -> ConnM (Html ())
+renderOutcome hx viewedCtx qas (Left msg) = withError hx viewedCtx qas msg
+renderOutcome hx viewedCtx qas (Right ()) = renderDefault hx viewedCtx qas
+
+-- | Resolves the month\/account filter a mutating request's own
+-- triggering page was actually viewing, from HTMX's own
+-- @HX-Current-URL@ request header (sent with every HTMX request,
+-- carrying the full URL of the page HTMX is currently rendering) —
+-- so clearing\/deleting\/editing\/adding a transaction while browsing
+-- @?month=2026-11@ or @?month=2026-11&account=2@ re-renders that exact
+-- view afterward, instead of always snapping back to today's month
+-- the way a plain, non-HTMX fallback POST still reasonably does
+-- (no @HX-Current-URL@ at all, since there's no HTMX request to carry
+-- one). Malformed, absent, or query-less URLs all fall back the same
+-- way 'resolveViewedMonth'\/'parseAccountFilterText' already do on
+-- their own.
+viewedContextFromCurrentUrl :: MonadIO m => Maybe Text -> m (YearMonth, Maybe AccountId)
+viewedContextFromCurrentUrl currentUrl = do
+  today <- localToday
+  let queryItems = maybe [] (parseQuery . TextEncoding.encodeUtf8 . queryTextOf) currentUrl
+      ym = fromMaybe (dayToYearMonth today) (lookupQueryText "month" queryItems >>= parseYearMonth)
+      accountFilter = lookupQueryText "account" queryItems >>= parseAccountFilterText
+  pure (ym, accountFilter)
+
+-- | The @?...@ query-string suffix of a full URL (e.g.
+-- @"http://localhost:8080/transactions?month=2026-11&account=1"@),
+-- with any trailing @#fragment@ already dropped —
+-- 'Network.HTTP.Types.URI.parseQuery' itself only ever parses a bare
+-- query string, never a full URL. @""@ (no @?@ found at all) is a
+-- safe, total result either way: 'parseQuery' on an empty
+-- 'BS.ByteString' is just @[]@.
+queryTextOf :: Text -> Text
+queryTextOf url = Text.drop 1 (snd (Text.breakOn "?" (fst (Text.breakOn "#" url))))
+
+-- | One query parameter's raw text value, leniently UTF-8 decoded —
+-- 'Nothing' for a missing key or a key present with no @=value@ at all
+-- (@Just Nothing@ in 'Network.HTTP.Types.URI.Query'\'s own shape).
+lookupQueryText :: BS.ByteString -> Query -> Maybe Text
+lookupQueryText key items = do
+  value <- join (lookup key items)
+  pure (TextEncoding.decodeUtf8With TextEncodingError.lenientDecode value)
 
 -- | "Cannot <verb> a reconciled transaction." — the one
 -- 'DomainError' constructor whose wording differs per call site
@@ -227,18 +275,22 @@ validateInflowForm form = do
   accounts <- knownAccounts [aid]
   pure (accounts, aid, day, payee, amt)
 
-createInflowHandler :: Maybe Text -> NewInflowForm -> AppM (Html ())
-createInflowHandler hx form = runConnMutation (renderOutcome hx form.inflowQuickAddSource) $ do
-  (accounts, aid, day, payee, amt) <- validateInflowForm form
-  ensure "Cannot add a transaction to an archived account." (not (maybe False isArchived (find ((== aid) . (.id)) accounts)))
-  void (dbE domainErrorText (\conn -> Db.insertInflow conn aid day payee defaultStatus amt Nothing))
+createInflowHandler :: Maybe Text -> Maybe Text -> NewInflowForm -> AppM (Html ())
+createInflowHandler hx currentUrl form = do
+  viewedCtx <- viewedContextFromCurrentUrl currentUrl
+  runConnMutation (renderOutcome hx viewedCtx form.inflowQuickAddSource) $ do
+    (accounts, aid, day, payee, amt) <- validateInflowForm form
+    ensure "Cannot add a transaction to an archived account." (not (maybe False isArchived (find ((== aid) . (.id)) accounts)))
+    void (dbE domainErrorText (\conn -> Db.insertInflow conn aid day payee defaultStatus amt Nothing))
 
-editInflowHandler :: Maybe Text -> TransactionId -> NewInflowForm -> AppM (Html ())
-editInflowHandler hx txId' form = runConnMutation (renderOutcome hx Nothing) $ do
-  (accounts, aid, day, payee, amt) <- validateInflowForm form
-  existing <- db (`Db.getTransaction` txId')
-  ensure "Cannot move a transaction onto an archived account." (not (maybe False (movesOntoArchivedAccount accounts aid) existing))
-  void (dbE (reconciledErrorText "edit") (\conn -> Db.updateInflow conn txId' aid day payee amt))
+editInflowHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewInflowForm -> AppM (Html ())
+editInflowHandler hx currentUrl txId' form = do
+  viewedCtx <- viewedContextFromCurrentUrl currentUrl
+  runConnMutation (renderOutcome hx viewedCtx Nothing) $ do
+    (accounts, aid, day, payee, amt) <- validateInflowForm form
+    existing <- db (`Db.getTransaction` txId')
+    ensure "Cannot move a transaction onto an archived account." (not (maybe False (movesOntoArchivedAccount accounts aid) existing))
+    void (dbE (reconciledErrorText "edit") (\conn -> Db.updateInflow conn txId' aid day payee amt))
 
 -- | True when @aid@ differs from @existing@'s current account and is
 -- itself archived (AUDIT-03.3) — see the module header.
@@ -269,22 +321,26 @@ validateSpendingForm form = do
   ensure "Unknown category." (all (\l -> any ((== l.categoryId) . (.id)) categories) (toList lines'))
   pure (accounts, categories, aid, day, payee, lines')
 
-createSpendingHandler :: Maybe Text -> NewSpendingForm -> AppM (Html ())
-createSpendingHandler hx form = runConnMutation (renderOutcome hx form.spendingQuickAddSource) $ do
-  (accounts, categories, aid, day, payee, lines') <- validateSpendingForm form
-  ensure "Cannot add a transaction to an archived account." (not (maybe False isArchived (find ((== aid) . (.id)) accounts)))
-  ensure "Cannot categorize a transaction against an archived category." (not (any (isArchivedLine categories) (toList lines')))
-  void (dbE domainErrorText (\conn -> Db.insertSpending conn aid day payee defaultStatus lines' Nothing))
+createSpendingHandler :: Maybe Text -> Maybe Text -> NewSpendingForm -> AppM (Html ())
+createSpendingHandler hx currentUrl form = do
+  viewedCtx <- viewedContextFromCurrentUrl currentUrl
+  runConnMutation (renderOutcome hx viewedCtx form.spendingQuickAddSource) $ do
+    (accounts, categories, aid, day, payee, lines') <- validateSpendingForm form
+    ensure "Cannot add a transaction to an archived account." (not (maybe False isArchived (find ((== aid) . (.id)) accounts)))
+    ensure "Cannot categorize a transaction against an archived category." (not (any (isArchivedLine categories) (toList lines')))
+    void (dbE domainErrorText (\conn -> Db.insertSpending conn aid day payee defaultStatus lines' Nothing))
 
-editSpendingHandler :: Maybe Text -> TransactionId -> NewSpendingForm -> AppM (Html ())
-editSpendingHandler hx txId' form = runConnMutation (renderOutcome hx Nothing) $ do
-  (accounts, categories, aid, day, payee, lines') <- validateSpendingForm form
-  existing <- db (`Db.getTransaction` txId')
-  ensure "Cannot move a transaction onto an archived account." (not (maybe False (movesOntoArchivedAccount accounts aid) existing))
-  ensure
-    "Cannot categorize a transaction against a newly chosen archived category."
-    (not (maybe False (movesOntoArchivedCategory categories lines') existing))
-  void (dbE (reconciledErrorText "edit") (\conn -> Db.updateSpending conn txId' aid day payee lines'))
+editSpendingHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewSpendingForm -> AppM (Html ())
+editSpendingHandler hx currentUrl txId' form = do
+  viewedCtx <- viewedContextFromCurrentUrl currentUrl
+  runConnMutation (renderOutcome hx viewedCtx Nothing) $ do
+    (accounts, categories, aid, day, payee, lines') <- validateSpendingForm form
+    existing <- db (`Db.getTransaction` txId')
+    ensure "Cannot move a transaction onto an archived account." (not (maybe False (movesOntoArchivedAccount accounts aid) existing))
+    ensure
+      "Cannot categorize a transaction against a newly chosen archived category."
+      (not (maybe False (movesOntoArchivedCategory categories lines') existing))
+    void (dbE (reconciledErrorText "edit") (\conn -> Db.updateSpending conn txId' aid day payee lines'))
 
 -- | Same reasoning as 'movesOntoArchivedAccount', but per split line's
 -- category.
@@ -316,22 +372,26 @@ validateTransferForm form = do
   accounts <- knownAccounts [fromAid, toAid]
   pure (accounts, fromAid, toAid, day, amt)
 
-createTransferHandler :: Maybe Text -> NewTransferForm -> AppM (Html ())
-createTransferHandler hx form = runConnMutation (renderOutcome hx form.transferQuickAddSource) $ do
-  (accounts, fromAid, toAid, day, amt) <- validateTransferForm form
-  ensure
-    "Cannot add a transaction to an archived account."
-    (not (any (\acc -> acc.id `elem` [fromAid, toAid] && isArchived acc) accounts))
-  void (dbE domainErrorText (\conn -> Db.insertTransfer conn (fromAid, toAid) day defaultStatus amt))
+createTransferHandler :: Maybe Text -> Maybe Text -> NewTransferForm -> AppM (Html ())
+createTransferHandler hx currentUrl form = do
+  viewedCtx <- viewedContextFromCurrentUrl currentUrl
+  runConnMutation (renderOutcome hx viewedCtx form.transferQuickAddSource) $ do
+    (accounts, fromAid, toAid, day, amt) <- validateTransferForm form
+    ensure
+      "Cannot add a transaction to an archived account."
+      (not (any (\acc -> acc.id `elem` [fromAid, toAid] && isArchived acc) accounts))
+    void (dbE domainErrorText (\conn -> Db.insertTransfer conn (fromAid, toAid) day defaultStatus amt))
 
-editTransferHandler :: Maybe Text -> TransactionId -> NewTransferForm -> AppM (Html ())
-editTransferHandler hx txId' form = runConnMutation (renderOutcome hx Nothing) $ do
-  (accounts, fromAid, toAid, day, amt) <- validateTransferForm form
-  existing <- db (`Db.getTransaction` txId')
-  ensure
-    "Cannot move a transfer onto an archived account."
-    (not (maybe False (movesOntoArchivedTransferAccount accounts fromAid toAid) existing))
-  void (dbE (reconciledErrorText "edit") (\conn -> Db.updateTransfer conn txId' (fromAid, toAid) day amt))
+editTransferHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewTransferForm -> AppM (Html ())
+editTransferHandler hx currentUrl txId' form = do
+  viewedCtx <- viewedContextFromCurrentUrl currentUrl
+  runConnMutation (renderOutcome hx viewedCtx Nothing) $ do
+    (accounts, fromAid, toAid, day, amt) <- validateTransferForm form
+    existing <- db (`Db.getTransaction` txId')
+    ensure
+      "Cannot move a transfer onto an archived account."
+      (not (maybe False (movesOntoArchivedTransferAccount accounts fromAid toAid) existing))
+    void (dbE (reconciledErrorText "edit") (\conn -> Db.updateTransfer conn txId' (fromAid, toAid) day amt))
 
 -- | Same reasoning as 'movesOntoArchivedAccount', but either side of a
 -- transfer's two accounts.
@@ -347,35 +407,35 @@ movesOntoArchivedTransferAccount accounts fromAid toAid existing = case existing
 -- | Toggles Uncleared <-> Cleared (the first step of reconciling; the
 -- account-wide second step lives on Api.Accounts). A no-op on an
 -- unknown id or an already-Reconciled transaction.
-toggleClearedHandler :: Maybe Text -> TransactionId -> AppM (Html ())
-toggleClearedHandler hx txId' = runConnMutation (renderOutcome hx Nothing) $ db (`Db.setTransactionCleared` txId')
+toggleClearedHandler :: Maybe Text -> Maybe Text -> TransactionId -> AppM (Html ())
+toggleClearedHandler hx currentUrl txId' = do
+  viewedCtx <- viewedContextFromCurrentUrl currentUrl
+  runConnMutation (renderOutcome hx viewedCtx Nothing) $ db (`Db.setTransactionCleared` txId')
 
 -- | Deletes a transaction (both legs, for a transfer). Blocked
 -- server-side on an already-'Reconciled' transaction; the page itself
 -- never renders a Delete button for one, so this is defense in depth.
-deleteTransactionHandler :: Maybe Text -> TransactionId -> AppM (Html ())
-deleteTransactionHandler hx txId' = runConnMutation (renderOutcome hx Nothing) $
-  void (dbE (reconciledErrorText "delete") (`Db.deleteTransaction` txId'))
+deleteTransactionHandler :: Maybe Text -> Maybe Text -> TransactionId -> AppM (Html ())
+deleteTransactionHandler hx currentUrl txId' = do
+  viewedCtx <- viewedContextFromCurrentUrl currentUrl
+  runConnMutation (renderOutcome hx viewedCtx Nothing) $
+    void (dbE (reconciledErrorText "delete") (`Db.deleteTransaction` txId'))
 
 defaultStatus :: TransactionStatus
 defaultStatus = Uncleared
 
 -- | Every mutating handler's error path — a quick-add-dialog
 -- submission (@qas = Just "quick-add"@) re-renders just
--- @#quick-add-panel@; everything else re-renders the default register
--- view (today's month, no account filter), see 'renderFragment'.
-withError :: Maybe Text -> Maybe Text -> Text -> ConnM (Html ())
-withError _ (Just "quick-add") msg = renderQuickAddPanel (Just msg) Nothing
-withError hx _ msg = do
-  today <- localToday
-  renderFragment hx (dayToYearMonth today) Nothing (Just msg)
+-- @#quick-add-panel@; everything else re-renders @viewedCtx@'s own
+-- month\/account filter (see 'renderOutcome'), via 'renderFragment'.
+withError :: Maybe Text -> (YearMonth, Maybe AccountId) -> Maybe Text -> Text -> ConnM (Html ())
+withError _ _ (Just "quick-add") msg = renderQuickAddPanel (Just msg) Nothing
+withError hx (ym, accountFilter) _ msg = renderFragment hx ym accountFilter (Just msg)
 
 -- | Every mutating handler's success path — see 'withError'.
-renderDefault :: Maybe Text -> Maybe Text -> ConnM (Html ())
-renderDefault _ (Just "quick-add") = renderQuickAddPanel Nothing (Just "Transaction added.")
-renderDefault hx _ = do
-  today <- localToday
-  renderFragment hx (dayToYearMonth today) Nothing Nothing
+renderDefault :: Maybe Text -> (YearMonth, Maybe AccountId) -> Maybe Text -> ConnM (Html ())
+renderDefault _ _ (Just "quick-add") = renderQuickAddPanel Nothing (Just "Transaction added.")
+renderDefault hx (ym, accountFilter) _ = renderFragment hx ym accountFilter Nothing
 
 -- | Renders the register, for both a freshly-viewed @?month=@/
 -- @?account=@ and a mutation's default-view re-render, always on the
