@@ -960,33 +960,32 @@ you're most likely to bump into early. That's the whole goal.
   monthly baselines, `StatusPaid`/`StatusFunded`/`StatusDue` evaluation,
   and an atomic, idempotent one-click "Fund Recurring" action writing
   standard `assignments` rows (`311b299`).
-- **Record Encapsulation (`AUDIT-16`..`AUDIT-19`), Wave 1 Hardening (`AUDIT-20`..`AUDIT-25`), & Wave 2 Decomposition (`AUDIT-26`..`AUDIT-28`):**
-  sealed all invariant-guarded domain entities with read-only
-  `GHC.Records.HasField` instances and `OverloadedRecordDot`
-  (`NoFieldSelectors`), added `Domain.Parse`/`Domain.Money`
-  overflow-safe parsers, hardened `Db.Tx` (`safe-exceptions` `tryAny`,
-  `COMMIT` rollback protection, `withImmediateTransactionE`,
-  `ReadTx`/`WriteTx`), split `Db.Transaction` into
-  `Row`/`Query`/`Write`/`Edit` with in-transaction entity checks,
-  eliminated silent `/import/commit` row drops, added `Vault`-cached
-  single-parse multipart handling + `Web.Cookie.parseCookies` + Warp
-  error sanitization, isolated `--integrity-check`/`--backup` from
-  pool initialization via `openExistingForMaintenance` + `--init-db`
-  (`9e1b1da`, `10ce552`), and decomposed every `Api.*` page into pure
+- **Record Encapsulation (`AUDIT-16`..`AUDIT-19`) & Post-Track-E 3-Wave Hardening (`AUDIT-20`..`AUDIT-35`):**
+  sealed all invariant-guarded domain entities (plus `PositiveCents`,
+  `DayOfMonth`, `MonthOfYear`, `Iban`, `NonEmptyName`, algebraic
+  `RecurringSchedule`, `RecurringRuleDraft`, and `[1900, 2200]`-clamped
+  `dayToYearMonth`) with read-only `GHC.Records.HasField` instances and
+  `OverloadedRecordDot` (`NoFieldSelectors`), added `Domain.Parse`/
+  `Domain.Money` overflow-safe parsers, hardened `Db.Tx` (`safe-exceptions`
+  `tryAny`, `COMMIT` rollback protection, `withImmediateTransactionE`,
+  `ReadTx`/`WriteTx`), split `Db.Transaction` into `Row`/`Query`/`Write`/
+  `Edit` with in-transaction entity checks, eliminated silent
+  `/import/commit` row drops, added `Vault`-cached single-parse multipart
+  handling + `Web.Cookie.parseCookies` + Warp error sanitization, isolated
+  `--integrity-check`/`--backup` via `openExistingForMaintenance` +
+  `--init-db` (`9e1b1da`, `10ce552`), decomposed every `Api.*` page into
   `Api.View.*` partials backed by `Api.Error`, `Api.Form`,
   `Api.View.Common`, `Db.Budget.loadBudgetHistory`, flat `ExceptT`
   validators, typed `Capture` IDs, and repository-wide `.hlint.yaml`
-  enforcement (`51ac37e`).
+  enforcement (`51ac37e`), hardened `Camt053`/`Domain.Report` totality
+  with zero `Map.!`, sped up `rolloverMonths`/`buildNetWorthSeries`/
+  `buildAccountSnapshots`/scoped `fetchLinesGrouped`, added `0005`
+  trigger-based schema check constraints, added `async` WAL concurrency/
+  importer PBT/XSS tests, and united category archiving atomically in
+  `Db.Budget.archiveCategoryIfClean` (`520` tests, `e9dc06a`).
 
 **Planned next, in order:**
 
-- **Wave 3 Hardening, Type Safety & Performance (`AUDIT-29`..`AUDIT-35`):**
-  execute Wave 3 (smart value `newtype`s, CAMT/Report totality,
-  $O(T \log T)$ fold & query speedups, trigger-based `0005` schema
-  checks, WAL concurrency/QuickCheck property tests, and Track E
-  archived-category/test follow-ups) per
-  [`2026-11-30-hardening-and-decomposition-queue.md`](../reviews/2026-11-30-hardening-and-decomposition-queue.md)
-  and [`2026-11-30-post-track-e-audit.md`](../reviews/2026-11-30-post-track-e-audit.md).
 - **Storage Decoupling Level 1 (`DECOUPLE-01`..`DECOUPLE-03`):** hide
   `Database.SQLite.Simple.Connection` behind opaque `Db.Handle`
   wrappers, extract remaining `withReadSnapshot` loaders into `Db.*`,

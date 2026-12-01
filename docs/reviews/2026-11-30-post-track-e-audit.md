@@ -67,10 +67,11 @@ The following Track E observations are already tracked in the approved post-Trac
   4. Meanwhile, `evaluateRecurringMonth` (`Domain/Recurring.hs:301-328`) evaluates all active rules regardless of whether their target category is archived.
   5. **User-visible contradiction:** If a rule's target category is archived (or the rule is unarchived onto an archived category), `/recurring` counts the rule in `rmsRemainingUnfunded` and displays a red `Due` badge, yet clicking **Fund All Recurring** skips it (`applyFundingPlan` returns `0`) and shows `"OK: All recurring categories already funded"` directly above the non-zero `Remaining Unfunded` KPI card.
 - **Acceptance Criteria:**
-  - [ ] Block archiving a `Category` while any active (unarchived) `recurring_rule` references `target_category_id` (inside `Db.Category.archiveCategoryIfZero` in `AUDIT-22` / `Api.Categories.archiveCategoryHandler`, mirroring active-child `CategoryGroup` protection) with a clear error banner.
-  - [ ] Guard `Db.Recurring.unarchiveRecurringRule` inside `withImmediateTransactionE` (`AUDIT-21`) to check `isActiveCategory` and return `Left ArchivedTargetCategory` when the rule's target category is archived or missing; handle it as `400` `errorBanner` in `Api.Recurring.unarchiveRecurringHandler`.
-  - [ ] Ensure `evaluateRecurringMonth` and `computeFundingPlan` cannot diverge on archived target categories (either enforce via the lifecycle guards above plus defense-in-depth status/warning handling if an archived-category rule ever exists in storage).
-  - [ ] Add regression tests in `test/Db/RecurringSpec.hs` and `test/Api/CategoriesSpec.hs` / `test/Api/RecurringSpec.hs`.
+  - [x] Block archiving a `Category` while any active (unarchived) `recurring_rule` references `target_category_id` (inside `Db.Category.archiveCategoryIfZero` in `AUDIT-22` / `Api.Categories.archiveCategoryHandler`, mirroring active-child `CategoryGroup` protection) with a clear error banner.
+  - [x] Guard `Db.Recurring.unarchiveRecurringRule` inside `withImmediateTransactionE` (`AUDIT-21`) to check `isActiveCategory` and return `Left ArchivedTargetCategory` when the rule's target category is archived or missing; handle it as `400` `errorBanner` in `Api.Recurring.unarchiveRecurringHandler`.
+  - [x] Ensure `evaluateRecurringMonth` and `computeFundingPlan` cannot diverge on archived target categories (either enforce via the lifecycle guards above plus defense-in-depth status/warning handling if an archived-category rule ever exists in storage).
+  - [x] Add regression tests in `test/Db/RecurringSpec.hs` and `test/Api/CategoriesSpec.hs` / `test/Api/RecurringSpec.hs`.
+- **Status:** Resolved (`f299779`, tightened in `e9dc06a` via atomic `Db.Budget.archiveCategoryIfClean` uniting `CategoryHasNonZeroBalance` + `CategoryHasActiveRecurringRules` in one `withImmediateTransactionE`).
 
 ---
 
@@ -89,7 +90,8 @@ The following Track E observations are already tracked in the approved post-Trac
      - In `Domain.Recurring.isPaidInMonth` (`:272-276`), guard `not (Text.null needle)` explicitly so even an `unsafeReconstructRecurringRule` fixture with blank `payeeMatch` never matches every transaction in the month (`Text.isInfixOf "" _ == True`).
      - During `AUDIT-28` (`Api.View.Recurring`), consider rendering the 9-field `editRuleForm` in a full-width sub-row (`tr.tx-edit-row` `:has()` pattern from `v0.1.1`) rather than inside the narrow trailing `Actions` `<td>` cell.
 - **Acceptance Criteria:**
-  - [ ] Add `mkRecurringRule` / `validateRecurringInputs` validation unit tests and a true same-category two-rule `evaluateRecurringMonth` pooling test in `test/Domain/RecurringSpec.hs`.
-  - [ ] Add `mode=all`, archived-category `400`, and quarterly/annual `rfAnchorMonth` tests in `test/Api/RecurringSpec.hs`.
-  - [ ] Guard `not (Text.null needle)` in `Domain.Recurring.isPaidInMonth`.
-  - [ ] Evaluate moving `editRuleForm` into a full-width `:has()` sub-row during `AUDIT-28`.
+  - [x] Add `mkRecurringRule` / `validateRecurringInputs` validation unit tests and a true same-category two-rule `evaluateRecurringMonth` pooling test in `test/Domain/RecurringSpec.hs`.
+  - [x] Add `mode=all`, archived-category `400`, and quarterly/annual `rfAnchorMonth` tests in `test/Api/RecurringSpec.hs`.
+  - [x] Guard `not (Text.null needle)` in `Domain.Recurring.isPaidInMonth`.
+  - [x] Evaluate moving `editRuleForm` into a full-width `:has()` sub-row during `AUDIT-28`.
+- **Status:** Resolved (`60bfda5`; `editRuleForm` sub-row evaluated and skipped as cosmetic against pinned HTML assertions).

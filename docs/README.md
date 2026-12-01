@@ -52,8 +52,8 @@ To keep root documentation crisp while preserving a full historical audit trail,
   - [`reviews/2026-11-30-post-track-c-audit.md`](reviews/2026-11-30-post-track-c-audit.md) — Post-Track-C ABN AMRO importer audit (`AUDIT-09`..`AUDIT-15`, all resolved in `d005635`)
   - [`reviews/2026-11-30-domain-encapsulation-and-optics-audit.md`](reviews/2026-11-30-domain-encapsulation-and-optics-audit.md) — Repo-wide Domain Encapsulation & `OverloadedRecordDot` Audit (`AUDIT-16`..`AUDIT-19`, all resolved in `21e1ec4`, `2db309f`, `94e8d31`, `c3e671a`)
   - [`reviews/2026-11-30-deep-codebase-inspection.md`](reviews/2026-11-30-deep-codebase-inspection.md) — Net-new Deep Codebase Inspection & Improvement Options (`F-01`..`F-16`, module decomposition, `ExceptT` flattening, Lucid partials, security/DB hardening, and `D-1`..`D-7` Hackage dependency trade-offs)
-  - [`reviews/2026-11-30-hardening-and-decomposition-queue.md`](reviews/2026-11-30-hardening-and-decomposition-queue.md) — Approved 3-Wave Hardening, Decomposition & Type-Safety Queue (`AUDIT-20`..`AUDIT-33`, queued after Track E & `AUDIT-16`..`19`; **Wave 1 (`AUDIT-20`..`AUDIT-25`, `10ce552`) & Wave 2 (`AUDIT-26`..`AUDIT-28`, `51ac37e`) complete**)
-  - [`reviews/2026-11-30-post-track-e-audit.md`](reviews/2026-11-30-post-track-e-audit.md) — Post-Track-E recurring obligations & sinking funds audit (passes `311b299`; logs follow-ups `AUDIT-34`..`AUDIT-35` and validates Invariant E-3 clarification)
+  - [`reviews/2026-11-30-hardening-and-decomposition-queue.md`](reviews/2026-11-30-hardening-and-decomposition-queue.md) — Approved 3-Wave Hardening, Decomposition & Type-Safety Queue (`AUDIT-20`..`AUDIT-33`, queued after Track E & `AUDIT-16`..`19`; **All 3 Waves (`AUDIT-20`..`AUDIT-33`) complete (`10ce552`, `51ac37e`, `e9dc06a`)**)
+  - [`reviews/2026-11-30-post-track-e-audit.md`](reviews/2026-11-30-post-track-e-audit.md) — Post-Track-E recurring obligations & sinking funds audit (`311b299`; follow-ups `AUDIT-34`..`AUDIT-35` resolved in `f299779`, `60bfda5`, `e9dc06a`)
 - **`docs/phases/`** — Actionable implementation plans & turnkey engineering specs:
   - [`phases/phase-02-hardening-and-forecasting.md`](phases/phase-02-hardening-and-forecasting.md) — Master Phase 2+ roadmap & checklist (Tracks A–F)
   - [`phases/track-b-spec.md`](phases/track-b-spec.md) — Track B Engineering Spec (SQLite WAL concurrency, CSRF/CSP middleware, online backups, CI)
@@ -75,6 +75,7 @@ To keep root documentation crisp while preserving a full historical audit trail,
   - [`handoffs/2026-11-30-phase-02-track-e.md`](handoffs/2026-11-30-phase-02-track-e.md) — Track E exit-gate handoff (Recurring Obligations & Sinking Funds `/recurring`)
   - [`handoffs/2026-12-01-wave1-hardening.md`](handoffs/2026-12-01-wave1-hardening.md) — Wave 1 hardening exit-gate handoff (`AUDIT-20`..`AUDIT-25`, overflow/exception/WAL/multipart/maintenance safety)
   - [`handoffs/2026-12-01-wave2-decomposition.md`](handoffs/2026-12-01-wave2-decomposition.md) — Wave 2 decomposition & HLint gate exit-gate handoff (`AUDIT-26`..`AUDIT-28`, `Api.View.*` partials, `ExceptT` flattening, `.hlint.yaml`)
+  - [`handoffs/2026-12-01-wave3-types-perf-tests.md`](handoffs/2026-12-01-wave3-types-perf-tests.md) — Wave 3 type safety, performance, schema triggers & test hardening exit-gate handoff (`AUDIT-29`..`AUDIT-35`, `0005_schema_check_constraints.sql`)
 
 ---
 
