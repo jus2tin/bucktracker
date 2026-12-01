@@ -70,6 +70,9 @@ spec = do
         it "rejects inserting an account with a whitespace-only name" $ \conn ->
           shouldThrowSqlError (insertAccount conn "   ")
 
+        it "rejects inserting an account with a tab-only name (SQLite's trim() only strips spaces by default)" $ \conn ->
+          shouldThrowSqlError (insertAccount conn "\t\t")
+
         it "rejects updating an account's name to whitespace-only" $ \conn -> do
           insertAccount conn "Checking"
           shouldThrowSqlError (updateAccountName conn 1 "   ")

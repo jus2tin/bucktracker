@@ -26,42 +26,42 @@
 -- after trimming. Mirrors Domain.Validation's own non-empty-name rule.
 CREATE TRIGGER trg_accounts_name_not_empty_insert
 BEFORE INSERT ON accounts
-WHEN length(trim(NEW.name)) = 0
+WHEN length(trim(NEW.name, char(9, 10, 13, 32))) = 0
 BEGIN
     SELECT RAISE(ABORT, 'accounts.name must not be empty or whitespace-only');
 END;
 
 CREATE TRIGGER trg_accounts_name_not_empty_update
 BEFORE UPDATE ON accounts
-WHEN length(trim(NEW.name)) = 0
+WHEN length(trim(NEW.name, char(9, 10, 13, 32))) = 0
 BEGIN
     SELECT RAISE(ABORT, 'accounts.name must not be empty or whitespace-only');
 END;
 
 CREATE TRIGGER trg_category_groups_name_not_empty_insert
 BEFORE INSERT ON category_groups
-WHEN length(trim(NEW.name)) = 0
+WHEN length(trim(NEW.name, char(9, 10, 13, 32))) = 0
 BEGIN
     SELECT RAISE(ABORT, 'category_groups.name must not be empty or whitespace-only');
 END;
 
 CREATE TRIGGER trg_category_groups_name_not_empty_update
 BEFORE UPDATE ON category_groups
-WHEN length(trim(NEW.name)) = 0
+WHEN length(trim(NEW.name, char(9, 10, 13, 32))) = 0
 BEGIN
     SELECT RAISE(ABORT, 'category_groups.name must not be empty or whitespace-only');
 END;
 
 CREATE TRIGGER trg_categories_name_not_empty_insert
 BEFORE INSERT ON categories
-WHEN length(trim(NEW.name)) = 0
+WHEN length(trim(NEW.name, char(9, 10, 13, 32))) = 0
 BEGIN
     SELECT RAISE(ABORT, 'categories.name must not be empty or whitespace-only');
 END;
 
 CREATE TRIGGER trg_categories_name_not_empty_update
 BEFORE UPDATE ON categories
-WHEN length(trim(NEW.name)) = 0
+WHEN length(trim(NEW.name, char(9, 10, 13, 32))) = 0
 BEGIN
     SELECT RAISE(ABORT, 'categories.name must not be empty or whitespace-only');
 END;

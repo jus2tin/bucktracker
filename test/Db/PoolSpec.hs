@@ -14,7 +14,7 @@ import Db.Setup (expectRight)
 import Domain.Types (AccountType (Checking))
 import Paths_bucktracker (getDataDir)
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
-import System.FilePath ((</>))
+import System.FilePath (takeExtension, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
@@ -84,7 +84,7 @@ spec =
             "CREATE TABLE IF NOT EXISTS schema_migrations (filename TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
           applyMigration conn migrationsDir "0001_initial.sql"
 
-        totalMigrationFiles <- length <$> listDirectory migrationsDir
+        totalMigrationFiles <- length . filter (\f -> takeExtension f == ".sql") <$> listDirectory migrationsDir
         bracket (createPool dbPath) closePool $ \pool -> do
           rows <- withConnection pool (`query_` "SELECT filename FROM schema_migrations") :: IO [Only String]
           -- 0001 (already applied above) + every other migration file

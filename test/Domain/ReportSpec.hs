@@ -106,6 +106,20 @@ spec = do
                _ -> expectationFailure "mkYearMonth should succeed for valid input"
         Left _ -> expectationFailure "mkAccount should succeed for valid input"
 
+    it "a transaction dated in a month skipped by a gappy window still counts toward every later sampled month (R-1)" $
+      case mkAccount (AccountId 1) "Checking" Checking "" of
+        Right acc ->
+          -- `months` samples only January and June; the transaction falls
+          -- in March, which never appears in `months` at all. It must
+          -- still land in June's cumulative balance instead of vanishing.
+          let inflow = mkInflowTransaction (TransactionId 1) acc.id (fromGregorian 2026 3 10) "Salary" Cleared (cents 100000) Nothing
+          in case (mkYearMonth 2026 1, mkYearMonth 2026 6) of
+               (Right jan, Right june) ->
+                 let points = buildNetWorthSeries [acc] [jan, june] [inflow]
+                 in map (.netWorth) points `shouldBe` [zeroCents, cents 100000]
+               _ -> expectationFailure "mkYearMonth should succeed for valid input"
+        Left _ -> expectationFailure "mkAccount should succeed for valid input"
+
   describe "buildSpendingBreakdown" $ do
     it "nets a category refund against the same month's outflow, flooring at zero rather than going negative" $
       case (mkAccount (AccountId 1) "Checking" Checking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Clothing") of

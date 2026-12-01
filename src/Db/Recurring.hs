@@ -221,8 +221,8 @@ archiveRecurringRule conn rid = do
 -- if @rid@'s target category is itself archived or missing — unarchiving
 -- onto a dead-end category would recreate exactly the
 -- 'Domain.Recurring.evaluateRecurringMonth'\/'Domain.Recurring.computeFundingPlan'
--- divergence 'Db.Category.archiveCategoryIfNoActiveRecurringRules' exists
--- to prevent from the other direction. A no-op ('Right ()') on an
+-- divergence 'Db.Budget.archiveCategoryIfClean' exists to prevent from
+-- the other direction. A no-op ('Right ()') on an
 -- unknown rule id, consistent with 'archiveRecurringRule'.
 unarchiveRecurringRule :: Connection -> RecurringRuleId -> IO (Either DomainError ())
 unarchiveRecurringRule conn rid = withImmediateTransactionE conn $ do

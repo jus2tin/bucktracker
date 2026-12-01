@@ -391,7 +391,7 @@ isPaidInMonth ym txs r = any txMatches txs
 -- archived (AUDIT-34 defense-in-depth), the same exclusion
 -- 'computeFundingPlan' already applies — the two should normally never
 -- have anything to agree on here at all, since
--- 'Db.Category.archiveCategoryIfNoActiveRecurringRules' and
+-- 'Db.Budget.archiveCategoryIfClean' and
 -- 'Db.Recurring.unarchiveRecurringRule' both now block that state from
 -- arising, but a stale row (e.g. written before AUDIT-34) must never
 -- show as 'StatusDue' here while 'computeFundingPlan' silently skips it

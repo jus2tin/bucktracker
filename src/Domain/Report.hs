@@ -166,23 +166,40 @@ data AccountSnapshot = AccountSnapshot
 buildAccountSnapshots :: [Account] -> [YearMonth] -> [Transaction] -> [AccountSnapshot]
 buildAccountSnapshots accounts months txs = map snapshotFor accounts
   where
-    deltaIndex :: Map.Map (AccountId, YearMonth) Cents
-    deltaIndex = Map.fromListWith (<>)
-      [ ((tx.accountId, dayToYearMonth tx.date), transactionAmount tx) | tx <- txs ]
-
-    openingIndex :: Map.Map AccountId Cents
-    openingIndex = case months of
-      (firstMonth : _) -> Map.fromListWith (<>)
-        [ (tx.accountId, transactionAmount tx) | tx <- txs, dayToYearMonth tx.date < firstMonth ]
-      [] -> Map.empty
+    -- Every transaction's delta, bucketed by @(AccountId, YearMonth)@ and
+    -- then grouped into one ascending @(YearMonth, Cents)@ list per
+    -- account. Deliberately keyed by *every* month a transaction falls
+    -- in, not just ones present in @months@: @months@ can have
+    -- non-consecutive gaps (e.g. a trailing window sampled every few
+    -- months), and a transaction dated inside a skipped month must
+    -- still land in the next later month's cumulative balance (R-1) —
+    -- 'sweepBalances' is what actually carries it there.
+    perAccountDeltas :: Map.Map AccountId [(YearMonth, Cents)]
+    perAccountDeltas =
+      Map.map Map.toAscList $
+        Map.fromListWith (Map.unionWith (<>))
+          [ (tx.accountId, Map.singleton (dayToYearMonth tx.date) (transactionAmount tx)) | tx <- txs ]
 
     snapshotFor a = AccountSnapshot
       { accountId = a.id
-      , balances  = zip months (drop 1 (scanl (<>) opening deltas))
+      , balances  = sweepBalances (Map.findWithDefault [] a.id perAccountDeltas) months
       }
+
+    -- Walks @months@ (ascending) and one account's deltas (also
+    -- ascending) in lockstep, folding every not-yet-consumed delta dated
+    -- on or before the current month into the running total before
+    -- emitting it. Because @span@ only ever looks at the *unconsumed*
+    -- prefix of @deltas@, each delta is folded in exactly once and the
+    -- whole sweep costs @O(|deltas| + |months|)@ per account, not
+    -- @O(|deltas| * |months|)@.
+    sweepBalances :: [(YearMonth, Cents)] -> [YearMonth] -> [(YearMonth, Cents)]
+    sweepBalances = go zeroCents
       where
-        opening = Map.findWithDefault zeroCents a.id openingIndex
-        deltas  = [ Map.findWithDefault zeroCents (a.id, m) deltaIndex | m <- months ]
+        go _ _ [] = []
+        go running deltas (m : ms) =
+          let (due, rest) = span ((<= m) . fst) deltas
+              running' = running <> mconcat (map snd due)
+          in (m, running') : go running' rest ms
 
 -- | Builds the net-worth time series across @months@ (ascending), from
 -- the same bucket-once 'buildAccountSnapshots' every @(account, month)@

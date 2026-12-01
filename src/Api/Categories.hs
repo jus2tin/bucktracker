@@ -11,7 +11,6 @@ import Control.Monad (void)
 import Control.Monad.Except (ExceptT, runExceptT)
 import Control.Monad.IO.Class (liftIO)
 import Data.Bifunctor (first)
-import Data.List (find)
 import Data.Text (Text)
 import Database.SQLite.Simple (Connection)
 import GHC.Generics (Generic)
@@ -25,21 +24,12 @@ import Api.Html (pageOrFragment)
 import Api.Middleware (CsrfToken)
 import Api.Monad (AppM, askCsrfToken, localToday, withConn)
 import Api.View.Categories (categoriesContent)
-import qualified Db.Account as Db
-import qualified Db.Assignment as Db
+import qualified Db.Budget as Db
 import qualified Db.Category as Db
-import qualified Db.Transaction as Db
 import Db.Tx (withReadSnapshot)
-import Domain.Budget
-  ( CategoryMonth (..)
-  , MonthlyBudget (..)
-  , available
-  , monthsThrough
-  , rolloverMonths
-  )
 import Domain.Error (DomainError (EmptyName))
 import Domain.Parse (parseStrictInt64)
-import Domain.Types (CategoryGroupId (CategoryGroupId), CategoryId, dayToYearMonth, zeroCents)
+import Domain.Types (CategoryGroupId (CategoryGroupId), CategoryId, dayToYearMonth)
 import Web.FormUrlEncoded (FromForm)
 
 type CategoriesApi =
@@ -139,51 +129,26 @@ createCategoryHandler hx form = runMutation hx $ \conn -> do
 
 -- | Blocks archiving a category that still carries a non-zero balance
 -- in today's local month *or any later one already on the books*
--- (DECISIONS.md §11, AUDIT-04) — mirrors
+-- (DECISIONS.md §11, AUDIT-04), or that an active (unarchived)
+-- recurring rule still targets (AUDIT-34) — mirrors
 -- 'Api.Accounts.archiveAccountHandler'. Checking only today's month
 -- would have let a category with €0 available now but, say, €400
 -- already assigned next month be archived — stranding that €400, since
 -- 'Api.Budget.assignHandler' then refuses to touch an archived
--- category at all. A no-op (not an error) on an unknown id, consistent
--- with the Db layer.
+-- category at all. Both checks and the write itself now share one
+-- 'Db.Budget.archiveCategoryIfClean' transaction (Wave 3 audit
+-- follow-up), replacing what used to be a separate, unlocked balance
+-- read here followed by a separately-locked recurring-rule check and
+-- write. A no-op (not an error) on an unknown id, consistent with the
+-- Db layer.
 archiveCategoryHandler :: Maybe Text -> CategoryId -> AppM (Html ())
 archiveCategoryHandler hx cid = runMutation hx $ \conn -> do
-  categories <- liftIO (Db.listCategories conn)
-  case find ((== cid) . (.id)) categories of
-    Nothing -> pure ()
-    Just _ -> do
-      nonZero <- liftIO (hasNonZeroBalanceFromNowOn conn cid)
-      ensure "Cannot archive a category with a non-zero balance now or in a later month." (not nonZero)
-      hoistDb categoryErrorText (Db.archiveCategoryIfNoActiveRecurringRules conn cid)
+  today <- liftIO localToday
+  void (hoistDb categoryErrorText (Db.archiveCategoryIfClean conn (dayToYearMonth today) cid))
 
 unarchiveCategoryHandler :: Maybe Text -> CategoryId -> AppM (Html ())
 unarchiveCategoryHandler hx cid = runMutation hx $ \conn ->
   liftIO (Db.unarchiveCategory conn cid)
-
--- | Whether a category's 'Domain.Budget.available' balance is non-zero
--- in today's local month or in any later month already reachable via
--- @?month=@ (anything in 'monthsThrough's range) — folding the full
--- rollover history forward exactly like 'Api.Budget.renderFragment'
--- does for the page the user actually sees, just checked across every
--- month from now on instead of only the one currently viewed. Its own
--- several reads share one 'withReadSnapshot' (Track B §1.4) — a
--- separate, earlier snapshot than the one 'renderFragment' takes for
--- the eventual re-render, but both on the one 'Connection' this
--- request already borrowed.
-hasNonZeroBalanceFromNowOn :: Connection -> CategoryId -> IO Bool
-hasNonZeroBalanceFromNowOn conn cid = withReadSnapshot conn $ do
-  today <- localToday
-  let ym = dayToYearMonth today
-  accounts <- Db.listAccounts conn
-  categories <- Db.listCategories conn
-  assignments <- Db.listAllAssignments conn
-  txs <- Db.listAllTransactions conn
-  let categoryIds = map (.id) categories
-      months = monthsThrough ym assignments txs
-      budgets = rolloverMonths accounts categoryIds months assignments txs
-      fromNowOn = filter ((>= ym) . (.month)) budgets
-      balanceIn mb = maybe zeroCents available (find ((== cid) . (.categoryId)) mb.categoryMonths)
-  pure (any ((/= zeroCents) . balanceIn) fromNowOn)
 
 -- | Every handler renders back through this, on the one 'Connection'
 -- it was already given. A plain (non-HTMX) request gets a full page
