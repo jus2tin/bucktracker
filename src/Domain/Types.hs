@@ -46,8 +46,24 @@ module Domain.Types
   , RecurringCadence (..)
   , cadenceToText
   , cadenceFromText
+
+    -- * Sealed scalars (AUDIT-29, D-4A)
+  , PositiveCents
+  , mkPositiveCents
+  , positiveCentsToCents
+  , DayOfMonth
+  , mkDayOfMonth
+  , dayOfMonthToInt
+  , MonthOfYear
+  , mkMonthOfYear
+  , monthOfYearToInt
+  , Iban
+  , mkIban
+  , ibanToText
+  , normalizeIbanText
   ) where
 
+import Data.Char (isAlphaNum, toUpper)
 import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
@@ -136,10 +152,21 @@ mkYearMonth y m
   | y < 1900 || y > 2200 = Left (InvalidYear y)
   | otherwise = Right (YearMonth y m)
 
+-- | Total over every possible 'Day': clamps the year into the same
+-- @[1900, 2200]@ range 'mkYearMonth' enforces (AUDIT-01\/AUDIT-29).
+-- Every call site today only ever sees a 'Day' that already passed
+-- through 'Domain.Parse.parseIsoDashedDate' (itself already bounded,
+-- AUDIT-01\/AUDIT-10\/AUDIT-20), so this clamp is never actually hit in
+-- practice — but it closes the gap directly at the one other place a
+-- 'YearMonth' can be built (besides 'mkYearMonth' itself), so a future
+-- untrusted 'Day' can never construct an out-of-range 'YearMonth' by
+-- surprise, and 'Domain.Budget.monthsThrough' stays safe from folding
+-- over millions of months even if that ever changes.
 dayToYearMonth :: Day -> YearMonth
 dayToYearMonth day =
   let (y, m, _) = toGregorian day
-  in YearMonth (fromIntegral y) m
+      clampedY = max 1900 (min 2200 (fromIntegral y))
+  in YearMonth clampedY m
 
 -- | Total over @Int@: even on an (impossible, given the hidden
 -- constructor) invalid month this doesn't get stuck, it just keeps
@@ -265,3 +292,79 @@ cadenceFromText "monthly"   = Just CadenceMonthly
 cadenceFromText "quarterly" = Just CadenceQuarterly
 cadenceFromText "annual"    = Just CadenceAnnual
 cadenceFromText _           = Nothing
+
+-- | A strictly-positive 'Cents' amount (AUDIT-29, D-4A): the constructor
+-- is deliberately not exported, so a 'Domain.Recurring.RecurringRule''s
+-- amount can only ever be built through 'mkPositiveCents' — unlike the
+-- old bare 'Cents' field, there is no way to hold a zero or negative
+-- recurring amount in memory at all.
+newtype PositiveCents = PositiveCents Cents
+  deriving stock (Eq, Ord, Show)
+
+mkPositiveCents :: Cents -> Either DomainError PositiveCents
+mkPositiveCents c
+  | c <= zeroCents = Left RecurringAmountMustBePositive
+  | otherwise = Right (PositiveCents c)
+
+positiveCentsToCents :: PositiveCents -> Cents
+positiveCentsToCents (PositiveCents c) = c
+
+-- | A calendar day-of-month, @[1,31]@ (AUDIT-29, D-4A) — the same bound
+-- 'Domain.Error.InvalidExpectedDay' already enforced on a bare 'Int',
+-- now unrepresentable any other way.
+newtype DayOfMonth = DayOfMonth Int
+  deriving stock (Eq, Ord, Show)
+
+mkDayOfMonth :: Int -> Either DomainError DayOfMonth
+mkDayOfMonth d
+  | d < 1 || d > 31 = Left (InvalidExpectedDay d)
+  | otherwise = Right (DayOfMonth d)
+
+dayOfMonthToInt :: DayOfMonth -> Int
+dayOfMonthToInt (DayOfMonth d) = d
+
+-- | A calendar month number, @[1,12]@ (AUDIT-29, D-4A) — the anchor
+-- month payload of 'Domain.Recurring.RecurringSchedule''s quarterly\/
+-- annual constructors, so an out-of-range anchor can never be carried
+-- inside one.
+newtype MonthOfYear = MonthOfYear Int
+  deriving stock (Eq, Ord, Show)
+
+mkMonthOfYear :: Int -> Either DomainError MonthOfYear
+mkMonthOfYear m
+  | m < 1 || m > 12 = Left (InvalidMonth m)
+  | otherwise = Right (MonthOfYear m)
+
+monthOfYearToInt :: MonthOfYear -> Int
+monthOfYearToInt (MonthOfYear m) = m
+
+-- | An IBAN linking an 'Domain.Account.Account' to a real bank account
+-- (AUDIT-29, D-4A) — normalized (see 'normalizeIbanText') and capped at the
+-- ISO 13616 maximum length, so Track C's importer can match an
+-- uploaded statement's own account identifier, and a counterparty
+-- IBAN, against this same normalized form. The constructor is
+-- deliberately not exported: the only way to build one is 'mkIban'.
+newtype Iban = Iban Text
+  deriving stock (Eq, Ord, Show)
+
+-- | Uppercase, alphanumeric-only, every other character (spaces,
+-- dashes) stripped — so @"NL91 ABNA 0417 164300"@, copy-pasted with
+-- its usual grouping spaces, and the bank's own compact
+-- @"NL91ABNA0417164300"@ both normalize identically. Exported (not
+-- just 'mkIban') for AUDIT-30: 'Domain.Import.Camt053' needs this same
+-- normalization on counterparty text that may turn out empty or
+-- over-length, i.e. before deciding whether it's a usable 'Iban' at
+-- all.
+normalizeIbanText :: Text -> Text
+normalizeIbanText raw = Text.map toUpper (Text.filter isAlphaNum raw)
+
+-- | 'Nothing' for an empty-after-normalizing input (e.g. a blank form
+-- field) or one longer than 34 characters (ISO 13616's own maximum
+-- IBAN length, so an implausibly long string is never stored as one).
+mkIban :: Text -> Maybe Iban
+mkIban raw =
+  let norm = normalizeIbanText raw
+  in if Text.null norm || Text.length norm > 34 then Nothing else Just (Iban norm)
+
+ibanToText :: Iban -> Text
+ibanToText (Iban t) = t

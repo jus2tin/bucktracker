@@ -96,6 +96,7 @@ import Domain.Types
   , CategoryId (CategoryId)
   , ImportHash (ImportHash)
   , TransactionId (TransactionId)
+  , ibanToText
   , zeroCents
   )
 import Domain.Validation (validatePayee)
@@ -190,7 +191,7 @@ ibanConflict acc stmt = do
   let normalize = case stmt.format of
         FormatCamt053 -> normalizeAccountId
         FormatAbnAmroTab -> normalizeAccountDigits
-  if normalize stmt.accountRef == normalize accountIban
+  if normalize stmt.accountRef == normalize (ibanToText accountIban)
     then Nothing
     else
       Just

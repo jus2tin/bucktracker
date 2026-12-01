@@ -6,6 +6,9 @@
 module Domain.Validation
   ( nonEmptyName
   , validatePayee
+  , NonEmptyName
+  , mkNonEmptyName
+  , nonEmptyNameToText
   ) where
 
 import Data.Char (isControl)
@@ -43,3 +46,20 @@ validatePayee payee
   | otherwise = Right stripped
   where
     stripped = Text.strip payee
+
+-- | A sealed, already-'nonEmptyName'-validated name (AUDIT-29, D-4A):
+-- the constructor is deliberately not exported, so the only way to get
+-- one is 'mkNonEmptyName' actually running the same checks
+-- 'nonEmptyName' does. Not yet threaded through any existing domain
+-- type's field (that would ripple into every place currently reading
+-- e.g. @account.name@\/@rule.name@ as plain 'Text') — exists so a
+-- *new* name-carrying field can be sealed from the start instead of
+-- repeating 'nonEmptyName''s raw-'Text' convention.
+newtype NonEmptyName = NonEmptyName Text
+  deriving stock (Eq, Ord, Show)
+
+mkNonEmptyName :: Text -> Text -> Either DomainError NonEmptyName
+mkNonEmptyName kind raw = NonEmptyName <$> nonEmptyName kind raw
+
+nonEmptyNameToText :: NonEmptyName -> Text
+nonEmptyNameToText (NonEmptyName t) = t

@@ -31,9 +31,8 @@ import qualified Db.Account as Db
 import Db.Backup (createTimestampedBackup)
 import qualified Db.Transaction as Db
 import Db.Tx (withReadSnapshot)
-import Domain.Account (normalizeIban)
 import Domain.Error (DomainError (EmptyName))
-import Domain.Types (AccountId, accountTypeFromText)
+import Domain.Types (AccountId, accountTypeFromText, mkIban)
 import System.FilePath (takeFileName)
 import Web.FormUrlEncoded (FromForm)
 
@@ -184,7 +183,7 @@ reconcileAccountHandler hx aid form = runMutation hx $ \conn -> do
 -- consistent with every other per-account handler here.
 setAccountIbanHandler :: Maybe Text -> AccountId -> SetAccountIbanForm -> AppM (Html ())
 setAccountIbanHandler hx aid form = runMutation hx $ \conn -> do
-  liftIO (Db.setAccountIban conn aid (normalizeIban (iban form)))
+  liftIO (Db.setAccountIban conn aid (mkIban (iban form)))
   pure Nothing
 
 -- | Manual, user-triggered backup from the Accounts page (Track B

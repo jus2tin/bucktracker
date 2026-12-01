@@ -77,6 +77,21 @@ instance ToField Cents where
 instance FromField Cents where
   fromField f = cents <$> fromField f
 
+instance ToField Iban where
+  toField = toField . ibanToText
+
+-- | Re-validates on the way back out of storage (AUDIT-29) — same
+-- defense-in-depth stance as 'parseTextField' below: the column is
+-- already normalized at write time (via 'mkIban'), so this never
+-- actually fails against application-written data, but a row written
+-- by anything else never gets to masquerade as a well-formed 'Iban'.
+instance FromField Iban where
+  fromField f = do
+    t <- fromField f
+    case mkIban t of
+      Just iban -> Ok iban
+      Nothing -> returnError ConversionFailed f ("invalid IBAN: " ++ Text.unpack t)
+
 -- * Enums, as TEXT (readable in a DB browser, and the SQL CHECK
 -- constraints in the migrations pin down the same valid values). The
 -- text <-> value mapping itself lives in Domain.Types (canonical, also

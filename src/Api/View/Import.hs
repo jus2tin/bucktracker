@@ -33,6 +33,7 @@ import Domain.Types
   , CategoryId (CategoryId)
   , ImportHash (ImportHash)
   , TransactionId (TransactionId)
+  , ibanToText
   , zeroCents
   )
 
@@ -179,7 +180,7 @@ previewTable csrf targetAccount otherAccounts categories classified =
       iban <- row.counterpartyIban
       let normalized = normalizeAccountId iban
       find
-        (\acc -> acc.iban == Just normalized && acc.id /= targetAccount.id && not (isArchived acc) && sameBudgetStatus acc targetAccount)
+        (\acc -> fmap ibanToText acc.iban == Just normalized && acc.id /= targetAccount.id && not (isArchived acc) && sameBudgetStatus acc targetAccount)
         otherAccounts
 
     hiddenAnd :: Text -> Text -> Html () -> Html ()

@@ -15,6 +15,15 @@ module Domain.Recurring
   , unsafeReconstructRecurringRule
   , isArchivedRecurringRule
 
+    -- * Schedule (AUDIT-29, D-4A)
+  , RecurringSchedule (..)
+  , mkRecurringSchedule
+  , scheduleCadence
+  , scheduleAnchorMonth
+
+    -- * Draft input (AUDIT-29, D-4A)
+  , RecurringRuleDraft (..)
+
     -- * Dates, due months & accruals
   , clampDayInMonth
   , cadencePeriodMonths
@@ -49,12 +58,19 @@ import Domain.Transaction (Categorization (Categorized), Transaction, Transactio
 import Domain.Types
   ( CategoryId
   , Cents
+  , DayOfMonth
+  , MonthOfYear
+  , PositiveCents
   , RecurringCadence (..)
   , RecurringRuleId
   , YearMonth
   , centsValue
   , cents
+  , dayOfMonthToInt
   , dayToYearMonth
+  , mkMonthOfYear
+  , monthOfYearToInt
+  , positiveCentsToCents
   , splitEvenly
   , zeroCents
   )
@@ -76,10 +92,9 @@ data RecurringRule = RecurringRule
   , _rrName              :: Text
   , _rrPayeeMatch        :: Text
   , _rrCategoryId        :: CategoryId
-  , _rrAmount            :: Cents -- ^ Strictly > 'zeroCents'.
-  , _rrCadence           :: RecurringCadence
-  , _rrExpectedDay       :: Int   -- ^ 1..31, clamped per month by 'clampDayInMonth'.
-  , _rrAnchorMonth       :: Maybe Int -- ^ 'Nothing' for 'CadenceMonthly'; 'Just' 1..12 otherwise.
+  , _rrAmount            :: PositiveCents
+  , _rrSchedule          :: RecurringSchedule
+  , _rrExpectedDay       :: DayOfMonth -- ^ Clamped per month by 'clampDayInMonth'.
   , _rrIsFixedObligation :: Bool
   , _rrArchivedAt        :: Maybe UTCTime
   } deriving stock (Eq, Show)
@@ -96,17 +111,14 @@ instance HasField "payeeMatch" RecurringRule Text where
 instance HasField "categoryId" RecurringRule CategoryId where
   getField RecurringRule {_rrCategoryId = x} = x
 
-instance HasField "amount" RecurringRule Cents where
+instance HasField "amount" RecurringRule PositiveCents where
   getField RecurringRule {_rrAmount = x} = x
 
-instance HasField "cadence" RecurringRule RecurringCadence where
-  getField RecurringRule {_rrCadence = x} = x
+instance HasField "schedule" RecurringRule RecurringSchedule where
+  getField RecurringRule {_rrSchedule = x} = x
 
-instance HasField "expectedDay" RecurringRule Int where
+instance HasField "expectedDay" RecurringRule DayOfMonth where
   getField RecurringRule {_rrExpectedDay = x} = x
-
-instance HasField "anchorMonth" RecurringRule (Maybe Int) where
-  getField RecurringRule {_rrAnchorMonth = x} = x
 
 instance HasField "isFixedObligation" RecurringRule Bool where
   getField RecurringRule {_rrIsFixedObligation = x} = x
@@ -114,65 +126,111 @@ instance HasField "isFixedObligation" RecurringRule Bool where
 instance HasField "archivedAt" RecurringRule (Maybe UTCTime) where
   getField RecurringRule {_rrArchivedAt = x} = x
 
--- | Validates raw form/service inputs before creating or updating a
--- rule: trims the name\/payee match via 'nonEmptyName', and checks
--- that the amount, day and anchor-month-vs-cadence combination are all
--- legal — the one place every 'RecurringRule' is actually checked,
--- whether it's about to be freshly inserted or have its fields
--- replaced in place (DECISIONS.md §8, M-10).
+-- | How often a rule bills, sealed so the anchor month it needs
+-- (quarterly\/annual) or doesn't (monthly) is carried in the type
+-- itself (AUDIT-29, D-4A) — replacing the old
+-- 'Domain.Types.RecurringCadence' + @Maybe Int@ anchor-month pair,
+-- which could represent illegal combinations (a monthly rule with a
+-- spurious anchor, or a quarterly\/annual one missing it) that then
+-- had to be rejected by hand at every call site
+-- ('Domain/Recurring.hs:199-200'\/\ 'Api/Recurring.hs:482', pre-AUDIT-29).
+-- 'Domain.Types.RecurringCadence' itself still exists, purely as the
+-- @Db.Field@\/HTML-form text-edge representation — see 'scheduleCadence'.
+data RecurringSchedule
+  = ScheduleMonthly
+  | ScheduleQuarterly MonthOfYear
+  | ScheduleAnnual MonthOfYear
+  deriving stock (Eq, Show)
+
+-- | The one place a stored\/submitted @(cadence, anchor_month)@ pair
+-- becomes a sealed 'RecurringSchedule' — rejects exactly the
+-- combinations 'Domain.Error.InvalidAnchorMonth' always meant to
+-- reject (a monthly rule with a non-null anchor, or a quarterly\/annual
+-- one with a null or out-of-range one), now impossible to construct
+-- any other way.
+mkRecurringSchedule :: RecurringCadence -> Maybe Int -> Either DomainError RecurringSchedule
+mkRecurringSchedule cadence mAnchor = case (cadence, mAnchor) of
+  (CadenceMonthly, Nothing) -> Right ScheduleMonthly
+  (CadenceQuarterly, Just m) | m >= 1 && m <= 12 -> either (const onInvalid) (Right . ScheduleQuarterly) (mkMonthOfYear m)
+  (CadenceAnnual, Just m) | m >= 1 && m <= 12 -> either (const onInvalid) (Right . ScheduleAnnual) (mkMonthOfYear m)
+  _ -> onInvalid
+  where
+    onInvalid = Left (InvalidAnchorMonth mAnchor)
+
+-- | The inverse of 'mkRecurringSchedule''s cadence half — the
+-- @Db.Field@\/HTML-form text-edge representation ('Domain.Types.cadenceToText')
+-- a 'RecurringSchedule' round-trips through at storage\/the @\<select\>@
+-- edge.
+scheduleCadence :: RecurringSchedule -> RecurringCadence
+scheduleCadence ScheduleMonthly       = CadenceMonthly
+scheduleCadence (ScheduleQuarterly _) = CadenceQuarterly
+scheduleCadence (ScheduleAnnual _)    = CadenceAnnual
+
+-- | The inverse of 'mkRecurringSchedule''s anchor-month half.
+scheduleAnchorMonth :: RecurringSchedule -> Maybe MonthOfYear
+scheduleAnchorMonth ScheduleMonthly       = Nothing
+scheduleAnchorMonth (ScheduleQuarterly m) = Just m
+scheduleAnchorMonth (ScheduleAnnual m)    = Just m
+
+-- | A new-or-updated rule's input data, pre-'nonEmptyName' validation
+-- on @name@\/@payeeMatch@ (AUDIT-29, D-4A) — replaces the 8-tuple
+-- 'Api.Recurring.parseRecurringForm' used to return, and the 9-10
+-- positional parameters 'Db.Recurring.insertRecurringRule'\/
+-- 'updateRecurringRule' used to take. @amount@\/@schedule@\/@expectedDay@
+-- are already sealed by the time a 'RecurringRuleDraft' exists (their
+-- own smart constructors are the only way to produce one at all); only
+-- @name@\/@payeeMatch@ still need 'validateRecurringInputs' downstream,
+-- the same as 'Domain.Account.mkAccount' takes a raw name.
+data RecurringRuleDraft = RecurringRuleDraft
+  { name              :: Text
+  , payeeMatch        :: Text
+  , categoryId        :: CategoryId
+  , amount            :: PositiveCents
+  , schedule          :: RecurringSchedule
+  , expectedDay       :: DayOfMonth
+  , isFixedObligation :: Bool
+  } deriving stock (Eq, Show)
+
+-- | Validates raw name\/payee-match inputs before creating or updating
+-- a rule: trims both via 'nonEmptyName' — the one place either is
+-- actually checked, whether a 'RecurringRuleDraft' is about to be
+-- freshly inserted or have its fields replaced in place (DECISIONS.md
+-- §8, M-10). The amount\/schedule\/day checks that used to live here
+-- moved to their own smart constructors ('Domain.Types.mkPositiveCents'\/
+-- 'mkRecurringSchedule'\/'Domain.Types.mkDayOfMonth', AUDIT-29): a
+-- 'RecurringRuleDraft' can't hold an invalid one in the first place.
 validateRecurringInputs
   :: Text -- ^ name
   -> Text -- ^ payee_match
-  -> Cents -- ^ amount (> 0)
-  -> RecurringCadence
-  -> Int -- ^ expected_day (1..31)
-  -> Maybe Int -- ^ anchor_month ('Nothing' iff 'CadenceMonthly'; 'Just' 1..12 otherwise)
   -> Either DomainError (Text, Text)
-validateRecurringInputs rawName rawPayee amt cadence day mAnchor = do
+validateRecurringInputs rawName rawPayee = do
   validName <- nonEmptyName "recurring rule" rawName
   validPayee <- nonEmptyName "payee match" rawPayee
-  if amt <= zeroCents
-    then Left RecurringAmountMustBePositive
-    else
-      if day < 1 || day > 31
-        then Left (InvalidExpectedDay day)
-        else case (cadence, mAnchor) of
-          (CadenceMonthly, Nothing) -> Right (validName, validPayee)
-          (CadenceQuarterly, Just m) | m >= 1 && m <= 12 -> Right (validName, validPayee)
-          (CadenceAnnual, Just m) | m >= 1 && m <= 12 -> Right (validName, validPayee)
-          _ -> Left (InvalidAnchorMonth mAnchor)
+  Right (validName, validPayee)
 
 -- | A newly created rule is, by definition, not archived yet. The
 -- ordinary data constructor is deliberately not exported (DECISIONS.md
 -- §8, M-10), so this is the one sanctioned way to build a genuinely new
--- 'RecurringRule' from raw input.
-mkRecurringRule
-  :: RecurringRuleId
-  -> Text
-  -> Text
-  -> CategoryId
-  -> Cents
-  -> RecurringCadence
-  -> Int
-  -> Maybe Int
-  -> Bool
-  -> Either DomainError RecurringRule
-mkRecurringRule rid name payee cid amt cadence day mAnchor isFixed =
-  (\(n, p) -> RecurringRule rid n p cid amt cadence day mAnchor isFixed Nothing)
-    <$> validateRecurringInputs name payee amt cadence day mAnchor
+-- 'RecurringRule' from a 'RecurringRuleDraft'.
+mkRecurringRule :: RecurringRuleId -> RecurringRuleDraft -> Either DomainError RecurringRule
+mkRecurringRule rid draft =
+  (\(n, p) -> RecurringRule rid n p draft.categoryId draft.amount draft.schedule draft.expectedDay draft.isFixedObligation Nothing)
+    <$> validateRecurringInputs draft.name draft.payeeMatch
 
 -- | Rebuilds a 'RecurringRule' from data that's already valid — a row
 -- read back from storage. See 'Domain.Account.unsafeReconstructAccount'
--- for why this exists instead of exporting the raw constructor.
+-- for why this exists instead of exporting the raw constructor. Kept
+-- positional (not a 'RecurringRuleDraft', which is specifically
+-- pre-validation input data) — same convention as
+-- 'Domain.Account.unsafeReconstructAccount'.
 unsafeReconstructRecurringRule
   :: RecurringRuleId
   -> Text
   -> Text
   -> CategoryId
-  -> Cents
-  -> RecurringCadence
-  -> Int
-  -> Maybe Int
+  -> PositiveCents
+  -> RecurringSchedule
+  -> DayOfMonth
   -> Bool
   -> Maybe UTCTime
   -> RecurringRule
@@ -202,13 +260,15 @@ cadencePeriodMonths CadenceAnnual    = 12
 
 -- | Whether a rule's bill falls due in @ym@ — i.e. the month its full
 -- amount is actually charged, not every month it accrues toward that
--- charge.
+-- charge. Every 'RecurringSchedule' constructor is matched explicitly
+-- (AUDIT-29): unlike the old @(cadence, anchorMonth)@ pair, there is no
+-- longer a reachable-but-impossible combination to fall through to a
+-- wildcard @False@.
 isDueInMonth :: RecurringRule -> YearMonth -> Bool
-isDueInMonth r ym = case (r.cadence, r.anchorMonth) of
-  (CadenceMonthly, _)        -> True
-  (CadenceQuarterly, Just a) -> (ym.month - a) `mod` 3 == 0
-  (CadenceAnnual, Just a)    -> ym.month == a
-  _                          -> False
+isDueInMonth r ym = case r.schedule of
+  ScheduleMonthly -> True
+  ScheduleQuarterly a -> (ym.month - monthOfYearToInt a) `mod` 3 == 0
+  ScheduleAnnual a -> ym.month == monthOfYearToInt a
 
 -- | The exact, remainder-safe sinking-fund accrual for @ym@: an
 -- archived rule accrues nothing; a monthly rule accrues its whole
@@ -221,14 +281,14 @@ isDueInMonth r ym = case (r.cadence, r.anchorMonth) of
 monthlyAccrualForMonth :: RecurringRule -> YearMonth -> Cents
 monthlyAccrualForMonth r ym
   | isArchivedRecurringRule r = zeroCents
-  | otherwise = case r.cadence of
-      CadenceMonthly   -> r.amount
-      CadenceQuarterly -> cycleSlice 3 (fromMaybe 1 r.anchorMonth)
-      CadenceAnnual    -> cycleSlice 12 (fromMaybe 1 r.anchorMonth)
+  | otherwise = case r.schedule of
+      ScheduleMonthly -> positiveCentsToCents r.amount
+      ScheduleQuarterly a -> cycleSlice 3 (monthOfYearToInt a)
+      ScheduleAnnual a -> cycleSlice 12 (monthOfYearToInt a)
   where
     cycleSlice n anchor =
       let idx = (ym.month - anchor - 1) `mod` n
-          parts = toList (splitEvenly r.amount n)
+          parts = toList (splitEvenly (positiveCentsToCents r.amount) n)
       in fromMaybe zeroCents (listToMaybe (drop idx parts))
 
 -- | Sum of normalized monthly rates across every active rule matching
@@ -243,7 +303,7 @@ baselineMonthlyAmount predFn rules =
   let activeMatching = [r | r <- rules, not (isArchivedRecurringRule r), predFn r]
       weightedSum :: Integer
       weightedSum = sum
-        [ toInteger (centsValue r.amount) * weight r.cadence
+        [ toInteger (centsValue (positiveCentsToCents r.amount)) * weight (scheduleCadence r.schedule)
         | r <- activeMatching
         ]
       weight CadenceMonthly   = 12
@@ -348,7 +408,7 @@ evaluateRecurringMonth ym rules mb txs = RecurringMonthSummary
     toView r = RecurringRuleView
       { rule           = r
       , monthlyAccrual = monthlyAccrualForMonth r ym
-      , dueDate        = if isDueInMonth r ym then Just (clampDayInMonth ym r.expectedDay) else Nothing
+      , dueDate        = if isDueInMonth r ym then Just (clampDayInMonth ym (dayOfMonthToInt r.expectedDay)) else Nothing
       , status         = statusFor r
       }
 

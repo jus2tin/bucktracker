@@ -4,7 +4,6 @@ module Api.View.Accounts
   ( accountsContent
   ) where
 
-import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Lucid
@@ -17,7 +16,7 @@ import Api.View.Common (accountIdText, archiveToggleButton, tableWrapper)
 import Domain.Account (Account, isArchived)
 import Domain.Budget (accountBalance, clearedBalance)
 import Domain.Transaction (Transaction)
-import Domain.Types (AccountType, accountTypeToText, centsValue)
+import Domain.Types (AccountType, accountTypeToText, centsValue, ibanToText)
 
 -- | The page\/fragment body for @\/accounts@ — see
 -- 'Api.Accounts.renderFragment'.
@@ -103,7 +102,7 @@ ibanCell csrf acc =
            [ type_ "text"
            , name_ "iban"
            , placeholder_ "IBAN"
-           , value_ (fromMaybe "" acc.iban)
+           , value_ (maybe "" ibanToText acc.iban)
            ]
          button_ [type_ "submit", class_ "secondary outline btn-sm"] "Save"
 

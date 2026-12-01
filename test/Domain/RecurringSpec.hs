@@ -1,8 +1,10 @@
 module Domain.RecurringSpec (spec) where
 
+import Data.Either (fromRight)
 import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as Map
+import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (UTCTime (UTCTime), fromGregorian, toGregorian)
 import Domain.Account (mkAccount)
@@ -26,19 +28,34 @@ genCadenceAnchor =
     , (\m -> (CadenceAnnual, Just m)) <$> choose (1, 12)
     ]
 
+-- | Builds a sealed 'RecurringRule' from the same plain literal shape
+-- (name, payee, category, cents amount, cadence, day, anchor month,
+-- fixed flag, archived-at) the pre-AUDIT-29 'unsafeReconstructRecurringRule'
+-- took, sealing @amount@\/@schedule@\/@expectedDay@ via their own smart
+-- constructors. Every call site in this module only ever passes
+-- already-valid literals, so the 'Left' branches are unreachable in
+-- practice — mirrors 'genCategoryFor''s own "recurse on the
+-- unreachable Left" convention, just for a non-'Gen' context.
+testRule
+  :: RecurringRuleId -> Text -> Text -> CategoryId -> Cents -> RecurringCadence -> Int -> Maybe Int -> Bool
+  -> Maybe UTCTime -> RecurringRule
+testRule rid name payee cid amt cadence day mAnchor =
+  unsafeReconstructRecurringRule rid name payee cid (toPositiveCents amt) (toSchedule cadence mAnchor) (toDayOfMonth day)
+  where
+    toPositiveCents c = fromRight (toPositiveCents (cents 1)) (mkPositiveCents c)
+    toDayOfMonth d = fromRight (toDayOfMonth 1) (mkDayOfMonth d)
+    toSchedule cad anchor = fromRight (toSchedule CadenceMonthly Nothing) (mkRecurringSchedule cad anchor)
+
 -- | An active (never archived) rule with a strictly positive amount,
--- bypassing 'mkRecurringRule' via 'unsafeReconstructRecurringRule' —
--- every field here is already known-valid, so there's nothing to
--- retry on 'Left' (contrast 'Domain.Gen.genAccount').
+-- bypassing 'mkRecurringRule' via 'testRule' — every field here is
+-- already known-valid, so there's nothing to retry on 'Left' (contrast
+-- 'Domain.Gen.genAccount').
 genActiveRule :: Int64 -> CategoryId -> Bool -> Gen RecurringRule
 genActiveRule n cid isFixed = do
   (cadence, mAnchor) <- genCadenceAnchor
   day <- choose (1, 31)
   amt <- cents <$> choose (1, 100000000)
-  pure
-    ( unsafeReconstructRecurringRule
-        (RecurringRuleId n) (Text.pack ("Rule " ++ show n)) "Payee" cid amt cadence day mAnchor isFixed Nothing
-    )
+  pure (testRule (RecurringRuleId n) (Text.pack ("Rule " ++ show n)) "Payee" cid amt cadence day mAnchor isFixed Nothing)
 
 genAnyActiveRule :: Gen RecurringRule
 genAnyActiveRule = do
@@ -58,8 +75,8 @@ genAnyActiveFixedRule = do
 archivedCopy :: RecurringRule -> RecurringRule
 archivedCopy r =
   unsafeReconstructRecurringRule
-    r.id r.name r.payeeMatch r.categoryId r.amount r.cadence
-    r.expectedDay r.anchorMonth r.isFixedObligation (Just someUtcTime)
+    r.id r.name r.payeeMatch r.categoryId r.amount r.schedule
+    r.expectedDay r.isFixedObligation (Just someUtcTime)
 
 someUtcTime :: UTCTime
 someUtcTime = UTCTime (fromGregorian 2026 1 1) 0
@@ -96,9 +113,9 @@ spec = do
     it "summing across one full billing cycle equals the rule's amount exactly, from any starting month" $
       forAll genAnyActiveRule $ \r ->
         forAll genYearMonth $ \startYm ->
-          let n = cadencePeriodMonths r.cadence
+          let n = cadencePeriodMonths (scheduleCadence r.schedule)
               months = take n (iterate nextYearMonth startYm)
-          in mconcat (map (monthlyAccrualForMonth r) months) === r.amount
+          in mconcat (map (monthlyAccrualForMonth r) months) === positiveCentsToCents r.amount
 
   describe "clampDayInMonth (E-2: totality & bounds)" $
     it "always produces a Day within the target year/month, with day in [1,31]" $
@@ -141,7 +158,7 @@ spec = do
     it "never lowers an existing assignment that already exceeds the required accrual" $
       case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Entertainment", mkYearMonth 2026 11) of
         (Right cat, Right november) ->
-          let rule = unsafeReconstructRecurringRule (RecurringRuleId 1) "Netflix" "Netflix" cat.id (cents 1500) CadenceMonthly 1 Nothing False Nothing
+          let rule = testRule (RecurringRuleId 1) "Netflix" "Netflix" cat.id (cents 1500) CadenceMonthly 1 Nothing False Nothing
               existing = [Assignment cat.id november (cents 5000)]
               plan = computeFundingPlan november FundAll [rule] [cat] existing
           in Map.lookup cat.id plan `shouldBe` Nothing
@@ -150,8 +167,8 @@ spec = do
     it "sums the accruals of two rules targeting the same category" $
       case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Housing", mkYearMonth 2026 11) of
         (Right cat, Right november) ->
-          let rule1 = unsafeReconstructRecurringRule (RecurringRuleId 1) "Rent" "Rent" cat.id (cents 100000) CadenceMonthly 1 Nothing True Nothing
-              rule2 = unsafeReconstructRecurringRule (RecurringRuleId 2) "Vattenfall" "Vattenfall" cat.id (cents 8000) CadenceMonthly 1 Nothing True Nothing
+          let rule1 = testRule (RecurringRuleId 1) "Rent" "Rent" cat.id (cents 100000) CadenceMonthly 1 Nothing True Nothing
+              rule2 = testRule (RecurringRuleId 2) "Vattenfall" "Vattenfall" cat.id (cents 8000) CadenceMonthly 1 Nothing True Nothing
               plan = computeFundingPlan november FundAll [rule1, rule2] [cat] []
           in Map.lookup cat.id plan `shouldBe` Just (cents 108000)
         _ -> expectationFailure "mkCategory/mkYearMonth should succeed for valid input"
@@ -159,7 +176,7 @@ spec = do
     it "FundFixedOnly excludes a discretionary rule entirely" $
       case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Entertainment", mkYearMonth 2026 11) of
         (Right cat, Right november) ->
-          let rule = unsafeReconstructRecurringRule (RecurringRuleId 1) "Netflix" "Netflix" cat.id (cents 1500) CadenceMonthly 1 Nothing False Nothing
+          let rule = testRule (RecurringRuleId 1) "Netflix" "Netflix" cat.id (cents 1500) CadenceMonthly 1 Nothing False Nothing
               plan = computeFundingPlan november FundFixedOnly [rule] [cat] []
           in plan `shouldBe` Map.empty
         _ -> expectationFailure "mkCategory/mkYearMonth should succeed for valid input"
@@ -168,7 +185,7 @@ spec = do
       case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Old Category", mkYearMonth 2026 11) of
         (Right cat0, Right november) ->
           let cat = archivedCat cat0
-              rule = unsafeReconstructRecurringRule (RecurringRuleId 1) "Rule" "Rule" cat0.id (cents 1500) CadenceMonthly 1 Nothing True Nothing
+              rule = testRule (RecurringRuleId 1) "Rule" "Rule" cat0.id (cents 1500) CadenceMonthly 1 Nothing True Nothing
               plan = computeFundingPlan november FundAll [rule] [cat] []
           in plan `shouldBe` Map.empty
         _ -> expectationFailure "mkCategory/mkYearMonth should succeed for valid input"
@@ -177,7 +194,7 @@ spec = do
     it "marks a rule StatusPaid when a case-insensitively matching outflow exists in its category this month" $
       case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Entertainment", mkAccount (AccountId 1) "Checking" Checking "", mkYearMonth 2026 11) of
         (Right cat, Right acc, Right november) ->
-          let rule = unsafeReconstructRecurringRule (RecurringRuleId 1) "Netflix" "netflix" cat.id (cents 1500) CadenceMonthly 15 Nothing False Nothing
+          let rule = testRule (RecurringRuleId 1) "Netflix" "netflix" cat.id (cents 1500) CadenceMonthly 15 Nothing False Nothing
               line = TransactionLine cat.id (cents (-1500)) :| []
               tx = mkSpendingTransaction (TransactionId 1) acc.id (fromGregorian 2026 11 10) "NETFLIX.COM" Cleared line Nothing
               mb = MonthlyBudget november [] zeroCents
@@ -188,7 +205,7 @@ spec = do
     it "never marks StatusPaid from a refund (positive) line, even with a matching payee and category" $
       case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Entertainment", mkAccount (AccountId 1) "Checking" Checking "", mkYearMonth 2026 11) of
         (Right cat, Right acc, Right november) ->
-          let rule = unsafeReconstructRecurringRule (RecurringRuleId 1) "Netflix" "netflix" cat.id (cents 1500) CadenceMonthly 15 Nothing False Nothing
+          let rule = testRule (RecurringRuleId 1) "Netflix" "netflix" cat.id (cents 1500) CadenceMonthly 15 Nothing False Nothing
               line = TransactionLine cat.id (cents 1500) :| []
               tx = mkSpendingTransaction (TransactionId 1) acc.id (fromGregorian 2026 11 10) "Netflix refund" Cleared line Nothing
               mb = MonthlyBudget november [] zeroCents
@@ -199,8 +216,8 @@ spec = do
     it "partial multi-rule funding: a funded category's rule is StatusFunded, an underfunded one's is StatusDue" $
       case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Entertainment", mkCategory (CategoryId 2) (CategoryGroupId 1) "Sport", mkYearMonth 2026 11) of
         (Right cat1, Right cat2, Right november) ->
-          let rule1 = unsafeReconstructRecurringRule (RecurringRuleId 1) "Netflix" "Netflix" cat1.id (cents 1500) CadenceMonthly 15 Nothing False Nothing
-              rule2 = unsafeReconstructRecurringRule (RecurringRuleId 2) "Gym" "Gym" cat2.id (cents 3000) CadenceMonthly 1 Nothing False Nothing
+          let rule1 = testRule (RecurringRuleId 1) "Netflix" "Netflix" cat1.id (cents 1500) CadenceMonthly 15 Nothing False Nothing
+              rule2 = testRule (RecurringRuleId 2) "Gym" "Gym" cat2.id (cents 3000) CadenceMonthly 1 Nothing False Nothing
               cm1 = CategoryMonth cat1.id november (cents 1500) zeroCents zeroCents
               cm2 = CategoryMonth cat2.id november (cents 1000) zeroCents zeroCents
               mb = MonthlyBudget november [cm1, cm2] zeroCents
