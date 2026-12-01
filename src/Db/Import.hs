@@ -9,12 +9,15 @@ module Db.Import
   , commitImportBatch
   ) where
 
-import Data.Either (isRight)
+import Control.Monad.Except (ExceptT (ExceptT), throwError)
+import Control.Monad.IO.Class (liftIO)
+import Data.List (find)
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import Data.Time (Day, diffDays)
 import Database.SQLite.Simple (Connection, Only, query)
+import Db.Category (listCategories)
 import Db.Transaction
   ( attachImportHash
   , insertInflow
@@ -22,7 +25,9 @@ import Db.Transaction
   , insertTransferWithHashesInTx
   , listTransactionsForAccount
   )
-import Db.Tx (withImmediateTransaction)
+import Db.Tx (withImmediateTransactionE)
+import Domain.Category (Category, isArchivedCategory)
+import Domain.Error (DomainError (ArchivedCategory))
 import Domain.Import (DuplicateStatus (..), ImportedRow (..))
 import Domain.Transaction (Transaction, TransactionLine (TransactionLine), transactionAmount)
 import Domain.Types
@@ -112,7 +117,7 @@ data CommitRowInput = CommitRowInput
   } deriving stock (Eq, Show)
 
 -- | The whole @POST \/import\/commit@ batch, in one
--- 'Db.Tx.withImmediateTransaction' (AUDIT-10) — not one transaction
+-- 'Db.Tx.withImmediateTransactionE' (AUDIT-10) — not one transaction
 -- per row, so a mid-batch failure can't leave a half-imported
 -- statement, and two concurrent/duplicate submissions of the same
 -- file can't race each other row by row. Idempotent: a row whose
@@ -120,32 +125,50 @@ data CommitRowInput = CommitRowInput
 -- (counted, not retried or errored) rather than throwing
 -- @SQLITE_CONSTRAINT_UNIQUE@ against the partial unique index — the
 -- same outcome a second, accidental double-click on "Import selected
--- rows" should always have. Returns @(importedCount, skippedCount)@.
-commitImportBatch :: Connection -> AccountId -> [CommitRowInput] -> IO (Int, Int)
-commitImportBatch conn targetAccountId rows = withImmediateTransaction conn $ do
-  written <- traverse (commitOneRow conn targetAccountId) rows
+-- rows" should always have. Any other 'DomainError' (AUDIT-23 — e.g. a
+-- category archived, or an account archived, concurrently with this
+-- very commit) now rolls back the *entire* batch instead of silently
+-- discarding just that one row's write via @isRight@: "Api.Import"
+-- surfaces the failure as a @400@, with nothing imported, rather than
+-- a cheerful "N row(s) imported" that quietly undercounts. Returns
+-- @(importedCount, skippedCount)@ on success.
+commitImportBatch :: Connection -> AccountId -> [CommitRowInput] -> IO (Either DomainError (Int, Int))
+commitImportBatch conn targetAccountId rows = withImmediateTransactionE conn $ do
+  categories <- liftIO (listCategories conn)
+  written <- traverse (commitOneRow conn targetAccountId categories) rows
   let imported = length (filter id written)
   pure (imported, length rows - imported)
 
-commitOneRow :: Connection -> AccountId -> CommitRowInput -> IO Bool
-commitOneRow conn targetAccountId row = do
-  alreadyImported <- transactionExistsWithHash conn targetAccountId (criHash row)
+-- | Re-checks the target category's existence\/archived status against
+-- a fresh, in-transaction read (AUDIT-23) — "Api.Import"'s own
+-- @resolveCommitRow@ already checked this against a *pre*-transaction
+-- snapshot of @categories@, which a concurrent archive landing between
+-- that check and this commit (or between two rows of the same large
+-- batch) could since have invalidated.
+commitOneRow :: Connection -> AccountId -> [Category] -> CommitRowInput -> ExceptT DomainError IO Bool
+commitOneRow conn targetAccountId categories row = do
+  alreadyImported <- liftIO (transactionExistsWithHash conn targetAccountId (criHash row))
   if alreadyImported
     then pure False
     else case criAction row of
       CommitInflow ->
-        True <$ insertInflow conn targetAccountId (criDay row) (criPayee row) Cleared (criAmount row) (Just (criHash row))
-      CommitCategory cid ->
-        isRight
-          <$> insertSpendingInTx
-            conn
-            targetAccountId
-            (criDay row)
-            (criPayee row)
-            Cleared
-            (TransactionLine cid (criAmount row) :| [])
-            (Just (criHash row))
-      CommitTransfer _otherAccountId (Just existingLegId) -> attachImportHash conn targetAccountId existingLegId (criHash row)
+        True <$ liftIO (insertInflow conn targetAccountId (criDay row) (criPayee row) Cleared (criAmount row) (Just (criHash row)))
+      CommitCategory cid -> do
+        case find ((== cid) . (.id)) categories of
+          Just cat | not (isArchivedCategory cat) -> pure ()
+          _ -> throwError ArchivedCategory
+        True
+          <$ ExceptT
+            ( insertSpendingInTx
+                conn
+                targetAccountId
+                (criDay row)
+                (criPayee row)
+                Cleared
+                (TransactionLine cid (criAmount row) :| [])
+                (Just (criHash row))
+            )
+      CommitTransfer _otherAccountId (Just existingLegId) -> liftIO (attachImportHash conn targetAccountId existingLegId (criHash row))
       CommitTransfer otherAccountId Nothing ->
         -- Direction, and which leg gets the hash, both follow the
         -- *sign* of this row's own amount on targetAccountId: negative
@@ -156,7 +179,7 @@ commitOneRow conn targetAccountId row = do
               | criAmount row < zeroCents =
                   (targetAccountId, otherAccountId, negateCents (criAmount row), (Just (criHash row), Nothing))
               | otherwise = (otherAccountId, targetAccountId, criAmount row, (Nothing, Just (criHash row)))
-        in isRight <$> insertTransferWithHashesInTx conn (fromAccountId, toAccountId) (criDay row) Cleared transferAmount hashes
+        in True <$ ExceptT (insertTransferWithHashesInTx conn (fromAccountId, toAccountId) (criDay row) Cleared transferAmount hashes)
 
 transactionExistsWithHash :: Connection -> AccountId -> ImportHash -> IO Bool
 transactionExistsWithHash conn aid hash = do

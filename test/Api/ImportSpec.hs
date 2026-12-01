@@ -17,6 +17,7 @@ import Network.HTTP.Types
   , methodGet
   , methodPost
   , status200
+  , status400
   , status403
   , status413
   )
@@ -208,7 +209,7 @@ spec = describe "Api.Import (Track C §4.2)" $ do
         simpleStatus resp `shouldBe` status200
         bodyContains "Invalid import submission" resp `shouldBe` True
 
-    it "skips (does not import) a row whose chosen category has since been archived" $
+    it "AUDIT-23: a checked row whose chosen category has since been archived aborts the whole commit with a 400, instead of silently importing 0 rows as if nothing were wrong" $
       withRawTestApp $ \(csrf, app) -> do
         _ <- createAccount app csrf
         _ <- createCategoryGroup app csrf "Everyday"
@@ -233,8 +234,32 @@ spec = describe "Api.Import (Track C §4.2)" $ do
                 , ("row0_existingId", "")
                 ]
             )
-        simpleStatus resp `shouldBe` status200
-        bodyContains "0 row(s) imported" resp `shouldBe` True
+        simpleStatus resp `shouldBe` status400
+        bodyContains "Row 1" resp `shouldBe` True
+        bodyContains "archived" resp `shouldBe` True
+
+    it "AUDIT-23: a checked row with no category selected (the disabled placeholder's empty action) aborts the commit with a 400, writing nothing" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        resp <-
+          srequest'
+            app
+            ( commitRequest
+                [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf]
+                [ ("targetAccountId", "1")
+                , ("rowCount", "1")
+                , ("row0_selected", "on")
+                , ("row0_date", "2026-11-15")
+                , ("row0_amount", "-5.00")
+                , ("row0_payee", "Groceries Shop")
+                , ("row0_hash", "no-category-hash")
+                , ("row0_action", "")
+                , ("row0_existingId", "")
+                ]
+            )
+        simpleStatus resp `shouldBe` status400
+        bodyContains "Row 1" resp `shouldBe` True
+        bodyContains "missing category selection" resp `shouldBe` True
 
 -- | Creates "Checking" (id 1, since this is a fresh test database) so
 -- the preview tests have a real target account to post against.

@@ -23,7 +23,7 @@ module Api.Import
   , importServer
   ) where
 
-import Control.Monad (guard, when)
+import Control.Monad (when)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.ByteString.Lazy.Char8 as LBS8
@@ -37,7 +37,7 @@ import qualified Data.Text.Encoding.Error as TextEncodingError
 import Database.SQLite.Simple (Connection)
 import Lucid
 import Lucid.Base (makeAttribute)
-import Network.HTTP.Types (status200, status404)
+import Network.HTTP.Types (Status, status200, status400, status404)
 import Network.Wai
   ( Request
   , Response
@@ -114,7 +114,15 @@ notFound :: Response
 notFound = responseLBS status404 [("Content-Type", "text/plain; charset=utf-8")] "Not Found"
 
 htmlResponse :: Html () -> Response
-htmlResponse html = responseLBS status200 [("Content-Type", "text/html; charset=utf-8")] (renderBS html)
+htmlResponse = htmlResponseStatus status200
+
+-- | Like 'htmlResponse', but under a caller-chosen status — AUDIT-23:
+-- an invalid \/import\/commit submission (whether rejected before
+-- ever calling 'Db.Import.commitImportBatch', or because that batch
+-- itself rolled back) is a client error, not the bare @200@ a
+-- cheerful "row(s) imported" success deserves.
+htmlResponseStatus :: Status -> Html () -> Response
+htmlResponseStatus status html = responseLBS status [("Content-Type", "text/html; charset=utf-8")] (renderBS html)
 
 isHxRequest :: Request -> Bool
 isHxRequest req = lookup "HX-Request" (requestHeaders req) == Just "true"
@@ -374,12 +382,40 @@ handleCommit env req conn = do
     (Just aid, Just rowCount)
       | rowCount < 0 || rowCount > maxCommitRows -> pure invalidSubmission
       | Just targetAccount <- lookupAccount aid accounts, not (isArchived targetAccount) -> do
-          let inputs = [r | i <- [0 .. rowCount - 1], Just r <- [resolveCommitRow targetAccount accounts categories params i]]
-          (imported, skipped) <- commitImportBatch conn targetAccount.id inputs
-          pure
-            ( htmlResponse
-                (wrapPage env req Nothing (Just (summaryText imported skipped)) (uploadForm (appCsrfToken env) accounts Nothing))
-            )
+          let resolved = [resolveCommitRow targetAccount accounts categories params i | i <- [0 .. rowCount - 1]]
+              invalidRows = [err | Left err <- resolved]
+              inputs = [r | Right (Just r) <- resolved]
+          -- AUDIT-23: a checked-but-invalid row (an unselected
+          -- category, an archived target, ...) used to be silently
+          -- dropped here, so "OK: N row(s) imported" could quietly
+          -- undercount what the user actually asked for. Any such row
+          -- now aborts the whole commit — before 'commitImportBatch'
+          -- ever runs — with a 400 naming every offending row.
+          if not (null invalidRows)
+            then
+              pure
+                ( htmlResponseStatus
+                    status400
+                    (wrapPage env req (Just (invalidRowsMessage invalidRows)) Nothing (uploadForm (appCsrfToken env) accounts Nothing))
+                )
+            else do
+              result <- commitImportBatch conn targetAccount.id inputs
+              case result of
+                -- AUDIT-23: commitImportBatch itself now rolls back
+                -- the *entire* batch on any DomainError (e.g. a
+                -- concurrent archive mid-batch) instead of silently
+                -- discarding just that one row's write.
+                Left _ ->
+                  pure
+                    ( htmlResponseStatus
+                        status400
+                        (wrapPage env req (Just "Could not import: nothing was imported. Please try again.") Nothing (uploadForm (appCsrfToken env) accounts Nothing))
+                    )
+                Right (imported, skipped) ->
+                  pure
+                    ( htmlResponse
+                        (wrapPage env req Nothing (Just (summaryText imported skipped)) (uploadForm (appCsrfToken env) accounts Nothing))
+                    )
       | otherwise -> pure invalidSubmission
     _ -> pure invalidSubmission
 
@@ -388,49 +424,67 @@ summaryText imported 0 = Text.pack (show imported) <> " row(s) imported."
 summaryText imported skipped =
   Text.pack (show imported) <> " row(s) imported (" <> Text.pack (show skipped) <> " already imported, skipped)."
 
+-- | One 1-based row number and a short, specific reason it failed
+-- re-validation — e.g. @(3, "missing category selection")@.
+invalidRowsMessage :: [(Int, Text)] -> Text
+invalidRowsMessage errs =
+  "Could not import: nothing was imported. " <> Text.intercalate "; " (map rowMessage errs) <> "."
+  where
+    rowMessage (rowNum, reason) = "Row " <> Text.pack (show rowNum) <> ": " <> reason
+
 -- | Re-validates and resolves one posted row into a
--- 'Db.Import.CommitRowInput', or 'Nothing' if it wasn't checked, is
--- malformed, or its action's target no longer exists\/is archived
--- (AUDIT-10) — every check here runs again at commit time, never
--- trusting what the preview page rendered minutes earlier.
-resolveCommitRow :: Account -> [Account] -> [Category] -> [Param] -> Int -> Maybe CommitRowInput
-resolveCommitRow targetAccount accounts categories params i = do
-  guard selected
-  day <- field "date" >>= parseIsoDashedDate
-  amount <- field "amount" >>= parseSignedEuros
-  guard (amount /= zeroCents)
-  rawPayee <- field "payee"
-  payee <- either (const Nothing) Just (validatePayee rawPayee)
-  hashRaw <- field "hash"
-  actionText <- field "action"
-  action <- resolveAction actionText
-  pure (CommitRowInput day amount payee (ImportHash hashRaw) action)
+-- 'Db.Import.CommitRowInput' (AUDIT-10 — every check here runs again
+-- at commit time, never trusting what the preview page rendered
+-- minutes earlier): @Right Nothing@ for a row that wasn't even
+-- checked (silently skipped, same as always); @Left (rowNum, reason)@
+-- for a row that *was* checked but is malformed, missing its category
+-- selection, or names an invalid\/archived target (AUDIT-23 — this
+-- used to be silently dropped as 'Nothing', indistinguishable from an
+-- unchecked row); @Right (Just input)@ once it's fully valid.
+resolveCommitRow :: Account -> [Account] -> [Category] -> [Param] -> Int -> Either (Int, Text) (Maybe CommitRowInput)
+resolveCommitRow targetAccount accounts categories params i
+  | not selected = Right Nothing
+  | otherwise = either (Left . (,) (i + 1)) (Right . Just) checked
   where
     field suffix = lookupParam (fieldName suffix) params
     selected = field "selected" == Just "on"
     fieldName suffix = "row" <> Text.pack (show i) <> "_" <> suffix
 
-    resolveAction :: Text -> Maybe CommitAction
+    checked :: Either Text CommitRowInput
+    checked = do
+      day <- maybe (Left "missing or invalid date") Right (field "date" >>= parseIsoDashedDate)
+      amount <- maybe (Left "missing or invalid amount") Right (field "amount" >>= parseSignedEuros)
+      when (amount == zeroCents) (Left "amount must not be zero")
+      rawPayee <- maybe (Left "missing payee") Right (field "payee")
+      payee <- either (const (Left "invalid payee")) Right (validatePayee rawPayee)
+      hashRaw <- maybe (Left "missing row hash") Right (field "hash")
+      actionText <- maybe (Left "missing action") Right (field "action")
+      action <- resolveAction actionText
+      pure (CommitRowInput day amount payee (ImportHash hashRaw) action)
+
+    resolveAction :: Text -> Either Text CommitAction
     resolveAction actionText
-      | actionText == "inflow" = Just CommitInflow
-      | Just catIdText <- Text.stripPrefix "category:" actionText = do
-          cid <- CategoryId <$> parseInt64Text catIdText
-          cat <- find ((== cid) . (.id)) categories
-          guard (not (isArchivedCategory cat))
-          pure (CommitCategory cid)
-      | Just otherIdText <- Text.stripPrefix "transfer:" actionText = do
-          otherId <- parseAccountIdText otherIdText
-          otherAcc <- lookupAccount otherId accounts
-          guard (otherId /= targetAccount.id && not (isArchived otherAcc) && sameBudgetStatus otherAcc targetAccount)
-          -- Only ever carries a real id when "Domain.Import"'s own
-          -- duplicate classification already matched this exact row
-          -- against an existing transaction on *this* account during
-          -- preview (see 'Db.Import.possibleMatch') — a forged id
-          -- that doesn't actually meet AUDIT-11's scoped WHERE clause
-          -- (same account, still a transfer, still unhashed) is
-          -- safely rejected there, not here.
-          pure (CommitTransfer otherId (field "existingId" >>= parseTransactionIdParam))
-      | otherwise = Nothing
+      | actionText == "inflow" = Right CommitInflow
+      | Just catIdText <- Text.stripPrefix "category:" actionText =
+          case CategoryId <$> parseInt64Text catIdText >>= \cid -> find ((== cid) . (.id)) categories of
+            Just cat | not (isArchivedCategory cat) -> Right (CommitCategory cat.id)
+            _ -> Left "selected category no longer exists or is archived"
+      | Just otherIdText <- Text.stripPrefix "transfer:" actionText =
+          case parseAccountIdText otherIdText >>= \otherId -> lookupAccount otherId accounts of
+            Just otherAcc
+              | otherAcc.id /= targetAccount.id && not (isArchived otherAcc) && sameBudgetStatus otherAcc targetAccount ->
+                  -- Only ever carries a real id when "Domain.Import"'s
+                  -- own duplicate classification already matched this
+                  -- exact row against an existing transaction on
+                  -- *this* account during preview (see
+                  -- 'Db.Import.possibleMatch') — a forged id that
+                  -- doesn't actually meet AUDIT-11's scoped WHERE
+                  -- clause (same account, still a transfer, still
+                  -- unhashed) is safely rejected there, not here.
+                  Right (CommitTransfer otherAcc.id (field "existingId" >>= parseTransactionIdParam))
+            _ -> Left "selected transfer target no longer exists, is archived, or isn't a valid transfer target"
+      | actionText == "" = Left "missing category selection"
+      | otherwise = Left "invalid action"
 
 -- * Small, shared parsers (no 'Prelude.read')
 
