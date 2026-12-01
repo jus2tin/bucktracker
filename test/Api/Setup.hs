@@ -39,6 +39,7 @@ import Api (application)
 import Api.Middleware (CsrfToken (unCsrfToken), generateCsrfToken)
 import Api.Monad (AppEnv (AppEnv))
 import Control.Applicative ((<|>))
+import Control.Concurrent.MVar (newMVar)
 import Control.Exception (bracket)
 import qualified Data.Vault.Lazy as Vault
 import Data.Bifunctor (bimap)
@@ -74,7 +75,8 @@ withRawTestApp action =
       staticDir <- (</> "static") <$> getDataDir
       csrfToken <- generateCsrfToken
       multipartVaultKey <- Vault.newKey
-      let env = AppEnv pool staticDir testPort csrfToken (dir </> "test.db") multipartVaultKey
+      backupLock <- newMVar ()
+      let env = AppEnv pool staticDir testPort csrfToken (dir </> "test.db") multipartVaultKey backupLock
       action (csrfToken, application env)
   where
     -- 'openTempFile' (not 'System.Directory.createTempDirectory',

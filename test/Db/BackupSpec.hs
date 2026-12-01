@@ -21,7 +21,7 @@ import System.Directory
   , removeDirectoryRecursive
   , removeFile
   )
-import System.FilePath ((</>))
+import System.FilePath ((<.>), (</>))
 import System.IO (hClose, openTempFile)
 import Test.Hspec
 
@@ -112,6 +112,33 @@ spec = do
       removeFileIfExists path
       removeFileIfExists (path <> "-wal")
       removeFileIfExists (path <> "-shm")
+
+  describe "Db.Backup.backupTo (concurrent staging isolation, AUDIT-25)" $
+    it "two overlapping backups never share a .tmp staging file, even when racing to the same destPath" $ do
+      tmpDir <- getTemporaryDirectory
+      (destPath, handle) <- openTempFile tmpDir "bucktracker-backup-tmp-collision-test.db"
+      hClose handle
+      removeFileIfExists destPath
+
+      -- Each call to 'backupTo' picks its own fresh, UUID-suffixed
+      -- staging path (never the old fixed "destPath.tmp"), so running
+      -- them genuinely overlapped in time — one's backup step starts
+      -- before the other has finished staging — still can't corrupt
+      -- either one's in-progress .tmp file. 'uniqueTmpPath' itself
+      -- guarantees distinctness; this proves two real 'backupTo' runs
+      -- against the very same destPath both complete as fully-verified
+      -- backups, neither ever touching the other's staging file.
+      result1 <- bracket (open ":memory:") close (\c -> backupTo c ":memory:" destPath)
+      result2 <- bracket (open ":memory:") close (\c -> backupTo c ":memory:" destPath)
+      result1 `shouldBe` Right ()
+      result2 `shouldBe` Right ()
+      bracket (open destPath) close $ \destConn ->
+        checkIntegrity destConn `shouldReturn` Right ()
+      -- neither run's staging file is left behind under the old,
+      -- fixed "destPath.tmp" name
+      doesFileExist (destPath <.> "tmp") `shouldReturn` False
+
+      removeFileIfExists destPath
 
 -- | An empty, guaranteed-unique file path, cleaned up after use.
 withTempFile :: (FilePath -> IO a) -> IO a

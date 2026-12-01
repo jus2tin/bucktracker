@@ -4,12 +4,13 @@ import Api (application)
 import Api.Middleware (generateCsrfToken)
 import Api.Monad (AppEnv (AppEnv))
 import Config (Config (configDbPath, configPort), loadConfig)
+import Control.Concurrent.MVar (newMVar)
 import Control.Exception (SomeException, bracket)
 import qualified Data.Vault.Lazy as Vault
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Db.Backup (BackupError, checkIntegrity, createTimestampedBackup, backupTo)
-import Db.Pool (closePool, createPool, withConnection)
+import Db.Pool (MaintenanceOpenError (MissingDatabaseFile), closePool, createPool, openExistingForMaintenance)
 import Network.HTTP.Types (hContentType, status500)
 import Network.Wai (Response, responseLBS)
 import Network.Wai.Handler.Warp (defaultSettings, runSettings, setHost, setOnExceptionResponse, setPort)
@@ -55,13 +56,16 @@ runServer config = do
   -- Also generated once per process (AUDIT-24) — see
   -- 'Api.Monad.appMultipartVaultKey'.
   multipartVaultKey <- Vault.newKey
+  -- Also created once per process (AUDIT-25) — see
+  -- 'Api.Monad.appBackupLock'.
+  backupLock <- newMVar ()
   -- 'bracket' (not a bare 'createPool'/let-it-leak): on a graceful
   -- shutdown (Ctrl-C/SIGTERM) or a Warp startup failure (e.g. the port
   -- is already in use), 'closePool' still runs and checkpoints the WAL
   -- back into the main database file (Track B §1.2) instead of leaving
   -- a @.db-wal@ for the next start to deal with.
   bracket (createPool (configDbPath config)) closePool $ \pool -> do
-    let env = AppEnv pool staticDir (configPort config) csrfToken (configDbPath config) multipartVaultKey
+    let env = AppEnv pool staticDir (configPort config) csrfToken (configDbPath config) multipartVaultKey backupLock
     putStrLn ("bucktracker: database ready at " <> configDbPath config <> " (migrations applied).")
     putStrLn ("bucktracker: listening on http://localhost:" <> show (configPort config))
     -- Warp's plain 'run' binds to every network interface (defaultSettings'
@@ -84,36 +88,47 @@ genericErrorResponse :: SomeException -> Response
 genericErrorResponse _ =
   responseLBS status500 [(hContentType, "text/plain; charset=utf-8")] "Internal Server Error"
 
--- | @--integrity-check@: opens the configured database, runs
+-- | @--integrity-check@: opens the configured database read-only
+-- (AUDIT-25 — never 'createPool': that would create an empty database
+-- on a typo'd path, switch @journal_mode@ to @WAL@, and run pending
+-- migrations before this ever gets to inspect anything), runs
 -- @PRAGMA integrity_check@, and exits non-zero with the reasons on
--- stderr if it's anything other than @"ok"@. Also what Track B §1.2's
--- waiting CI smoke test calls.
+-- stderr if it's anything other than @"ok"@ — or if the database file
+-- doesn't exist at all. Also what Track B §1.2's waiting CI smoke test
+-- calls.
 runIntegrityCheck :: Config -> IO ()
-runIntegrityCheck config =
-  bracket (createPool (configDbPath config)) closePool $ \pool -> do
-    result <- withConnection pool checkIntegrity
-    case result of
-      Right () -> putStrLn "bucktracker: integrity_check OK" >> exitSuccess
-      Left reasons -> hPutStrLn stderr (integrityFailureMessage reasons) >> exitFailure
+runIntegrityCheck config = do
+  outcome <- openExistingForMaintenance True (configDbPath config) checkIntegrity
+  case outcome of
+    Left err -> reportMaintenanceOpenError err
+    Right (Right ()) -> putStrLn "bucktracker: integrity_check OK" >> exitSuccess
+    Right (Left reasons) -> hPutStrLn stderr (integrityFailureMessage reasons) >> exitFailure
 
 integrityFailureMessage :: [Text] -> String
 integrityFailureMessage reasons = "bucktracker: integrity_check FAILED: " <> Text.unpack (Text.intercalate "; " reasons)
 
 -- | @--backup@ (no destination): a timestamped, retention-pruned
 -- snapshot alongside the database (@\<dbDir\>\/backups\/manual-*.db@,
--- keeping the newest 20).
+-- keeping the newest 20). Opens the source via
+-- 'openExistingForMaintenance' @False@ (AUDIT-25): not read-only, since
+-- the online backup API needs ordinary query access to the source
+-- connection, but still never creates the database, switches its
+-- journal mode, or runs migrations the way 'createPool' would.
 runManualBackup :: Config -> IO ()
-runManualBackup config =
-  bracket (createPool (configDbPath config)) closePool $ \pool -> do
-    result <- withConnection pool (\conn -> createTimestampedBackup conn (configDbPath config) "manual" 20)
-    reportBackupResult result
+runManualBackup config = do
+  outcome <- openExistingForMaintenance False (configDbPath config) (\conn -> createTimestampedBackup conn (configDbPath config) "manual" 20)
+  either reportMaintenanceOpenError reportBackupResult outcome
 
 -- | @--backup DEST@: a verified backup at an exact, caller-chosen path.
+-- Same 'openExistingForMaintenance' treatment as 'runManualBackup'.
 runBackupTo :: Config -> FilePath -> IO ()
-runBackupTo config dest =
-  bracket (createPool (configDbPath config)) closePool $ \pool -> do
-    result <- withConnection pool (\conn -> backupTo conn (configDbPath config) dest)
-    reportBackupResult (fmap (const dest) result)
+runBackupTo config dest = do
+  outcome <- openExistingForMaintenance False (configDbPath config) (\conn -> backupTo conn (configDbPath config) dest)
+  either reportMaintenanceOpenError (reportBackupResult . fmap (const dest)) outcome
+
+reportMaintenanceOpenError :: MaintenanceOpenError -> IO ()
+reportMaintenanceOpenError (MissingDatabaseFile path) =
+  hPutStrLn stderr ("bucktracker: no database file at " <> path) >> exitFailure
 
 reportBackupResult :: Either BackupError FilePath -> IO ()
 reportBackupResult (Right path) = putStrLn path >> exitSuccess

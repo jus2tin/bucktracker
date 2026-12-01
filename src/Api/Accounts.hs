@@ -33,7 +33,8 @@ import Api.Html
   , xText_
   )
 import Api.Middleware (CsrfToken)
-import Api.Monad (AppM, askCsrfToken, askDbPath, withConn)
+import Api.Monad (AppM, askBackupLock, askCsrfToken, askDbPath, withConn)
+import Control.Concurrent.MVar (withMVar)
 import Api.Money (centsToEuroText, parseSignedEuros)
 import qualified Db.Account as Db
 import Db.Backup (createTimestampedBackup)
@@ -210,8 +211,12 @@ createBackupHandler :: Maybe Text -> AppM (Html ())
 createBackupHandler hx = do
   csrf <- askCsrfToken
   dbPath <- askDbPath
+  backupLock <- askBackupLock
   withConn $ \conn -> do
-    result <- createTimestampedBackup conn dbPath "bucktracker" 20
+    -- AUDIT-25: serialized via appBackupLock, so two concurrent clicks
+    -- on "Create Backup" never race Db.Backup.uniqueBackupPath's own
+    -- existence check against each other.
+    result <- withMVar backupLock (\() -> createTimestampedBackup conn dbPath "bucktracker" 20)
     case result of
       Left _ -> withError conn csrf hx "Could not create backup."
       Right path ->
