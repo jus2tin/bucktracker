@@ -5,6 +5,7 @@
 module Db.Assignment
   ( setAssignment
   , setAssignmentIfActive
+  , setAssignmentsBatchIfActive
   , listAssignmentsForMonth
   , listAllAssignments
   ) where
@@ -58,6 +59,26 @@ setAssignmentIfActive dbConn cid ym amount = withImmediateTransactionE (unwrapDb
     (Only archivedAt : _) -> do
       when (isJust archivedAt) (throwError ArchivedCategory)
       liftIO (setAssignment dbConn cid ym amount)
+
+-- | The batch form of 'setAssignmentIfActive' (Track UX Step UX-3's
+-- payday allocation loop — "Copy Last Month"\/"Fund Recurring" both
+-- write several @(category, amount)@ pairs in one click): every target
+-- 'CategoryId' is checked to exist and be unarchived *before* any row
+-- is written, all inside one 'withImmediateTransactionE', so a batch
+-- that includes even one bad id writes nothing at all rather than
+-- silently applying a partial subset. Returns the number of rows
+-- upserted on success.
+setAssignmentsBatchIfActive :: DbConn -> YearMonth -> [(CategoryId, Cents)] -> IO (Either DomainError Int)
+setAssignmentsBatchIfActive dbConn ym assignmentsBatch = withImmediateTransactionE (unwrapDbConn dbConn) $ do
+  mapM_ checkActive assignmentsBatch
+  liftIO (mapM_ (\(cid, amount) -> setAssignment dbConn cid ym amount) assignmentsBatch)
+  pure (length assignmentsBatch)
+  where
+    checkActive (cid, _) = do
+      rows <- liftIO (query (unwrapDbConn dbConn) "SELECT archived_at FROM categories WHERE id = ?" (Only cid) :: IO [Only (Maybe Text)])
+      case rows of
+        [] -> throwError ArchivedCategory
+        (Only archivedAt : _) -> when (isJust archivedAt) (throwError ArchivedCategory)
 
 listAssignmentsForMonth :: DbConn -> YearMonth -> IO [Assignment]
 listAssignmentsForMonth dbConn ym =

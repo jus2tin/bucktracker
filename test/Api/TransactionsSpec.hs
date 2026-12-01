@@ -147,6 +147,35 @@ spec = withTestApp $ do
       liftIO (bodyContains "123.45" response `shouldBe` True)
       liftIO (bodyContains "Ready to Assign" response `shouldBe` True)
 
+    it "renders the Payday Allocation CTA ('Allocate now ->', linking to /budget?month=YYYY-MM) once Ready to Assign is positive (Track UX Step UX-3)" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      day <- liftIO today
+      let month = take 7 day
+      response <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "123.45")]
+      liftIO (bodyContains "Payday check" response `shouldBe` True)
+      liftIO (bodyContains "Allocate now" response `shouldBe` True)
+      liftIO (bodyContains ("/budget?month=" <> month) response `shouldBe` True)
+
+    it "renders the same Payday Allocation CTA from the global quick-add dialog's panel (Track UX Step UX-3)" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      day <- liftIO today
+      let month = take 7 day
+      response <-
+        postHtmlFormHx
+          "/transactions/inflow"
+          [ ("inflowAccountId", "1")
+          , ("inflowDate", day)
+          , ("inflowPayee", "Salary")
+          , ("inflowAmount", "123.45")
+          , ("quickAddSource", "quick-add")
+          ]
+      liftIO (bodyContains "id=\"quick-add-panel\"" response `shouldBe` True)
+      liftIO (bodyContains "Allocate now" response `shouldBe` True)
+      liftIO (bodyContains ("/budget?month=" <> month) response `shouldBe` True)
+
     it "escapes a <script>/& payload in a payee instead of rendering it as live HTML (AUDIT-33 XSS regression)" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
       day <- liftIO today

@@ -37,6 +37,13 @@
   border-color: var(--pico-form-element-valid-border-color);
   border-inline-start-color: var(--pico-ins-color);
 }
+/* Payday Allocation CTA (Api.View.Common.paydayCtaBanner, Track UX
+   Step UX-3) — an informational nudge, not an error/success outcome,
+   so it keeps the primary color instead of either of those. */
+.banner.action {
+  color: var(--pico-primary);
+  border-inline-start-color: var(--pico-primary);
+}
 
 /* Horizontal month navigation bar on /budget and /transactions. Kept
    as a <ul> (never a <nav>), since fragment-vs-page tests check for
@@ -76,16 +83,99 @@ ul.month-nav a:hover {
   background-color: var(--pico-card-background-color);
 }
 
-/* Ready to Assign callout on /budget. */
-.rta-banner {
-  display: inline-block;
+/* Sticky Ready to Assign bar on /budget (Api.View.Budget.rtaBar, Track
+   UX Step UX-3) — replaces the old, static .rta-banner. Color/border
+   vary by state (positive/zero/overassigned) so the state reads at a
+   glance without relying on color alone (WCAG 1.4.1). */
+.rta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
   padding: 0.6rem 1rem;
+  border: 1px solid var(--pico-muted-border-color);
+  border-inline-start-width: 0.25rem;
+  border-radius: var(--pico-border-radius);
+  background-color: var(--pico-card-background-color);
+  margin-block-end: var(--pico-spacing);
+}
+.rta-bar-label {
+  margin: 0;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  background-color: var(--pico-card-background-color);
-  border: 1px solid var(--pico-muted-border-color);
-  border-radius: var(--pico-border-radius);
+}
+.rta-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+.rta-positive {
+  border-inline-start-color: var(--pico-primary);
+}
+.rta-zero {
+  border-inline-start-color: var(--pico-ins-color);
+}
+.rta-overassigned {
+  border-inline-start-color: var(--pico-del-color);
+  color: var(--pico-del-color);
+}
+
+/* Inline category/group management drawer on /budget (Track UX Step
+   UX-3) — collapsed by default, same shape as the /transactions entry
+   drawers. */
+details.manage-categories-drawer {
   margin-block-end: var(--pico-spacing);
+}
+.archived-categories {
+  margin-block-start: 0.75rem;
+}
+.archived-categories-label {
+  font-size: 0.82rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--pico-muted-color);
+  margin-block-end: 0.4rem;
+}
+.archived-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.3rem 0;
+  border-block-end: 1px solid var(--pico-muted-border-color);
+}
+
+/* Per-row Rename/Reorder/Archive controls on /budget's group/category
+   rows (.row-actions is already shared with /transactions' own
+   per-row controls). */
+details.rename-toggle {
+  display: inline-block;
+  margin: 0;
+  border: 0;
+  outline: 0;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+}
+details.rename-toggle > summary[role="button"] {
+  display: inline-flex;
+  padding: 0.25rem 0.6rem;
+  font-size: 0.8125rem;
+  line-height: 1.2;
+  inline-size: auto;
+  margin: 0;
+}
+details.rename-toggle > form {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-block-start: 0.35rem;
+}
+details.rename-toggle input[type="text"] {
+  inline-size: 10rem;
+  margin: 0;
+  padding: 0.2rem 0.45rem;
+  height: auto;
 }
 
 /* Category-group section headings on /budget. */

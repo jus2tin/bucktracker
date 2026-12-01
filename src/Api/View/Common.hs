@@ -20,6 +20,10 @@ module Api.View.Common
   , pageOrFragmentWithStrip
   , reconcileForm
 
+    -- * Payday Allocation CTA (Track UX Step UX-3)
+  , paydayCtaIfPositive
+  , paydayCtaBanner
+
     -- * Id rendering
   , idText
   , accountIdText
@@ -68,6 +72,7 @@ import Api.Money (centsToEuroText)
 import Db.Transaction (AccountStripItem (..))
 import Domain.Account (Account)
 import qualified Domain.Account as Account (isArchived, isOnBudget)
+import Domain.Budget (MonthlyBudget (..), budgetFor)
 import Domain.Category (Category, CategoryGroup)
 import Domain.Types
   ( AccountId (AccountId)
@@ -81,6 +86,7 @@ import Domain.Types
   , nextYearMonth
   , prevYearMonth
   , yearMonthToText
+  , zeroCents
   )
 
 -- | @\<- Prev | YYYY-MM | Next -\>@ against @\<basePath\>?month=YYYY-MM@
@@ -330,3 +336,29 @@ groupNameMap groups = Map.fromList [(g.id, g.name) | g <- groups]
 -- the "—" placeholder every per-page @*NameFor@ helper already used.
 lookupNameOrDash :: Ord k => Map k Text -> k -> Text
 lookupNameOrDash m k = fromMaybe "—" (Map.lookup k m)
+
+-- * Payday Allocation CTA (Track UX Step UX-3)
+
+-- | 'paydayCtaBanner' for @ym@'s own Ready to Assign, taken out of an
+-- already-folded 'MonthlyBudget' history ('Db.Budget.loadBudgetHistory'),
+-- or nothing at all once Ready to Assign isn't actually positive —
+-- shared by 'Api.Transactions.createInflowHandler' (after adding a new
+-- inflow) and 'Api.Import.handleCommit' (after a commit that landed at
+-- least one row with inflow impact), so a fresh payday\/windfall is
+-- never shown as a dead end: there's always a link straight to the one
+-- place that money still needs to go.
+paydayCtaIfPositive :: YearMonth -> [MonthlyBudget] -> Html ()
+paydayCtaIfPositive ym budgets
+  | rta > zeroCents = paydayCtaBanner rta ym
+  | otherwise = mempty
+  where
+    rta = (budgetFor ym budgets).readyToAssign
+
+-- | "Payday check: €X Ready to Assign — Allocate now →", linking
+-- straight to @ym@'s own @\/budget@ view — see 'paydayCtaIfPositive'.
+paydayCtaBanner :: Cents -> YearMonth -> Html ()
+paydayCtaBanner rta ym =
+  div_ [class_ "banner action", role_ "status"] $ do
+    strong_ "Payday check: "
+    toHtml (centsToEuroText rta <> " Ready to Assign — ")
+    a_ [href_ ("/budget?month=" <> yearMonthToText ym)] "Allocate now →"

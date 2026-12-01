@@ -252,6 +252,31 @@ spec = describe "Api.Import (Track C §4.2)" $ do
         bodyContains "Transfer -&gt;" resp `shouldBe` False
         bodyContains "Transfer ->" resp `shouldBe` False
 
+  describe "POST /import/commit Payday Allocation CTA (Track UX Step UX-3)" $
+    it "renders 'Allocate now ->' pointing to /budget?month=YYYY-MM once a committed inflow row leaves Ready to Assign positive" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        resp <-
+          srequest'
+            app
+            ( commitRequest
+                [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf]
+                [ ("targetAccountId", "1")
+                , ("rowCount", "1")
+                , ("row0_selected", "on")
+                , ("row0_date", "2026-11-15")
+                , ("row0_amount", "100.00")
+                , ("row0_payee", "Salary")
+                , ("row0_hash", "payday-cta-hash")
+                , ("row0_action", "inflow")
+                , ("row0_existingId", "")
+                ]
+            )
+        simpleStatus resp `shouldBe` status200
+        bodyContains "Payday check" resp `shouldBe` True
+        bodyContains "Allocate now" resp `shouldBe` True
+        bodyContains "/budget?month=2026-11" resp `shouldBe` True
+
   describe "POST /import/commit server-side validation (AUDIT-10)" $ do
     it "rejects a rowCount above the 5000-row cap without looping or crashing" $
       withRawTestApp $ \(csrf, app) -> do
