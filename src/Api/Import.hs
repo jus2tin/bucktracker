@@ -403,6 +403,16 @@ handleCommit env req conn = do
   case parsed of
     Left reason ->
       pure (htmlResponseStatus status400 (wrapPage env req (Just reason) Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
+    -- AUDIT-24/AUDIT-12: 'parseMultipartCached' may return a parse the
+    -- CSRF middleware cached in the Vault under its own, more
+    -- permissive 'Api.Middleware.csrfMultipartParseOptions' (up to one
+    -- file, for /import/preview's benefit) rather than this handler's
+    -- own 'commitParseOptions' (zero files) — a cached parse already
+    -- containing a file part would otherwise reach here unchecked.
+    -- Defense in depth: reject any file part on this route explicitly,
+    -- regardless of which options actually parsed the body.
+    Right (_params, files) | not (null files) ->
+      pure (htmlResponseStatus status400 (wrapPage env req (Just "This form does not accept file uploads.") Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
     Right (params, _files) -> handleCommitParsed env req conn accounts categories params
 
 -- | 'handleCommit''s body once the request's fields have been parsed

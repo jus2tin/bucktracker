@@ -242,8 +242,11 @@ createInflowHandler hx form = do
     case find ((== aid) . (.id)) accounts of
       Just acc | isArchived acc -> withError conn csrf hx "Cannot add a transaction to an archived account."
       _ -> do
-        _ <- Db.insertInflow conn aid day payee defaultStatus amt Nothing
-        renderDefault conn csrf hx
+        result <- Db.insertInflow conn aid day payee defaultStatus amt Nothing
+        case result of
+          Left ArchivedAccount -> withError conn csrf hx "Cannot add a transaction to an archived account."
+          Left _ -> withError conn csrf hx "Could not create transaction."
+          Right _ -> renderDefault conn csrf hx
 
 editInflowHandler :: Maybe Text -> Int64 -> NewInflowForm -> AppM (Html ())
 editInflowHandler hx rawId form = do

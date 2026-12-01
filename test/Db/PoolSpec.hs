@@ -6,6 +6,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Database.SQLite.Simple (Only (Only), SQLError, close, execute_, open, query_)
 import Db.Account (insertAccount, listAccounts)
+import Db.Backup (checkIntegrity, createTimestampedBackup)
 import Db.Migrations (applyMigration)
 import Db.Pool (MaintenanceOpenError (MissingDatabaseFile), closePool, createPool, openExistingForMaintenance, withConnection)
 import Db.Setup (expectRight)
@@ -120,6 +121,38 @@ spec =
 
       backupFiles <- listDirectory backupsDir
       filter ("pre-migration-" `isPrefixOf`) backupFiles `shouldSatisfy` (not . null)
+
+      removeFileIfExists dbPath
+      removeFileIfExists (dbPath <> "-wal")
+      removeFileIfExists (dbPath <> "-shm")
+      removeIfExists backupsDir
+
+    -- | @--init-db@ (AUDIT-25, app/Main.hs's 'runInitDb') is exactly
+    -- 'createPool' followed by 'closePool' on a path that may not even
+    -- exist yet — this verifies that flow actually leaves behind a
+    -- database that 'openExistingForMaintenance' can then open clean,
+    -- both for an integrity check and for a backup, without ever
+    -- having to boot Warp.
+    it "--init-db (createPool/closePool on a missing path) leaves a database that passes checkIntegrity and a backup" $ do
+      tmpDir <- getTemporaryDirectory
+      let dbPath = tmpDir </> "bucktracker-init-db-test.db"
+          backupsDir = tmpDir </> "backups"
+      removeFileIfExists dbPath
+      removeFileIfExists (dbPath <> "-wal")
+      removeFileIfExists (dbPath <> "-shm")
+      removeIfExists backupsDir
+
+      bracket (createPool dbPath) closePool (\_ -> pure ())
+
+      integrityResult <- openExistingForMaintenance True dbPath checkIntegrity
+      case integrityResult of
+        Right (Right ()) -> pure ()
+        other -> expectationFailure ("expected a clean integrity_check, got " <> show other)
+
+      backupResult <- openExistingForMaintenance False dbPath (\conn -> createTimestampedBackup conn dbPath "manual" 20)
+      case backupResult of
+        Right (Right backupPath) -> doesFileExist backupPath `shouldReturn` True
+        other -> expectationFailure ("expected a successful backup, got " <> show other)
 
       removeFileIfExists dbPath
       removeFileIfExists (dbPath <> "-wal")

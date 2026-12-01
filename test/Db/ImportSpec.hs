@@ -25,13 +25,13 @@ spec = around withTestDb $ do
       acc <- insertAccount conn "Checking" Checking "" >>= expectRight
       let row = mkRow (fromGregorian 2026 11 15) (cents (-340)) "hash-b"
       _ <-
-        Db.insertInflow conn (acc.id) (fromGregorian 2026 11 15) "Coffee" Cleared (cents (-340)) (Just (row.importHash))
+        Db.insertInflow conn (acc.id) (fromGregorian 2026 11 15) "Coffee" Cleared (cents (-340)) (Just (row.importHash)) >>= expectRight
       [(_, status)] <- classifyDuplicates conn (acc.id) [row]
       status `shouldBe` ExactDuplicate
 
     it "classifies a row as PossibleDuplicate when an existing transaction matches on amount within +/-2 days but not hash" $ \conn -> do
       acc <- insertAccount conn "Checking" Checking "" >>= expectRight
-      existingTx <- Db.insertInflow conn (acc.id) (fromGregorian 2026 11 14) "Coffee" Cleared (cents (-340)) Nothing
+      existingTx <- Db.insertInflow conn (acc.id) (fromGregorian 2026 11 14) "Coffee" Cleared (cents (-340)) Nothing >>= expectRight
       let row = mkRow (fromGregorian 2026 11 15) (cents (-340)) "hash-c"
       [(_, status)] <- classifyDuplicates conn (acc.id) [row]
       case status of
@@ -43,7 +43,7 @@ spec = around withTestDb $ do
 
     it "does not soft-match an existing transaction more than 2 days away" $ \conn -> do
       acc <- insertAccount conn "Checking" Checking "" >>= expectRight
-      _ <- Db.insertInflow conn (acc.id) (fromGregorian 2026 11 10) "Coffee" Cleared (cents (-340)) Nothing
+      _ <- Db.insertInflow conn (acc.id) (fromGregorian 2026 11 10) "Coffee" Cleared (cents (-340)) Nothing >>= expectRight
       let row = mkRow (fromGregorian 2026 11 15) (cents (-340)) "hash-d"
       [(_, status)] <- classifyDuplicates conn (acc.id) [row]
       status `shouldBe` NewEntry
@@ -52,7 +52,7 @@ spec = around withTestDb $ do
       acc1 <- insertAccount conn "Checking" Checking "" >>= expectRight
       acc2 <- insertAccount conn "Savings" Checking "" >>= expectRight
       let row = mkRow (fromGregorian 2026 11 15) (cents (-340)) "hash-e"
-      _ <- Db.insertInflow conn (acc1.id) (fromGregorian 2026 11 15) "Coffee" Cleared (cents (-340)) (Just (row.importHash))
+      _ <- Db.insertInflow conn (acc1.id) (fromGregorian 2026 11 15) "Coffee" Cleared (cents (-340)) (Just (row.importHash)) >>= expectRight
       [(_, status)] <- classifyDuplicates conn (acc2.id) [row]
       status `shouldBe` NewEntry
 
@@ -140,7 +140,7 @@ spec = around withTestDb $ do
 
     it "refuses to attach to a non-transfer transaction" $ \conn -> do
       acc <- insertAccount conn "Checking" Checking "" >>= expectRight
-      tx <- Db.insertInflow conn (acc.id) (fromGregorian 2026 11 1) "Salary" Cleared (cents 100000) Nothing
+      tx <- Db.insertInflow conn (acc.id) (fromGregorian 2026 11 1) "Salary" Cleared (cents 100000) Nothing >>= expectRight
       changed <- Db.attachImportHash conn (acc.id) (tx.id) (ImportHash "not-a-transfer")
       changed `shouldBe` False
 

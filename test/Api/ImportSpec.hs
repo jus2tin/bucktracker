@@ -148,6 +148,28 @@ spec = describe "Api.Import (Track C §4.2)" $ do
             (SRequest (mkRequest methodPost "/import/commit" [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf, multipartContentType]) oneFile)
         simpleStatus resp `shouldBe` status400
 
+  describe "POST /import/commit file upload via the Vault-cached multipart parse (AUDIT-24 / AUDIT-12)" $
+    -- The non-JS, no-X-CSRF-Token-header path makes 'Api.Middleware.checkFinalCsrf'
+    -- parse this exact multipart body itself (to find its own _csrf
+    -- field), under its own, more permissive 1-file options — then
+    -- caches that very parse result in the Vault for "Api.Import" to
+    -- read back. Without a file-part check of its own, 'handleCommit'
+    -- would return that cached (params, files) pair straight through,
+    -- completely bypassing 'commitParseOptions''s 0-file cap, since the
+    -- body is never reparsed with those options at all.
+    it "rejects a file part reaching /import/commit only through the CSRF middleware's own cached parse, with 400" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        resp <-
+          srequest'
+            app
+            ( commitRequestWithFile
+                [hostHeader "localhost:8080", cookieHeader csrf]
+                [("targetAccountId", "1"), ("rowCount", "0"), ("_csrf", tokenBytes csrf)]
+                "not a real statement"
+            )
+        simpleStatus resp `shouldBe` status400
+
   describe "POST /import/preview category <select> (AUDIT-13: at most one selected)" $
     it "never marks more than one <option> as selected, even with several active categories" $
       withRawTestApp $ \(csrf, app) -> do
@@ -394,6 +416,10 @@ previewRequestWithFile headers fields fileContent =
 
 commitRequest :: [Header] -> [(BS.ByteString, BS.ByteString)] -> SRequest
 commitRequest headers fields = SRequest (mkRequest methodPost "/import/commit" (multipartContentType : headers)) (multipartBody fields)
+
+commitRequestWithFile :: [Header] -> [(BS.ByteString, BS.ByteString)] -> BS.ByteString -> SRequest
+commitRequestWithFile headers fields fileContent =
+  SRequest (mkRequest methodPost "/import/commit" (multipartContentType : headers)) (multipartBodyWithFile fields fileContent)
 
 -- * Small request helpers (mirrors "Api.SecuritySpec"'s own local helpers)
 

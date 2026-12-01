@@ -20,7 +20,7 @@ import Database.SQLite.Simple (Connection, Only, query)
 import Db.Category (listCategories)
 import Db.Transaction
   ( attachImportHash
-  , insertInflow
+  , insertInflowInTx
   , insertSpendingInTx
   , insertTransferWithHashesInTx
   , listTransactionsForAccount
@@ -152,7 +152,7 @@ commitOneRow conn targetAccountId categories row = do
     then pure False
     else case criAction row of
       CommitInflow ->
-        True <$ liftIO (insertInflow conn targetAccountId (criDay row) (criPayee row) Cleared (criAmount row) (Just (criHash row)))
+        True <$ ExceptT (insertInflowInTx conn targetAccountId (criDay row) (criPayee row) Cleared (criAmount row) (Just (criHash row)))
       CommitCategory cid -> do
         case find ((== cid) . (.id)) categories of
           Just cat | not (isArchivedCategory cat) -> pure ()

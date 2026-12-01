@@ -10,6 +10,7 @@
 -- module keeps importing @Db.Transaction@ unchanged.
 module Db.Transaction
   ( insertInflow
+  , insertInflowInTx
   , insertSpending
   , insertSpendingInTx
   , insertTransfer
@@ -49,6 +50,7 @@ import Db.Transaction.Row (CorruptRow (..))
 import Db.Transaction.Write
   ( attachImportHash
   , insertInflow
+  , insertInflowInTx
   , insertSpending
   , insertSpendingInTx
   , insertTransfer

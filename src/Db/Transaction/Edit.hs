@@ -30,12 +30,18 @@ import Control.Monad (unless)
 import Control.Monad.Except (ExceptT, liftEither, throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.List (find)
-import Data.List.NonEmpty (NonEmpty)
+import Data.List.NonEmpty (NonEmpty, toList)
 import Data.Text (Text)
 import Data.Time (Day)
 import Database.SQLite.Simple (Connection, Only (Only), execute, query)
 import Db.Transaction.Query (getTransaction, listTransactionsForAccount, transferSiblingsOf)
-import Db.Transaction.Write (insertInflow, insertSpendingRows, insertTransferRows, requireActiveAccountUnless)
+import Db.Transaction.Write
+  ( insertInflowRows
+  , insertSpendingRows
+  , insertTransferRows
+  , requireActiveAccountUnless
+  , requireActiveCategoryUnless
+  )
 import Db.Tx (withImmediateTransaction, withImmediateTransactionE)
 import Domain.Account (isOnBudget, sameBudgetStatus)
 import Domain.Budget (clearedBalance)
@@ -43,7 +49,7 @@ import Domain.Error (DomainError (..))
 import Domain.Transaction
   ( Categorization (Categorized, Inflow, TransferLeg)
   , Transaction
-  , TransactionLine
+  , TransactionLine (..)
   )
 import Domain.Types
   ( AccountId
@@ -112,7 +118,10 @@ reconcileAccountIfMatches conn aid statementBalance = withImmediateTransaction c
 -- too. A no-op on an unknown id, consistent with 'setTransactionCleared'.
 deleteTransaction :: Connection -> TransactionId -> IO (Either DomainError ())
 deleteTransaction conn txId' = do
-  result <- withReplaceable conn txId' (pureCheck noKindCheck) (\tx _siblings conn' -> liftIO (deleteRowsFor conn' tx))
+  -- 'withReplaceable' already calls 'deleteRowsFor' itself before
+  -- invoking this callback — nothing left for 'deleteTransaction' to
+  -- do here but accept the deletion that already happened.
+  result <- withReplaceable conn txId' (pureCheck noKindCheck) (\_ _ _ -> pure ())
   pure (() <$ result)
 
 -- | A no-op 'precheck' for 'withReplaceable': 'deleteTransaction' is the
@@ -216,13 +225,24 @@ expectTransferLeg tx _ = case tx.categorization of
   _              -> Left TransactionKindMismatch
 
 -- | Edits an inflow's date/payee/account/amount in place (same shape,
--- new 'TransactionId' — see "$editing"). No validation of its own
--- beyond 'expectInflow', matching 'Db.Transaction.Write.insertInflow'.
+-- new 'TransactionId' — see "$editing"). Repeats
+-- 'Db.Transaction.Write.insertInflow''s own active-account validation
+-- before touching anything (AUDIT-22), the same way 'updateSpending'
+-- and 'updateTransfer' already do: that account lookup runs as part of
+-- @precheck@, inside 'withReplaceable''s single transaction.
+-- 'requireActiveAccountUnless' lets this edit *keep* an existing
+-- archived account (AUDIT-03.3), but never move onto a *different*,
+-- newly chosen archived one.
 updateInflow
   :: Connection -> TransactionId -> AccountId -> Day -> Text -> Cents -> IO (Either DomainError (Maybe Transaction))
 updateInflow conn txId' accId day payee amount =
-  withReplaceable conn txId' (pureCheck expectInflow) $ \tx _siblings conn' ->
-    liftIO (insertInflow conn' accId day payee tx.status amount (preservedImportHash accId tx))
+  withReplaceable conn txId' precheck $ \tx _siblings conn' ->
+    liftIO (insertInflowRows conn' accId day payee tx.status amount (preservedImportHash accId tx))
+  where
+    precheck tx siblings = do
+      pureCheck expectInflow tx siblings
+      _ <- requireActiveAccountUnless (tx.accountId == accId) conn accId
+      pure ()
 
 -- | Edits a split transaction's date/payee/account/lines in place (same
 -- shape, new 'TransactionId'). Repeats
@@ -250,6 +270,10 @@ updateSpending conn txId' accId day payee lines' =
       pureCheck expectCategorized tx siblings
       acc <- requireActiveAccountUnless (tx.accountId == accId) conn accId
       unless (isOnBudget acc) (throwError CategorizedTransactionRequiresOnBudgetAccount)
+      let oldCategoryIds = case tx.categorization of
+            Categorized oldLines -> toList (fmap (.categoryId) oldLines)
+            _ -> []
+      mapM_ (\l -> requireActiveCategoryUnless (l.categoryId `elem` oldCategoryIds) conn l.categoryId) (toList lines')
 
 -- | Edits a transfer's date/amount/both accounts in place — both legs
 -- and the @transfers@ row are replaced together (there's no single

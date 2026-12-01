@@ -70,7 +70,7 @@ spec = around withTestDb $
 
       it "rejects an account with a non-zero balance, leaving it unarchived" $ \conn -> do
         acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
-        _ <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 10000) Nothing
+        _ <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 10000) Nothing >>= expectRight
         result <- archiveAccountIfClean conn acc.id
         result `shouldBe` Left AccountHasNonZeroBalance
         maybeStill <- getAccount conn acc.id
@@ -88,8 +88,8 @@ spec = around withTestDb $
 
       it "rejects an account with an unreconciled transaction even at a zero balance" $ \conn -> do
         acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
-        tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Opening" Uncleared (cents 10000) Nothing
-        _ <- insertInflow conn acc.id (fromGregorian 2026 1 2) "Correction" Uncleared (cents (-10000)) Nothing
+        tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Opening" Uncleared (cents 10000) Nothing >>= expectRight
+        _ <- insertInflow conn acc.id (fromGregorian 2026 1 2) "Correction" Uncleared (cents (-10000)) Nothing >>= expectRight
         setTransactionCleared conn tx.id
         reconcileAccount conn acc.id -- reconciles only the first (Cleared) leg
         result <- archiveAccountIfClean conn acc.id
@@ -99,8 +99,8 @@ spec = around withTestDb $
 
       it "archives a zero-balance account once every transaction is Reconciled" $ \conn -> do
         acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
-        tx1 <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Opening" Uncleared (cents 10000) Nothing
-        tx2 <- insertInflow conn acc.id (fromGregorian 2026 1 2) "Correction" Uncleared (cents (-10000)) Nothing
+        tx1 <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Opening" Uncleared (cents 10000) Nothing >>= expectRight
+        tx2 <- insertInflow conn acc.id (fromGregorian 2026 1 2) "Correction" Uncleared (cents (-10000)) Nothing >>= expectRight
         setTransactionCleared conn tx1.id
         setTransactionCleared conn tx2.id
         reconcileAccount conn acc.id

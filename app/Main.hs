@@ -35,17 +35,19 @@ main = do
     ["--integrity-check"] -> runIntegrityCheck config
     ["--backup"] -> runManualBackup config
     ["--backup", dest] -> runBackupTo config dest
+    ["--init-db"] -> runInitDb config
     _ -> do
       hPutStrLn stderr usage
       exitFailure
 
 usage :: String
 usage =
-  "usage: bucktracker-exe [--integrity-check | --backup [DEST]]\n\
+  "usage: bucktracker-exe [--integrity-check | --backup [DEST] | --init-db]\n\
   \  (no arguments)        start the Warp server\n\
   \  --integrity-check     run PRAGMA integrity_check on the database and exit\n\
   \  --backup              create a verified, timestamped backup and exit\n\
-  \  --backup DEST         create a verified backup at DEST and exit"
+  \  --backup DEST         create a verified backup at DEST and exit\n\
+  \  --init-db             create the database file (if missing) and apply every migration, then exit"
 
 runServer :: Config -> IO ()
 runServer config = do
@@ -125,6 +127,20 @@ runBackupTo :: Config -> FilePath -> IO ()
 runBackupTo config dest = do
   outcome <- openExistingForMaintenance False (configDbPath config) (\conn -> backupTo conn (configDbPath config) dest)
   either reportMaintenanceOpenError (reportBackupResult . fmap (const dest)) outcome
+
+-- | @--init-db@ (AUDIT-25): the one CLI command that *does* go through
+-- 'Db.Pool.createPool' rather than 'openExistingForMaintenance' —
+-- unlike every other maintenance command here, its whole point is to
+-- create the database file if it's missing, switch it into WAL mode,
+-- and apply every pending migration, so a CI smoke check or a fresh
+-- operator install has a guaranteed-ready database to run
+-- @--integrity-check@\/@--backup@ against next, without ever having to
+-- boot Warp.
+runInitDb :: Config -> IO ()
+runInitDb config = do
+  bracket (createPool (configDbPath config)) closePool (\_ -> pure ())
+  putStrLn ("bucktracker: database initialized at " <> configDbPath config <> " (migrations applied).")
+  exitSuccess
 
 reportMaintenanceOpenError :: MaintenanceOpenError -> IO ()
 reportMaintenanceOpenError (MissingDatabaseFile path) =
