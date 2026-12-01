@@ -26,6 +26,7 @@ module Domain.Report
 
     -- * Monthly cash flow
   , CashFlowMonth (..)
+  , OpeningBalancePolicy (..)
   , buildCashFlowSeries
   ) where
 
@@ -69,10 +70,25 @@ zeroBp = BasisPoints 0
 -- there's no set of sibling shares this has to sum exactly against, so
 -- ordinary integer division is enough. @denominator <= 0@ has no
 -- meaningful ratio and returns 'zeroBp' rather than dividing by zero.
+-- The division itself happens in unbounded 'Integer' (so it can never
+-- overflow), but the result is then clamped (AUDIT-30) before landing
+-- in the 'Int64'-backed 'BasisPoints' — an extreme ratio (e.g. a tiny
+-- denominator against a large numerator) saturates at the 'Int64'
+-- bound instead of silently wrapping around to a bogus sign.
 ratioBasisPoints :: Cents -> Cents -> BasisPoints
 ratioBasisPoints numerator denominator
   | denominator <= zeroCents = zeroBp
-  | otherwise = BasisPoints (fromInteger (quot (toInteger (centsValue numerator) * 10000) (toInteger (centsValue denominator))))
+  | otherwise = BasisPoints (clampToInt64 (quot (toInteger (centsValue numerator) * 10000) (toInteger (centsValue denominator))))
+
+-- | Saturates an unbounded 'Integer' to the 'Int64' range instead of
+-- 'fromInteger'\'s silent wraparound (AUDIT-30) — used wherever a
+-- derived ratio could, in principle, exceed what an 'Int64'-backed
+-- type can represent.
+clampToInt64 :: Integer -> Int64
+clampToInt64 n
+  | n > toInteger (maxBound :: Int64) = maxBound
+  | n < toInteger (minBound :: Int64) = minBound
+  | otherwise = fromInteger n
 
 -- | Deterministic largest-remainder allocation (R-4): every row with a
 -- non-negative amount gets a share of @total@ in basis points, and
@@ -87,21 +103,24 @@ ratioBasisPoints numerator denominator
 allocateBasisPoints :: Cents -> [(k, Cents)] -> [(k, BasisPoints)]
 allocateBasisPoints total rows
   | total <= zeroCents || null rows = [(k, zeroBp) | (k, _) <- rows]
-  | otherwise = [(k, bpFor idx) | (idx, (k, _)) <- indexed]
+  | otherwise = [(k, bpFor idx base) | (idx, k, base, _) <- shares]
   where
-    indexed = zip [0 :: Int ..] rows
     totalI = toInteger (centsValue total)
-    shares = Map.fromList
-      [ (idx, quotRem (toInteger (centsValue amt) * 10000) totalI)
-      | (idx, (_, amt)) <- indexed
+    -- Each row's (index, key, floor share, remainder) travels together
+    -- from the start (AUDIT-30), so 'bpFor' never needs to re-look the
+    -- share back up by index afterwards — the partial 'Map.!' this
+    -- used to need (every index here is guaranteed present only because
+    -- 'shares' built the map itself) is gone because there is no map.
+    shares =
+      [ (idx, k, base, remainder)
+      | (idx, (k, amt)) <- zip [0 :: Int ..] rows
+      , let (base, remainder) = quotRem (toInteger (centsValue amt) * 10000) totalI
       ]
-    baseSum = sum [b | (b, _) <- Map.elems shares]
+    baseSum = sum [b | (_, _, b, _) <- shares]
     leftover = 10000 - baseSum
-    rankedByRemainder = sortOn (\idx -> (Down (snd (shares Map.! idx)), idx)) (Map.keys shares)
-    bumped = Set.fromList (take (fromInteger (max 0 leftover)) rankedByRemainder)
-    bpFor idx =
-      let (base, _) = shares Map.! idx
-      in BasisPoints (fromInteger (base + if Set.member idx bumped then 1 else 0))
+    rankedByRemainder = sortOn (\(idx, _, _, remainder) -> (Down remainder, idx)) shares
+    bumped = Set.fromList [idx | (idx, _, _, _) <- take (fromInteger (max 0 leftover)) rankedByRemainder]
+    bpFor idx base = BasisPoints (fromInteger (base + if Set.member idx bumped then 1 else 0))
 
 -- | One month's net worth snapshot. See
 -- @docs\/phases\/track-d-reporting-spec.md@ §2.1.
@@ -264,17 +283,23 @@ data CashFlowMonth = CashFlowMonth
   , savingsRateBp  :: Maybe BasisPoints -- ^ @netCashFlow \/ inflows@, only when @inflows@ is positive.
   } deriving stock (Eq, Show)
 
+-- | Whether 'buildCashFlowSeries' counts an 'Inflow' whose payee is
+-- literally @"Opening Balance"@ (spec §2.3's documented convention —
+-- v0.1 has no separate opening-balance flag to filter on instead).
+-- Sealed as a named two-constructor type (AUDIT-30) rather than a bare
+-- 'Bool' so a call site reads as a policy choice, not an unlabelled
+-- @True@/@False@ whose meaning only the function's Haddock explains.
+data OpeningBalancePolicy = IncludeOpeningBalances | ExcludeOpeningBalances
+  deriving stock (Eq, Show)
+
 -- | Builds the monthly cash-flow series, restricted to on-budget
 -- accounts (a tracking account's inflow/activity isn't part of the
 -- household's cash flow — spec §2.3). Deliberately leaves out every
 -- 'TransferLeg': R-5 relies on a same-status transfer's two legs
 -- summing to zero within the on-budget total they both belong to, which
 -- only holds if cash flow doesn't double-count them on top of that.
--- @excludeOpening@ drops any 'Inflow' whose payee is literally
--- @"Opening Balance"@ (spec §2.3's documented convention — v0.1 has no
--- separate opening-balance flag to filter on instead).
-buildCashFlowSeries :: Bool -> [Account] -> [YearMonth] -> [Transaction] -> [CashFlowMonth]
-buildCashFlowSeries excludeOpening accounts months txs = map pointFor months
+buildCashFlowSeries :: OpeningBalancePolicy -> [Account] -> [YearMonth] -> [Transaction] -> [CashFlowMonth]
+buildCashFlowSeries openingPolicy accounts months txs = map pointFor months
   where
     onBudgetIds = Set.fromList [a.id | a <- accounts, isOnBudget a]
     isOpeningBalance tx = tx.payee == "Opening Balance"
@@ -292,7 +317,7 @@ buildCashFlowSeries excludeOpening accounts months txs = map pointFor months
         inflows' = mconcat
           [ amt
           | tx <- monthTxs
-          , not (excludeOpening && isOpeningBalance tx)
+          , not (openingPolicy == ExcludeOpeningBalances && isOpeningBalance tx)
           , Inflow amt <- [tx.categorization]
           ]
         netCategorized = mconcat

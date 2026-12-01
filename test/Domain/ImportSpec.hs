@@ -191,6 +191,35 @@ spec = do
     it "returns Left EmptyStatement when the statement has no entries at all" $
       parseCamt053 (camt053With "") `shouldBe` Left EmptyStatement
 
+  describe "parseCamt053 (AUDIT-30: total CdtDbtInd parsing, multi-NtryDtls collection)" $ do
+    it "rejects an entry whose <CdtDbtInd> is neither CRDT nor DBIT, instead of defaulting to a positive credit" $ do
+      let xml =
+            camt053With
+              "<Ntry><NtryRef>N1</NtryRef><Amt Ccy=\"EUR\">10.00</Amt><CdtDbtInd>BOGUS</CdtDbtInd><Sts>BOOK</Sts>\
+              \<BookgDt><Dt>2026-11-01</Dt></BookgDt><AcctSvcrRef>REF1</AcctSvcrRef></Ntry>"
+      case parseCamt053 xml of
+        Left (MalformedXml _) -> pure ()
+        other -> expectationFailure ("expected Left (MalformedXml ...), got " <> show other)
+
+    it "rejects a <TxDtls>-level <CdtDbtInd> that is neither CRDT nor DBIT" $ do
+      let xml =
+            camt053With
+              "<Ntry><NtryRef>N1</NtryRef><Sts>BOOK</Sts><BookgDt><Dt>2026-11-01</Dt></BookgDt>\
+              \<NtryDtls><TxDtls><AmtDtls><TxAmt><Amt Ccy=\"EUR\">10.00</Amt></TxAmt></AmtDtls><CdtDbtInd>WRONG</CdtDbtInd></TxDtls></NtryDtls></Ntry>"
+      case parseCamt053 xml of
+        Left (MalformedXml _) -> pure ()
+        other -> expectationFailure ("expected Left (MalformedXml ...), got " <> show other)
+
+    it "collects <TxDtls> across every <NtryDtls> sibling, not just the first" $ do
+      let xml =
+            camt053With
+              "<Ntry><NtryRef>N1</NtryRef><Sts>BOOK</Sts><BookgDt><Dt>2026-11-01</Dt></BookgDt>\
+              \<NtryDtls><TxDtls><AmtDtls><TxAmt><Amt Ccy=\"EUR\">10.00</Amt></TxAmt></AmtDtls><CdtDbtInd>CRDT</CdtDbtInd></TxDtls></NtryDtls>\
+              \<NtryDtls><TxDtls><AmtDtls><TxAmt><Amt Ccy=\"EUR\">20.00</Amt></TxAmt></AmtDtls><CdtDbtInd>DBIT</CdtDbtInd></TxDtls></NtryDtls></Ntry>"
+      case parseCamt053 xml of
+        Right stmt -> map (.amount) stmt.rows `shouldMatchList` [cents 1000, cents (-2000)]
+        Left err -> expectationFailure ("expected a successful parse, got " <> show err)
+
 -- | A minimal, otherwise-valid CAMT.053 document wrapping whatever
 -- @\<Ntry\>@ XML the caller supplies — for exercising one specific
 -- parsing rule without needing a whole new fixture file (which would

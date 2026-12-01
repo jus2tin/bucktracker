@@ -178,8 +178,8 @@ spec = do
           case mkYearMonth 2026 11 of
             Right november ->
               let tx = mkInflowTransaction (TransactionId 1) acc.id (fromGregorian 2026 11 1) "Opening Balance" Cleared (cents 50000) Nothing
-                  withOpening = buildCashFlowSeries False [acc] [november] [tx]
-                  withoutOpening = buildCashFlowSeries True [acc] [november] [tx]
+                  withOpening = buildCashFlowSeries IncludeOpeningBalances [acc] [november] [tx]
+                  withoutOpening = buildCashFlowSeries ExcludeOpeningBalances [acc] [november] [tx]
               in do
                    map (.inflows) withOpening `shouldBe` [cents 50000]
                    map (.inflows) withoutOpening `shouldBe` [zeroCents]
@@ -192,19 +192,19 @@ spec = do
           case mkYearMonth 2026 11 of
             Right november ->
               let tx = mkInflowTransaction (TransactionId 1) acc.id (fromGregorian 2026 11 1) "Salary" Cleared (cents 50000) Nothing
-              in map (.inflows) (buildCashFlowSeries True [acc] [november] [tx]) `shouldBe` [cents 50000]
+              in map (.inflows) (buildCashFlowSeries ExcludeOpeningBalances [acc] [november] [tx]) `shouldBe` [cents 50000]
             Left _ -> expectationFailure "mkYearMonth 2026 11 should succeed"
         Left _ -> expectationFailure "mkAccount should succeed for valid input"
 
     it "has no savings rate when inflows are zero, rather than dividing by zero" $
       case mkYearMonth 2026 11 of
-        Right november -> map (.savingsRateBp) (buildCashFlowSeries False [] [november] []) `shouldBe` [Nothing]
+        Right november -> map (.savingsRateBp) (buildCashFlowSeries IncludeOpeningBalances [] [november] []) `shouldBe` [Nothing]
         Left _          -> expectationFailure "mkYearMonth 2026 11 should succeed"
 
     it "R-5: month-over-month change in on-budget cash equals that month's net cash flow" $
       forAll genMultiMonthWorld $ \w ->
         let nwPoints = buildNetWorthSeries (mmwAccounts w) (mmwMonths w) (mmwTransactions w)
-            cfPoints = buildCashFlowSeries False (mmwAccounts w) (mmwMonths w) (mmwTransactions w)
+            cfPoints = buildCashFlowSeries IncludeOpeningBalances (mmwAccounts w) (mmwMonths w) (mmwTransactions w)
             cashSeries = map (.onBudgetCash) nwPoints
             deltas = zipWith (\prev cur -> cur <> negateCents prev) cashSeries (drop 1 cashSeries)
             cashFlows = map (.netCashFlow) (drop 1 cfPoints)
@@ -224,8 +224,8 @@ spec = do
                      netWorthEq =
                        map (.netWorth) (buildNetWorthSeries (wAccounts w) months txsBefore)
                          === map (.netWorth) (buildNetWorthSeries (wAccounts w) months txsAfter)
-                     cfBefore = buildCashFlowSeries False (wAccounts w) months txsBefore
-                     cfAfter = buildCashFlowSeries False (wAccounts w) months txsAfter
+                     cfBefore = buildCashFlowSeries IncludeOpeningBalances (wAccounts w) months txsBefore
+                     cfAfter = buildCashFlowSeries IncludeOpeningBalances (wAccounts w) months txsAfter
                      cashFlowEq =
                        (map (.inflows) cfBefore === map (.inflows) cfAfter)
                          .&&. (map (.netCategorized) cfBefore === map (.netCategorized) cfAfter)

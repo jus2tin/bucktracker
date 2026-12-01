@@ -10,6 +10,7 @@ module Domain.Import.Camt053
 
 import Control.Applicative ((<|>))
 import qualified Data.ByteString.Lazy as LBS
+import Data.Either (partitionEithers)
 import Data.List (groupBy, sortOn)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, listToMaybe, maybeToList)
@@ -29,7 +30,7 @@ import Domain.Import
 import Domain.Import.AbnTab (parseAbnDescription)
 import Domain.Money (parseSignedEuros)
 import Domain.Parse (parseIsoDashedDate)
-import Domain.Types (Cents, negateCents)
+import Domain.Types (Cents, ibanToText, mkIban, negateCents)
 
 parseCamt053 :: LBS.ByteString -> Either ImportParseError ParsedStatement
 parseCamt053 bytes = do
@@ -65,6 +66,29 @@ parseCamt053 bytes = do
 
 require :: ImportParseError -> Maybe a -> Either ImportParseError a
 require err = maybe (Left err) Right
+
+-- | §3.2's @\<CdtDbtInd\>@ only ever legally holds @"CRDT"@ or
+-- @"DBIT"@ — sealing it here (AUDIT-30) means every sign decision
+-- downstream ('signedByCreditDebit', 'counterpartyOf') is a total
+-- pattern match on two constructors, never a stringy @== "DBIT"@
+-- comparison that silently treats anything unrecognized as a credit.
+data CreditDebit = Credit | Debit
+  deriving stock (Eq, Show)
+
+-- | Rejects any @\<CdtDbtInd\>@ value other than the two ISO 20022
+-- permits, instead of the previous behaviour of defaulting unrecognized
+-- text to a positive credit (AUDIT-30) — a malformed statement should
+-- fail the import, not silently misattribute money.
+parseCreditDebit :: Text -> Either ImportParseError CreditDebit
+parseCreditDebit "CRDT" = Right Credit
+parseCreditDebit "DBIT" = Right Debit
+parseCreditDebit other = Left (MalformedXml ("unrecognized CdtDbtInd value: " <> other))
+
+-- | §3.2's sign convention, applied once a raw amount has been paired
+-- with its already-validated 'CreditDebit' indicator.
+signedByCreditDebit :: CreditDebit -> Cents -> Cents
+signedByCreditDebit Debit = negateCents
+signedByCreditDebit Credit = id
 
 -- * Raw, not-yet-hashed rows
 
@@ -125,8 +149,9 @@ amountFromNtry ntry = do
   amtEl <- require (MalformedXml "entry missing Amt") (childNamed "Amt" ntry)
   checkCcy amtEl
   amt <- require (MalformedXml "entry has an unparseable Amt") (parseSignedEuros (elementText amtEl))
-  ind <- require (MalformedXml "entry missing CdtDbtInd") (textOfChild "CdtDbtInd" ntry)
-  pure (if ind == "DBIT" then negateCents amt else amt)
+  indText <- require (MalformedXml "entry missing CdtDbtInd") (textOfChild "CdtDbtInd" ntry)
+  ind <- parseCreditDebit indText
+  pure (signedByCreditDebit ind amt)
 
 -- | No @\<NtryDtls\>\<TxDtls\>\<RltdPties\>@ at all (e.g. a bare POS
 -- card entry) — the merchant name lives only in @\<AddtlNtryInf\>@,
@@ -140,7 +165,8 @@ singleEntryPayeeIbanRemit ntry = case textOfChild "AddtlNtryInf" ntry of
 rowFromTxDtls
   :: XML.Element -> Maybe Text -> Day -> Day -> Maybe Text -> Maybe Text -> Int -> XML.Element -> Either ImportParseError RawRow
 rowFromTxDtls ntry bankTxCode bookDay valDay ntryAcctSvcrRef ntryNtryRef idx txd = do
-  ind <- require (MalformedXml "TxDtls missing CdtDbtInd") (textOfChild "CdtDbtInd" txd <|> textOfChild "CdtDbtInd" ntry)
+  indText <- require (MalformedXml "TxDtls missing CdtDbtInd") (textOfChild "CdtDbtInd" txd <|> textOfChild "CdtDbtInd" ntry)
+  ind <- parseCreditDebit indText
   amt <- amountFromTxDtls txd ntry ind
   let acctSvcrRef = textOfPath ["Refs", "AcctSvcrRef"] txd <|> ntryAcctSvcrRef <|> ntryNtryRef
       (rawPayee, rawIban) = counterpartyOf txd ind
@@ -152,25 +178,25 @@ rowFromTxDtls ntry bankTxCode bookDay valDay ntryAcctSvcrRef ntryNtryRef idx txd
             in (fallbackPayee, if Text.null rawIban then fallbackIban else rawIban)
   pure (RawRow 0 bookDay valDay amt payee iban remit bankTxCode acctSvcrRef idx)
 
-amountFromTxDtls :: XML.Element -> XML.Element -> Text -> Either ImportParseError Cents
+amountFromTxDtls :: XML.Element -> XML.Element -> CreditDebit -> Either ImportParseError Cents
 amountFromTxDtls txd ntry ind = do
   amtEl <- require (MalformedXml "TxDtls missing an amount") (followPath ["AmtDtls", "TxAmt", "Amt"] txd <|> childNamed "Amt" ntry)
   checkCcy amtEl
   amt <- require (MalformedXml "TxDtls has an unparseable amount") (parseSignedEuros (elementText amtEl))
-  pure (if ind == "DBIT" then negateCents amt else amt)
+  pure (signedByCreditDebit ind amt)
 
--- | Direction-sensitive counterparty (§3.2): outgoing (@DBIT@) looks
--- at the creditor, incoming (@CRDT@) at the debtor — paying a bill
+-- | Direction-sensitive counterparty (§3.2): outgoing ('Debit') looks
+-- at the creditor, incoming ('Credit') at the debtor — paying a bill
 -- names who you paid; receiving a refund names who refunded you.
-counterpartyOf :: XML.Element -> Text -> (Text, Text)
+counterpartyOf :: XML.Element -> CreditDebit -> (Text, Text)
 counterpartyOf txd ind = fromMaybe ("", "") $ do
   rp <- childNamed "RltdPties" txd
-  if ind == "DBIT"
-    then do
+  case ind of
+    Debit -> do
       party <- childNamed "Cdtr" rp <|> childNamed "UltmtCdtr" rp
       nm <- textOfChild "Nm" party
       pure (nm, fromMaybe "" (textOfPath ["CdtrAcct", "Id", "IBAN"] rp))
-    else do
+    Credit -> do
       party <- childNamed "Dbtr" rp <|> childNamed "UltmtDbtr" rp
       nm <- textOfChild "Nm" party
       pure (nm, fromMaybe "" (textOfPath ["DbtrAcct", "Id", "IBAN"] rp))
@@ -201,8 +227,12 @@ bankTxCodeOf ntry = do
   subFcd <- textOfChild "SubFmlyCd" fmly
   pure (Text.intercalate "-" [cd, fcd, subFcd])
 
+-- | Every @\<TxDtls\>@ across *all* @\<NtryDtls\>@ siblings (AUDIT-30)
+-- — a single @\<Ntry\>@ batching several card-terminal transactions
+-- can legally repeat @\<NtryDtls\>@, and taking only the first would
+-- silently drop every transaction after it.
 txDtlsListOf :: XML.Element -> [XML.Element]
-txDtlsListOf ntry = maybe [] (childrenNamed "TxDtls") (childNamed "NtryDtls" ntry)
+txDtlsListOf ntry = concatMap (childrenNamed "TxDtls") (childrenNamed "NtryDtls" ntry)
 
 isBooked :: XML.Element -> Bool
 isBooked ntry = textOfChild "Sts" ntry == Just "BOOK"
@@ -214,8 +244,9 @@ balanceFor codes stmt = case matchingBalances of
     amtEl <- require (MalformedXml "balance missing Amt") (childNamed "Amt" balEl)
     checkCcy amtEl
     rawAmt <- require (MalformedXml "balance has an unparseable Amt") (parseSignedEuros (elementText amtEl))
-    ind <- require (MalformedXml "balance missing CdtDbtInd") (textOfChild "CdtDbtInd" balEl)
-    pure (Just (if ind == "DBIT" then negateCents rawAmt else rawAmt))
+    indText <- require (MalformedXml "balance missing CdtDbtInd") (textOfChild "CdtDbtInd" balEl)
+    ind <- parseCreditDebit indText
+    pure (Just (signedByCreditDebit ind rawAmt))
   where
     matchingBalances =
       [ balEl
@@ -256,21 +287,32 @@ textOfPath path el = elementText <$> followPath path el
 
 -- * Finalizing: deciding Primary vs. Fallback 'ImportHash' per row
 
--- | §2.2: a row takes the Primary rule whenever it carries a real
+-- | §2.2: a row takes the 'PrimaryRow' rule whenever it carries a real
 -- @\<AcctSvcrRef\>@ (direct, or via the @Refs\/\<Ntry\>\<NtryRef\>@
--- fallback chain already resolved in 'entryToRows'); only a row with
--- no usable reference at all falls back to the sort-and-ordinal rule,
--- which needs every fallback row in the statement collected first.
+-- fallback chain already resolved in 'entryToRows'), carrying that
+-- reference alongside it so 'finalize' never has to re-extract it with
+-- a partial default; only a 'FallbackRow' with no usable reference at
+-- all falls back to the sort-and-ordinal rule, which needs every
+-- fallback row in the statement collected first.
+data ClassifiedRow = PrimaryRow RawRow Text | FallbackRow RawRow
+
+classifyRow :: RawRow -> ClassifiedRow
+classifyRow r = case rrAcctSvcrRef r of
+  Just ref | not (Text.null ref) && ref /= "NOTPROVIDED" -> PrimaryRow r ref
+  _ -> FallbackRow r
+
+toPrimaryOrFallback :: ClassifiedRow -> Either (RawRow, Text) RawRow
+toPrimaryOrFallback (PrimaryRow r ref) = Left (r, ref)
+toPrimaryOrFallback (FallbackRow r) = Right r
+
 finalize :: Text -> [RawRow] -> [ImportedRow]
 finalize stmtIban raws = map snd (sortOn fst (primaryPairs ++ fallbackPairs))
   where
-    isPrimary r = maybe False (\ref -> not (Text.null ref) && ref /= "NOTPROVIDED") (rrAcctSvcrRef r)
-    primaryRaws = filter isPrimary raws
-    fallbackRaws = filter (not . isPrimary) raws
+    (primaryRaws, fallbackRaws) = partitionEithers (map (toPrimaryOrFallback . classifyRow) raws)
 
     primaryPairs =
-      [ (rrIndex r, rowFrom r (camt053Hash stmtIban (fromMaybe "" (rrAcctSvcrRef r)) (rrBatchIdx r) (rrBookingDate r) (rrAmount r)))
-      | r <- primaryRaws
+      [ (rrIndex r, rowFrom r (camt053Hash stmtIban ref (rrBatchIdx r) (rrBookingDate r) (rrAmount r)))
+      | (r, ref) <- primaryRaws
       ]
 
     fallbackPairs = concatMap ordinalsForDay (groupBy sameDay (sortOn rrBookingDate fallbackRaws))
@@ -296,7 +338,7 @@ finalize stmtIban raws = map snd (sortOn fst (primaryPairs ++ fallbackPairs))
         , valueDate = rrValueDate r
         , amount = rrAmount r
         , suggestedPayee = rrPayee r
-        , counterpartyIban = if Text.null (rrCounterpartyIban r) then Nothing else Just (rrCounterpartyIban r)
+        , counterpartyIban = ibanToText <$> mkIban (rrCounterpartyIban r)
         , remittance = rrRemittance r
         , bankTxCode = rrBankTxCode r
         , importHash = h
