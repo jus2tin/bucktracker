@@ -140,8 +140,8 @@ accountInflows accounts month' txs = mconcat
   [ amount
   | tx <- txs
   , dayToYearMonth tx.date == month'
-  , Inflow amount <- [tx.categorization]
   , isOnBudgetAccountIn accounts tx.accountId
+  , Inflow amount <- [tx.categorization]
   ]
 
 -- | Shared by 'accountInflows' and 'categoryActivity'.

@@ -1,6 +1,7 @@
 module Db.PoolSpec (spec) where
 
 import Control.Exception (bracket, try)
+import Control.Monad (when)
 import Data.List (isPrefixOf)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -83,11 +84,9 @@ spec =
       bracket (createPool dbPath) closePool $ \_ -> pure ()
 
       backupsDirExists <- doesDirectoryExist backupsDir
-      if backupsDirExists
-        then do
-          files <- listDirectory backupsDir
-          filter ("pre-migration-" `isPrefixOf`) files `shouldBe` []
-        else pure () -- no backups/ directory at all is equally fine
+      when backupsDirExists $ do
+        files <- listDirectory backupsDir
+        filter ("pre-migration-" `isPrefixOf`) files `shouldBe` []
 
       removeFileIfExists dbPath
       removeFileIfExists (dbPath <> "-wal")
@@ -116,7 +115,7 @@ spec =
         applyMigration conn migrationsDir "0001_initial.sql"
 
       bracket (createPool dbPath) closePool $ \pool -> do
-        rows <- withConnection pool (\conn -> query_ conn "SELECT filename FROM schema_migrations") :: IO [Only String]
+        rows <- withConnection pool (`query_` "SELECT filename FROM schema_migrations") :: IO [Only String]
         length rows `shouldBe` 4 -- 0001 (already applied) + 0002, 0003, and 0004 (just applied)
 
       backupFiles <- listDirectory backupsDir
@@ -180,7 +179,7 @@ spec =
         -- the only way to tell "openExistingForMaintenance ran
         -- migrations" apart from "there was nothing to migrate" is to
         -- start from a file with no schema_migrations table at all.
-        bracket (open dbPath) close (\conn -> execute_ conn "CREATE TABLE marker (id INTEGER PRIMARY KEY)")
+        bracket (open dbPath) close (`execute_` "CREATE TABLE marker (id INTEGER PRIMARY KEY)")
 
         result <-
           openExistingForMaintenance False dbPath $ \conn -> do
@@ -206,9 +205,8 @@ spec =
           pure ()
 
         result <-
-          openExistingForMaintenance True dbPath $ \conn -> do
-            attempt <- try (execute_ conn "INSERT INTO accounts (name, type, archived_at) VALUES ('Hack', 'checking', NULL)") :: IO (Either SQLError ())
-            pure attempt
+          openExistingForMaintenance True dbPath $ \conn ->
+            try (execute_ conn "INSERT INTO accounts (name, type, archived_at) VALUES ('Hack', 'checking', NULL)") :: IO (Either SQLError ())
         case result of
           Right (Left _) -> pure () -- the write was rejected, as expected
           Right (Right ()) -> expectationFailure "expected the write to be rejected under query_only = ON"
@@ -241,9 +239,9 @@ spec =
 removeIfExists :: FilePath -> IO ()
 removeIfExists dir = do
   exists <- doesDirectoryExist dir
-  if exists then removeDirectoryRecursive dir else pure ()
+  when exists $ removeDirectoryRecursive dir
 
 removeFileIfExists :: FilePath -> IO ()
 removeFileIfExists path = do
   exists <- doesFileExist path
-  if exists then removeFile path else pure ()
+  when exists $ removeFile path

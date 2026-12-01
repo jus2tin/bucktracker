@@ -18,22 +18,22 @@ spec = around withTestDb $ do
     it "classifies a row with no matching transaction as NewEntry" $ \conn -> do
       acc <- insertAccount conn "Checking" Checking "" >>= expectRight
       let row = mkRow (fromGregorian 2026 11 15) (cents (-340)) "hash-a"
-      [(_, status)] <- classifyDuplicates conn (acc.id) [row]
+      [(_, status)] <- classifyDuplicates conn acc.id [row]
       status `shouldBe` NewEntry
 
     it "classifies a row as ExactDuplicate once an existing transaction already carries its import hash" $ \conn -> do
       acc <- insertAccount conn "Checking" Checking "" >>= expectRight
       let row = mkRow (fromGregorian 2026 11 15) (cents (-340)) "hash-b"
       _ <-
-        Db.insertInflow conn (acc.id) (fromGregorian 2026 11 15) "Coffee" Cleared (cents (-340)) (Just (row.importHash)) >>= expectRight
-      [(_, status)] <- classifyDuplicates conn (acc.id) [row]
+        Db.insertInflow conn acc.id (fromGregorian 2026 11 15) "Coffee" Cleared (cents (-340)) (Just row.importHash) >>= expectRight
+      [(_, status)] <- classifyDuplicates conn acc.id [row]
       status `shouldBe` ExactDuplicate
 
     it "classifies a row as PossibleDuplicate when an existing transaction matches on amount within +/-2 days but not hash" $ \conn -> do
       acc <- insertAccount conn "Checking" Checking "" >>= expectRight
-      existingTx <- Db.insertInflow conn (acc.id) (fromGregorian 2026 11 14) "Coffee" Cleared (cents (-340)) Nothing >>= expectRight
+      existingTx <- Db.insertInflow conn acc.id (fromGregorian 2026 11 14) "Coffee" Cleared (cents (-340)) Nothing >>= expectRight
       let row = mkRow (fromGregorian 2026 11 15) (cents (-340)) "hash-c"
-      [(_, status)] <- classifyDuplicates conn (acc.id) [row]
+      [(_, status)] <- classifyDuplicates conn acc.id [row]
       case status of
         PossibleDuplicate tid day payee -> do
           tid `shouldBe` existingTx.id
@@ -43,17 +43,17 @@ spec = around withTestDb $ do
 
     it "does not soft-match an existing transaction more than 2 days away" $ \conn -> do
       acc <- insertAccount conn "Checking" Checking "" >>= expectRight
-      _ <- Db.insertInflow conn (acc.id) (fromGregorian 2026 11 10) "Coffee" Cleared (cents (-340)) Nothing >>= expectRight
+      _ <- Db.insertInflow conn acc.id (fromGregorian 2026 11 10) "Coffee" Cleared (cents (-340)) Nothing >>= expectRight
       let row = mkRow (fromGregorian 2026 11 15) (cents (-340)) "hash-d"
-      [(_, status)] <- classifyDuplicates conn (acc.id) [row]
+      [(_, status)] <- classifyDuplicates conn acc.id [row]
       status `shouldBe` NewEntry
 
     it "an ExactDuplicate on one account never matches a transaction on a different account" $ \conn -> do
       acc1 <- insertAccount conn "Checking" Checking "" >>= expectRight
       acc2 <- insertAccount conn "Savings" Checking "" >>= expectRight
       let row = mkRow (fromGregorian 2026 11 15) (cents (-340)) "hash-e"
-      _ <- Db.insertInflow conn (acc1.id) (fromGregorian 2026 11 15) "Coffee" Cleared (cents (-340)) (Just (row.importHash)) >>= expectRight
-      [(_, status)] <- classifyDuplicates conn (acc2.id) [row]
+      _ <- Db.insertInflow conn acc1.id (fromGregorian 2026 11 15) "Coffee" Cleared (cents (-340)) (Just row.importHash) >>= expectRight
+      [(_, status)] <- classifyDuplicates conn acc2.id [row]
       status `shouldBe` NewEntry
 
   describe "commitImportBatch" $ do
@@ -61,11 +61,11 @@ spec = around withTestDb $ do
       checking <- insertAccount conn "Checking" Checking "" >>= expectRight
       savings <- insertAccount conn "Savings" Checking "" >>= expectRight
       let hash = ImportHash "incoming-transfer-hash"
-          row = CommitRowInput (fromGregorian 2026 11 20) (cents 50000) "Transfer" hash (CommitTransfer (checking.id) Nothing)
-      (imported, skipped) <- commitImportBatch conn (savings.id) [row] >>= expectRight
+          row = CommitRowInput (fromGregorian 2026 11 20) (cents 50000) "Transfer" hash (CommitTransfer checking.id Nothing)
+      (imported, skipped) <- commitImportBatch conn savings.id [row] >>= expectRight
       (imported, skipped) `shouldBe` (1, 0)
-      savingsTxs <- Db.listTransactionsForAccount conn (savings.id)
-      checkingTxs <- Db.listTransactionsForAccount conn (checking.id)
+      savingsTxs <- Db.listTransactionsForAccount conn savings.id
+      checkingTxs <- Db.listTransactionsForAccount conn checking.id
       map (.importHash) savingsTxs `shouldBe` [Just hash]
       map (.importHash) checkingTxs `shouldBe` [Nothing]
 
@@ -73,41 +73,41 @@ spec = around withTestDb $ do
       checking <- insertAccount conn "Checking" Checking "" >>= expectRight
       savings <- insertAccount conn "Savings" Checking "" >>= expectRight
       let hash = "incoming-transfer-hash-2"
-          row = CommitRowInput (fromGregorian 2026 11 20) (cents 50000) "Transfer" (ImportHash hash) (CommitTransfer (checking.id) Nothing)
-      _ <- commitImportBatch conn (savings.id) [row] >>= expectRight
-      [(_, status)] <- classifyDuplicates conn (savings.id) [mkRow (fromGregorian 2026 11 20) (cents 50000) hash]
+          row = CommitRowInput (fromGregorian 2026 11 20) (cents 50000) "Transfer" (ImportHash hash) (CommitTransfer checking.id Nothing)
+      _ <- commitImportBatch conn savings.id [row] >>= expectRight
+      [(_, status)] <- classifyDuplicates conn savings.id [mkRow (fromGregorian 2026 11 20) (cents 50000) hash]
       status `shouldBe` ExactDuplicate
 
     it "AUDIT-10: double-submitting the same batch is idempotent (skipped, not a crash or a duplicate row)" $ \conn -> do
       acc <- insertAccount conn "Checking" Checking "" >>= expectRight
       let row = CommitRowInput (fromGregorian 2026 11 15) (cents (-340)) "Coffee" (ImportHash "double-submit-hash") CommitInflow
-      result1 <- commitImportBatch conn (acc.id) [row] >>= expectRight
-      result2 <- commitImportBatch conn (acc.id) [row] >>= expectRight
+      result1 <- commitImportBatch conn acc.id [row] >>= expectRight
+      result2 <- commitImportBatch conn acc.id [row] >>= expectRight
       result1 `shouldBe` (1, 0)
       result2 `shouldBe` (0, 1)
-      txs <- Db.listTransactionsForAccount conn (acc.id)
+      txs <- Db.listTransactionsForAccount conn acc.id
       length txs `shouldBe` 1
 
     it "a mixed batch of one new row and one already-imported row imports exactly one and skips the other" $ \conn -> do
       acc <- insertAccount conn "Checking" Checking "" >>= expectRight
       let already = CommitRowInput (fromGregorian 2026 11 15) (cents (-340)) "Coffee" (ImportHash "mix-a") CommitInflow
           fresh = CommitRowInput (fromGregorian 2026 11 16) (cents (-500)) "Lunch" (ImportHash "mix-b") CommitInflow
-      _ <- commitImportBatch conn (acc.id) [already] >>= expectRight
-      result <- commitImportBatch conn (acc.id) [already, fresh] >>= expectRight
+      _ <- commitImportBatch conn acc.id [already] >>= expectRight
+      result <- commitImportBatch conn acc.id [already, fresh] >>= expectRight
       result `shouldBe` (1, 1)
 
     it "AUDIT-23: a category archived after preview but before commit rolls back the whole batch, not just that row" $ \conn -> do
       acc <- insertAccount conn "Checking" Checking "" >>= expectRight
       group <- insertCategoryGroup conn "Groceries" >>= expectRight
-      cat <- insertCategory conn (group.id) "Supermarket" >>= expectRight
-      archiveCategory conn (cat.id)
+      cat <- insertCategory conn group.id "Supermarket" >>= expectRight
+      archiveCategory conn cat.id
       let fresh = CommitRowInput (fromGregorian 2026 11 16) (cents (-500)) "Lunch" (ImportHash "rollback-a") CommitInflow
-          categorized = CommitRowInput (fromGregorian 2026 11 17) (cents (-100)) "Snack" (ImportHash "rollback-b") (CommitCategory (cat.id))
-      result <- commitImportBatch conn (acc.id) [fresh, categorized]
+          categorized = CommitRowInput (fromGregorian 2026 11 17) (cents (-100)) "Snack" (ImportHash "rollback-b") (CommitCategory cat.id)
+      result <- commitImportBatch conn acc.id [fresh, categorized]
       result `shouldBe` Left ArchivedCategory
       -- the whole batch rolled back, including the row that would
       -- otherwise have succeeded on its own
-      txs <- Db.listTransactionsForAccount conn (acc.id)
+      txs <- Db.listTransactionsForAccount conn acc.id
       txs `shouldBe` []
 
   describe "Db.Transaction.attachImportHash (AUDIT-11)" $ do
@@ -115,18 +115,18 @@ spec = around withTestDb $ do
       acc1 <- insertAccount conn "Checking" Checking "" >>= expectRight
       acc2 <- insertAccount conn "Savings" Checking "" >>= expectRight
       (_, toLeg) <- Db.insertTransfer conn (acc1.id, acc2.id) (fromGregorian 2026 11 1) Cleared (cents 10000) >>= expectRight
-      changed <- Db.attachImportHash conn (acc2.id) (toLeg.id) (ImportHash "legit")
+      changed <- Db.attachImportHash conn acc2.id toLeg.id (ImportHash "legit")
       changed `shouldBe` True
-      reloaded <- Db.getTransaction conn (toLeg.id) >>= expectJust
+      reloaded <- Db.getTransaction conn toLeg.id >>= expectJust
       reloaded.importHash `shouldBe` Just (ImportHash "legit")
 
     it "refuses a crafted cross-account id: the row's real account differs from the one being imported" $ \conn -> do
       acc1 <- insertAccount conn "Checking" Checking "" >>= expectRight
       acc2 <- insertAccount conn "Savings" Checking "" >>= expectRight
       (_, toLeg) <- Db.insertTransfer conn (acc1.id, acc2.id) (fromGregorian 2026 11 1) Cleared (cents 10000) >>= expectRight
-      changed <- Db.attachImportHash conn (acc1.id) (toLeg.id) (ImportHash "forged")
+      changed <- Db.attachImportHash conn acc1.id toLeg.id (ImportHash "forged")
       changed `shouldBe` False
-      reloaded <- Db.getTransaction conn (toLeg.id) >>= expectJust
+      reloaded <- Db.getTransaction conn toLeg.id >>= expectJust
       reloaded.importHash `shouldBe` Nothing
 
     it "refuses to overwrite a leg that already carries an import hash" $ \conn -> do
@@ -135,13 +135,13 @@ spec = around withTestDb $ do
       (fromLeg, _) <-
         Db.insertTransferWithHashes conn (acc1.id, acc2.id) (fromGregorian 2026 11 1) Cleared (cents 10000) (Just (ImportHash "already"), Nothing)
           >>= expectRight
-      changed <- Db.attachImportHash conn (acc1.id) (fromLeg.id) (ImportHash "overwrite-attempt")
+      changed <- Db.attachImportHash conn acc1.id fromLeg.id (ImportHash "overwrite-attempt")
       changed `shouldBe` False
 
     it "refuses to attach to a non-transfer transaction" $ \conn -> do
       acc <- insertAccount conn "Checking" Checking "" >>= expectRight
-      tx <- Db.insertInflow conn (acc.id) (fromGregorian 2026 11 1) "Salary" Cleared (cents 100000) Nothing >>= expectRight
-      changed <- Db.attachImportHash conn (acc.id) (tx.id) (ImportHash "not-a-transfer")
+      tx <- Db.insertInflow conn acc.id (fromGregorian 2026 11 1) "Salary" Cleared (cents 100000) Nothing >>= expectRight
+      changed <- Db.attachImportHash conn acc.id tx.id (ImportHash "not-a-transfer")
       changed `shouldBe` False
 
 -- | Like 'Db.Setup.expectRight', for a 'Maybe': fails the test with a

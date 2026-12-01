@@ -277,7 +277,7 @@ checkFinalCsrf cfg req bodyBytes = case lookup "X-CSRF-Token" (requestHeaders re
     formOrMultipartCsrfMatches
       | isFormUrlEncoded contentType =
           pure
-            ( if maybe False (\v -> constTimeEq v expected) (lookup "_csrf" (parseSimpleQuery bodyBytes))
+            ( if maybe False (`constTimeEq` expected) (lookup "_csrf" (parseSimpleQuery bodyBytes))
                 then Right Nothing
                 else Left csrfError
             )
@@ -293,7 +293,7 @@ checkFinalCsrf cfg req bodyBytes = case lookup "X-CSRF-Token" (requestHeaders re
           pure $ case parsed of
             Left _ -> Left csrfError
             Right result@(params, _files)
-              | maybe False (\v -> constTimeEq v expected) (lookup "_csrf" params) -> Right (Just result)
+              | maybe False (`constTimeEq` expected) (lookup "_csrf" params) -> Right (Just result)
               | otherwise -> Left csrfError
       | otherwise = pure (Left csrfError)
 

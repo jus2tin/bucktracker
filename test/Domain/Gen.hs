@@ -18,6 +18,7 @@ module Domain.Gen
   , genMultiMonthWorld
   ) where
 
+import Control.Monad (zipWithM)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Text as Text
 import Data.Time (Day, fromGregorian, gregorianMonthLength)
@@ -156,8 +157,7 @@ genCategory n gid =
 genLine :: [Category] -> Gen TransactionLine
 genLine categories = do
   cat <- elements categories
-  amt <- genCents
-  pure (TransactionLine cat.id amt)
+  TransactionLine cat.id <$> genCents
 
 genCategorizedTx :: YearMonth -> [Account] -> [Category] -> Gen Transaction
 genCategorizedTx month onBudgetAccs categories = do
@@ -224,7 +224,7 @@ genWorld = do
   nOnBudget <- choose (1, 3)
   nTracking <- choose (0, 2)
   onBudgetTypes <- vectorOf nOnBudget (elements [Checking, Savings, Cash])
-  onBudgetAccs <- sequence (zipWith genAccount [1 ..] onBudgetTypes)
+  onBudgetAccs <- zipWithM genAccount [1 ..] onBudgetTypes
   trackingAccs <- traverse (`genAccount` Tracking) [nOnBudget + 1 .. nOnBudget + nTracking]
   let accounts = onBudgetAccs ++ trackingAccs
 
@@ -248,7 +248,7 @@ genWorld = do
       else pure []
 
   let rawTxs = categorizedTxs ++ inflowTxs ++ transferTxs
-      numberedTxs = zipWith (\i tx -> renumberTx (TransactionId i) tx) [1 ..] rawTxs
+      numberedTxs = zipWith (renumberTx . TransactionId) [1 ..] rawTxs
 
   pure World
     { wAccounts = accounts
@@ -282,7 +282,7 @@ genMultiMonthWorld = do
   nOnBudget <- choose (1, 3)
   nTracking <- choose (0, 2)
   onBudgetTypes <- vectorOf nOnBudget (elements [Checking, Savings, Cash])
-  onBudgetAccs <- sequence (zipWith genAccount [1 ..] onBudgetTypes)
+  onBudgetAccs <- zipWithM genAccount [1 ..] onBudgetTypes
   trackingAccs <- traverse (`genAccount` Tracking) [nOnBudget + 1 .. nOnBudget + nTracking]
   let accounts = onBudgetAccs ++ trackingAccs
 
@@ -292,7 +292,7 @@ genMultiMonthWorld = do
 
   perMonth <- traverse (genMonthActivity accounts onBudgetAccs categories) months
   let rawTxs = concatMap snd perMonth
-      numberedTxs = zipWith (\i tx -> renumberTx (TransactionId i) tx) [1 ..] rawTxs
+      numberedTxs = zipWith (renumberTx . TransactionId) [1 ..] rawTxs
 
   pure MultiMonthWorld
     { mmwAccounts = accounts

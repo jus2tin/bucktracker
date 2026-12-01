@@ -28,6 +28,7 @@ import Control.Monad (when)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.ByteString.Lazy.Char8 as LBS8
+import Data.Either (lefts)
 import Data.Int (Int64)
 import Data.List (find)
 import Data.Maybe (isNothing)
@@ -235,7 +236,7 @@ handlePreview env req conn = do
                   Right stmt -> case ibanConflict acc stmt of
                     Just msg -> pure (htmlResponse (wrapPage env req (Just msg) Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
                     Nothing -> do
-                      classified <- classifyDuplicates conn aid (stmt.rows)
+                      classified <- classifyDuplicates conn aid stmt.rows
                       categories <- filter (not . isArchivedCategory) <$> Db.listCategories conn
                       pure (htmlResponse (wrapPage env req Nothing Nothing (previewTable (appCsrfToken env) acc accounts categories classified)))
 
@@ -259,7 +260,7 @@ ibanConflict acc stmt = do
   let normalize = case stmt.format of
         FormatCamt053 -> normalizeAccountId
         FormatAbnAmroTab -> normalizeAccountDigits
-  if normalize (stmt.accountRef) == normalize accountIban
+  if normalize stmt.accountRef == normalize accountIban
     then Nothing
     else
       Just
@@ -290,19 +291,19 @@ previewTable csrf targetAccount otherAccounts categories classified =
     duplicateRow :: ImportedRow -> Html ()
     duplicateRow row = tr_ [class_ "import-row-duplicate"] $ do
       td_ ""
-      td_ (toHtml (show (row.bookingDate)))
-      td_ [class_ "amount"] (toHtml (centsToEuroText (row.amount)))
-      td_ (toHtml (row.suggestedPayee))
+      td_ (toHtml (show row.bookingDate))
+      td_ [class_ "amount"] (toHtml (centsToEuroText row.amount))
+      td_ (toHtml row.suggestedPayee)
       td_ "Already imported — skipped"
 
     previewRow :: Int -> (ImportedRow, DuplicateStatus) -> Html ()
     previewRow i (row, status) = tr_ $ do
       td_ (input_ ([type_ "checkbox", name_ (fieldName i "selected"), value_ "on"] ++ [checked_ | isNewEntry status]))
-      td_ (hiddenAnd (fieldName i "date") (Text.pack (show (row.bookingDate))) (toHtml (show (row.bookingDate))))
-      td_ [class_ "amount"] (hiddenAnd (fieldName i "amount") (centsToEuroText (row.amount)) (toHtml (centsToEuroText (row.amount))))
-      td_ (hiddenAnd (fieldName i "payee") (row.suggestedPayee) (toHtml (row.suggestedPayee)))
+      td_ (hiddenAnd (fieldName i "date") (Text.pack (show row.bookingDate)) (toHtml (show row.bookingDate)))
+      td_ [class_ "amount"] (hiddenAnd (fieldName i "amount") (centsToEuroText row.amount) (toHtml (centsToEuroText row.amount)))
+      td_ (hiddenAnd (fieldName i "payee") row.suggestedPayee (toHtml row.suggestedPayee))
       td_ $ do
-        input_ [type_ "hidden", name_ (fieldName i "hash"), value_ (hashText (row.importHash))]
+        input_ [type_ "hidden", name_ (fieldName i "hash"), value_ (hashText row.importHash)]
         input_ [type_ "hidden", name_ (fieldName i "existingId"), value_ (existingIdText status)]
         if isOnBudget targetAccount
           then actionSelect i row
@@ -329,14 +330,14 @@ previewTable csrf targetAccount otherAccounts categories classified =
     -- themselves are never auto-selected, so @mapM_ categoryOption@
     -- below can never add a second @selected@ to the same @\<select\>@.
     actionSelect :: Int -> ImportedRow -> Html ()
-    actionSelect i row = select_ [name_ (fieldName i "action"), dataPayee_ (row.suggestedPayee), xOn_ "change" "applyToSamePayee($event)"] $ do
+    actionSelect i row = select_ [name_ (fieldName i "action"), dataPayee_ row.suggestedPayee, xOn_ "change" "applyToSamePayee($event)"] $ do
       case matchingAccount row of
         Just other ->
           option_ [value_ ("transfer:" <> idText other.id), selected_ ""] (toHtml ("Transfer -> " <> other.name))
         Nothing -> mempty
       let noTransferMatch = isNothing (matchingAccount row)
       if row.amount > zeroCents
-        then option_ ([value_ "inflow"] ++ [selected_ "" | noTransferMatch]) "Inflow (Ready to Assign)"
+        then option_ (value_ "inflow" : [selected_ "" | noTransferMatch]) "Inflow (Ready to Assign)"
         else mempty
       when (noTransferMatch && row.amount <= zeroCents) $
         option_ [value_ "", selected_ "", disabled_ ""] "-- Choose a category --"
@@ -427,7 +428,7 @@ handleCommitParsed env req conn accounts categories params = do
       | rowCount < 0 || rowCount > maxCommitRows -> pure invalidSubmission
       | Just targetAccount <- lookupAccount aid accounts, not (isArchived targetAccount) -> do
           let resolved = [resolveCommitRow targetAccount accounts categories params i | i <- [0 .. rowCount - 1]]
-              invalidRows = [err | Left err <- resolved]
+              invalidRows = lefts resolved
               inputs = [r | Right (Just r) <- resolved]
           -- AUDIT-23: a checked-but-invalid row (an unselected
           -- category, an archived target, ...) used to be silently
@@ -510,7 +511,7 @@ resolveCommitRow targetAccount accounts categories params i
     resolveAction actionText
       | actionText == "inflow" = Right CommitInflow
       | Just catIdText <- Text.stripPrefix "category:" actionText =
-          case CategoryId <$> parseInt64Text catIdText >>= \cid -> find ((== cid) . (.id)) categories of
+          case parseInt64Text catIdText >>= (\cid -> find ((== cid) . (.id)) categories) . CategoryId of
             Just cat | not (isArchivedCategory cat) -> Right (CommitCategory cat.id)
             _ -> Left "selected category no longer exists or is archived"
       | Just otherIdText <- Text.stripPrefix "transfer:" actionText =

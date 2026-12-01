@@ -89,7 +89,7 @@ archiveCategoryGroup conn gid = do
 archiveCategoryGroupIfEmpty :: Connection -> CategoryGroupId -> IO (Either DomainError ())
 archiveCategoryGroupIfEmpty conn gid = withImmediateTransactionE conn $ do
   categories <- liftIO (listCategoriesInGroup conn gid)
-  if any (not . isArchivedCategory) categories
+  if not (all isArchivedCategory categories)
     then throwError CategoryGroupHasActiveCategories
     else liftIO (archiveCategoryGroup conn gid)
 

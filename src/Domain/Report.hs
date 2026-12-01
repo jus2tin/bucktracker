@@ -292,8 +292,8 @@ buildCashFlowSeries excludeOpening accounts months txs = map pointFor months
         inflows' = mconcat
           [ amt
           | tx <- monthTxs
-          , Inflow amt <- [tx.categorization]
           , not (excludeOpening && isOpeningBalance tx)
+          , Inflow amt <- [tx.categorization]
           ]
         netCategorized = mconcat
           [ l.amount

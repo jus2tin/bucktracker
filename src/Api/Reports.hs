@@ -177,10 +177,10 @@ kpiCards points = div_ [class_ "kpi-grid"] $
   case lastOf points of
     Nothing     -> p_ "No data yet for this period."
     Just latest -> do
-      kpiCard "Total Net Worth" (centsToEuroText (latest.netWorth))
-      kpiCard "On-Budget Liquid Cash" (centsToEuroText (latest.onBudgetCash))
-      kpiCard "Tracking Investments/Assets" (centsToEuroText (latest.trackingAssets))
-      kpiCard "Total Debts/Liabilities" (centsToEuroText (latest.totalDebts))
+      kpiCard "Total Net Worth" (centsToEuroText latest.netWorth)
+      kpiCard "On-Budget Liquid Cash" (centsToEuroText latest.onBudgetCash)
+      kpiCard "Tracking Investments/Assets" (centsToEuroText latest.trackingAssets)
+      kpiCard "Total Debts/Liabilities" (centsToEuroText latest.totalDebts)
       periodChangeCard firstPoint latest
   where
     firstPoint = case points of
@@ -205,7 +205,7 @@ periodChangeCard firstPoint latest = div_ [class_ "kpi-card"] $ do
     Nothing -> mempty
     Just bp -> span_ [class_ ("kpi-change " <> signClass bp)] (toHtml (basisPointsToPercentText bp))
   where
-    change = fmap (\p0 -> latest.netWorth <> negateCents (p0.netWorth)) firstPoint
+    change = fmap (\p0 -> latest.netWorth <> negateCents p0.netWorth) firstPoint
     pct = case firstPoint of
       Just p0 | p0.netWorth > zeroCents -> fmap (`ratioBasisPoints` p0.netWorth) change
       _                                    -> Nothing
@@ -244,7 +244,7 @@ netWorthChart points
     xCenters = [fromIntegral i * stepX + stepX `div` 2 | i <- [0 .. n - 1]]
     barWidth = max 2 (stepX * 3 `div` 4)
 
-    cashTopOf pt = max zeroCents (pt.onBudgetCash)
+    cashTopOf pt = max zeroCents pt.onBudgetCash
     stackTopOf pt = cashTopOf pt <> pt.trackingAssets
     debtBottomOf pt = pt.totalDebts
 
@@ -261,12 +261,12 @@ netWorthChart points
       rect_ [x_ (xCenter - barWidth `div` 2), y_ (yFor (stackTopOf pt)), pxWidth_ barWidth, pxHeight_ (yFor (cashTopOf pt) - yFor (stackTopOf pt)), rx_ 1, class_ "chart-bar-tracking"]
       rect_ [x_ (xCenter - barWidth `div` 2), y_ y0, pxWidth_ barWidth, pxHeight_ (yFor (debtBottomOf pt) - y0), rx_ 1, class_ "chart-bar-debt"]
 
-    linePts = [(xCenter, yFor (pt.netWorth)) | (pt, xCenter) <- zip points xCenters]
+    linePts = [(xCenter, yFor pt.netWorth) | (pt, xCenter) <- zip points xCenters]
 
     monthTooltip pt =
-      yearMonthToText (pt.month) <> ": Net Worth " <> centsToEuroText (pt.netWorth) <> changeSuffix
+      yearMonthToText pt.month <> ": Net Worth " <> centsToEuroText pt.netWorth <> changeSuffix
       where
-        changeSuffix = maybe "" (\c -> " (" <> signedEuro c <> ")") (pt.monthlyChange)
+        changeSuffix = maybe "" (\c -> " (" <> signedEuro c <> ")") pt.monthlyChange
         signedEuro c = (if c >= zeroCents then "+" else "") <> centsToEuroText c
 
 -- | Current (viewed-month) balance per account, grouped into on-budget
@@ -322,11 +322,11 @@ spendingBar groups visibleGroups =
         title_ [id_ "spend-bar-title"] "Spending by category group"
         mapM_ segmentFor (zip3 [0 :: Int ..] visibleGroups offsets)
   where
-    shareWidth g = (toInteger (basisPointsValue (g.shareBp)) * 1000) `quot` 10000
+    shareWidth g = (toInteger (basisPointsValue g.shareBp) * 1000) `quot` 10000
     offsets = scanl (+) 0 (map shareWidth visibleGroups)
     segmentFor (idx, g, xOff) =
       g_ [] $ do
-        title_ (toHtml (groupNameFor groups (g.groupId) <> ": " <> basisPointsToPercentText (g.shareBp)))
+        title_ (toHtml (groupNameFor groups g.groupId <> ": " <> basisPointsToPercentText g.shareBp))
         rect_ [x_ xOff, y_ 0, pxWidth_ (shareWidth g), pxHeight_ 32, class_ (paletteClass idx)]
     paletteClass idx = "chart-spend-" <> Text.pack (show (idx `mod` 6))
 
@@ -343,20 +343,20 @@ groupDetails categories groups g = details_ [open_ ""] $ do
           th_ [class_ "amount"] "Net Spent"
           th_ [class_ "amount"] "% Share"
           th_ ""
-      tbody_ (mapM_ (categoryRow categories) (g.categories))
+      tbody_ (mapM_ (categoryRow categories) g.categories)
   where
     summaryText =
-      groupNameFor groups (g.groupId) <> ": " <> centsToEuroText (g.netSpent)
-        <> " (" <> basisPointsToPercentText (g.shareBp) <> ")"
+      groupNameFor groups g.groupId <> ": " <> centsToEuroText g.netSpent
+        <> " (" <> basisPointsToPercentText g.shareBp <> ")"
 
 categoryRow :: [Category] -> CategorySpending -> Html ()
 categoryRow categories cs = tr_ $ do
-  td_ (toHtml (categoryNameFor categories (cs.categoryId)))
-  td_ [class_ "amount"] (toHtml (centsToEuroText (cs.grossOutflow)))
-  td_ [class_ "amount"] (toHtml (centsToEuroText (cs.refunds)))
-  td_ [class_ "amount"] (toHtml (centsToEuroText (cs.netSpent)))
-  td_ [class_ "amount"] (toHtml (basisPointsToPercentText (cs.shareBp)))
-  td_ (smallProportionBar (cs.shareBp))
+  td_ (toHtml (categoryNameFor categories cs.categoryId))
+  td_ [class_ "amount"] (toHtml (centsToEuroText cs.grossOutflow))
+  td_ [class_ "amount"] (toHtml (centsToEuroText cs.refunds))
+  td_ [class_ "amount"] (toHtml (centsToEuroText cs.netSpent))
+  td_ [class_ "amount"] (toHtml (basisPointsToPercentText cs.shareBp))
+  td_ (smallProportionBar cs.shareBp)
 
 -- | The small per-category inline proportion bar next to its % share —
 -- purely decorative (the numeric column already carries the real
@@ -391,10 +391,10 @@ cashFlowTable excludeOpening cashFlow =
 
 cashFlowRow :: CashFlowMonth -> Html ()
 cashFlowRow cf = tr_ $ do
-  td_ (toHtml (yearMonthToText (cf.month)))
-  td_ [class_ "amount"] (toHtml (centsToEuroText (cf.inflows)))
-  td_ [class_ "amount"] (toHtml (centsToEuroText (cf.netCategorized)))
-  td_ [class_ "amount"] (toHtml (centsToEuroText (cf.netCashFlow)))
+  td_ (toHtml (yearMonthToText cf.month))
+  td_ [class_ "amount"] (toHtml (centsToEuroText cf.inflows))
+  td_ [class_ "amount"] (toHtml (centsToEuroText cf.netCategorized))
+  td_ [class_ "amount"] (toHtml (centsToEuroText cf.netCashFlow))
   td_ [class_ (Text.unwords (filter (not . Text.null) ["amount", rateClass]))] (toHtml rateText)
   where
     (rateText, rateClass) = case cf.savingsRateBp of

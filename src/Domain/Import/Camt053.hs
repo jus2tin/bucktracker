@@ -12,7 +12,7 @@ import Control.Applicative ((<|>))
 import qualified Data.ByteString.Lazy as LBS
 import Data.List (groupBy, sortOn)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Maybe (fromMaybe, listToMaybe, maybeToList)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (Day)
@@ -189,7 +189,7 @@ remittanceOf ntry txd = case childNamed "RmtInf" txd of
           cdtrRefInf <- childNamed "CdtrRefInf" strd
           ref <- textOfChild "Ref" cdtrRefInf
           pure ("Ref: " <> ref)
-        parts = ustrdLines ++ maybe [] (: []) refPart
+        parts = ustrdLines ++ maybeToList refPart
     in if null parts then fromMaybe "" (textOfChild "AddtlNtryInf" ntry) else Text.intercalate " — " parts
 
 bankTxCodeOf :: XML.Element -> Maybe Text
