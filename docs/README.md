@@ -52,7 +52,7 @@ To keep root documentation crisp while preserving a full historical audit trail,
   - [`reviews/2026-11-30-post-track-c-audit.md`](reviews/2026-11-30-post-track-c-audit.md) — Post-Track-C ABN AMRO importer audit (`AUDIT-09`..`AUDIT-15`, all resolved in `d005635`)
   - [`reviews/2026-11-30-domain-encapsulation-and-optics-audit.md`](reviews/2026-11-30-domain-encapsulation-and-optics-audit.md) — Repo-wide Domain Encapsulation & `OverloadedRecordDot` Audit (`AUDIT-16`..`AUDIT-19`, all resolved in `21e1ec4`, `2db309f`, `94e8d31`, `c3e671a`)
   - [`reviews/2026-11-30-deep-codebase-inspection.md`](reviews/2026-11-30-deep-codebase-inspection.md) — Net-new Deep Codebase Inspection & Improvement Options (`F-01`..`F-16`, module decomposition, `ExceptT` flattening, Lucid partials, security/DB hardening, and `D-1`..`D-7` Hackage dependency trade-offs)
-  - [`reviews/2026-11-30-hardening-and-decomposition-queue.md`](reviews/2026-11-30-hardening-and-decomposition-queue.md) — Approved 3-Wave Hardening, Decomposition & Type-Safety Queue (`AUDIT-20`..`AUDIT-33`, queued after Track E & `AUDIT-16`..`19`)
+  - [`reviews/2026-11-30-hardening-and-decomposition-queue.md`](reviews/2026-11-30-hardening-and-decomposition-queue.md) — Approved 3-Wave Hardening, Decomposition & Type-Safety Queue (`AUDIT-20`..`AUDIT-33`, queued after Track E & `AUDIT-16`..`19`; **Wave 1 (`AUDIT-20`..`AUDIT-25`) complete (`10ce552`)**)
   - [`reviews/2026-11-30-post-track-e-audit.md`](reviews/2026-11-30-post-track-e-audit.md) — Post-Track-E recurring obligations & sinking funds audit (passes `311b299`; logs follow-ups `AUDIT-34`..`AUDIT-35` and validates Invariant E-3 clarification)
 - **`docs/phases/`** — Actionable implementation plans & turnkey engineering specs:
   - [`phases/phase-02-hardening-and-forecasting.md`](phases/phase-02-hardening-and-forecasting.md) — Master Phase 2+ roadmap & checklist (Tracks A–F)
@@ -68,6 +68,7 @@ To keep root documentation crisp while preserving a full historical audit trail,
   - [`handoffs/2026-11-30-phase-02-track-c.md`](handoffs/2026-11-30-phase-02-track-c.md) — Track C exit-gate handoff (ABN AMRO `CAMT.053` & `.TAB` importer + `AUDIT-09`..`AUDIT-15`)
   - [`handoffs/2026-11-30-phase-02-track-d.md`](handoffs/2026-11-30-phase-02-track-d.md) — Track D exit-gate handoff (Zero-JS Net-Worth & Monthly Spending `/reports`)
   - [`handoffs/2026-11-30-phase-02-track-e.md`](handoffs/2026-11-30-phase-02-track-e.md) — Track E exit-gate handoff (Recurring Obligations & Sinking Funds `/recurring`)
+  - [`handoffs/2026-12-01-wave1-hardening.md`](handoffs/2026-12-01-wave1-hardening.md) — Wave 1 hardening exit-gate handoff (`AUDIT-20`..`AUDIT-25`, overflow/exception/WAL/multipart/maintenance safety)
 
 ---
 

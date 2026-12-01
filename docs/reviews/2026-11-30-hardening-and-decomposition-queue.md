@@ -30,12 +30,12 @@ All new Hackage dependencies are present in Stackage **`lts-24.68`** (zero `extr
 
 | Ticket | Wave | Severity | Findings & Decisions Covered |
 |---|---|---|---|
-| `AUDIT-20` | Wave 1 | HIGH | `F-03` (bounded `Integer` parsing, unified money & ISO-date parsers) |
-| `AUDIT-21` | Wave 1 | HIGH | `F-06` (`COMMIT` rollback, `ExceptT` tx), `D-2A` (`ReadTx`/`WriteTx`), `D-3B` (`safe-exceptions`) |
-| `AUDIT-22` | Wave 1 | HIGH | `F-01`/`F-06`/`D-7A` (`Db.Transaction` split, `withReplaceable`, `UnknownAccount` fix, in-tx guards) |
-| `AUDIT-23` | Wave 1 | HIGH | `F-04` (eliminate silent row drop & `DomainError` swallowing in `POST /import/commit`) |
-| `AUDIT-24` | Wave 1 | HIGH | `F-05`/`F-11`/`D-5A` (single-parse multipart via `vault`, `tryAny` in `Api.Import`, `cookie`, Warp error sanitization) |
-| `AUDIT-25` | Wave 1 | HIGH | `F-07`/`F-11`/`F-15` (read-only/non-mutating CLI maintenance open, concurrent backup isolation) |
+| `AUDIT-20` | Wave 1 | HIGH | `F-03` (bounded `Integer` parsing, unified money & ISO-date parsers) — ✅ Resolved (`a98ce4d`) |
+| `AUDIT-21` | Wave 1 | HIGH | `F-06` (`COMMIT` rollback, `ExceptT` tx), `D-2A` (`ReadTx`/`WriteTx`), `D-3B` (`safe-exceptions`) — ✅ Resolved (`f842944`) |
+| `AUDIT-22` | Wave 1 | HIGH | `F-01`/`F-06`/`D-7A` (`Db.Transaction` split, `withReplaceable`, `UnknownAccount` fix, in-tx guards) — ✅ Resolved (`7d4debc`, `10ce552`) |
+| `AUDIT-23` | Wave 1 | HIGH | `F-04` (eliminate silent row drop & `DomainError` swallowing in `POST /import/commit`) — ✅ Resolved (`db48794`, `10ce552`) |
+| `AUDIT-24` | Wave 1 | HIGH | `F-05`/`F-11`/`D-5A` (single-parse multipart via `vault`, `tryAny` in `Api.Import`, `cookie`, Warp error sanitization) — ✅ Resolved (`dcc02ec`, `10ce552`) |
+| `AUDIT-25` | Wave 1 | HIGH | `F-07`/`F-11`/`F-15` (read-only/non-mutating CLI maintenance open, concurrent backup isolation) — ✅ Resolved (`4cc752b`, `10ce552`) |
 | `AUDIT-26` | Wave 2 | HIGH | `F-01`/`F-10`/`F-14` (`Api.Error`, `Api.Form`, `Api.View.Common`, `Db.Budget.loadBudgetHistory`) |
 | `AUDIT-27` | Wave 2 | HIGH | `F-01`/`F-02`/`F-12`/`D-1A`/`D-2A` (decompose `Api.Transactions` + `ExceptT` flattening) |
 | `AUDIT-28` | Wave 2 | HIGH | `F-01`/`F-02`/`F-10`/`F-12`/`F-15` (remaining `Api.View.*` partials, flatten handlers, fix `editRuleForm`) |
@@ -58,8 +58,8 @@ All new Hackage dependencies are present in Stackage **`lts-24.68`** (zero `extr
   2. Create `src/Domain/Money.hs` consolidating `parseSignedEuros`, `parseNonZeroSignedEuros`, `parsePositiveEuros`, `centsToEuroText`, and `basisPointsToPercentText` (using `parseStrictInt64 0 100000000000` for whole euros and `parseStrictInt64 0 99` for fractional cents). Have `Api.Money` re-export `Domain.Money`.
   3. Delete `Domain.Import.parseEuroCentsFlexible`, `Domain.Import.parseDecimalInt64`, `Domain.Import.parseDecimalInt`, `Api.Transactions.parseIsoDate`, and all local `parseInt64`/`parseInt` copies across `Domain.Types` and `Api.*`, routing every caller through `Domain.Parse` / `Domain.Money`.
 - **Acceptance Criteria:**
-  - [ ] Zero direct `Data.Text.Read.decimal` calls into `Int` or `Int64` remain anywhere in `src/`.
-  - [ ] Tests in `test/Api/MoneySpec.hs`, `test/Domain/TypesSpec.hs`, and `test/Domain/ImportSpec.hs` reject `18446744073709551617.00`, `18446744073709553642-05`, and `18446744073709551622` cleanly.
+  - [x] Zero direct `Data.Text.Read.decimal` calls into `Int` or `Int64` remain anywhere in `src/`.
+  - [x] Tests in `test/Api/MoneySpec.hs`, `test/Domain/TypesSpec.hs`, and `test/Domain/ImportSpec.hs` reject `18446744073709551617.00`, `18446744073709553642-05`, and `18446744073709551622` cleanly.
 
 ---
 
@@ -74,8 +74,8 @@ All new Hackage dependencies are present in Stackage **`lts-24.68`** (zero `extr
   4. Add `withImmediateTransactionE :: Connection -> ExceptT e IO a -> IO (Either e a)` which issues `ROLLBACK` on `Left e` as well as on synchronous exceptions, and issues `COMMIT` only on `Right a`.
   5. Introduce opaque capability wrappers `newtype ReadTx = ReadTx Connection` and `newtype WriteTx = WriteTx Connection` (constructors internal to `Db.Tx`, plus `readTxConn`/`writeTxConn` accessors for `Db.*`) with `withReadTx :: Connection -> (ReadTx -> IO a) -> IO a`, `withWriteTx :: Connection -> (WriteTx -> IO a) -> IO a`, and `withWriteTxE :: Connection -> (WriteTx -> ExceptT e IO a) -> IO (Either e a)`.
 - **Acceptance Criteria:**
-  - [ ] Zero `try @SomeException` calls remain in `src/`.
-  - [ ] `test/Db/TxSpec.hs` verifies `withImmediateTransactionE` rolls back SQLite writes on `Left` and `withImmediateTransaction` rolls back if `COMMIT` raises a constraint/SQL error (e.g. deferred constraint or injected failure), leaving the connection clean (`getAutocommit` / subsequent `BEGIN IMMEDIATE` succeeds).
+  - [x] Zero `try @SomeException` calls remain in `src/`.
+  - [x] `test/Db/TxSpec.hs` verifies `withImmediateTransactionE` rolls back SQLite writes on `Left` and `withImmediateTransaction` rolls back if `COMMIT` raises a constraint/SQL error (e.g. deferred constraint or injected failure), leaving the connection clean (`getAutocommit` / subsequent `BEGIN IMMEDIATE` succeeds).
 
 ---
 
@@ -97,9 +97,9 @@ All new Hackage dependencies are present in Stackage **`lts-24.68`** (zero `extr
      - Move `fromAccId == toAccId` and `amount <= zeroCents` guards into `insertTransferWithHashesInTx` as well as the public wrappers; verify target account(s) exist and are active on create (and not moved onto a newly chosen archived account/category on update) inside the `Db.Transaction.{Write,Edit}` transaction.
      - Add `Db.Account.archiveAccountIfClean`, `Db.Category.archiveCategoryGroupIfEmpty`, `Db.Category.archiveCategoryIfZero`, and `Db.Assignment.setAssignmentIfActive` (returning `Either DomainError ()`) so `Api.Accounts`, `Api.Categories`, and `Api.Budget` no longer run unlocked read-then-write preconditions across separate transactions.
 - **Acceptance Criteria:**
-  - [ ] `Db.Transaction` has zero `SELECT` column-list duplication and no module over ~250 LOC.
-  - [ ] A `Left` from `replaceWith` inside `withReplaceable` leaves original rows intact; missing `AccountId` returns `Left (UnknownAccountId aid)` instead of throwing `500`.
-  - [ ] `test/Db/*Spec.hs` covers `insertCategory` archived/missing group, `UnknownAccountId`, and transactional archive guards.
+  - [x] `Db.Transaction` has zero `SELECT` column-list duplication and no module over ~250 LOC.
+  - [x] A `Left` from `replaceWith` inside `withReplaceable` leaves original rows intact; missing `AccountId` returns `Left (UnknownAccountId aid)` instead of throwing `500`.
+  - [x] `test/Db/*Spec.hs` covers `insertCategory` archived/missing group, `UnknownAccountId`, and transactional archive guards. *(Note: `Db.Category.archiveCategoryIfZero` is intentionally deferred to `AUDIT-34` so it lands once together with the active-recurring-rule guard.)*
 
 ---
 
@@ -112,8 +112,8 @@ All new Hackage dependencies are present in Stackage **`lts-24.68`** (zero `extr
   2. In `handleCommit`, if any checked row returns `Left`, abort before calling `commitImportBatch` and re-render the import page under `400` with an `errorBanner` listing the invalid row number(s) and reason(s).
   3. Change `Db.Import.commitImportBatch` to run inside `withImmediateTransactionE` (`Connection -> AccountId -> [CommitRowInput] -> IO (Either DomainError (Int, Int))`), re-checking target account/category active status inside the batch transaction and propagating `Left DomainError` (rolling back the entire batch) instead of `isRight <$>`.
 - **Acceptance Criteria:**
-  - [ ] Submitting a checked row with `-- Choose a category --` (`action=""`) returns `400` with a clear error banner and writes 0 rows.
-  - [ ] Any `DomainError` inside `commitImportBatch` rolls back the entire batch and surfaces `Left DomainError` to `handleCommit`.
+  - [x] Submitting a checked row with `-- Choose a category --` (`action=""`) returns `400` with a clear error banner and writes 0 rows.
+  - [x] Any `DomainError` inside `commitImportBatch` rolls back the entire batch and surfaces `Left DomainError` to `handleCommit`.
 
 ---
 
@@ -131,8 +131,8 @@ All new Hackage dependencies are present in Stackage **`lts-24.68`** (zero `extr
   3. In `src/Api/Import.hs:189, 370`: read from `vault` first; if absent (e.g. `X-CSRF-Token` header path), run `tryAny (parseRequestBodyEx ...)` and return a `400` HTML error banner on parse failure instead of `500`.
   4. In `app/Main.hs:68`: configure `setOnExceptionResponse` on `defaultSettings` to return a generic `500 Internal Server Error` plain-text body with zero exception details.
 - **Acceptance Criteria:**
-  - [ ] Sending malformed `multipart/form-data` **with** a valid `X-CSRF-Token` header to `/import/preview` or `/import/commit` returns `400` (never `500`).
-  - [ ] Non-JS multipart submission parses the body only once; quoted/spaced `Cookie` headers parse via `Web.Cookie.parseCookies`.
+  - [x] Sending malformed `multipart/form-data` **with** a valid `X-CSRF-Token` header to `/import/preview` or `/import/commit` returns `400` (never `500`).
+  - [x] Non-JS multipart submission parses the body only once; quoted/spaced `Cookie` headers parse via `Web.Cookie.parseCookies`.
 
 ---
 
@@ -150,9 +150,9 @@ All new Hackage dependencies are present in Stackage **`lts-24.68`** (zero `extr
      - Fix `isSelfOverwrite` (`103-114`) so it canonicalizes `takeDirectory` only if it already exists (`doesDirectoryExist`), avoiding creating `destPath`'s parent directory on a self-overwrite rejection.
      - Use a unique staging path (`destPath <> "." <> uuidText <.> "tmp"`) inside `backupTo`, and serialize `POST /accounts/backup` in `Api.Accounts` via an `appBackupLock :: MVar ()` on `AppEnv` (or `withMVar`).
 - **Acceptance Criteria:**
-  - [ ] Running `bucktracker-exe --integrity-check` on a non-existent path exits non-zero and creates zero files.
-  - [ ] Running `--backup` on a DB with a pending migration does **not** apply the migration to the source DB.
-  - [ ] Concurrent `createTimestampedBackup` calls in the same second produce distinct verified files without `.tmp` collision.
+  - [x] Running `bucktracker-exe --integrity-check` on a non-existent path exits non-zero and creates zero files.
+  - [x] Running `--backup` on a DB with a pending migration does **not** apply the migration to the source DB.
+  - [x] Concurrent `createTimestampedBackup` calls in the same second produce distinct verified files without `.tmp` collision.
 
 ---
 

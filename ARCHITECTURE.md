@@ -39,23 +39,33 @@ does as little as possible itself.
 
 There's a fourth, much smaller piece: `app/Main.hs` wires up validated
 config (`src/Config.hs`, enforcing port `1..65535` and non-empty DB
-path), handles one-shot operator CLI flags (`--integrity-check` and
-`--backup [DEST]`), or opens the SQLite connection pool inside
-`Control.Exception.bracket` (`Db.Pool.createPool` / `closePool`) and
-starts the Warp web server bound strictly to `127.0.0.1`. `Db.Pool`
-configures a single-stripe pool of at most 4 connections
-(`busy_timeout = 5000` first on every connection, `journal_mode = WAL` +
-`wal_autocheckpoint = 1000`, an automatic verified `backups/pre-migration-*.db`
-snapshot via `Db.Backup.createTimestampedBackup` whenever
+path), handles one-shot operator CLI flags (`--init-db`,
+`--integrity-check`, and `--backup [DEST]`), or opens the SQLite
+connection pool inside `Control.Exception.bracket` (`Db.Pool.createPool`
+/ `closePool`) and starts the Warp web server bound strictly to
+`127.0.0.1` (with `setOnExceptionResponse genericErrorResponse`
+suppressing raw exception details on unhandled errors). Maintenance
+flags `--integrity-check` and `--backup [DEST]` use
+`Db.Pool.openExistingForMaintenance` so missing database paths fail
+cleanly without creating files, switching WAL mode, or running pending
+migrations. `Db.Pool` configures a single-stripe pool of at most 4
+connections (`busy_timeout = 5000` first on every connection,
+`journal_mode = WAL` + `wal_autocheckpoint = 1000`, an automatic
+verified `backups/pre-migration-*.db` snapshot via
+`Db.Backup.createTimestampedBackup` whenever
 `Db.Migrations.hasPendingUpgrade` detects an existing schema being
 upgraded, `runMigrations` once on pool creation, and
-`PRAGMA wal_checkpoint(TRUNCATE)` on `closePool` so clean exits fold
-`.db-wal` back into the main DB file). Every HTTP handler in `src/Api/*` checks out **one** `Connection`
-per request (`Api.Monad.withConn`), running multi-statement writes and
-read-then-write checks through `Db.Tx.withImmediateTransaction` (`BEGIN
-IMMEDIATE`, avoiding `BEGIN DEFERRED` lock-upgrade `SQLITE_BUSY`
-failures) and multi-table page renders through `Db.Tx.withReadSnapshot`
-(`BEGIN DEFERRED` consistent WAL snapshots).
+`PRAGMA wal_checkpoint(TRUNCATE)` on `closePool` via `safe-exceptions`
+`tryAny` so clean exits fold `.db-wal` back into the main DB file). Every
+HTTP handler in `src/Api/*` checks out **one** `Connection` per request
+(`Api.Monad.withConn`), running multi-statement writes and
+read-then-write checks through `Db.Tx.withImmediateTransaction` /
+`withImmediateTransactionE` (`BEGIN IMMEDIATE`, wrapping `COMMIT` inside
+`onException ... ROLLBACK`, automatically rolling back `Left`, and
+enforcing `ReadTx`/`WriteTx` separation where used) and multi-table page
+renders through `Db.Tx.withReadSnapshot` (`BEGIN DEFERRED` consistent
+WAL snapshots). `Db.Transaction` acts as a thin facade over
+`Db.Transaction.{Row,Query,Write,Edit}`.
 
 ## Localhost security & CSRF
 
@@ -81,20 +91,23 @@ run the exact same stack), outer-to-inner:
    UUIDs) stored on `AppEnv` (`appCsrfToken`). Non-static `GET`/`HEAD`
    responses set `Set-Cookie: bt_csrf=<token>; Path=/; HttpOnly;
    SameSite=Strict` whenever a valid cookie isn't already present
-   (transparently refreshing stale cookies after a server restart). On
-   unsafe methods (`POST`/`PUT`/`PATCH`/`DELETE`), the middleware first
-   verifies `Sec-Fetch-Site` (`same-origin`/`none`), `Origin`, and the
-   `bt_csrf` cookie (constant-time `constTimeEq`) *before* reading body
-   bytes, then requires **either** `X-CSRF-Token` (attached to every
-   HTMX request by `static/app.js`'s `htmx:configRequest` listener from
-   `<meta name="csrf-token">`) **or** a matching `_csrf` form field
-   (injected into every mutating `<form>` via `Api.Html.csrfForm_` so
-   non-JS progressive-enhancement submissions keep working).
+   (parsed with RFC 6265 `Web.Cookie.parseCookies`, transparently
+   refreshing stale cookies after a server restart). On unsafe methods
+   (`POST`/`PUT`/`PATCH`/`DELETE`), the middleware first verifies
+   `Sec-Fetch-Site` (`same-origin`/`none`), `Origin`, and the `bt_csrf`
+   cookie (via a zero-allocation `BS.index` `constTimeEq` loop) *before*
+   reading body bytes, then requires **either** `X-CSRF-Token` (attached
+   to every HTMX request by `static/app.js`'s `htmx:configRequest`
+   listener from `<meta name="csrf-token">`) **or** a matching `_csrf`
+   form field (parsed for `multipart/form-data` via `tryAny` and cached
+   on the WAI `Request` `vault` via `appMultipartVaultKey` so non-JS
+   progressive-enhancement submissions keep working without double
+   parsing).
 4. **Streaming request body cap (`readBodyUpTo`):** Reads chunks via
    `getRequestBodyChunk`, aborting immediately with `413 Payload Too
-   Large` once accumulated bytes exceed `64 KB` (`10 MB` reserved on
-   `/import/preview` for Track C) and replaying bounded bytes downstream
-   via `setRequestBodyChunks`.
+   Large` once accumulated bytes exceed `64 KB` (`10 MB` on
+   `/import/preview`, `2 MB` on `/import/commit`) and replaying bounded
+   bytes downstream via `setRequestBodyChunks`.
 
 ## Static assets
 
@@ -155,25 +168,29 @@ Transactions page fills in the spending form and clicks submit.
 3. **The handler does HTTP-shaped validation.**
    `createSpendingHandler` (via `withValidSpending`) turns the form's
    `Text` fields into real types: an `AccountId`, `CategoryId`s, a `Day`
-   (bounded to years `1900..2200` via `parseIsoDate`, matching
-   `Domain.Types.mkYearMonth`), a validated payee (`validatePayee`:
-   trimmed, `<= 160` chars, no control characters), and `Cents` amounts
-   — using small total parsers (`parseAccountId`,
-   `Api.Money.parseNonZeroSignedEuros`, `parseIsoDate`; never
-   `Prelude.read`, which can crash on bad input). It rejects unequal
-   `lineCategoryId`/`lineAmount` field counts rather than silently
-   truncating via `zip`, and checks the account and categories actually
-   exist and are not archived. Anything wrong here short-circuits
-   straight to an error message — the database is never touched.
+   (bounded to years `1900..2200` via `Domain.Parse.parseIsoDashedDate`,
+   matching `Domain.Types.mkYearMonth`), a validated payee
+   (`validatePayee`: trimmed, `<= 160` chars, no control characters),
+   and `Cents` amounts — using small overflow-safe total parsers
+   (`Domain.Parse.parseStrictInt64`, `Domain.Money.parseNonZeroSignedEuros`
+   re-exported by `Api.Money`, `Domain.Parse.parseIsoDashedDate`; never
+   `Prelude.read`, which can crash on bad input, and never raw `Int64`
+   decimal wraparound). It rejects unequal `lineCategoryId`/`lineAmount`
+   field counts rather than silently truncating via `zip`, and checks
+   the account and categories actually exist and are not archived.
+   Anything wrong here short-circuits straight to an error message —
+   the database is never touched.
 
-4. **The Db layer does the real write.** Using the single `Connection`
-   borrowed by the handler's top-level `Api.Monad.withConn`, the handler
-   calls `Db.insertSpending` (`src/Db/Transaction.hs`), which checks the
-   account is on-budget (rejecting with the `DomainError`
-   `CategorizedTransactionRequiresOnBudgetAccount` if not — see "Illegal
-   states, unrepresentable" below) and runs the `INSERT`s into
-   `transactions` and `transaction_lines` atomically inside
-   `Db.Tx.withImmediateTransaction` (`BEGIN IMMEDIATE`).
+4. **The Db layer enforces transactional invariants.** Using the single
+   `Connection` borrowed by the handler's top-level `Api.Monad.withConn`,
+   the handler calls `Db.insertSpending` (`src/Db/Transaction.hs` ->
+   `src/Db/Transaction/Write.hs`), which verifies inside
+   `Db.Tx.withImmediateTransactionE` (`BEGIN IMMEDIATE`) that the
+   account exists (`UnknownAccountId`), is active (`ArchivedAccount`),
+   is on-budget (`CategorizedTransactionRequiresOnBudgetAccount`), and
+   that every line's category is active (`ArchivedCategory`), before
+   inserting into `transactions` and `transaction_lines` atomically (rolling
+   back on any `Left` or exception).
 
 5. **Success re-renders, fragment or full page.** On that same borrowed
    `Connection`, `renderFragment` opens a consistent point-in-time WAL
@@ -472,15 +489,19 @@ is locked (`isLockedTransaction`: either the row itself is `Reconciled`,
 or it is a `TransferLeg` whose sibling leg on the counterpart account is
 already `Reconciled`).
 `Db.Transaction.deleteTransaction` and the `update*` family
-(`updateInflow`/`updateSpending`/`updateTransfer`) all go through a
-shared `withReplaceable` inside one SQLite transaction: look up the
-transaction (plus `transferSiblingsOf` when it's a transfer), reject
-with `CannotModifyReconciledTransaction` if the row or any sibling
-transfer leg is `Reconciled`, verify the row's existing categorization
-matches the requested edit route (`TransactionKindMismatch` blocks
-cross-kind overwrites), delete its old row(s) (both legs plus the shared
-`transfers` row, for a transfer), and — for an edit — insert the new
-ones through the exact same raw row-insert helpers a fresh create uses.
+(`updateInflow`/`updateSpending`/`updateTransfer`, in
+`src/Db/Transaction/Edit.hs`) all go through a shared `withReplaceable`
+inside `Db.Tx.withImmediateTransactionE`: look up the transaction (plus
+`transferSiblingsOf` when it's a transfer), reject with
+`CannotModifyReconciledTransaction` if the row or any sibling transfer
+leg is `Reconciled`, verify the row's existing categorization matches the
+requested edit route (`TransactionKindMismatch` blocks cross-kind
+overwrites) and that no newly chosen account/category is missing or
+archived (while permitting edits that stay on an already-archived entity),
+delete its old row(s) (both legs plus the shared `transfers` row, for a
+transfer), and — for an edit — insert the new ones through the exact
+same raw `insert*Rows` helpers a fresh create uses (rolling back
+deletions automatically if `precheck` or `replaceWith` returns `Left`).
 `updateInflow` and `updateSpending` preserve `txImportHash` whenever the
 transaction stays on the same account (`preservedImportHash`, dropping
 it if moved to another account), and `updateTransfer` preserves each
@@ -545,10 +566,11 @@ sides:
 - **Preconditions before archiving:**
   - An **account** cannot be archived while `Domain.Budget.accountBalance`
     is non-zero **or** while any transaction on it is not yet
-    `Reconciled` (`Api.Accounts.archiveAccountHandler`) — hiding an
-    account that still holds money or unreconciled rows would either
-    leave funds invisible in entry pickers or permanently hide the
-    `Reconcile` form (`reconcileCell`) before those rows were reconciled.
+    `Reconciled` (`Api.Accounts.archiveAccountHandler` -> atomic
+    `Db.Account.archiveAccountIfClean`). Hiding an account that still
+    holds money or unreconciled rows would either leave funds invisible in
+    entry pickers or permanently hide the `Reconcile` form
+    (`reconcileCell`) before those rows were reconciled.
   - A **category** cannot be archived while its folded
     `Domain.Budget.available` balance is non-zero in the current month
     **or any future month** (`Api.Categories.archiveCategoryHandler` via
@@ -559,17 +581,20 @@ sides:
     hidden from the table while remaining inside `rolloverMonths` so
     Invariant 1 holds across the entire ledger history.
   - A **category group** cannot be archived while any child category in
-    it is still active (`Api.Categories.archiveCategoryGroupHandler`).
+    it is still active (`Api.Categories.archiveCategoryGroupHandler` ->
+    atomic `Db.Category.archiveCategoryGroupIfEmpty`).
 - **Server-side guards against writing to archived entities:**
-  - Creating a category inside an archived group is rejected by
-    `Db.Category.insertCategory` (`Left ArchivedCategoryGroup`).
-  - Assigning money to an archived category is rejected by
-    `Api.Budget.assignHandler`.
+  - Creating a category inside an archived group is rejected atomically by
+    `Db.Category.insertCategory` (`Left ArchivedCategoryGroup`) inside
+    `withImmediateTransactionE`.
+  - Assigning money to an archived category is rejected atomically by
+    `Db.Assignment.setAssignmentIfActive` (called by
+    `Api.Budget.assignHandler`).
   - Creating a new inflow, spending transaction, or transfer against an
     archived account (or an archived category on any split line) is
-    rejected server-side in `Api.Transactions` (`createInflowHandler`,
-    `createSpendingHandler`, `createTransferHandler`), not merely hidden
-    in `<select>` menus. The spending create form also filters its
+    rejected both at form validation in `Api.Transactions` and
+    atomically inside `Db.Transaction.Write` (`requireActiveAccount`,
+    `requireActiveCategory`). The spending create form also filters its
     account picker to **active on-budget accounts only**
     (`accountChoices True Nothing`), never offering `Tracking` accounts
     that would fail `CategorizedTransactionRequiresOnBudgetAccount`.
@@ -593,8 +618,8 @@ The ABN AMRO bank-statement importer (`Track C`) is structured around pure parsi
 
 - **Pure parsers & `ImportHash` (`src/Domain/Import.hs`, `src/Domain/Import/Camt053.hs`, `src/Domain/Import/AbnTab.hs`):** `parseCamt053` (namespace-agnostic `xml-conduit`, `OPBD`/`PRCD`/`CLBD` balances, `BOOK` entries, single & batch `TxDtls`, direction-sensitive `RltdPties`, `<Amt Ccy="EUR">` validation on every entry/balance, `<DtTm>` fallback, `AddtlNtryInf` POS extraction) and `parseAbnTab` (UTF-8 with total CP1252 fallback, 8-column validation, `startBal <> amt == endBal` integrity check, `/TRTP/`, `BEA`/`GEA`, and legacy descriptions) compute deterministic `camt053:v1:`, `camt053-fallback:v1:`, and `abntab:v1:` hashes via `cryptohash-sha256` without `IO` or `Db`.
 - **Account IBAN linking (`migrations/0003_account_iban.sql`, `Domain.Account.normalizeIban`, `Db.Account.setAccountIban`, `Api.Accounts`):** Optional normalized `accounts.iban` blocks mismatched statement uploads on `/import/preview` (`ibanConflict`) and pre-selects active, same-budget-status internal `Transfer -> <Account>` matches (`matchingAccount`).
-- **Duplicate classification & atomic batch commit (`src/Db/Import.hs`, `src/Db/Transaction.hs`, `src/Api/Import.hs`):** `GET /import` → `POST /import/preview` (`classifyDuplicates`: `ExactDuplicate` by `import_hash`, `PossibleDuplicate` by signed amount within `±2` days) → `POST /import/commit` (`Db.Import.commitImportBatch`, running inside one `withImmediateTransaction` via `insertSpendingInTx` / `insertTransferWithHashesInTx`, idempotently skipping already-hashed rows, hashing only `targetAccount`'s own leg on transfers, and scoping `attachImportHash` to `WHERE id = ? AND account_id = ? AND kind = 'transfer' AND import_hash IS NULL`).
-- **Multipart CSRF, body caps & CSP-safe preview (`src/Api/Middleware.hs`, `static/app.js`):** `Api.Middleware.checkFinalCsrf` validates `_csrf` inside `multipart/form-data` bodies using an independent throwaway `replayBody` wrapped in `try @SomeException` (`403` on malformed multipart), with `maxBodyBytesForPath` allowing `10 MiB` on `/import/preview` and `2 MiB` on `/import/commit`. In `static/app.js`, `importPreview` (`applyToSamePayee`) fills matching-payee category `<select>`s without CSS selector interpolation.
+- **Duplicate classification & atomic batch commit (`src/Db/Import.hs`, `src/Db/Transaction.hs`, `src/Api/Import.hs`):** `GET /import` → `POST /import/preview` (`classifyDuplicates`: `ExactDuplicate` by `import_hash`, `PossibleDuplicate` by signed amount within `±2` days) → `POST /import/commit` (`resolveCommitRow` rejects invalid checked rows with `400` before touching SQLite, and `Db.Import.commitImportBatch` runs inside `withImmediateTransactionE` via `insertInflowInTx` / `insertSpendingInTx` / `insertTransferWithHashesInTx`, idempotently skipping already-hashed rows, hashing only `targetAccount`'s own leg on transfers, scoping `attachImportHash` to `WHERE id = ? AND account_id = ? AND kind = 'transfer' AND import_hash IS NULL`, and rolling back the entire batch on any `DomainError`).
+- **Multipart CSRF, `Vault` cache & CSP-safe preview (`src/Api/Middleware.hs`, `src/Api/Import.hs`, `static/app.js`):** `Api.Middleware.checkFinalCsrf` validates `_csrf` inside `multipart/form-data` bodies using `replayBody` wrapped in `tryAny` (`403` on malformed multipart) and caches `(params, files)` on the WAI `Request` `vault` (`appMultipartVaultKey`), with `maxBodyBytesForPath` allowing `10 MiB` on `/import/preview` and `2 MiB` on `/import/commit`. `Api.Import` reads from `vault` first (or falls back to `tryAny (parseRequestBodyEx ...)` under `X-CSRF-Token`, returning `400` on parse failures), and `handleCommit` explicitly rejects any file part with `400` even on cached middleware parses. In `static/app.js`, `importPreview` (`applyToSamePayee`) fills matching-payee category `<select>`s without CSS selector interpolation.
 
 ### Historical reporting and zero-JS SVG charts (/reports)
 
@@ -612,7 +637,7 @@ The ABN AMRO bank-statement importer (`Track C`) is structured around pure parsi
 | I want to... | Touch these files |
 |---|---|
 | Change `/reports` math, SVG charts, KPI cards, or spending breakdown | `src/Domain/Report.hs` (`BasisPoints`, `buildNetWorthSeries`, `buildSpendingBreakdown`, `buildCashFlowSeries`); `src/Api/Svg.hs` (pure-`Integer` SVG combinators); `src/Api/Reports.hs` (`GET /reports` handler & Lucid views); `src/Api/Money.hs` (`basisPointsToPercentText`); `static/app.css` (`.kpi-*`, `.chart-*`); `test/{Domain/ReportSpec,Api/ReportsSpec}.hs` |
-| Parse a new bank statement format, change `ImportHash` rules, or edit `/import` preview/commit | `src/Domain/Import.hs` and `src/Domain/Import/{Camt053,AbnTab}.hs` (pure parsers & hashes); `src/Db/Import.hs` (`classifyDuplicates`, `commitImportBatch`); `src/Api/Import.hs` (multipart upload/preview/commit, `ibanConflict`, `matchingAccount`); `src/Api/Middleware.hs` (multipart CSRF & body caps); `static/app.js` (`importPreview`); `test/{Domain,Db,Api}/ImportSpec.hs` |
+| Parse a new bank statement format, change `ImportHash` rules, or edit `/import` preview/commit | `src/Domain/Import.hs` and `src/Domain/Import/{Camt053,AbnTab}.hs` (pure parsers & hashes); `src/Db/Import.hs` (`classifyDuplicates`, `commitImportBatch`); `src/Api/Import.hs` (`parseMultipartCached`, upload/preview/commit, `resolveCommitRow`, `ibanConflict`, `matchingAccount`); `src/Api/Middleware.hs` (multipart CSRF, `Vault` cache, body caps); `static/app.js` (`importPreview`); `test/{Domain,Db,Api}/ImportSpec.hs` |
 | Add a field to `Account` (or `Category`/`CategoryGroup`) | New numbered file in `migrations/` (the column); `src/Domain/Account.hs` (the `_acc*` field, read-only `HasField` instance, `mkAccount`, `unsafeReconstructAccount`); `src/Db/Field.hs` if it's a new scalar type; `src/Db/Account.hs` (the `FromRow` instance and every `SELECT`/`INSERT`); `src/Api/Accounts.hs` (the form field and the HTML table column) |
 | Change what happens at month rollover (e.g. partial carry, a cap) | `src/Domain/Budget.hs` (`rolloverCategoryMonth`, `rolloverMonths`); `test/Domain/BudgetSpec.hs` (the QuickCheck properties — change the law, change the test); `DECISIONS.md` §3/§5 (the invariant is written down there — keep it honest) |
 | Add a brand-new page/route (e.g. a Reports page) | New `src/Api/<Name>.hs`, same shape as `src/Api/Budget.hs` (routes type + handlers + a `render*`/`*Content` function using `Api.Html.csrfForm_` on every POST form); wire it into `RootApi`/`server` in `src/Api.hs`; add the nav link in `src/Api/Html.hs`; new `test/Api/<Name>Spec.hs` |
@@ -623,11 +648,11 @@ The ABN AMRO bank-statement importer (`Track C`) is structured around pure parsi
 | Change recurring obligations, sinking-fund accruals, `/recurring` status, or one-click funding | `migrations/0004_recurring_rules.sql`; `src/Domain/Recurring.hs` (`RecurringRule`, `clampDayInMonth`, `monthlyAccrualForMonth`, `fixedObligationMonthlyBaseline`, `evaluateRecurringMonth`, `computeFundingPlan`); `src/Db/Recurring.hs` (CRUD, `applyFundingPlan`); `src/Db/Field.hs` (`RecurringRuleId`, `RecurringCadence`); `src/Api/Recurring.hs` (`/recurring` routes & PRG handlers); `static/app.css` (`.badge-*`, `.rule-payee-subtitle`); `test/{Domain,Db,Api}/RecurringSpec.hs` |
 | Change a validation rule (e.g. a name's or payee's max length) | `src/Domain/Validation.hs` (`nonEmptyName` — trimmed, `<= 80` chars, no control chars; `validatePayee` — trimmed, `<= 160` chars, no control chars) |
 | Add a new kind of domain error | `src/Domain/Error.hs` (`DomainError`); whichever `Domain`/`Db` function should raise it; the `Api` handler's `case result of Left ... -> ...` that turns it into an on-page message |
-| Change SQLite pragmas, transaction locking, pool size, or backup behavior | `src/Db/Pool.hs` (`openConfigured` pragma order, single-stripe `createPool` max 4 conns + `hasPendingUpgrade` pre-migration auto-backup, `closePool` WAL `TRUNCATE` checkpoint); `src/Db/Tx.hs` (`withImmediateTransaction` `BEGIN IMMEDIATE` writes, `withReadSnapshot` consistent WAL reads); `src/Db/Backup.hs` (`.tmp`-staged 100-page chunked online backup + `PRAGMA integrity_check(10)` + collision-safe `createTimestampedBackup`/`pruneBackups`); `src/Api/Accounts.hs` (`POST /accounts/backup`); `app/Main.hs` (`bracket` pool lifecycle + `--integrity-check`/`--backup [DEST]` CLI flags) |
+| Change SQLite pragmas, transaction locking, pool size, or backup behavior | `src/Db/Pool.hs` (`openConfigured` pragma order, single-stripe `createPool` max 4 conns + `hasPendingUpgrade` pre-migration auto-backup, `closePool` WAL `TRUNCATE` checkpoint, `openExistingForMaintenance` non-mutating CLI opener); `src/Db/Tx.hs` (`withImmediateTransaction` / `withImmediateTransactionE` `BEGIN IMMEDIATE` writes with `COMMIT` rollback guard, `ReadTx`/`WriteTx` tokens, `withReadSnapshot` consistent WAL reads); `src/Db/Backup.hs` (UUID `.tmp`-staged 100-page chunked online backup + `PRAGMA integrity_check(10)` + collision-safe `createTimestampedBackup`/`pruneBackups`); `src/Api/Accounts.hs` (`POST /accounts/backup` serialized by `appBackupLock`); `app/Main.hs` (`bracket` pool lifecycle + `--init-db`/`--integrity-check`/`--backup [DEST]` CLI flags + Warp `setOnExceptionResponse`) |
 | Change an env var, its default, or the port | `src/Config.hs` (`validatePort` `1..65535`, `validateDbPath`); then update `CLAUDE.md`'s "Config" line, `README.md`, and `docs/RUNBOOK.md` |
-| Change how euros are parsed/formatted on a page | `src/Api/Money.hs` — `parseSignedEuros`/`parseNonZeroSignedEuros`/`parsePositiveEuros`/`centsToEuroText`, shared by every `Api.*` module (DECISIONS.md §12, Architect review S-2). All euro fields now go through one of these three; which one encodes that field's legal range (e.g. a reconcile statement balance or a budget assignment can be negative or zero via `parseSignedEuros`, a split line/inflow can be negative but never exactly zero via `parseNonZeroSignedEuros`, a transfer must be strictly positive via `parsePositiveEuros`) |
+| Change how euros or integers/dates are parsed/formatted | `src/Domain/Parse.hs` (`parseBoundedInteger`, `parseStrictInt`, `parseStrictInt64`, `parseIsoDashedDate` preventing `Int64` modular wraparound); `src/Domain/Money.hs` & `src/Api/Money.hs` (`parseSignedEuros`/`parseNonZeroSignedEuros`/`parsePositiveEuros`/`centsToEuroText`/`basisPointsToPercentText`, shared by every module — DECISIONS.md §12). Which euro parser encodes that field's legal range (e.g. reconcile statement balance or budget assignment via `parseSignedEuros`, split line/inflow via `parseNonZeroSignedEuros`, transfer via `parsePositiveEuros`) |
 | Add or remove a split line, or change how many a transaction can have | `src/Api/Transactions.hs` — `NewSpendingForm`'s `FromForm` instance (`lookupAll "lineCategoryId"`/`"lineAmount"`) collects `lineCategoryId`/`lineAmount` pairs (`withValidSpending` rejects unequal counts and caps at `<= 50` split lines); `parseSplitLines` parses them. Client-side add/remove rows: `static/app.js`'s `splitEditor` Alpine component |
-| Change what deleting/editing a transaction allows or blocks | `src/Db/Transaction.hs` — `withReplaceable` (the shared `withTransaction` guard + `transferSiblingsOf` lock check), `deleteTransaction`, `updateInflow`/`updateSpending`/`updateTransfer` (`preservedImportHash`, `expectInflow`/`expectCategorized`/`expectTransferLeg`); `src/Api/Transactions.hs` (`isLockedTransaction`, `movesOntoArchived*`); `src/Domain/Error.hs` (`CannotModifyReconciledTransaction`, `TransactionKindMismatch`); `test/Db/TransactionSpec.hs` |
-| Change month navigation, the local-date default, or add it to a new page | `src/Api/Monad.hs` (`localToday`, `resolveViewedMonth` — shared by every page with a `?month=`); `src/Domain/Types.hs` (`mkYearMonth` `[1900, 2200]` year bound, `yearMonthToText`/`parseYearMonth`); `src/Api/Transactions.hs` (`parseIsoDate`); the page's own `monthNav` function (deliberately a `<ul>`, never a `<nav>` — see "Month navigation, local dates, and the account filter") |
+| Change what deleting/editing a transaction allows or blocks | `src/Db/Transaction.hs` facade -> `src/Db/Transaction/{Row,Query,Write,Edit}.hs` — `withReplaceable` (over `withImmediateTransactionE` + `transferSiblingsOf` lock check), `deleteTransaction`, `updateInflow`/`updateSpending`/`updateTransfer` (`preservedImportHash`, `expectInflow`/`expectCategorized`/`expectTransferLeg`, in-tx `requireActiveAccount*`/`requireActiveCategory*`); `src/Api/Transactions.hs` (`isLockedTransaction`, `movesOntoArchived*`); `src/Domain/Error.hs` (`CannotModifyReconciledTransaction`, `TransactionKindMismatch`, `UnknownAccountId`, `ArchivedAccount`, `ArchivedCategory`); `test/Db/TransactionSpec.hs` |
+| Change month navigation, the local-date default, or add it to a new page | `src/Api/Monad.hs` (`localToday`, `resolveViewedMonth` — shared by every page with a `?month=`); `src/Domain/Types.hs` (`mkYearMonth` `[1900, 2200]` year bound, `yearMonthToText`/`parseYearMonth`); `src/Domain/Parse.hs` (`parseIsoDashedDate`); the page's own `monthNav` function (deliberately a `<ul>`, never a `<nav>` — see "Month navigation, local dates, and the account filter") |
 | Change the account filter on `/transactions`, or add one to another page | `src/Api/Transactions.hs` — `parseAccountFilterText`, the `QueryParam "account" Text`, `accountFilterBanner`; linked from `src/Api/Accounts.hs`'s `accountRow` |
-| Change what archiving/unarchiving an account, category, or group allows or blocks | `src/Db/Account.hs` (`archiveAccount`, `unarchiveAccount`); `src/Db/Category.hs` (`archiveCategoryGroup`, `unarchiveCategoryGroup`, `archiveCategory`, `unarchiveCategory`, `insertCategory`'s `ArchivedCategoryGroup` check); `src/Api/Accounts.hs` (`archiveAccountHandler`, `unarchiveAccountHandler`, `archiveToggleButton`, `reconcileCell`); `src/Api/Categories.hs` (`archiveCategoryGroupHandler`, `archiveCategoryHandler`, `hasNonZeroBalanceFromNowOn`); `src/Api/Budget.hs` (`assignHandler`, `isVisible`); `src/Api/Transactions.hs` (`accountChoices`, `categoryChoices`, `create*Handler` & `movesOntoArchived*` guards) |
+| Change what archiving/unarchiving an account, category, or group allows or blocks | `src/Db/Account.hs` (`archiveAccount`, `archiveAccountIfClean`, `unarchiveAccount`); `src/Db/Category.hs` (`archiveCategoryGroup`, `archiveCategoryGroupIfEmpty`, `unarchiveCategoryGroup`, `archiveCategory`, `unarchiveCategory`, `insertCategory`'s `ArchivedCategoryGroup` check); `src/Db/Assignment.hs` (`setAssignmentIfActive`); `src/Api/Accounts.hs` (`archiveAccountHandler`, `unarchiveAccountHandler`, `archiveToggleButton`, `reconcileCell`); `src/Api/Categories.hs` (`archiveCategoryGroupHandler`, `archiveCategoryHandler`, `hasNonZeroBalanceFromNowOn`); `src/Api/Budget.hs` (`assignHandler`, `isVisible`); `src/Api/Transactions.hs` (`accountChoices`, `categoryChoices`, `create*Handler` & `movesOntoArchived*` guards) |
