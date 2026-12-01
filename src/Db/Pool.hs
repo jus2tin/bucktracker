@@ -14,7 +14,8 @@ module Db.Pool
   , closePool
   ) where
 
-import Control.Exception (Exception, SomeException, bracketOnError, onException, throwIO, try)
+import Control.Exception (Exception, bracketOnError, onException, throwIO)
+import Control.Exception.Safe (tryAny)
 import Control.Monad (when)
 import Data.Pool (Pool, defaultPoolConfig, destroyAllResources, newPool, setNumStripes, withResource)
 import Data.Text (Text)
@@ -113,5 +114,5 @@ withConnection = withResource
 -- otherwise that blocks on Windows on a still-open handle.
 closePool :: Pool Connection -> IO ()
 closePool pool = do
-  _ <- try @SomeException (withResource pool (\conn -> execute_ conn "PRAGMA wal_checkpoint(TRUNCATE)"))
+  _ <- tryAny (withResource pool (\conn -> execute_ conn "PRAGMA wal_checkpoint(TRUNCATE)"))
   destroyAllResources pool

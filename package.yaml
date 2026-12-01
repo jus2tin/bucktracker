@@ -70,6 +70,7 @@ library:
   - lucid
   - mtl
   - resource-pool
+  - safe-exceptions   # Db.Tx/Db.Pool/Db.Backup/Api.Middleware: tryAny never catches SomeAsyncException
   - servant-lucid     # MimeRender HTML (Html ()) for Servant handlers
   - servant-server    # also re-exports the bare "Servant" convenience module every Api.* imports
   - sqlite-simple
@@ -117,3 +118,4 @@ tests:
     - filepath
     - time
     - containers
+    - mtl

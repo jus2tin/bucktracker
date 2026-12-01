@@ -21,7 +21,8 @@ module Db.Backup
   ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (SomeException, bracket, onException, try)
+import Control.Exception (bracket, onException, try)
+import Control.Exception.Safe (tryAny)
 import Control.Monad (forM_, void, when)
 import Data.List (isPrefixOf, isSuffixOf, sortOn)
 import Data.Ord (Down (Down))
@@ -222,4 +223,4 @@ removeIfExists path = do
   when exists (removeFile path)
 
 ignoringExceptions :: IO () -> IO ()
-ignoringExceptions io = void (try @SomeException io)
+ignoringExceptions io = void (tryAny io)

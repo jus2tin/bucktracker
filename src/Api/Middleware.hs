@@ -13,7 +13,7 @@ module Api.Middleware
   , securityMiddleware
   ) where
 
-import Control.Exception (SomeException, try)
+import Control.Exception.Safe (tryAny)
 import Data.Bits (xor, (.|.))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
@@ -262,7 +262,7 @@ checkFinalCsrf cfg req bodyBytes = case lookup "X-CSRF-Token" (requestHeaders re
           -- AUDIT-12: a malformed multipart boundary/header can make
           -- parseRequestBodyEx throw; without this, that turns into an
           -- unhandled 500 instead of the 403 a bad request deserves.
-          parsed <- try @SomeException (parseRequestBodyEx csrfMultipartParseOptions lbsBackEnd parseReq)
+          parsed <- tryAny (parseRequestBodyEx csrfMultipartParseOptions lbsBackEnd parseReq)
           pure $ case parsed of
             Left _ -> False
             Right (params, _files) -> maybe False (\v -> constTimeEq v expected) (lookup "_csrf" params)
