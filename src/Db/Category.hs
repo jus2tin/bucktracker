@@ -7,6 +7,7 @@ module Db.Category
   , listCategoryGroups
   , getCategoryGroup
   , archiveCategoryGroup
+  , archiveCategoryGroupIfEmpty
   , unarchiveCategoryGroup
   , insertCategory
   , listCategories
@@ -15,6 +16,8 @@ module Db.Category
   , unarchiveCategory
   ) where
 
+import Control.Monad.Except (throwError)
+import Control.Monad.IO.Class (liftIO)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import Data.Time (getCurrentTime)
@@ -29,9 +32,11 @@ import Database.SQLite.Simple
   , query_
   )
 import Db.Field ()
+import Db.Tx (withImmediateTransactionE)
 import Domain.Category
   ( Category
   , CategoryGroup
+  , isArchivedCategory
   , isArchivedGroup
   , unsafeReconstructCategory
   , unsafeReconstructCategoryGroup
@@ -69,32 +74,54 @@ archiveCategoryGroup conn gid = do
   now <- getCurrentTime
   execute conn "UPDATE category_groups SET archived_at = ? WHERE id = ? AND archived_at IS NULL" (now, gid)
 
+-- | Like 'archiveCategoryGroup', but atomically (AUDIT-22) rejects
+-- archiving a group that still has active (non-archived) categories in
+-- it (DECISIONS.md §11): otherwise those categories would stay
+-- reachable from the budget/spending pages while their own parent
+-- group vanished from the "add category" picker, with no way back to
+-- it except archiving every category individually first anyway. The
+-- read and the write both run inside one 'withImmediateTransactionE'
+-- — 'Api.Categories.archiveCategoryGroupHandler' used to run this same
+-- check and write as two separate, unlocked pool checkouts, leaving a
+-- window for a category inserted/unarchived in between to be silently
+-- orphaned under an archived group. A no-op (not an error) on an
+-- unknown id, consistent with 'archiveCategoryGroup'.
+archiveCategoryGroupIfEmpty :: Connection -> CategoryGroupId -> IO (Either DomainError ())
+archiveCategoryGroupIfEmpty conn gid = withImmediateTransactionE conn $ do
+  categories <- liftIO (listCategoriesInGroup conn gid)
+  if any (not . isArchivedCategory) categories
+    then throwError CategoryGroupHasActiveCategories
+    else liftIO (archiveCategoryGroup conn gid)
+
 -- | The undo for 'archiveCategoryGroup' — see 'Db.Account.unarchiveAccount'.
 unarchiveCategoryGroup :: Connection -> CategoryGroupId -> IO ()
 unarchiveCategoryGroup conn gid =
   execute conn "UPDATE category_groups SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL" (Only gid)
 
--- | Rejects a category aimed at an already-archived group
--- ('Domain.Error.ArchivedCategoryGroup') before it's ever persisted — an
--- archived group is meant to be a dead end for new children (Track A
--- Step 6). A @gid@ that doesn't exist at all falls through unchanged
--- (the Api layer already checks existence against its own fetched
--- group list before ever calling this); this only adds the *archived*
--- check on top.
+-- | Rejects a category aimed at a missing or already-archived group
+-- (both as 'Domain.Error.ArchivedCategoryGroup' — the Api layer's own
+-- pre-check against its fetched group list already distinguishes
+-- "unknown" from "archived" for the user-facing message) before it's
+-- ever persisted — an archived group is meant to be a dead end for new
+-- children (Track A Step 6). The existence/archived check and the
+-- insert itself both run inside one 'withImmediateTransactionE'
+-- (AUDIT-22): otherwise a concurrent archive of @gid@ could land in
+-- the narrow window between a separate check and this insert.
 insertCategory :: Connection -> CategoryGroupId -> Text -> IO (Either DomainError Category)
 insertCategory conn gid name = case nonEmptyName "category" name of
   Left err -> pure (Left err)
-  Right validName -> do
-    maybeGroup <- getCategoryGroup conn gid
-    if maybe False isArchivedGroup maybeGroup
-      then pure (Left ArchivedCategoryGroup)
-      else do
+  Right validName -> withImmediateTransactionE conn $ do
+    maybeGroup <- liftIO (getCategoryGroup conn gid)
+    case maybeGroup of
+      Nothing -> throwError ArchivedCategoryGroup
+      Just grp | isArchivedGroup grp -> throwError ArchivedCategoryGroup
+      Just _ -> liftIO $ do
         execute
           conn
           "INSERT INTO categories (group_id, name, archived_at) VALUES (?, ?, NULL)"
           (gid, validName)
         rowId <- lastInsertRowId conn
-        pure (Right (unsafeReconstructCategory (CategoryId rowId) gid validName Nothing))
+        pure (unsafeReconstructCategory (CategoryId rowId) gid validName Nothing)
 
 listCategories :: Connection -> IO [Category]
 listCategories conn =

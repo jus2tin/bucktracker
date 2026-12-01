@@ -1,0 +1,84 @@
+-- | Read-only transaction queries (AUDIT-22, split out of the former
+-- 810-LOC @Db.Transaction@): every @SELECT@ against @transactions@
+-- shares 'Db.Transaction.Row.transactionColumnsSelect' instead of
+-- repeating its 10-column list.
+module Db.Transaction.Query
+  ( getTransaction
+  , listTransactionsForAccount
+  , listTransactionsInMonth
+  , listAllTransactions
+  , transferSiblingsOf
+  ) where
+
+import Data.Time (fromGregorian)
+import Database.SQLite.Simple (Connection, Only (Only), query, query_)
+import Db.Field ()
+import Db.Transaction.Row (rowToTransaction, rowsToTransactions, transactionColumnsSelect)
+import Domain.Transaction (Categorization (TransferLeg), Transaction)
+import Domain.Types (AccountId, TransactionId, YearMonth, nextYearMonth)
+
+getTransaction :: Connection -> TransactionId -> IO (Maybe Transaction)
+getTransaction conn txId' = do
+  rows <-
+    query
+      conn
+      ("SELECT " <> transactionColumnsSelect <> " FROM transactions WHERE id = ?")
+      (Only txId')
+  case rows of
+    [row] -> Just <$> rowToTransaction conn row
+    _ -> pure Nothing
+
+listTransactionsForAccount :: Connection -> AccountId -> IO [Transaction]
+listTransactionsForAccount conn accId = do
+  rows <-
+    query
+      conn
+      ("SELECT " <> transactionColumnsSelect <> " FROM transactions WHERE account_id = ? ORDER BY date, id")
+      (Only accId)
+  rowsToTransactions conn rows
+
+-- | All transactions dated within the given calendar month. Needed to
+-- feed 'Domain.Budget.categoryActivity'/'accountInflows' (the Db layer
+-- delivers rows, the actual rollover calculation stays in Domain.Budget
+-- — see CLAUDE.md "Architecture").
+listTransactionsInMonth :: Connection -> YearMonth -> IO [Transaction]
+listTransactionsInMonth conn ym = do
+  rows <-
+    query
+      conn
+      ("SELECT " <> transactionColumnsSelect <> " FROM transactions WHERE date >= ? AND date < ? ORDER BY date, id")
+      (firstDay, firstDayNextMonth)
+  rowsToTransactions conn rows
+  where
+    firstDay = fromGregorian (fromIntegral ym.year) ym.month 1
+    nextYm = nextYearMonth ym
+    firstDayNextMonth = fromGregorian (fromIntegral nextYm.year) nextYm.month 1
+
+-- | Every transaction ever recorded, across all accounts and months —
+-- unlike 'listTransactionsInMonth', deliberately not restricted to one
+-- month. Needed to fold the multi-month rollover
+-- ('Domain.Budget.rolloverMonths') from the first month with any
+-- activity up through the current one (DECISIONS.md §8, H-5).
+listAllTransactions :: Connection -> IO [Transaction]
+listAllTransactions conn = do
+  rows <- query_ conn ("SELECT " <> transactionColumnsSelect <> " FROM transactions ORDER BY date, id")
+  rowsToTransactions conn rows
+
+-- | For a 'TransferLeg', every *other* row still sharing the same
+-- 'Domain.Types.TransferId' (there's exactly one: the other leg) —
+-- fetched before any row is ever deleted, so
+-- 'Db.Transaction.Edit.withReplaceable''s callers can check or
+-- preserve that sibling leg's own state (AUDIT-02: its 'Reconciled'
+-- lock status; 'Db.Transaction.Edit.updateTransfer': its independent
+-- 'Domain.Types.TransactionStatus'). Always @[]@ for
+-- 'Domain.Transaction.Inflow'\/'Domain.Transaction.Categorized'.
+transferSiblingsOf :: Connection -> Transaction -> IO [Transaction]
+transferSiblingsOf conn tx = case tx.categorization of
+  TransferLeg transferId _ _ -> do
+    rows <-
+      query
+        conn
+        ("SELECT " <> transactionColumnsSelect <> " FROM transactions WHERE transfer_id = ? AND id != ?")
+        (transferId, tx.id)
+    traverse (rowToTransaction conn) rows
+  _ -> pure []

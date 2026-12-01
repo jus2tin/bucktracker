@@ -130,8 +130,10 @@ assignHandler hx form = do
             Just cat
               | isArchivedCategory cat -> withError conn csrf hx ym "Cannot assign money to an archived category."
               | otherwise -> do
-                  Db.setAssignment conn cid ym amt
-                  renderFragment conn csrf hx ym Nothing
+                  result <- Db.setAssignmentIfActive conn cid ym amt
+                  case result of
+                    Left _ -> withError conn csrf hx ym "Cannot assign money to an archived category."
+                    Right () -> renderFragment conn csrf hx ym Nothing
 
 withError :: Connection -> CsrfToken -> Maybe Text -> YearMonth -> Text -> IO (Html ())
 withError conn csrf hx ym msg = renderFragment conn csrf hx ym (Just msg)

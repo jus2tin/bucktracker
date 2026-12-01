@@ -1,10 +1,15 @@
 module Db.AccountSpec (spec) where
 
-import Db.Account (archiveAccount, getAccount, insertAccount, listAccounts, unarchiveAccount)
+import Data.List.NonEmpty (NonEmpty ((:|)))
+import Data.Time (fromGregorian)
+import Db.Account (archiveAccount, archiveAccountIfClean, getAccount, insertAccount, listAccounts, unarchiveAccount)
+import Db.Category (insertCategory, insertCategoryGroup)
 import Db.Setup (expectRight, withTestDb)
+import Db.Transaction (insertInflow, insertSpending, reconcileAccount, setTransactionCleared)
 import Domain.Account (isArchived)
-import Domain.Error (DomainError (EmptyName))
-import Domain.Types (AccountType (Cash, Checking, Tracking))
+import Domain.Error (DomainError (AccountHasNonZeroBalance, AccountHasUnreconciledTransactions, EmptyName))
+import Domain.Transaction (TransactionLine (TransactionLine))
+import Domain.Types (AccountType (Cash, Checking, Tracking), TransactionStatus (Uncleared), cents)
 import Test.Hspec
 
 spec :: Spec
@@ -54,3 +59,50 @@ spec = around withTestDb $
       case maybeActive of
         Just active -> isArchived active `shouldBe` False
         Nothing -> expectationFailure "account disappeared after unarchiveAccount"
+
+    describe "archiveAccountIfClean (AUDIT-22)" $ do
+      it "archives an account with no transactions at all" $ \conn -> do
+        acc <- insertAccount conn "Empty Account" Checking "" >>= expectRight
+        result <- archiveAccountIfClean conn acc.id
+        result `shouldBe` Right ()
+        maybeArchived <- getAccount conn acc.id
+        fmap isArchived maybeArchived `shouldBe` Just True
+
+      it "rejects an account with a non-zero balance, leaving it unarchived" $ \conn -> do
+        acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
+        _ <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 10000) Nothing
+        result <- archiveAccountIfClean conn acc.id
+        result `shouldBe` Left AccountHasNonZeroBalance
+        maybeStill <- getAccount conn acc.id
+        fmap isArchived maybeStill `shouldBe` Just False
+
+      it "counts a Categorized transaction's split lines toward the balance, not just inflow/transfer rows" $ \conn -> do
+        acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
+        group <- insertCategoryGroup conn "Groceries" >>= expectRight
+        cat <- insertCategory conn group.id "Supermarket" >>= expectRight
+        _ <-
+          insertSpending conn acc.id (fromGregorian 2026 1 5) "Supermarket" Uncleared (TransactionLine cat.id (cents (-3000)) :| []) Nothing
+            >>= expectRight
+        result <- archiveAccountIfClean conn acc.id
+        result `shouldBe` Left AccountHasNonZeroBalance
+
+      it "rejects an account with an unreconciled transaction even at a zero balance" $ \conn -> do
+        acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
+        tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Opening" Uncleared (cents 10000) Nothing
+        _ <- insertInflow conn acc.id (fromGregorian 2026 1 2) "Correction" Uncleared (cents (-10000)) Nothing
+        setTransactionCleared conn tx.id
+        reconcileAccount conn acc.id -- reconciles only the first (Cleared) leg
+        result <- archiveAccountIfClean conn acc.id
+        result `shouldBe` Left AccountHasUnreconciledTransactions
+        maybeStill <- getAccount conn acc.id
+        fmap isArchived maybeStill `shouldBe` Just False
+
+      it "archives a zero-balance account once every transaction is Reconciled" $ \conn -> do
+        acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
+        tx1 <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Opening" Uncleared (cents 10000) Nothing
+        tx2 <- insertInflow conn acc.id (fromGregorian 2026 1 2) "Correction" Uncleared (cents (-10000)) Nothing
+        setTransactionCleared conn tx1.id
+        setTransactionCleared conn tx2.id
+        reconcileAccount conn acc.id
+        result <- archiveAccountIfClean conn acc.id
+        result `shouldBe` Right ()

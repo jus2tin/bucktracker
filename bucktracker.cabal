@@ -61,6 +61,10 @@ library
       Db.Pool
       Db.Recurring
       Db.Transaction
+      Db.Transaction.Edit
+      Db.Transaction.Query
+      Db.Transaction.Row
+      Db.Transaction.Write
       Db.Tx
       Domain
       Domain.Account

@@ -4,7 +4,7 @@ import Control.Exception (try)
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import Data.Time (fromGregorian)
 import Database.SQLite.Simple (execute_, open)
-import Db.Account (insertAccount)
+import Db.Account (archiveAccount, insertAccount)
 import Db.Category (insertCategory, insertCategoryGroup)
 import Db.Setup (expectRight, withTestDb)
 import Db.Transaction
@@ -25,12 +25,14 @@ import Db.Transaction
   )
 import Domain.Error
   ( DomainError
-      ( CannotModifyReconciledTransaction
+      ( ArchivedAccount
+      , CannotModifyReconciledTransaction
       , CategorizedTransactionRequiresOnBudgetAccount
       , TransactionKindMismatch
       , TransferAmountMustBePositive
       , TransferRequiresDistinctAccounts
       , TransferRequiresMatchingBudgetStatus
+      , UnknownAccountId
       )
   )
 import Domain.Transaction
@@ -41,7 +43,8 @@ import Domain.Transaction
   , unsafeReconstructTransaction
   )
 import Domain.Types
-  ( AccountType (Checking, Tracking)
+  ( AccountId (AccountId)
+  , AccountType (Checking, Tracking)
   , ImportHash (ImportHash)
   , TransactionId (TransactionId)
   , TransactionStatus (Cleared, Reconciled, Uncleared)
@@ -385,6 +388,52 @@ transactionCrudSpec = around withTestDb $
       result <- updateTransfer conn (legFrom.id) (from.id, to.id) (fromGregorian 2026 1 11) zeroCents
       result `shouldBe` Left TransferAmountMustBePositive
       getTransaction conn (legFrom.id) >>= (`shouldBe` Just legFrom)
+
+    it "insertSpending on an unknown account id returns Left (UnknownAccountId _) instead of throwing a 500 (AUDIT-22)" $ \conn -> do
+      group <- insertCategoryGroup conn "Groceries" >>= expectRight
+      cat <- insertCategory conn (group.id) "Supermarket" >>= expectRight
+      let lines' = TransactionLine (cat.id) (cents (-3000)) :| []
+          ghostAccount = AccountId 999999
+      result <- insertSpending conn ghostAccount (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' Nothing
+      result `shouldBe` Left (UnknownAccountId 999999)
+      existing <- listTransactionsForAccount conn ghostAccount
+      existing `shouldBe` []
+
+    it "insertTransfer onto an unknown account id returns Left (UnknownAccountId _), without adding rows (AUDIT-22)" $ \conn -> do
+      from <- insertAccount conn "Checking Account" Checking "" >>= expectRight
+      let ghostAccount = AccountId 999999
+      result <- insertTransfer conn (from.id, ghostAccount) (fromGregorian 2026 1 10) Uncleared (cents 1000)
+      result `shouldBe` Left (UnknownAccountId 999999)
+      existing <- listTransactionsForAccount conn (from.id)
+      existing `shouldBe` []
+
+    it "insertTransfer onto an already-archived account is rejected, without adding rows (AUDIT-22)" $ \conn -> do
+      from <- insertAccount conn "Checking Account" Checking "" >>= expectRight
+      to <- insertAccount conn "Savings Account" Checking "" >>= expectRight
+      archiveAccount conn (to.id)
+      result <- insertTransfer conn (from.id, to.id) (fromGregorian 2026 1 10) Uncleared (cents 1000)
+      result `shouldBe` Left ArchivedAccount
+      existing <- listTransactionsForAccount conn (from.id)
+      existing `shouldBe` []
+
+    it "updateSpending rejects moving onto a different, newly-archived account, leaving the original row intact (AUDIT-22: a Left from the precheck rolls back withReplaceable's delete)" $ \conn -> do
+      acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
+      archived <- insertAccount conn "Old Account" Checking "" >>= expectRight
+      archiveAccount conn (archived.id)
+      group <- insertCategoryGroup conn "Groceries" >>= expectRight
+      cat <- insertCategory conn (group.id) "Supermarket" >>= expectRight
+      let lines' = TransactionLine (cat.id) (cents (-3000)) :| []
+      tx <- insertSpending conn (acc.id) (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' Nothing >>= expectRight
+      result <- updateSpending conn (tx.id) (archived.id) (fromGregorian 2026 1 6) "Moved" lines'
+      result `shouldBe` Left ArchivedAccount
+      -- the original row is still exactly there, not deleted out from
+      -- under a rolled-back replacement (the bug AUDIT-22 fixes:
+      -- withReplaceable used to commit deleteRowsFor even when
+      -- replaceWith/precheck returned a Left).
+      afterAttempt <- getTransaction conn (tx.id)
+      afterAttempt `shouldBe` Just tx
+      onArchived <- listTransactionsForAccount conn (archived.id)
+      onArchived `shouldBe` []
 
     it "reconcileAccountIfMatches reconciles atomically when the cleared balance matches (AUDIT-05)" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
