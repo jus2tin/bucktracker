@@ -193,19 +193,22 @@ setAccountIbanHandler hx aid form = runMutation hx $ \conn -> do
 -- construction, not by validating one. A no-op (DECOUPLE-02) when
 -- 'Api.Monad.appCreateBackup' is 'Nothing' — the view itself already
 -- hides the "Create Backup" control then, so this is defense in depth
--- against a direct POST.
+-- against a direct POST. Runs @createBackup@ (which, via
+-- 'Db.Backup.mkSerializedBackupAction', borrows its own pool
+-- connection internally) *before* 'withConn' borrows this handler's
+-- own — Carbon's Level 1 audit flagged the previous ordering, which
+-- held two pool connections at once and could starve the 4-connection
+-- pool under concurrent requests.
 createBackupHandler :: Maybe Text -> AppM (Html ())
 createBackupHandler hx = do
   csrf <- askCsrfToken
   maybeCreateBackup <- askCreateBackup
-  withConn $ \conn -> case maybeCreateBackup of
+  result <- liftIO (sequence maybeCreateBackup)
+  withConn $ \conn -> case result of
     Nothing -> renderFragment conn csrf hx False Nothing Nothing
-    Just createBackup -> do
-      result <- createBackup
-      case result of
-        Left _ -> renderFragment conn csrf hx True (Just "Could not create backup.") Nothing
-        Right path ->
-          renderFragment conn csrf hx True Nothing (Just ("Backup created and verified: " <> Text.pack (takeFileName path)))
+    Just (Left _) -> renderFragment conn csrf hx True (Just "Could not create backup.") Nothing
+    Just (Right path) ->
+      renderFragment conn csrf hx True Nothing (Just ("Backup created and verified: " <> Text.pack (takeFileName path)))
 
 -- | Every handler renders back through this, on the one 'Db.Handle.DbConn'
 -- it was already given. A plain (non-HTMX) request gets a full page

@@ -29,7 +29,7 @@ import Db.Transaction
   , insertTransferWithHashesInTx
   , listTransactionsForAccount
   )
-import Db.Tx (withImmediateTransactionE)
+import Db.Tx (withImmediateTransactionE, withReadSnapshot)
 import Domain.Account (Account)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (ArchivedCategory))
@@ -102,9 +102,11 @@ loadImportContext = Account.listAccounts
 -- | @POST \/import\/preview@'s own read, once the uploaded statement has
 -- already been parsed (DECOUPLE-01): classifies every row against the
 -- target account's existing transactions, and fetches the active
--- category list the preview table's per-row picker offers.
+-- category list the preview table's per-row picker offers — both on
+-- one 'Db.Tx.withReadSnapshot' (Carbon's Level 1 audit), so neither can
+-- see a write (e.g. a category archived) land in between them.
 preparePreview :: DbConn -> AccountId -> [ImportedRow] -> IO ([Category], [(ImportedRow, DuplicateStatus)])
-preparePreview conn aid rows = do
+preparePreview conn aid rows = withReadSnapshot (unwrapDbConn conn) $ do
   classified <- classifyDuplicates conn aid rows
   categories <- filter (not . isArchivedCategory) <$> listCategories conn
   pure (categories, classified)
