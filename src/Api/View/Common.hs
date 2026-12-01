@@ -39,7 +39,7 @@ import Control.Monad (unless, when)
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (UTCTime)
@@ -184,15 +184,31 @@ accountsStripAside isOob csrf = accountsStripAsideWithBanner isOob csrf Nothing 
 -- element to swap via @hx-swap="outerHTML"@, instead of a banner
 -- sibling that would otherwise stack up above the strip on every
 -- subsequent swap (each one only ever replacing the @\<aside\>@ it
--- lands inside of, never the stray banner left outside it).
+-- lands inside of, never the stray banner left outside it). The
+-- @\<aside\>@ itself stays full-bleed (its background spans the full
+-- viewport width, matching a sticky bar's usual look); an inner
+-- @\<div class="container"\>@ is what actually aligns the groups\/chips
+-- with @\<nav\>@\/@\<main\>@'s own inset margins — but only once there's
+-- something to show: with no accounts yet (or nothing else to say),
+-- @\<aside\>@ stays completely childless rather than rendering an empty,
+-- still-padded bar before the first account exists.
 accountsStripAsideWithBanner :: Bool -> CsrfToken -> Maybe Text -> Maybe Text -> [AccountStripItem] -> Html ()
 accountsStripAsideWithBanner isOob csrf err successMsg items =
-  aside_ (id_ "accounts-strip" : [hxSwapOob_ "outerHTML" | isOob]) $ do
-    errorBanner err
-    successBanner successMsg
-    stripGroup "On-Budget" csrf (filter (\i -> Account.isOnBudget i.account && not (Account.isArchived i.account)) items)
-    stripGroup "Tracking" csrf (filter (\i -> not (Account.isOnBudget i.account) && not (Account.isArchived i.account)) items)
-    stripGroup "Archived" csrf (filter (Account.isArchived . (.account)) items)
+  aside_ (id_ "accounts-strip" : [hxSwapOob_ "outerHTML" | isOob]) innerContent
+  where
+    onBudgetItems = filter (\i -> Account.isOnBudget i.account && not (Account.isArchived i.account)) items
+    trackingItems = filter (\i -> not (Account.isOnBudget i.account) && not (Account.isArchived i.account)) items
+    archivedItems = filter (Account.isArchived . (.account)) items
+    isEmpty =
+      null onBudgetItems && null trackingItems && null archivedItems && isNothing err && isNothing successMsg
+    innerContent
+      | isEmpty = mempty
+      | otherwise = div_ [class_ "container"] $ do
+          errorBanner err
+          successBanner successMsg
+          stripGroup "On-Budget" csrf onBudgetItems
+          stripGroup "Tracking" csrf trackingItems
+          stripGroup "Archived" csrf archivedItems
 
 -- | One group heading plus its chips — omitted entirely when empty, so
 -- an all-on-budget (or brand new, onboarding) ledger never shows a

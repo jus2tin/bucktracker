@@ -174,6 +174,21 @@ spec = withTestApp $ do
       liftIO (bodyContains ">Budget<" response `shouldBe` True)
       liftIO (bodyContains ">Transactions<" response `shouldBe` True)
       liftIO (bodyContains ">Reports<" response `shouldBe` True)
-      liftIO (bodyContains "class=\"nav-more\"" response `shouldBe` True)
       liftIO (bodyContains ">Tools<" response `shouldBe` True)
       liftIO (bodyContains "id=\"global-add-tx-btn\"" response `shouldBe` True)
+
+    it "renders the Tools menu with Pico CSS v2's own 'dropdown' class, so it floats instead of expanding inline (fix/ux2-pico-and-cache)" $ do
+      response <- get "/budget"
+      liftIO (bodyContains "class=\"dropdown nav-more\"" response `shouldBe` True)
+
+    it "wraps the global +Transaction dialog's header/body in a single <article>, matching Pico CSS v2's modal card selector (fix/ux2-pico-and-cache)" $ do
+      response <- get "/budget"
+      liftIO (bodyContains "<dialog id=\"global-tx-dialog\"" response `shouldBe` True)
+      liftIO (bodyContains "<dialog id=\"global-tx-dialog\" class=\"quick-tx-dialog\" aria-labelledby=\"quick-tx-title\"><article>" response `shouldBe` True)
+
+  describe "active-page nav highlight (fix/ux2-pico-and-cache)" $
+    it "marks the /budget link aria-current=\"page\" on GET /budget, and leaves /transactions unmarked" $ do
+      response <- get "/budget"
+      liftIO (bodyContains "<a href=\"/budget\" aria-current=\"page\">Budget</a>" response `shouldBe` True)
+      liftIO (bodyContains "<a href=\"/transactions\" aria-current=\"page\">" response `shouldBe` False)
+      liftIO (bodyContains "<a href=\"/transactions\">Transactions</a>" response `shouldBe` True)

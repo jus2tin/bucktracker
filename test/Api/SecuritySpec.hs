@@ -86,6 +86,11 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
         resp <- get1 app "/static/app.js" [hostHeader "localhost:8080"]
         setCookieOf resp `shouldBe` Nothing
 
+    it "sends Cache-Control: no-cache on /static/* so a rebuilt app.js/app.css is never served stale out of a browser's own heuristic cache (fix/ux2-pico-and-cache)" $
+      withRawTestApp $ \(_, app) -> do
+        resp <- get1 app "/static/app.js" [hostHeader "localhost:8080"]
+        lookup "Cache-Control" (simpleHeaders resp) `shouldBe` Just "no-cache"
+
     it "renders the _csrf hidden field on /accounts forms" $
       withRawTestApp $ \(csrf, app) -> do
         resp <- get1 app "/accounts" [hostHeader "localhost:8080"]

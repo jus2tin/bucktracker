@@ -26,6 +26,7 @@ module Api.Html
   , xModel_
   , ariaLabel_
   , ariaLabelledby_
+  , ariaCurrent_
   , dataQuickAddUrl_
   , dataCloseDialog_
   ) where
@@ -90,27 +91,60 @@ pageShell (CsrfToken tok) title stripHtml content = doctypehtml_ $ do
       nav_ $ do
         ul_ (li_ (strong_ "Bucktracker"))
         ul_ $ do
-          li_ (a_ [href_ "/budget"] "Budget")
-          li_ (a_ [href_ "/transactions"] "Transactions")
-          li_ (a_ [href_ "/reports"] "Reports")
-          li_ navMoreMenu
+          li_ (topNavLink title "Budget" "/budget")
+          li_ (topNavLink title "Transactions" "/transactions")
+          li_ (topNavLink title "Reports" "/reports")
+          li_ (navMoreMenu title)
           li_ globalAddTxButton
     stripHtml
     main_ [class_ "container"] content
     globalTxDialog
 
+-- | One top-level nav link, marked @aria-current="page"@ when @title@
+-- (the page currently being rendered, see 'pageShell') is this link's
+-- own — both the WCAG-recommended way to tell the active page apart
+-- and the hook @static/app.css@'s @header nav a[aria-current="page"]@
+-- rule styles.
+topNavLink :: Text -> Text -> Text -> Html ()
+topNavLink currentTitle label href
+  | currentTitle == label = a_ [href_ href, ariaCurrent_ "page"] (toHtml label)
+  | otherwise = a_ [href_ href] (toHtml label)
+
 -- | The @Tools@ disclosure menu folding the three less-frequent pages
 -- (Recurring\/Import\/Accounts & Backups) out of the top-level nav —
 -- a plain, semantic @\<details\>@\/@\<summary\>@, no JS needed to open
--- or close it.
-navMoreMenu :: Html ()
-navMoreMenu =
-  details_ [class_ "nav-more"] $ do
+-- or close it. Pico CSS v2's own @.dropdown@ class (alongside
+-- @.nav-more@) is what makes it float as a proper dropdown menu
+-- instead of expanding inline inside @\<nav\>@ and pushing everything
+-- after it sideways. @nav-more-active@ marks the whole menu active
+-- (same visual treatment as 'topNavLink'\'s own @aria-current="page"@)
+-- whenever @title@ is one of its three pages — otherwise, collapsed,
+-- there'd be no @\<a aria-current="page"\>@ visible at all to show
+-- "Tools" is where the current page actually lives.
+navMoreMenu :: Text -> Html ()
+navMoreMenu title =
+  details_ [class_ dropdownClasses] $ do
     summary_ "Tools"
     ul_ $ do
-      li_ (a_ [href_ "/recurring"] "Recurring")
-      li_ (a_ [href_ "/import"] "Import")
-      li_ (a_ [href_ "/accounts"] "Accounts & Backups")
+      li_ (toolsNavLink title "Recurring" "/recurring" "Recurring")
+      li_ (toolsNavLink title "Import" "/import" "Import")
+      li_ (toolsNavLink title "Accounts" "/accounts" "Accounts & Backups")
+  where
+    dropdownClasses
+      | title `elem` toolsTitles = "dropdown nav-more nav-more-active"
+      | otherwise = "dropdown nav-more"
+
+-- | Like 'topNavLink', but the link's own visible @label@ can differ
+-- from @matchTitle@ (the page's title the way 'pageShell' is actually
+-- called with it) — @\/accounts@ renders as @"Accounts & Backups"@
+-- here, even though its own page title is just @"Accounts"@.
+toolsNavLink :: Text -> Text -> Text -> Text -> Html ()
+toolsNavLink currentTitle matchTitle href label
+  | currentTitle == matchTitle = a_ [href_ href, ariaCurrent_ "page"] (toHtml label)
+  | otherwise = a_ [href_ href] (toHtml label)
+
+toolsTitles :: [Text]
+toolsTitles = ["Recurring", "Import", "Accounts"]
 
 -- | Opens 'globalTxDialog' via @static\/app.js@, which reads this
 -- button's own @data-quick-add-url@ rather than a hardcoded path.
@@ -126,16 +160,21 @@ globalAddTxButton =
 -- 'Api.Transactions.quickAddHandler'), then calls @dialog.showModal()@.
 -- A native @\<dialog\>@, not an Alpine component: @showModal()@ and
 -- @Escape@-to-close are both already handled by the browser itself, so
--- there's no focus trap to get wrong by hand.
+-- there's no focus trap to get wrong by hand. The @\<header\>@ and
+-- @#global-tx-body@ live inside one @\<article\>@ (@dialog > article@)
+-- — Pico CSS v2's own modal card selector, without which @\<dialog\>@
+-- renders as a bare, unstyled box instead of a centered card with a
+-- backdrop.
 globalTxDialog :: Html ()
 globalTxDialog =
-  termWith "dialog" [id_ "global-tx-dialog", class_ "quick-tx-dialog", ariaLabelledby_ "quick-tx-title"] $ do
-    header_ $ do
-      strong_ [id_ "quick-tx-title"] "New Transaction"
-      button_
-        [type_ "button", class_ "close-dialog", dataCloseDialog_ "global-tx-dialog", ariaLabel_ "Close"]
-        "✕"
-    div_ [id_ "global-tx-body"] mempty
+  termWith "dialog" [id_ "global-tx-dialog", class_ "quick-tx-dialog", ariaLabelledby_ "quick-tx-title"] $
+    article_ $ do
+      header_ $ do
+        strong_ [id_ "quick-tx-title"] "New Transaction"
+        button_
+          [type_ "button", class_ "close-dialog", dataCloseDialog_ "global-tx-dialog", ariaLabel_ "Close"]
+          "✕"
+      div_ [id_ "global-tx-body"] mempty
 
 -- | Wraps @content@ in 'page' unless this came from an HTMX request
 -- (the @HX-Request: true@ header; Servant hands this back as
@@ -243,6 +282,12 @@ ariaLabel_ = makeAttribute "aria-label"
 -- | @aria-labelledby@ — not a Lucid built-in attribute helper.
 ariaLabelledby_ :: Text -> Attribute
 ariaLabelledby_ = makeAttribute "aria-labelledby"
+
+-- | @aria-current="page"@ on the active top-level\/@Tools@ nav link
+-- (see 'topNavLink'\/'toolsNavLink') — not a Lucid built-in attribute
+-- helper.
+ariaCurrent_ :: Text -> Attribute
+ariaCurrent_ = makeAttribute "aria-current"
 
 -- | @data-quick-add-url@ on 'globalAddTxButton' — read by
 -- @static\/app.js@ instead of hardcoding @\/transactions\/quick-add@

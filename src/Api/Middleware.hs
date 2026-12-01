@@ -11,6 +11,7 @@ module Api.Middleware
   , SecurityConfig (..)
   , generateCsrfToken
   , securityMiddleware
+  , staticNoCacheMiddleware
   ) where
 
 import Control.Exception.Safe (tryAny)
@@ -366,6 +367,20 @@ constTimeEq :: BS.ByteString -> BS.ByteString -> Bool
 constTimeEq a b
   | BS.length a /= BS.length b = False
   | otherwise = foldl' (\acc i -> acc .|. xor (BS.index a i) (BS.index b i)) (0 :: Word8) [0 .. BS.length a - 1] == 0
+
+-- | @\/static\/*@'s own 'WaiAppStatic.Types.MaxAge' ("Api"'s
+-- @\'NoMaxAge\'@) omits @Cache-Control@ entirely, which leaves Chrome
+-- free to heuristically cache @app.css@\/@app.js@ across restarts and
+-- rebuilds anyway — exactly the stale-script problem that choice was
+-- meant to avoid in the first place. @"no-cache"@ (never
+-- @"no-store"@) keeps @ETag@\/@304@ conditional revalidation working:
+-- the browser still sends @If-None-Match@ on every load, it just can
+-- never skip that round trip and serve a stale copy straight out of
+-- its own heuristic cache instead.
+staticNoCacheMiddleware :: Middleware
+staticNoCacheMiddleware app req respond = app req (respond . addNoCacheHeader)
+  where
+    addNoCacheHeader = mapResponseHeaders (("Cache-Control", "no-cache") :)
 
 forbiddenResponse :: BS.ByteString -> Response
 forbiddenResponse msg = responseLBS status403 [(hContentType, "text/plain; charset=utf-8")] (LBS.fromStrict msg)
