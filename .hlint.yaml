@@ -2,7 +2,8 @@
 #
 # Keeps HLint aligned with package.yaml's extensions, enforces CLAUDE.md's
 # total-functions rule in src/ and app/, bans TemplateHaskell and unsafe/debug
-# escapes repo-wide, and restricts raw decimal parsers to Domain.Parse.
+# escapes repo-wide, restricts raw decimal parsers to Domain.Parse, and enforces
+# the Db.* SQLite/transaction boundary (Storage Decoupling Level 1).
 # All default stylistic hints (point-free, eta-reduce, duplication) remain ON.
 
 # Keep parser extensions 1:1 with package.yaml (language + default-extensions;
@@ -24,14 +25,17 @@
     - default: true
     - {name: [TemplateHaskell, TemplateHaskellQuotes], within: [], message: "TemplateHaskell is forbidden across Bucktracker (GEMINI.md / CLAUDE.md)."}
 
-# Disallow debug traces and unsafe top-level IO repo-wide.
+# Disallow debug traces, unsafe top-level IO, and SQLite/Tx leakage outside Db.*.
 - modules:
     - {name: Debug.Trace, within: [], message: "Debug.Trace is forbidden; remove debugging traces before committing."}
     - {name: System.IO.Unsafe, within: [], message: "System.IO.Unsafe is forbidden; allocate state in app/Main.hs or pass via AppEnv."}
+    - {name: [Database.SQLite.Simple, Database.SQLite3], within: ["Db.*", Db.Transaction.Row, Db.Transaction.Query, Db.Transaction.Write, Db.Transaction.Edit, Db.Setup, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Keep SQLite imports strictly inside Db.* (Storage Decoupling Level 1)."}
+    - {name: Db.Tx, within: ["Db.*", Db.Transaction.Row, Db.Transaction.Query, Db.Transaction.Write, Db.Transaction.Edit, Db.TxSpec], message: "Keep transaction coordination strictly inside Db.* (Storage Decoupling Level 1)."}
 
-# Enforce Domain.Parse boundary (AUDIT-20), unsafe bans, and total functions in src/ and app/.
+# Enforce Domain.Parse boundary (AUDIT-20), Db.Handle boundary, unsafe bans, and total functions in src/ and app/.
 # Test specs and helpers remain exempt for concise assertions/fixtures.
 - functions:
+    - {name: [Db.Handle.unwrapDbConn, Db.Handle.wrapDbConn], within: ["Db.*", Db.Transaction.Row, Db.Transaction.Query, Db.Transaction.Write, Db.Transaction.Edit], message: "Never unwrap or construct raw DbConn outside Db.* (Storage Decoupling Level 1)."}
     - {name: Data.Text.Read.decimal, within: [Domain.Parse], message: "Use Domain.Parse (parseBoundedInteger / parseStrictInt / parseStrictInt64) instead of raw Data.Text.Read.decimal (AUDIT-20)."}
     - {name: Data.Text.Read.signed, within: [Domain.Parse], message: "Use Domain.Parse / Domain.Money instead of raw Data.Text.Read.signed (AUDIT-20)."}
     - {name: [System.IO.Unsafe.unsafePerformIO, System.IO.Unsafe.unsafeInterleaveIO], within: [], message: "Unsafe IO escapes are forbidden; allocate state in app/Main.hs or pass via AppEnv."}

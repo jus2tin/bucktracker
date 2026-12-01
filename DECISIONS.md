@@ -629,7 +629,7 @@ domain boundaries were preserved across intermediate tracks, and shipped in Trac
 2. **Approved Hardening, Decomposition & Type-Safety Stack (`AUDIT-20`–`AUDIT-35`):**
    - **Control flow & effects (`D-1A`, `D-2A`):** Keep `mtl` (`ReaderT AppEnv`, `ExceptT`, `MaybeT`) to flatten nested `case`/`if`/CPS validation pyramids, paired with opaque `ReadTx` / `WriteTx` tokens (`withReadTx`, `withWriteTx`, `withWriteTxE`) for compile-time read-snapshot vs. `BEGIN IMMEDIATE` separation and automatic SQLite rollback on `Left`.
    - **Safe sync exceptions & HTTP (`D-3B`, `D-5A`):** Adopt `safe-exceptions` (`tryAny`/`catchAny`), `vault` (parse multipart uploads once on WAI `Request` `vault`), and `cookie` (`Web.Cookie.parseCookies`).
-   - **Domain value wrappers & SQLite persistence (`D-4A`, `D-7A`):** Keep smart-constructed `newtype`s (`NonEmptyName`, `Iban`, `PositiveCents`, `DayOfMonth`, `MonthOfYear`, `RecurringSchedule`) + read-only `HasField`, keep `sqlite-simple` decomposed into `Db.Transaction.{Row,Query,Write,Edit}`, extract Lucid partials into `Api.View.*`, and ship trigger-based `0005_schema_check_constraints.sql` (`AUDIT-32`) ahead of Track F's `0006_forecast_scenarios.sql`.
+   - **Domain value wrappers & SQLite persistence (`D-4A`, `D-7A`):** Keep smart-constructed `newtype`s (`NonEmptyName`, `Iban`, `PositiveCents`, `DayOfMonth`, `MonthOfYear`, `RecurringSchedule`) + read-only `HasField`, keep `sqlite-simple` decomposed into `Db.Transaction.{Row,Query,Write,Edit}`, extract Lucid partials into `Api.View.*`, and ship trigger-based `0005_schema_check_constraints.sql` (`AUDIT-32`) ahead of Track UX (`0006`) and Track F (`0007_forecast_scenarios.sql`).
    - **Test harness (`D-6A`):** Keep `QuickCheck` plus test-only `async` and `temporary` (`lts-24.68`) for multi-threaded WAL contention tests and race-free temporary directories.
 
 ---
@@ -641,7 +641,8 @@ domain boundaries were preserved across intermediate tracks, and shipped in Trac
 Captured as Product Owner architectural direction for the post-Track-F evolution toward an eventual public multi-user SaaS hosted without recurring PaaS subscriptions:
 
 1. **Storage Decoupling & Roadmap Execution Order:**
-   - Finish hardening Wave 2 & Wave 3 (`AUDIT-26`–`AUDIT-35`), execute **Storage Decoupling Level 1** (`docs/phases/storage-decoupling-level1-spec.md`: opaque `Db.Handle`, `Db.*` snapshot loaders, zero `Database.SQLite.*` imports in `Api.*`), ship **Track F** (`/forecast`) and **Track G** (`docs/phases/track-g-daily-driver-polish-spec.md`: search, `payee_rules`, quick-budget, CSV/JSON export).
+   - Finish hardening Wave 2 & Wave 3 (`AUDIT-26`–`AUDIT-35` ✅) and **Storage Decoupling Level 1** (`docs/phases/storage-decoupling-level1-spec.md` ✅, commits `80f6bff` & `6ee49f4`: opaque `Db.Handle`, `Db.*` snapshot loaders, zero `Database.SQLite.*` imports in `Api.*`, `.hlint.yaml` lockdown).
+   - Execute **Option B (`Has*` `ReaderT`/`ExceptT` over Handle records)** (`docs/phases/mtl-has-reader-pattern-spec.md`), then **Track UX** (`docs/phases/phase-02-hardening-and-forecasting.md`: UX cohesion, persistent Accounts Strip & happy flows), then ship **Track F** (`/forecast`) and **Track G** (`docs/phases/track-g-daily-driver-polish-spec.md`: search, `payee_rules`, bulk cover-overspent, CSV/JSON export).
    - Then execute **Storage Decoupling Level 2** (`docs/phases/storage-decoupling-level2-spec.md`: pure `Store.Ledger.LedgerStore` Handle record + `MaintenanceOps`, `Db.Sqlite` / `Db.Postgres` split, and backend-agnostic `ledgerContractSpec`), followed by **Track H** (Playwright E2E, a11y, zero-PII logging, Stage 1 Docker/Caddy ops) and **Track I** (`hasql` PostgreSQL, multi-user Google OIDC + Argon2id auth, quotas, GDPR & Stage 3 SaaS Compose).
 
 2. **Explicit SQL & `hasql` for PostgreSQL (No Cross-DB ORMs):**
@@ -660,3 +661,20 @@ Captured as Product Owner architectural direction for the post-Track-F evolution
    - Expose a thin `Logger` handle on `AppEnv` (`noopLogger` in test suites, zero TemplateHaskell) writing single-line JSON events via `aeson` to `stdout` for Docker log rotation, `jq`, `fail2ban`, or Loki.
    - **Zero-PII invariant:** never log payees, euro amounts, IBANs, raw bank statement uploads, cookies/tokens/passwords, or raw SQL parameter values.
    - Pair every HTTP request with a per-request `request_id` (UUID), wire Warp `setOnException` to log unexpected Haskell exceptions server-side while keeping HTTP `500` responses generic, and emit typed event codes (`WARN` for `host_rejected`/`csrf_rejected`/`origin_rejected`/`body_too_large`/`multipart_malformed`/`auth_failed`/`rate_limited`, `ERROR` for `corrupt_row`/`backup_failed`/`migration_failed`, and `INFO` for lifecycle/auth/export/delete audit events). Wire core request/security/bug logging in Deployment Stage 1 and multi-user auth/tenant events in Stage 3.
+
+---
+
+## 16. Track UX: Ritual Happy Flows, Navigation Consolidation & Ergonomics (2026-12-01)
+
+Architectural rulings for Track UX (`docs/phases/phase-02-hardening-and-forecasting.md`, queued immediately after Storage Decoupling Level 1 + Option B `Has*` `ReaderT`/`ExceptT`, and immediately before Track F `/forecast`):
+
+1. **Navigation Consolidation Without Breaking Routes:**
+   - Collapse top-level navigation to daily workflows (`Budget`, `Transactions`, `Reports`, plus `Forecast` once Track F lands), a semantic `<details class="nav-more">` (`Tools`: `Recurring`, `Import`, `Accounts & Backups`), a global `+ Transaction` `<dialog>`/`n` trigger, and a persistent `<aside id="accounts-strip">` with inline Reconcile drawers. Keep existing `/categories`, `/accounts`, `/recurring`, and `/import` routes intact so bookmarks and tests never break, while folding day-to-day group/category creation, renaming, reordering, and archiving directly into `/budget`.
+2. **Invariant 5 Preservation on Triage Pills:**
+   - Committed `transactions` never hold uncategorized expenses (`Categorized (NonEmpty TransactionLine)`). Triage pills on `/transactions` therefore surface real committed actionable states (`"N uncleared"` → `?status=uncleared`, `"N overspent"` → `/budget`, `"€X Ready to Assign"` → `/budget`), reserving uncategorized prompts strictly for uncommitted `/import/preview` rows.
+3. **Migration Numbering (`0006_ux_ordering_and_reconciled_at.sql`):**
+   - Persist `sort_order` (`category_groups`, `categories`) and `last_reconciled_at` (`accounts`, stamped atomically inside `reconcileAccountIfMatches`) in `0006_ux_ordering_and_reconciled_at.sql`, shifting Track F (`0007_forecast_scenarios.sql`) and Track G (`0008_payee_rules.sql`).
+4. **Pure + Atomic Allocation & Move-Money Loops (`POST /budget/copy-previous`, `POST /budget/move`):**
+   - Both helpers emit only standard `assignments` rows inside `withImmediateTransactionE`, keeping **Invariant 1** (`budgetBalancesAccounts`) exact by construction and ensuring overspending nudges (`<Category> is overspent by €X`) resolve through real envelope reallocations.
+5. **Ephemeral Client-Side Payee Memory (`localStorage`):**
+   - Client-side `payeeCategoryMemory` (`@alpinejs/csp` `Alpine.data` bound via `data-*`, wrapped in `try/catch`) pre-selects a last-used category purely as UI convenience; Haskell server validation remains sole source of truth until/beyond Track G's persistent `payee_rules`.

@@ -1,8 +1,9 @@
 # Engineering Specification — Storage Decoupling Level 1 (Hermetic `Db` Boundary)
 
 - **Date:** 2026-12-01
+- **Status:** ✅ **Complete** (implemented in commits `80f6bff` & `6ee49f4`; `.hlint.yaml` boundary lockdown & release gate merged 2026-12-01; see [`2026-12-01-storage-decoupling-level1.md`](../handoffs/2026-12-01-storage-decoupling-level1.md))
 - **Author:** Carbon / Gemini (Architect), for Justin (Product Owner) & Claude (Developer)
-- **Sequencing Gate:** Execute **strictly after Wave 3 (`AUDIT-29`–`AUDIT-35`)** completes and **immediately before Track F (`/forecast`)** so `Db.Forecast` / `Api.Forecast` are built directly against the SQLite-free API boundary.
+- **Sequencing Gate:** Execute **strictly after Wave 3 (`AUDIT-29`–`AUDIT-35`)** completes and **before Option B ([`mtl-has-reader-pattern-spec.md`](mtl-has-reader-pattern-spec.md)), Track UX, and Track F (`/forecast`)** so subsequent UI tracks build on the SQLite-free `DbConn` API boundary.
 - **Follow-Up Specification:** [`storage-decoupling-level2-spec.md`](storage-decoupling-level2-spec.md) (executes after Track F to introduce the swappable `LedgerStore` handle for Postgres & multi-user).
 
 ---
@@ -48,7 +49,7 @@ Every multi-table `withReadSnapshot` block currently living in `src/Api/*` moves
 | Handler (`src/Api/*`) | Current `withReadSnapshot` Reads | New `Db.*` Snapshot Function |
 |---|---|---|
 | `Api.Budget` | Already migrated (`AUDIT-26`) | `Db.Budget.loadBudgetHistory` |
-| `Api.Accounts` | `listAccounts`, `listAllTransactions` | `Db.Account.loadAccountsSnapshot :: DbConn -> IO ([Account], [Transaction])` |
+| `Api.Accounts` | `listAccounts`, `listAllTransactions` | `Db.Transaction.loadAccountsSnapshot :: DbConn -> IO ([Account], [Transaction])` *(placed in `Db.Transaction` to avoid a `Db.Account` ↔ `Db.Transaction.Write` import cycle)* |
 | `Api.Categories` | `listCategoryGroups`, `listCategories` | `Db.Category.loadCategoriesSnapshot :: DbConn -> IO ([CategoryGroup], [Category])` *(category-archive balance checks already moved into `Db.Budget.archiveCategoryIfClean`)* |
 | `Api.Transactions` | `listTransactionsInMonth`, `listAccounts`, `listCategories` | `Db.Transaction.loadTransactionsPage :: DbConn -> YearMonth -> IO ([Transaction], [Account], [Category])` |
 | `Api.Reports` | `listAccounts`, `listCategoryGroups`, `listCategories`, `listAllTransactions` | `Db.Budget.loadReportsSnapshot :: DbConn -> IO ([Account], [CategoryGroup], [Category], [Transaction])` *(or in `Db.Account` / `Db.Report`)* |
@@ -73,14 +74,15 @@ Instead of leaking SQLite filesystem mechanics (`appDbPath`, `appBackupLock`) in
 
 ### 2.4 Automated HLint Enforcement (`.hlint.yaml`, Carbon-owned)
 
-Once `DECOUPLE-01`–`DECOUPLE-03` land, Carbon updates `.hlint.yaml`:
+Once `DECOUPLE-01`–`DECOUPLE-03` land, Carbon updates `.hlint.yaml` (`within:` includes explicit `Db.Transaction.{Row,Query,Write,Edit}` submodules alongside `"Db.*"`, and no `Main` exception was needed because `app/Main.hs` imports zero SQLite modules):
 
 ```yaml
 - modules:
-  - {name: [Database.SQLite.Simple, Database.SQLite3], within: ["Db.*", Main, "*.Spec", "*Spec", "*.*Spec", Api.Setup, Db.Setup], message: "Keep SQLite imports strictly inside Db.* (Storage Decoupling Level 1)."}
+    - {name: [Database.SQLite.Simple, Database.SQLite3], within: ["Db.*", Db.Transaction.Row, Db.Transaction.Query, Db.Transaction.Write, Db.Transaction.Edit, Db.Setup, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Keep SQLite imports strictly inside Db.* (Storage Decoupling Level 1)."}
+    - {name: Db.Tx, within: ["Db.*", Db.Transaction.Row, Db.Transaction.Query, Db.Transaction.Write, Db.Transaction.Edit, Db.TxSpec], message: "Keep transaction coordination strictly inside Db.* (Storage Decoupling Level 1)."}
+- functions:
+    - {name: [Db.Handle.unwrapDbConn, Db.Handle.wrapDbConn], within: ["Db.*", Db.Transaction.Row, Db.Transaction.Query, Db.Transaction.Write, Db.Transaction.Edit], message: "Never unwrap or construct raw DbConn outside Db.* (Storage Decoupling Level 1)."}
 ```
-
-*(Note: verify exact HLint wildcard matching for `Db.*` and remove `Main` once Level 2 moves CLI wiring cleanly into `Db.Sqlite`.)*
 
 ---
 
@@ -88,13 +90,13 @@ Once `DECOUPLE-01`–`DECOUPLE-03` land, Carbon updates `.hlint.yaml`:
 
 - **`DECOUPLE-01` (`Db.Handle` & `Db.*` Snapshot Loaders):** Add `src/Db/Handle.hs` (`DbPool`, `DbConn`), update `Db.*` public entry points (or add typed wrappers in `Db.*`) to accept `DbConn` cleanly, and extract `loadAccountsSnapshot`, `loadCategoriesSnapshot`, `loadTransactionsPage`, `loadReportsSnapshot`, `loadImportContext`, and `loadRecurringSnapshot` wrapped in `withReadSnapshot`.
 - **`DECOUPLE-02` (SQLite-Free `Api.*` Handlers & Backup Action on `AppEnv`):** Remove every `Database.SQLite.Simple` and `Db.Tx` import from `src/Api/**`, replace `appPool` with `DbPool`, replace `appDbPath`/`appBackupLock` with `appCreateBackup :: Maybe (IO (Either Text FilePath))` (returning a user-safe message or `BackupError`), and wire `app/Main.hs` + `test/Api/Setup.hs`.
-- **`DECOUPLE-03` (Verification & `.hlint.yaml` Lockdown):** Confirm `Select-String "Database.SQLite" src/Api` returns 0 matches; Carbon adds the `.hlint.yaml` module rule and verifies `hlint src/ app/ test/` + `stack test --fast --ghc-options="-Werror"`.
+- **`DECOUPLE-03` (Verification & `.hlint.yaml` Lockdown):** Confirm zero SQLite/`Db.Tx`/`unwrapDbConn` references in `src/Api` and `src/Domain`; Carbon adds the `.hlint.yaml` module/function rules and verifies `hlint src/ app/ test/` + `stack test --fast --ghc-options="-Werror"`.
 
 ---
 
 ## 4. Acceptance Criteria
 
-- [ ] Zero `Database.SQLite.*` imports anywhere in `src/Api/**` or `src/Domain/**`.
-- [ ] Zero `Db.Tx.withReadSnapshot` or `withImmediateTransaction*` calls anywhere in `src/Api/**`.
-- [ ] `AppEnv` contains zero SQLite file paths (`appDbPath`) or lock primitives (`appBackupLock`).
-- [ ] All existing `hspec` + `QuickCheck` tests pass with zero warnings (`-Werror`) and zero HLint hints.
+- [x] Zero `Database.SQLite.*` imports anywhere in `src/Api/**` or `src/Domain/**`.
+- [x] Zero `Db.Tx.withReadSnapshot` or `withImmediateTransaction*` calls anywhere in `src/Api/**`.
+- [x] `AppEnv` contains zero SQLite file paths (`appDbPath`) or lock primitives (`appBackupLock`).
+- [x] All existing `hspec` + `QuickCheck` tests pass with zero warnings (`-Werror`) and zero HLint hints.
