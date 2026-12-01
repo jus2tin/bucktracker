@@ -1,10 +1,11 @@
 module Domain.BudgetSpec (spec) where
 
 import Data.List.NonEmpty (NonEmpty (..))
-import Data.Time (fromGregorian)
+import qualified Data.Map.Strict as Map
+import Data.Time (UTCTime (UTCTime), fromGregorian)
 import Domain.Account (mkAccount)
 import Domain.Budget
-import Domain.Category (mkCategory)
+import Domain.Category (mkCategory, unsafeReconstructCategory)
 import Domain.Gen
 import Domain.Transaction (Transaction, TransactionLine (..), mkSpendingTransaction, transactionAmount, unsafeReconstructTransaction)
 import Domain.Types
@@ -125,3 +126,41 @@ spec = do
               in onBudgetBalanceTotal (mmwAccounts w) txsUpTo
                    == mconcat (map available mb.categoryMonths) <> mb.readyToAssign
         in conjoin (map balancesAt monthlyBudgets)
+
+  describe "copyAssignmentsFromPreviousMonth (Track UX Step UX-3: payday allocation loop)" $ do
+    it "is idempotent: merging its own suggestion in as this month's assignments leaves nothing left to copy on a second pass" $
+      forAll genWorld $ \w ->
+        let firstPass = copyAssignmentsFromPreviousMonth w.wMonth w.wCategories w.wAssignments
+            merged = w.wAssignments ++ [Assignment cid w.wMonth amt | (cid, amt) <- Map.toList firstPass]
+            secondPass = copyAssignmentsFromPreviousMonth w.wMonth w.wCategories merged
+        in Map.null secondPass
+
+    it "never suggests a non-positive amount (a negative previous assignment is skipped, never re-subtracted)" $
+      forAll genWorld $ \w ->
+        all (> zeroCents) (Map.elems (copyAssignmentsFromPreviousMonth w.wMonth w.wCategories w.wAssignments))
+
+    it "keeps invariant 1 (budgetBalancesAccounts) once the suggested copy is merged into this month's assignments" $
+      forAll genWorld $ \w ->
+        let copied = copyAssignmentsFromPreviousMonth w.wMonth w.wCategories w.wAssignments
+            merged = w.wAssignments ++ [Assignment cid w.wMonth amt | (cid, amt) <- Map.toList copied]
+            categoryMonths =
+              [buildCategoryMonth (wAccounts w) c.id (wMonth w) zeroCents merged (wTransactions w) | c <- wCategories w]
+            rta = readyToAssign zeroCents (wAccounts w) (wMonth w) merged (wTransactions w)
+        in budgetBalancesAccounts (wAccounts w) categoryMonths rta (wTransactions w)
+
+    it "never suggests an archived category, even with a strictly positive previous-month assignment" $
+      case mkYearMonth 2026 2 of
+        Right february ->
+          let archivedAt = UTCTime (fromGregorian 2026 1 1) 0
+              archivedCat = unsafeReconstructCategory (CategoryId 1) (CategoryGroupId 1) "Old Category" (Just archivedAt) 0
+              prevAssignment = Assignment (CategoryId 1) (prevYearMonth february) (cents 5000)
+          in copyAssignmentsFromPreviousMonth february [archivedCat] [prevAssignment] `shouldBe` Map.empty
+        Left _ -> expectationFailure "mkYearMonth 2026 2 should succeed"
+
+    it "skips a category whose assignment this month is already non-zero, even when last month's was strictly positive" $
+      case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkYearMonth 2026 2) of
+        (Right cat, Right february) ->
+          let alreadyAssigned = Assignment cat.id february (cents 1)
+              prevAssignment = Assignment cat.id (prevYearMonth february) (cents 5000)
+          in copyAssignmentsFromPreviousMonth february [cat] [alreadyAssigned, prevAssignment] `shouldBe` Map.empty
+        _ -> expectationFailure "mkCategory/mkYearMonth should succeed for valid input"

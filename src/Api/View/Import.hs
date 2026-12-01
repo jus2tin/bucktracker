@@ -45,15 +45,19 @@ import Domain.Types
 -- update (an HTMX request) — see 'Api.View.Common.pageOrFragmentWithStrip';
 -- this module's own is hand-rolled rather than reusing that helper
 -- because @\/import@ is a raw WAI 'Network.Wai.Application', not a
--- typed Servant handler with an @HX-Request@ 'Servant.Header'.
-wrapPage :: AppEnv -> Request -> [AccountStripItem] -> Maybe Text -> Maybe Text -> Html () -> Html ()
-wrapPage env req stripItems err successMsg content
+-- typed Servant handler with an @HX-Request@ 'Servant.Header'. @cta@
+-- (Track UX Step UX-3) is the Payday Allocation CTA banner — empty for
+-- every call but 'Api.Import.handleCommit''s own success path, see
+-- 'Api.View.Common.paydayCtaIfPositive'.
+wrapPage :: AppEnv -> Request -> [AccountStripItem] -> Html () -> Maybe Text -> Maybe Text -> Html () -> Html ()
+wrapPage env req stripItems cta err successMsg content
   | isHxRequest req = fragment <> accountsStripAside True (appCsrfToken env) stripItems
   | otherwise = pageWithStrip (appCsrfToken env) "Import" stripItems fragment
   where
     fragment = div_ [id_ "import-content"] $ do
       errorBanner err
       successBanner successMsg
+      cta
       content
 
 isHxRequest :: Request -> Bool

@@ -54,6 +54,7 @@ import Domain.Types
 transactionsContent
   :: CsrfToken
   -> Maybe Text
+  -> Html ()
   -> Day
   -> YearMonth
   -> Maybe AccountId
@@ -62,9 +63,10 @@ transactionsContent
   -> [Transaction]
   -> [Transaction]
   -> Html ()
-transactionsContent csrf err today ym accountFilter accounts categories allTxsInMonth transactions =
+transactionsContent csrf err cta today ym accountFilter accounts categories allTxsInMonth transactions =
   div_ [id_ "transactions-content"] $ do
     errorBanner err
+    cta
     monthNavWithSuffix "/transactions" (accountQuerySuffix accountFilter) ym
     accountFilterBanner accounts accountFilter
     div_ [class_ "entry-toolbar"] $ do
@@ -82,11 +84,12 @@ transactionsContent csrf err today ym accountFilter accounts categories allTxsIn
 -- @#transactions-content@, which may not even exist in the DOM on
 -- whichever page the dialog was opened from. See
 -- 'Api.Transactions.quickAddHandler'\/'Api.Transactions.renderQuickAddPanel'.
-quickAddPanel :: CsrfToken -> Maybe Text -> Maybe Text -> Day -> [Account] -> [Category] -> Html ()
-quickAddPanel csrf err successMsg today accounts categories =
+quickAddPanel :: CsrfToken -> Maybe Text -> Maybe Text -> Html () -> Day -> [Account] -> [Category] -> Html ()
+quickAddPanel csrf err successMsg cta today accounts categories =
   div_ [id_ "quick-add-panel"] $ do
     errorBanner err
     successBanner successMsg
+    cta
     newSpendingForm csrf True today accounts categories
     newInflowForm csrf True today accounts
     newTransferForm csrf True today accounts

@@ -49,9 +49,10 @@ import Api.Form (ensure, hoistEither, hoistMaybe)
 import Api.Monad (ActionM, AppM, ConnM, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
 import Api.Money (parseNonZeroSignedEuros, parsePositiveEuros)
 import qualified Db.Account as Db
+import qualified Db.Budget as Db
 import qualified Db.Category as Db
 import qualified Db.Transaction as Db
-import Api.View.Common (accountsStripAside, pageOrFragmentWithStrip)
+import Api.View.Common (accountsStripAside, pageOrFragmentWithStrip, paydayCtaIfPositive)
 import Api.View.Transactions (quickAddPanel, transactionsContent)
 import Domain.Account (Account, isArchived)
 import Domain.Category (Category, isArchivedCategory)
@@ -275,13 +276,20 @@ validateInflowForm form = do
   accounts <- knownAccounts [aid]
   pure (accounts, aid, day, payee, amt)
 
+-- | Unlike every other mutation here, a successful inflow doesn't just
+-- re-render @viewedCtx@'s own view — it also surfaces the Payday
+-- Allocation CTA (Track UX Step UX-3, 'Api.View.Common.paydayCtaIfPositive')
+-- when this inflow's own month now has a positive Ready to Assign, so
+-- 'renderInflowOutcome' carries the inflow's 'Day' through on success
+-- instead of discarding it like 'renderOutcome' does.
 createInflowHandler :: Maybe Text -> Maybe Text -> NewInflowForm -> AppM (Html ())
 createInflowHandler hx currentUrl form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
-  runConnMutation (renderOutcome hx viewedCtx form.inflowQuickAddSource) $ do
+  runConnMutation (renderInflowOutcome hx viewedCtx form.inflowQuickAddSource) $ do
     (accounts, aid, day, payee, amt) <- validateInflowForm form
     ensure "Cannot add a transaction to an archived account." (not (maybe False isArchived (find ((== aid) . (.id)) accounts)))
-    void (dbE domainErrorText (\conn -> Db.insertInflow conn aid day payee defaultStatus amt Nothing))
+    _ <- dbE domainErrorText (\conn -> Db.insertInflow conn aid day payee defaultStatus amt Nothing)
+    pure day
 
 editInflowHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewInflowForm -> AppM (Html ())
 editInflowHandler hx currentUrl txId' form = do
@@ -437,6 +445,32 @@ renderDefault :: Maybe Text -> (YearMonth, Maybe AccountId) -> Maybe Text -> Con
 renderDefault _ _ (Just "quick-add") = renderQuickAddPanel Nothing (Just "Transaction added.")
 renderDefault hx (ym, accountFilter) _ = renderFragment hx ym accountFilter Nothing
 
+-- | 'createInflowHandler''s own single entry point (Track UX Step
+-- UX-3) — like 'renderOutcome', but the success case carries the
+-- newly-created inflow's 'Day' through, so the re-render can compute
+-- and show the Payday Allocation CTA for *that* inflow's own month
+-- (which may differ from "today", if the inflow was back- or
+-- forward-dated) rather than just discarding it. The toolbar path
+-- (@qas@ not @"quick-add"@) still re-renders @viewedCtx@'s own
+-- month\/account filter (see 'renderOutcome'\/'viewedContextFromCurrentUrl'),
+-- with the CTA folded in alongside it; the quick-add panel path has no
+-- month\/account filter of its own to preserve.
+renderInflowOutcome :: Maybe Text -> (YearMonth, Maybe AccountId) -> Maybe Text -> Either Text Day -> ConnM (Html ())
+renderInflowOutcome hx viewedCtx qas (Left msg) = withError hx viewedCtx qas msg
+renderInflowOutcome hx (ym, accountFilter) qas (Right day) = do
+  cta <- paydayCtaFor day
+  case qas of
+    Just "quick-add" -> renderQuickAddPanelWithCta Nothing (Just "Transaction added.") cta
+    _ -> renderFragmentWithCta hx ym accountFilter Nothing cta
+
+-- | The Payday Allocation CTA (Track UX Step UX-3) for whichever month
+-- @day@ falls in — empty when that month's Ready to Assign isn't
+-- actually positive, see 'Api.View.Common.paydayCtaIfPositive'.
+paydayCtaFor :: Day -> ConnM (Html ())
+paydayCtaFor day = do
+  (_, _, _, budgets, _) <- db (`Db.loadBudgetHistory` dayToYearMonth day)
+  pure (paydayCtaIfPositive (dayToYearMonth day) budgets)
+
 -- | Renders the register, for both a freshly-viewed @?month=@/
 -- @?account=@ and a mutation's default-view re-render, always on the
 -- one checked-out 'Db.Handle.DbConn' — a plain request gets a full page
@@ -448,7 +482,13 @@ renderDefault hx (ym, accountFilter) _ = renderFragment hx ym accountFilter Noth
 -- Track B §1.4/DECOUPLE-01), both against the one connection
 -- 'Api.Monad.withConnEnv' already checked out for this request.
 renderFragment :: Maybe Text -> YearMonth -> Maybe AccountId -> Maybe Text -> ConnM (Html ())
-renderFragment hx ym accountFilter err = do
+renderFragment hx ym accountFilter err = renderFragmentWithCta hx ym accountFilter err mempty
+
+-- | Like 'renderFragment', with an extra slot for 'paydayCtaFor''s CTA
+-- banner, rendered inside @#transactions-content@ itself (never as a
+-- sibling of it — see 'Api.View.Transactions.transactionsContent').
+renderFragmentWithCta :: Maybe Text -> YearMonth -> Maybe AccountId -> Maybe Text -> Html () -> ConnM (Html ())
+renderFragmentWithCta hx ym accountFilter err cta = do
   csrf <- askCsrfToken
   today <- localToday
   (transactionsInMonth, accounts, categories) <- db (`Db.loadTransactionsPage` ym)
@@ -460,7 +500,7 @@ renderFragment hx ym accountFilter err = do
         hx
         "Transactions"
         stripItems
-        (transactionsContent csrf err today ym accountFilter accounts categories transactionsInMonth transactions)
+        (transactionsContent csrf err cta today ym accountFilter accounts categories transactionsInMonth transactions)
     )
 
 -- | Renders the global @+Transaction@ dialog's quick-add panel on its
@@ -471,13 +511,19 @@ renderFragment hx ym accountFilter err = do
 -- Always carries a fresh out-of-band @#accounts-strip@ update
 -- alongside it, same reasoning as 'renderFragment'.
 renderQuickAddPanel :: Maybe Text -> Maybe Text -> ConnM (Html ())
-renderQuickAddPanel err successMsg = do
+renderQuickAddPanel err successMsg = renderQuickAddPanelWithCta err successMsg mempty
+
+-- | Like 'renderQuickAddPanel', with an extra slot for 'paydayCtaFor''s
+-- CTA banner, rendered inside @#quick-add-panel@ itself — see
+-- 'renderFragmentWithCta'.
+renderQuickAddPanelWithCta :: Maybe Text -> Maybe Text -> Html () -> ConnM (Html ())
+renderQuickAddPanelWithCta err successMsg cta = do
   csrf <- askCsrfToken
   today <- localToday
   accounts <- db Db.listAccounts
   categories <- db Db.listCategories
   stripItems <- db Db.loadAccountsStripSnapshot
-  pure (quickAddPanel csrf err successMsg today accounts categories <> accountsStripAside True csrf stripItems)
+  pure (quickAddPanel csrf err successMsg cta today accounts categories <> accountsStripAside True csrf stripItems)
 
 -- | @GET \/transactions\/quick-add@ (Track UX Step UX-2): the global
 -- @+Transaction@ dialog's body, fetched via @htmx.ajax@ into
@@ -491,7 +537,7 @@ quickAddHandler = withConnEnv $ do
   today <- localToday
   accounts <- db Db.listAccounts
   categories <- db Db.listCategories
-  pure (quickAddPanel csrf Nothing Nothing today accounts categories)
+  pure (quickAddPanel csrf Nothing Nothing mempty today accounts categories)
 
 -- | Parses a decimal id out of an HTML @\<select\>@'s value, total and
 -- without 'Prelude.read'.

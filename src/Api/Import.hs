@@ -46,6 +46,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
 import qualified Data.Text.Encoding.Error as TextEncodingError
+import Data.Time (Day)
 import qualified Data.Vault.Lazy as Vault
 import Lucid (Html, renderBS)
 import Network.HTTP.Types (Status, status200, status400, status404)
@@ -72,11 +73,13 @@ import Servant hiding (Param)
 
 import Api.Error (domainErrorText)
 import Api.Monad (AppEnv (appCsrfToken, appMultipartVaultKey, appPool), AppM)
+import qualified Db.Budget as Db
 import qualified Db.Category as Db
 import qualified Db.Transaction as Db
 import Db.Import (CommitAction (..), CommitRowInput (..), loadImportContext, preparePreview, commitImportBatch)
 import Db.Handle (DbConn, withDbConn)
 import Db.Transaction (AccountStripItem)
+import Api.View.Common (paydayCtaIfPositive)
 import Api.View.Import (previewTable, uploadForm, wrapPage)
 import Domain.Account (Account, isArchived, sameBudgetStatus)
 import Domain.Category (Category, isArchivedCategory)
@@ -96,6 +99,7 @@ import Domain.Types
   , CategoryId (CategoryId)
   , ImportHash (ImportHash)
   , TransactionId (TransactionId)
+  , dayToYearMonth
   , ibanToText
   , zeroCents
   )
@@ -169,7 +173,7 @@ handleShowForm :: AppEnv -> Request -> DbConn -> IO Response
 handleShowForm env req conn = do
   accounts <- loadImportContext conn
   stripItems <- Db.loadAccountsStripSnapshot conn
-  pure (htmlResponse (wrapPage env req stripItems Nothing Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
+  pure (htmlResponse (wrapPage env req stripItems mempty Nothing Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
 
 parseStatement :: LBS.ByteString -> Either ImportParseError ParsedStatement
 parseStatement bytes
@@ -223,16 +227,16 @@ previewSteps env req conn accounts stripItems = do
   fileInfo <- maybe (throwError (htmlResponse (errorForm (Just "Choose a file to upload.")))) pure (lookup "statementFile" files)
   stmt <-
     either
-      (throwError . htmlResponse . wrapPage env req stripItems Nothing Nothing . uploadForm (appCsrfToken env) accounts . Just)
+      (throwError . htmlResponse . wrapPage env req stripItems mempty Nothing Nothing . uploadForm (appCsrfToken env) accounts . Just)
       pure
       (parseStatement (fileContent fileInfo))
   case ibanConflict acc stmt of
     Just msg -> throwError (htmlResponse (errorForm (Just msg)))
     Nothing -> do
       (categories, classified) <- liftIO (preparePreview conn aid stmt.rows)
-      pure (htmlResponse (wrapPage env req stripItems Nothing Nothing (previewTable (appCsrfToken env) acc accounts categories classified)))
+      pure (htmlResponse (wrapPage env req stripItems mempty Nothing Nothing (previewTable (appCsrfToken env) acc accounts categories classified)))
   where
-    errorForm msg = wrapPage env req stripItems msg Nothing (uploadForm (appCsrfToken env) accounts Nothing)
+    errorForm msg = wrapPage env req stripItems mempty msg Nothing (uploadForm (appCsrfToken env) accounts Nothing)
 
 -- * POST /import/commit
 
@@ -306,12 +310,53 @@ commitSteps env req conn accounts categories stripItems = do
       -- balances/uncleared counts reflect what was just imported,
       -- rather than the pre-commit snapshot every earlier branch used.
       freshStripItems <- liftIO (Db.loadAccountsStripSnapshot conn)
+      -- Track UX Step UX-3's Payday Allocation CTA: only worth
+      -- checking at all when at least one committed row actually had
+      -- inflow impact (an Inflow, or a positive categorized line) —
+      -- 'paydayCtaFor' re-checks the *real* Ready to Assign anyway, so
+      -- this is just "is it worth asking". Uses the *latest* such
+      -- row's own month, picked with a total 'foldl'' rather than
+      -- partial 'Prelude.maximum' (CLAUDE.md "Total functions only").
+      let qualifyingDays = [row.criDay | row <- inputs, hasInflowImpact row]
+      cta <- case qualifyingDays of
+        [] -> pure mempty
+        (d : ds) -> liftIO (paydayCtaFor conn (foldl' max d ds))
       pure
         ( htmlResponse
-            (wrapPage env req freshStripItems Nothing (Just (summaryText imported skipped)) (uploadForm (appCsrfToken env) accounts Nothing))
+            ( wrapPage
+                env
+                req
+                freshStripItems
+                cta
+                Nothing
+                (Just (summaryText imported skipped))
+                (uploadForm (appCsrfToken env) accounts Nothing)
+            )
         )
   where
-    errorForm msg = wrapPage env req stripItems msg Nothing (uploadForm (appCsrfToken env) accounts Nothing)
+    errorForm msg = wrapPage env req stripItems mempty msg Nothing (uploadForm (appCsrfToken env) accounts Nothing)
+
+-- | Whether a committed row raises Ready to Assign once written — a
+-- true inflow always does ('Domain.Budget.accountInflows'); a
+-- positive-amount categorized line is kept too (still money landing in
+-- the account, even though a 'Domain.Transaction.Categorized'
+-- transaction's own amount never touches Ready to Assign directly) —
+-- 'paydayCtaFor' re-checks the real figure afterwards regardless, so
+-- this only ever decides whether that extra read is worth running.
+hasInflowImpact :: CommitRowInput -> Bool
+hasInflowImpact row = row.criAmount > zeroCents && case row.criAction of
+  CommitInflow      -> True
+  CommitCategory {} -> True
+  CommitTransfer {} -> False
+
+-- | The Payday Allocation CTA (Track UX Step UX-3) for whichever month
+-- @day@ falls in — see 'Api.View.Common.paydayCtaIfPositive'.
+paydayCtaFor :: DbConn -> Day -> IO (Html ())
+paydayCtaFor conn day = do
+  (_, _, _, budgets, _) <- Db.loadBudgetHistory conn ym
+  pure (paydayCtaIfPositive ym budgets)
+  where
+    ym = dayToYearMonth day
 
 summaryText :: Int -> Int -> Text
 summaryText imported 0 = Text.pack (show imported) <> " row(s) imported."

@@ -25,13 +25,16 @@ module Domain.Budget
   , rolloverMonths
   , monthsThrough
   , budgetFor
+  , copyAssignmentsFromPreviousMonth
   ) where
 
 import Data.List (find)
 import Data.List.NonEmpty (toList)
+import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Domain.Account (Account, isOnBudget)
+import Domain.Category (Category, isArchivedCategory)
 import Domain.Transaction
   ( Categorization (..)
   , Transaction
@@ -47,6 +50,7 @@ import Domain.Types
   , dayToYearMonth
   , negateCents
   , nextYearMonth
+  , prevYearMonth
   , zeroCents
   )
 
@@ -327,3 +331,34 @@ budgetFor viewedMonth budgets =
   case find ((== viewedMonth) . (.month)) budgets of
     Just mb -> mb
     Nothing -> MonthlyBudget viewedMonth [] zeroCents
+
+-- | "Copy Last Month" (Track UX Step UX-3, payday allocation loop): for
+-- every active (non-archived) category whose own assignment in @ym@ is
+-- still 'zeroCents' — i.e. nothing has touched it yet this month — looks
+-- up what it was assigned in @prevYearMonth ym@, and keeps that amount
+-- only when it's strictly positive. Negative previous assignments
+-- (money moved *out* of a category back to Ready to Assign, see
+-- 'Api.Budget.assignHandler'\'s Haddock) are deliberately skipped rather
+-- than blindly re-subtracted: copying a withdrawal forward would silently
+-- zero out Ready to Assign a second time for no reason. A pure
+-- suggestion only — 'Db.Assignment.setAssignmentsBatchIfActive' is what
+-- actually writes it, and only once the user explicitly clicks "Copy
+-- Last Month".
+--
+-- Idempotent by construction: once a category has been given *any*
+-- assignment this month (whether by this very copy, or a manual one),
+-- it's no longer 'zeroCents' in @ym@, so a second call with the updated
+-- @assignments@ list no longer selects it — see @Domain.BudgetSpec@.
+copyAssignmentsFromPreviousMonth
+  :: YearMonth -> [Category] -> [Assignment] -> Map CategoryId Cents
+copyAssignmentsFromPreviousMonth ym categories assignments =
+  Map.fromList
+    [ (cat.id, prevAmt)
+    | cat <- categories
+    , not (isArchivedCategory cat)
+    , assignedIn ym cat.id == zeroCents
+    , let prevAmt = assignedIn (prevYearMonth ym) cat.id
+    , prevAmt > zeroCents
+    ]
+  where
+    assignedIn month' cid = mconcat [a.amount | a <- assignments, a.categoryId == cid, a.month == month']

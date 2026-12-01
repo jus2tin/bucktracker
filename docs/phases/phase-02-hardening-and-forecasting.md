@@ -332,7 +332,7 @@ Transform Bucktracker from a collection of standalone CRUD tables into a cohesiv
 
 ---
 
-### Step UX-3 — Fold Category Management into `/budget` & Payday Allocation Happy Flow
+### Step UX-3 — Fold Category Management into `/budget` & Payday Allocation Happy Flow — ✅ COMPLETE (`5701163`)
 
 **Locations:** `src/Domain/Budget.hs`, `src/Db/Assignment.hs`, `src/Api/Budget.hs`, `src/Api/View/Budget.hs`, `src/Api/Transactions.hs`, `src/Api/Import.hs`, `test/Domain/BudgetSpec.hs`, `test/Db/AssignmentSpec.hs`, `test/Api/{Budget,Transactions,Import}Spec.hs`
 
