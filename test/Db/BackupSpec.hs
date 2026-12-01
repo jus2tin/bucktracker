@@ -12,6 +12,7 @@ import Db.Backup
   , checkIntegrity
   , createTimestampedBackup
   )
+import Db.Handle (wrapDbConn)
 import Db.Setup (expectRight, withTestDb)
 import Domain.Types (AccountType (Checking))
 import System.Directory
@@ -31,12 +32,12 @@ spec = do
   around withTestDb $ do
     describe "Db.Backup.backupTo (online backup API)" $ do
       it "copies the current database to another file" $ \conn -> do
-        acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
+        acc <- insertAccount (wrapDbConn conn) "Checking Account" Checking "" >>= expectRight
         withTempFile $ \destPath -> do
           result <- backupTo conn ":memory:" destPath
           result `shouldBe` Right ()
           bracket (open destPath) close $ \destConn -> do
-            found <- getAccount destConn acc.id
+            found <- getAccount (wrapDbConn destConn) acc.id
             fmap (.name) found `shouldBe` Just acc.name
 
       it "checkIntegrity reports Right () on a freshly-made backup" $ \conn ->

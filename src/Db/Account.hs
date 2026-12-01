@@ -22,8 +22,7 @@ import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import Data.Time (getCurrentTime)
 import Database.SQLite.Simple
-  ( Connection
-  , FromRow (..)
+  ( FromRow (..)
   , Only (Only)
   , Query
   , execute
@@ -33,6 +32,7 @@ import Database.SQLite.Simple
   , query_
   )
 import Db.Field ()
+import Db.Handle (DbConn, unwrapDbConn)
 import Db.Tx (withImmediateTransactionE)
 import Domain.Account (Account, unsafeReconstructAccount)
 import Domain.Error (DomainError (..))
@@ -49,11 +49,12 @@ instance FromRow Account where
 -- (@rowid@), so validation happens before the insert, without having
 -- to make up a fake ID to call 'Domain.Account.mkAccount' (see
 -- Domain.Validation).
-insertAccount :: Connection -> Text -> AccountType -> Text -> IO (Either DomainError Account)
-insertAccount conn name ty rawIban = case nonEmptyName "account" name of
+insertAccount :: DbConn -> Text -> AccountType -> Text -> IO (Either DomainError Account)
+insertAccount dbConn name ty rawIban = case nonEmptyName "account" name of
   Left err -> pure (Left err)
   Right validName -> do
-    let iban = mkIban rawIban
+    let conn = unwrapDbConn dbConn
+        iban = mkIban rawIban
     execute
       conn
       "INSERT INTO accounts (name, type, archived_at, iban) VALUES (?, ?, NULL, ?)"
@@ -61,35 +62,35 @@ insertAccount conn name ty rawIban = case nonEmptyName "account" name of
     rowId <- lastInsertRowId conn
     pure (Right (unsafeReconstructAccount (AccountId rowId) validName ty Nothing iban))
 
-getAccount :: Connection -> AccountId -> IO (Maybe Account)
-getAccount conn aid = do
-  rows <- query conn "SELECT id, name, type, archived_at, iban FROM accounts WHERE id = ?" (Only aid)
+getAccount :: DbConn -> AccountId -> IO (Maybe Account)
+getAccount dbConn aid = do
+  rows <- query (unwrapDbConn dbConn) "SELECT id, name, type, archived_at, iban FROM accounts WHERE id = ?" (Only aid)
   pure (listToMaybe rows)
 
-listAccounts :: Connection -> IO [Account]
-listAccounts conn = query_ conn "SELECT id, name, type, archived_at, iban FROM accounts ORDER BY id"
+listAccounts :: DbConn -> IO [Account]
+listAccounts dbConn = query_ (unwrapDbConn dbConn) "SELECT id, name, type, archived_at, iban FROM accounts ORDER BY id"
 
 -- | Sets (or clears, via 'Nothing') an account's linked IBAN —
 -- sealing the raw form field into a 'Domain.Types.Iban' is the
 -- caller's job here (at the 'Api.Accounts' edge, same division of
 -- labor as every other validated field).
-setAccountIban :: Connection -> AccountId -> Maybe Iban -> IO ()
-setAccountIban conn aid iban = execute conn "UPDATE accounts SET iban = ? WHERE id = ?" (iban, aid)
+setAccountIban :: DbConn -> AccountId -> Maybe Iban -> IO ()
+setAccountIban dbConn aid iban = execute (unwrapDbConn dbConn) "UPDATE accounts SET iban = ? WHERE id = ?" (iban, aid)
 
 -- | Idempotent (@AND archived_at IS NULL@): archiving an already-
 -- archived account a second time is a no-op rather than overwriting its
 -- original @archived_at@ timestamp with a later one (DECISIONS.md §11).
-archiveAccount :: Connection -> AccountId -> IO ()
-archiveAccount conn aid = do
+archiveAccount :: DbConn -> AccountId -> IO ()
+archiveAccount dbConn aid = do
   now <- getCurrentTime
-  execute conn "UPDATE accounts SET archived_at = ? WHERE id = ? AND archived_at IS NULL" (now, aid)
+  execute (unwrapDbConn dbConn) "UPDATE accounts SET archived_at = ? WHERE id = ? AND archived_at IS NULL" (now, aid)
 
 -- | The undo for 'archiveAccount' (DECISIONS.md §11, "Archiving is a
 -- one-way trip" — now fixed): also idempotent, and a no-op on an
 -- already-active account.
-unarchiveAccount :: Connection -> AccountId -> IO ()
-unarchiveAccount conn aid =
-  execute conn "UPDATE accounts SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL" (Only aid)
+unarchiveAccount :: DbConn -> AccountId -> IO ()
+unarchiveAccount dbConn aid =
+  execute (unwrapDbConn dbConn) "UPDATE accounts SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL" (Only aid)
 
 -- | Like 'archiveAccount', but atomically (AUDIT-22) rejects archiving
 -- an account that still has a non-zero balance, or that still has any
@@ -112,14 +113,14 @@ unarchiveAccount conn aid =
 -- 'Domain.Budget.accountBalance'\/'Domain.Transaction.transactionAmount'
 -- for the Haskell-level definition this mirrors. A no-op (not an
 -- error) on an unknown id, consistent with 'archiveAccount'.
-archiveAccountIfClean :: Connection -> AccountId -> IO (Either DomainError ())
-archiveAccountIfClean conn aid = withImmediateTransactionE conn $ do
-  direct <- liftIO (sumCents conn directAmountSql aid)
-  fromLines <- liftIO (sumCents conn lineAmountSql aid)
+archiveAccountIfClean :: DbConn -> AccountId -> IO (Either DomainError ())
+archiveAccountIfClean dbConn aid = withImmediateTransactionE (unwrapDbConn dbConn) $ do
+  direct <- liftIO (sumCents dbConn directAmountSql aid)
+  fromLines <- liftIO (sumCents dbConn lineAmountSql aid)
   when (direct <> fromLines /= zeroCents) (throwError AccountHasNonZeroBalance)
-  unreconciled <- liftIO (countRows conn unreconciledCountSql aid)
+  unreconciled <- liftIO (countRows dbConn unreconciledCountSql aid)
   when (unreconciled > 0) (throwError AccountHasUnreconciledTransactions)
-  liftIO (archiveAccount conn aid)
+  liftIO (archiveAccount dbConn aid)
   where
     directAmountSql =
       "SELECT COALESCE(SUM(amount), 0) FROM transactions \
@@ -137,16 +138,16 @@ archiveAccountIfClean conn aid = withImmediateTransactionE conn $ do
 -- this and 'countRows' still fall back to a zero total on the (dead,
 -- but total) empty case instead of a partial pattern match (CLAUDE.md
 -- "Total functions only").
-sumCents :: Connection -> Query -> AccountId -> IO Cents
-sumCents conn sql aid = do
-  rows <- query conn sql (Only aid) :: IO [Only Cents]
+sumCents :: DbConn -> Query -> AccountId -> IO Cents
+sumCents dbConn sql aid = do
+  rows <- query (unwrapDbConn dbConn) sql (Only aid) :: IO [Only Cents]
   case rows of
     [Only total] -> pure total
     _            -> pure zeroCents
 
-countRows :: Connection -> Query -> AccountId -> IO Int
-countRows conn sql aid = do
-  rows <- query conn sql (Only aid) :: IO [Only Int]
+countRows :: DbConn -> Query -> AccountId -> IO Int
+countRows dbConn sql aid = do
+  rows <- query (unwrapDbConn dbConn) sql (Only aid) :: IO [Only Int]
   case rows of
     [Only n] -> pure n
     _        -> pure 0

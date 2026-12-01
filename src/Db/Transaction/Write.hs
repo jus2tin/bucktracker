@@ -30,6 +30,7 @@ import Data.Text (Text)
 import Data.Time (Day, getCurrentTime)
 import Database.SQLite.Simple (Connection, Only (Only), changes, execute, lastInsertRowId, query)
 import Db.Account (getAccount)
+import Db.Handle (wrapDbConn)
 import Db.Tx (withImmediateTransactionE)
 import Domain.Account (Account, isArchived, isOnBudget, sameBudgetStatus)
 import Domain.Error (DomainError (..))
@@ -341,7 +342,7 @@ insertTransferRows conn (fromAccId, toAccId) day (fromStatus, toStatus) (fromHas
 
 requireAccount :: Connection -> AccountId -> ExceptT DomainError IO Account
 requireAccount conn aid = do
-  maybeAcc <- liftIO (getAccount conn aid)
+  maybeAcc <- liftIO (getAccount (wrapDbConn conn) aid)
   case maybeAcc of
     Nothing -> throwError (UnknownAccountId rawId)
     Just acc -> pure acc

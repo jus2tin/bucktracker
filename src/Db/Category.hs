@@ -15,6 +15,7 @@ module Db.Category
   , archiveCategory
   , hasActiveRecurringRules
   , unarchiveCategory
+  , loadCategoriesSnapshot
   ) where
 
 import Control.Monad.Except (throwError)
@@ -23,8 +24,7 @@ import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import Data.Time (getCurrentTime)
 import Database.SQLite.Simple
-  ( Connection
-  , FromRow (..)
+  ( FromRow (..)
   , Only (Only)
   , execute
   , field
@@ -33,7 +33,8 @@ import Database.SQLite.Simple
   , query_
   )
 import Db.Field ()
-import Db.Tx (withImmediateTransactionE)
+import Db.Handle (DbConn, unwrapDbConn)
+import Db.Tx (withImmediateTransactionE, withReadSnapshot)
 import Domain.Category
   ( Category
   , CategoryGroup
@@ -52,28 +53,29 @@ instance FromRow CategoryGroup where
 instance FromRow Category where
   fromRow = unsafeReconstructCategory <$> field <*> field <*> field <*> field
 
-insertCategoryGroup :: Connection -> Text -> IO (Either DomainError CategoryGroup)
-insertCategoryGroup conn name = case nonEmptyName "category group" name of
+insertCategoryGroup :: DbConn -> Text -> IO (Either DomainError CategoryGroup)
+insertCategoryGroup dbConn name = case nonEmptyName "category group" name of
   Left err -> pure (Left err)
   Right validName -> do
+    let conn = unwrapDbConn dbConn
     execute conn "INSERT INTO category_groups (name, archived_at) VALUES (?, NULL)" (Only validName)
     rowId <- lastInsertRowId conn
     pure (Right (unsafeReconstructCategoryGroup (CategoryGroupId rowId) validName Nothing))
 
-listCategoryGroups :: Connection -> IO [CategoryGroup]
-listCategoryGroups conn =
-  query_ conn "SELECT id, name, archived_at FROM category_groups ORDER BY id"
+listCategoryGroups :: DbConn -> IO [CategoryGroup]
+listCategoryGroups dbConn =
+  query_ (unwrapDbConn dbConn) "SELECT id, name, archived_at FROM category_groups ORDER BY id"
 
-getCategoryGroup :: Connection -> CategoryGroupId -> IO (Maybe CategoryGroup)
-getCategoryGroup conn gid = do
-  rows <- query conn "SELECT id, name, archived_at FROM category_groups WHERE id = ?" (Only gid)
+getCategoryGroup :: DbConn -> CategoryGroupId -> IO (Maybe CategoryGroup)
+getCategoryGroup dbConn gid = do
+  rows <- query (unwrapDbConn dbConn) "SELECT id, name, archived_at FROM category_groups WHERE id = ?" (Only gid)
   pure (listToMaybe rows)
 
 -- | Idempotent (@AND archived_at IS NULL@) — see 'Db.Account.archiveAccount'.
-archiveCategoryGroup :: Connection -> CategoryGroupId -> IO ()
-archiveCategoryGroup conn gid = do
+archiveCategoryGroup :: DbConn -> CategoryGroupId -> IO ()
+archiveCategoryGroup dbConn gid = do
   now <- getCurrentTime
-  execute conn "UPDATE category_groups SET archived_at = ? WHERE id = ? AND archived_at IS NULL" (now, gid)
+  execute (unwrapDbConn dbConn) "UPDATE category_groups SET archived_at = ? WHERE id = ? AND archived_at IS NULL" (now, gid)
 
 -- | Like 'archiveCategoryGroup', but atomically (AUDIT-22) rejects
 -- archiving a group that still has active (non-archived) categories in
@@ -87,17 +89,17 @@ archiveCategoryGroup conn gid = do
 -- window for a category inserted/unarchived in between to be silently
 -- orphaned under an archived group. A no-op (not an error) on an
 -- unknown id, consistent with 'archiveCategoryGroup'.
-archiveCategoryGroupIfEmpty :: Connection -> CategoryGroupId -> IO (Either DomainError ())
-archiveCategoryGroupIfEmpty conn gid = withImmediateTransactionE conn $ do
-  categories <- liftIO (listCategoriesInGroup conn gid)
+archiveCategoryGroupIfEmpty :: DbConn -> CategoryGroupId -> IO (Either DomainError ())
+archiveCategoryGroupIfEmpty dbConn gid = withImmediateTransactionE (unwrapDbConn dbConn) $ do
+  categories <- liftIO (listCategoriesInGroup dbConn gid)
   if not (all isArchivedCategory categories)
     then throwError CategoryGroupHasActiveCategories
-    else liftIO (archiveCategoryGroup conn gid)
+    else liftIO (archiveCategoryGroup dbConn gid)
 
 -- | The undo for 'archiveCategoryGroup' — see 'Db.Account.unarchiveAccount'.
-unarchiveCategoryGroup :: Connection -> CategoryGroupId -> IO ()
-unarchiveCategoryGroup conn gid =
-  execute conn "UPDATE category_groups SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL" (Only gid)
+unarchiveCategoryGroup :: DbConn -> CategoryGroupId -> IO ()
+unarchiveCategoryGroup dbConn gid =
+  execute (unwrapDbConn dbConn) "UPDATE category_groups SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL" (Only gid)
 
 -- | Rejects a category aimed at a missing or already-archived group
 -- (both as 'Domain.Error.ArchivedCategoryGroup' — the Api layer's own
@@ -108,15 +110,16 @@ unarchiveCategoryGroup conn gid =
 -- insert itself both run inside one 'withImmediateTransactionE'
 -- (AUDIT-22): otherwise a concurrent archive of @gid@ could land in
 -- the narrow window between a separate check and this insert.
-insertCategory :: Connection -> CategoryGroupId -> Text -> IO (Either DomainError Category)
-insertCategory conn gid name = case nonEmptyName "category" name of
+insertCategory :: DbConn -> CategoryGroupId -> Text -> IO (Either DomainError Category)
+insertCategory dbConn gid name = case nonEmptyName "category" name of
   Left err -> pure (Left err)
-  Right validName -> withImmediateTransactionE conn $ do
-    maybeGroup <- liftIO (getCategoryGroup conn gid)
+  Right validName -> withImmediateTransactionE (unwrapDbConn dbConn) $ do
+    maybeGroup <- liftIO (getCategoryGroup dbConn gid)
     case maybeGroup of
       Nothing -> throwError ArchivedCategoryGroup
       Just grp | isArchivedGroup grp -> throwError ArchivedCategoryGroup
       Just _ -> liftIO $ do
+        let conn = unwrapDbConn dbConn
         execute
           conn
           "INSERT INTO categories (group_id, name, archived_at) VALUES (?, ?, NULL)"
@@ -124,22 +127,22 @@ insertCategory conn gid name = case nonEmptyName "category" name of
         rowId <- lastInsertRowId conn
         pure (unsafeReconstructCategory (CategoryId rowId) gid validName Nothing)
 
-listCategories :: Connection -> IO [Category]
-listCategories conn =
-  query_ conn "SELECT id, group_id, name, archived_at FROM categories ORDER BY id"
+listCategories :: DbConn -> IO [Category]
+listCategories dbConn =
+  query_ (unwrapDbConn dbConn) "SELECT id, group_id, name, archived_at FROM categories ORDER BY id"
 
-listCategoriesInGroup :: Connection -> CategoryGroupId -> IO [Category]
-listCategoriesInGroup conn gid =
+listCategoriesInGroup :: DbConn -> CategoryGroupId -> IO [Category]
+listCategoriesInGroup dbConn gid =
   query
-    conn
+    (unwrapDbConn dbConn)
     "SELECT id, group_id, name, archived_at FROM categories WHERE group_id = ? ORDER BY id"
     (Only gid)
 
 -- | Idempotent (@AND archived_at IS NULL@) — see 'Db.Account.archiveAccount'.
-archiveCategory :: Connection -> CategoryId -> IO ()
-archiveCategory conn cid = do
+archiveCategory :: DbConn -> CategoryId -> IO ()
+archiveCategory dbConn cid = do
   now <- getCurrentTime
-  execute conn "UPDATE categories SET archived_at = ? WHERE id = ? AND archived_at IS NULL" (now, cid)
+  execute (unwrapDbConn dbConn) "UPDATE categories SET archived_at = ? WHERE id = ? AND archived_at IS NULL" (now, cid)
 
 -- | 'True' iff any active (unarchived) 'Domain.Recurring.RecurringRule'
 -- targets @cid@ — a raw query against @recurring_rules@ rather than a
@@ -147,12 +150,21 @@ archiveCategory conn cid = do
 -- 'listCategories', so the reverse import would be a cycle); mirrors
 -- 'Db.Recurring.isActiveCategory''s own choice to query the other
 -- module's table directly instead of importing it.
-hasActiveRecurringRules :: Connection -> CategoryId -> IO Bool
-hasActiveRecurringRules conn cid = do
-  rows <- query conn "SELECT 1 FROM recurring_rules WHERE target_category_id = ? AND archived_at IS NULL LIMIT 1" (Only cid)
+hasActiveRecurringRules :: DbConn -> CategoryId -> IO Bool
+hasActiveRecurringRules dbConn cid = do
+  rows <- query (unwrapDbConn dbConn) "SELECT 1 FROM recurring_rules WHERE target_category_id = ? AND archived_at IS NULL LIMIT 1" (Only cid)
   pure (not (null (rows :: [Only Int])))
 
 -- | The undo for 'archiveCategory' — see 'Db.Account.unarchiveAccount'.
-unarchiveCategory :: Connection -> CategoryId -> IO ()
-unarchiveCategory conn cid =
-  execute conn "UPDATE categories SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL" (Only cid)
+unarchiveCategory :: DbConn -> CategoryId -> IO ()
+unarchiveCategory dbConn cid =
+  execute (unwrapDbConn dbConn) "UPDATE categories SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL" (Only cid)
+
+-- | 'Api.Categories''s one read-snapshot (DECOUPLE-01): both lists on
+-- one consistent point-in-time view of the ledger, instead of two
+-- separate, unsynchronized pool checkouts.
+loadCategoriesSnapshot :: DbConn -> IO ([CategoryGroup], [Category])
+loadCategoriesSnapshot dbConn = withReadSnapshot (unwrapDbConn dbConn) $ do
+  groups <- listCategoryGroups dbConn
+  categories <- listCategories dbConn
+  pure (groups, categories)

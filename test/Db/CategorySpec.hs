@@ -16,7 +16,7 @@ import Db.Category
   , unarchiveCategoryGroup
   )
 import Db.Recurring (archiveRecurringRule, insertRecurringRule)
-import Db.Setup (expectRight, withTestDb)
+import Db.Setup (expectRight, withTestDbConn)
 import Domain.Category (isArchivedCategory, isArchivedGroup)
 import Domain.Error
   ( DomainError
@@ -60,7 +60,7 @@ simpleRuleDraft cid =
     toSchedule = fromRight toSchedule (mkRecurringSchedule CadenceMonthly Nothing)
 
 spec :: Spec
-spec = around withTestDb $
+spec = around withTestDbConn $
   describe "Db.Category" $ do
     it "rejects an empty group name" $ \conn -> do
       result <- insertCategoryGroup conn ""

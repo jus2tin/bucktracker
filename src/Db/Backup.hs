@@ -18,9 +18,11 @@ module Db.Backup
   , createTimestampedBackup
   , pruneBackups
   , checkIntegrity
+  , mkSerializedBackupAction
   ) where
 
 import Control.Concurrent (threadDelay)
+import Control.Concurrent.MVar (newMVar, withMVar)
 import Control.Exception (bracket, onException, try)
 import Control.Exception.Safe (tryAny)
 import Control.Monad (forM_, void, when)
@@ -33,6 +35,7 @@ import qualified Data.Text as Text
 import Data.Time (defaultTimeLocale, formatTime, getCurrentTime)
 import Database.SQLite.Simple (Connection, Only (Only), close, connectionHandle, open, query_)
 import qualified Database.SQLite3 as Raw
+import Db.Handle (DbPool, unwrapDbConn, withDbConn)
 import System.Directory
   ( canonicalizePath
   , createDirectoryIfMissing
@@ -246,3 +249,31 @@ removeIfExists path = do
 
 ignoringExceptions :: IO () -> IO ()
 ignoringExceptions io = void (tryAny io)
+
+-- | Builds the one backup action @app\/Main.hs@ wires onto
+-- 'Api.Monad.appCreateBackup' (Storage Decoupling Level 1, DECOUPLE-02):
+-- a fresh 'Control.Concurrent.MVar.MVar' lock, closed over so every
+-- call this action's caller makes shares the same lock (AUDIT-25 —
+-- without it, two concurrent @POST \/accounts\/backup@ clicks could
+-- both pass 'uniqueBackupPath''s own existence check for the same
+-- timestamped name before either has created it). Borrows a connection
+-- from @pool@ per call via 'Db.Handle.withDbConn' rather than once up
+-- front, since a backup taken on a long-since-closed connection would
+-- be pointless. Renders any 'BackupError' as a plain, user-safe
+-- message — never the raw constructor/exception text — matching
+-- 'Api.Monad.appCreateBackup''s own 'Data.Text.Text'-errored contract.
+mkSerializedBackupAction :: DbPool -> FilePath -> IO (IO (Either Text FilePath))
+mkSerializedBackupAction pool dbPath = do
+  lock <- newMVar ()
+  pure $
+    withMVar lock $ \() ->
+      withDbConn pool $ \dbConn ->
+        either (Left . backupErrorText) Right
+          <$> createTimestampedBackup (unwrapDbConn dbConn) dbPath "bucktracker" 20
+
+-- | A plain, user-safe rendering of a 'BackupError' — never the raw
+-- exception text a failed 'Raw.backupStep' might carry.
+backupErrorText :: BackupError -> Text
+backupErrorText BackupDestinationMatchesSource = "Backup destination matches the source database."
+backupErrorText (BackupIntegrityFailed _) = "The backup copy failed its integrity check."
+backupErrorText (BackupFailed _) = "Could not create the backup."

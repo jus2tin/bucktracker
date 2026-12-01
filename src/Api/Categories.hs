@@ -12,7 +12,6 @@ import Control.Monad.Except (ExceptT, runExceptT)
 import Control.Monad.IO.Class (liftIO)
 import Data.Bifunctor (first)
 import Data.Text (Text)
-import Database.SQLite.Simple (Connection)
 import GHC.Generics (Generic)
 import Lucid (Html)
 import Servant
@@ -26,7 +25,7 @@ import Api.Monad (AppM, askCsrfToken, localToday, withConn)
 import Api.View.Categories (categoriesContent)
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
-import Db.Tx (withReadSnapshot)
+import Db.Handle (DbConn)
 import Domain.Error (DomainError (EmptyName))
 import Domain.Parse (parseStrictInt64)
 import Domain.Types (CategoryGroupId (CategoryGroupId), CategoryId, dayToYearMonth)
@@ -74,7 +73,7 @@ listCategoriesHandler = do
 
 -- | Every mutating handler's single entry point (AUDIT-28) — same
 -- shape as 'Api.Accounts.runMutation'/'Api.Transactions.runTransactionMutation'.
-runMutation :: Maybe Text -> (Connection -> ExceptT Text IO ()) -> AppM (Html ())
+runMutation :: Maybe Text -> (DbConn -> ExceptT Text IO ()) -> AppM (Html ())
 runMutation hx action = do
   csrf <- askCsrfToken
   withConn $ \conn -> do
@@ -150,17 +149,16 @@ unarchiveCategoryHandler :: Maybe Text -> CategoryId -> AppM (Html ())
 unarchiveCategoryHandler hx cid = runMutation hx $ \conn ->
   liftIO (Db.unarchiveCategory conn cid)
 
--- | Every handler renders back through this, on the one 'Connection'
+-- | Every handler renders back through this, on the one 'Db.Handle.DbConn'
 -- it was already given. A plain (non-HTMX) request gets a full page
 -- back — the progressive-enhancement fallback for when HTMX didn't
 -- load — an HTMX request gets just the @#categories-content@ fragment
 -- it's about to swap in (hx-swap="outerHTML"); see
--- 'Api.Html.pageOrFragment'. Both reads share one 'withReadSnapshot'
--- (Track B §1.4).
-renderFragment :: Connection -> CsrfToken -> Maybe Text -> Maybe Text -> IO (Html ())
-renderFragment conn csrf hx err = withReadSnapshot conn $ do
-  groups <- Db.listCategoryGroups conn
-  categories <- Db.listCategories conn
+-- 'Api.Html.pageOrFragment'. Both reads share one read snapshot
+-- ('Db.Category.loadCategoriesSnapshot', Track B §1.4).
+renderFragment :: DbConn -> CsrfToken -> Maybe Text -> Maybe Text -> IO (Html ())
+renderFragment conn csrf hx err = do
+  (groups, categories) <- Db.loadCategoriesSnapshot conn
   pure (pageOrFragment csrf hx "Categories" (categoriesContent csrf err groups categories))
 
 -- | Parses a decimal id out of an HTML @\<select\>@'s value, total and

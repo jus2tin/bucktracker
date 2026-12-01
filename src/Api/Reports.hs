@@ -18,10 +18,7 @@ import Servant.HTML.Lucid (HTML)
 import Api.Html (page)
 import Api.Monad (AppM, askCsrfToken, resolveViewedMonth, withConn)
 import Api.View.Reports (reportsContent)
-import qualified Db.Account as Db
-import qualified Db.Category as Db
-import qualified Db.Transaction as Db
-import Db.Tx (withReadSnapshot)
+import qualified Db.Budget as Db
 import Domain.Parse (parseStrictInt)
 import Domain.Report
   ( OpeningBalancePolicy (..)
@@ -44,8 +41,9 @@ reportsServer :: ServerT ReportsApi AppM
 reportsServer = reportsHandler
 
 -- | Exactly one pool checkout per request (Track B §1.4), folding every
--- read into one 'withReadSnapshot' on the single 'Connection' 'withConn'
--- borrows — same shape as 'Api.Budget.listBudgetHandler'. @\/reports@
+-- read into one 'Db.Budget.loadReportsSnapshot' on the single
+-- 'Db.Handle.DbConn' 'withConn' borrows — same shape as
+-- 'Api.Budget.listBudgetHandler'. @\/reports@
 -- never mutates anything, so (unlike @\/budget@) there's no HTMX
 -- fragment branch at all: every link here is a plain @\<a href=...\>@,
 -- a full page load either way.
@@ -57,19 +55,15 @@ reportsHandler monthParam rangeParam excludeOpeningParam = do
     let range = parseRange rangeParam
         excludeOpening = parseExcludeOpening excludeOpeningParam
         months = monthsWindow ym range
-    withReadSnapshot conn $ do
-      accounts <- Db.listAccounts conn
-      groups <- Db.listCategoryGroups conn
-      categories <- Db.listCategories conn
-      txs <- Db.listAllTransactions conn
-      let netWorth = buildNetWorthSeries accounts months txs
-          snapshots = buildAccountSnapshots accounts months txs
-          spending = buildSpendingBreakdown accounts categories groups ym txs
-          cashFlow = buildCashFlowSeries (if excludeOpening then ExcludeOpeningBalances else IncludeOpeningBalances) accounts months txs
-      pure
-        ( page csrf "Reports"
-            (reportsContent ym range excludeOpening accounts snapshots categories groups netWorth spending cashFlow)
-        )
+    (accounts, groups, categories, txs) <- Db.loadReportsSnapshot conn
+    let netWorth = buildNetWorthSeries accounts months txs
+        snapshots = buildAccountSnapshots accounts months txs
+        spending = buildSpendingBreakdown accounts categories groups ym txs
+        cashFlow = buildCashFlowSeries (if excludeOpening then ExcludeOpeningBalances else IncludeOpeningBalances) accounts months txs
+    pure
+      ( page csrf "Reports"
+          (reportsContent ym range excludeOpening accounts snapshots categories groups netWorth spending cashFlow)
+      )
 
 -- | @?range=@: any whole number of months, defaulting (and falling
 -- back on anything unparseable) to @12@, capped at @60@ server-side —
