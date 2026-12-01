@@ -14,7 +14,7 @@ import Api.Budget (BudgetApi, budgetServer)
 import Api.Categories (CategoriesApi, categoriesServer)
 import Api.Import (ImportApi, importServer)
 import Api.Middleware (SecurityConfig (..), securityMiddleware)
-import Api.Monad (AppEnv (appCsrfToken, appPort, appStaticDir), AppM, runAppM)
+import Api.Monad (AppEnv (appCsrfToken, appMultipartVaultKey, appPort, appStaticDir), AppM, runAppM)
 import Api.Recurring (RecurringApi, recurringServer)
 import Api.Reports (ReportsApi, reportsServer)
 import Api.Transactions (TransactionsApi, transactionsServer)
@@ -72,5 +72,6 @@ application env =
     SecurityConfig
       { secPort = appPort env
       , secCsrfToken = appCsrfToken env
+      , secMultipartVaultKey = appMultipartVaultKey env
       }
     (serve rootApi (hoistServer rootApi (runAppM env) (server env)))

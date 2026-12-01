@@ -162,6 +162,16 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
         simpleStatus resp `shouldBe` status200
         bodyContains "MultiCookieAccount" resp `shouldBe` True
 
+    it "accepts a quoted bt_csrf cookie value and tolerates extra whitespace around ';' (AUDIT-24: Web.Cookie.parseCookies, RFC 6265)" $
+      withRawTestApp $ \(csrf, app) -> do
+        let quotedAndSpaced = (hCookie, "other=1 ;  bt_csrf=\"" <> tokenBytes csrf <> "\"")
+        resp <-
+          srequest'
+            app
+            (postAccounts [hostHeader "localhost:8080", quotedAndSpaced, csrfHeader csrf] "QuotedCookieAccount")
+        simpleStatus resp `shouldBe` status200
+        bodyContains "QuotedCookieAccount" resp `shouldBe` True
+
     it "accepts the non-JS progressive-enhancement _csrf form field" $
       withRawTestApp $ \(csrf, app) -> do
         let body =

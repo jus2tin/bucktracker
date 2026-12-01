@@ -118,6 +118,36 @@ spec = describe "Api.Import (Track C §4.2)" $ do
             )
         simpleStatus resp `shouldBe` status403
 
+  describe "POST /import/{preview,commit} malformed multipart on the X-CSRF-Token header path (AUDIT-24)" $ do
+    -- The X-CSRF-Token header path never parses the body itself inside
+    -- Api.Middleware.checkFinalCsrf (it short-circuits on the header
+    -- match alone), so a malformed multipart body only ever gets
+    -- parsed once it reaches Api.Import's own handler — previously
+    -- with no try/catch of its own, turning into an unhandled 500. A
+    -- missing/mismatched boundary alone doesn't make wai-extra's
+    -- parser throw (it degrades to zero parts), so this instead trips
+    -- its own num-files cap: two file parts against preview's 1-file
+    -- limit, one file part against commit's 0-file limit.
+    it "returns 400, not a 500 crash, for /import/preview (exceeds the 1-file cap)" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        let twoFiles = LBS.fromStrict (BS.concat [filePart "f1" "a.txt" "hello", filePart "f2" "b.txt" "world", closingBoundary])
+        resp <-
+          srequest'
+            app
+            (SRequest (mkRequest methodPost "/import/preview" [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf, multipartContentType]) twoFiles)
+        simpleStatus resp `shouldBe` status400
+
+    it "returns 400, not a 500 crash, for /import/commit (exceeds the 0-file cap)" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        let oneFile = LBS.fromStrict (BS.concat [filePart "f1" "a.txt" "hello", closingBoundary])
+        resp <-
+          srequest'
+            app
+            (SRequest (mkRequest methodPost "/import/commit" [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf, multipartContentType]) oneFile)
+        simpleStatus resp `shouldBe` status400
+
   describe "POST /import/preview category <select> (AUDIT-13: at most one selected)" $
     it "never marks more than one <option> as selected, even with several active categories" $
       withRawTestApp $ \(csrf, app) -> do

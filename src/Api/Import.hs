@@ -23,6 +23,7 @@ module Api.Import
   , importServer
   ) where
 
+import Control.Exception.Safe (tryAny)
 import Control.Monad (when)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LBS
@@ -34,6 +35,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
 import qualified Data.Text.Encoding.Error as TextEncodingError
+import qualified Data.Vault.Lazy as Vault
 import Database.SQLite.Simple (Connection)
 import Lucid
 import Lucid.Base (makeAttribute)
@@ -45,9 +47,11 @@ import Network.Wai
   , requestHeaders
   , requestMethod
   , responseLBS
+  , vault
   )
 import Network.Wai.Parse
-  ( FileInfo (fileContent)
+  ( File
+  , FileInfo (fileContent)
   , Param
   , ParseRequestBodyOptions
   , defaultParseRequestBodyOptions
@@ -60,7 +64,7 @@ import Servant hiding (Param)
 
 import Api.Html (csrfForm_, errorBanner, page, successBanner, xData_, xOn_)
 import Api.Middleware (CsrfToken)
-import Api.Monad (AppEnv (appCsrfToken, appPool), AppM)
+import Api.Monad (AppEnv (appCsrfToken, appMultipartVaultKey, appPool), AppM)
 import Api.Money (centsToEuroText)
 import qualified Db.Account as Db
 import qualified Db.Category as Db
@@ -141,6 +145,21 @@ previewParseOptions = setMaxRequestNumFiles 1 (setMaxRequestFileSize (10 * 1024 
 commitParseOptions :: ParseRequestBodyOptions
 commitParseOptions = setMaxRequestNumFiles 0 defaultParseRequestBodyOptions
 
+-- | Reads 'Api.Middleware.checkFinalCsrf''s own cached multipart parse
+-- out of the request's 'Vault.Vault' when it's there (AUDIT-24: the
+-- non-JS, no-@X-CSRF-Token@ path already had to parse this exact body
+-- in full just to find its @_csrf@ field) — otherwise parses it fresh
+-- here (the @X-CSRF-Token@ header path, which never touches the body
+-- at all), wrapped in 'tryAny' so a malformed multipart boundary\/
+-- header surfaces as a caught 'Left', never an unhandled @500@
+-- (AUDIT-24; mirrors the @try@ 'Api.Middleware.checkFinalCsrf' already
+-- had around its own parse).
+parseMultipartCached
+  :: AppEnv -> Request -> ParseRequestBodyOptions -> IO (Either Text ([Param], [File LBS.ByteString]))
+parseMultipartCached env req opts = case Vault.lookup (appMultipartVaultKey env) (vault req) of
+  Just cached -> pure (Right cached)
+  Nothing -> either (const (Left "Could not read this upload; it may be malformed or too large.")) Right <$> tryAny (parseRequestBodyEx opts lbsBackEnd req)
+
 -- * GET /import
 
 handleShowForm :: AppEnv -> Request -> Connection -> IO Response
@@ -193,28 +212,32 @@ parseErrorMessage err = case err of
 
 handlePreview :: AppEnv -> Request -> Connection -> IO Response
 handlePreview env req conn = do
-  (params, files) <- parseRequestBodyEx previewParseOptions lbsBackEnd req
   accounts <- Db.listAccounts conn
-  let noFile = pure (htmlResponse (wrapPage env req (Just "Choose a file to upload.") Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
-      noAccount = pure (htmlResponse (wrapPage env req (Just "Choose a target account.") Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
-      archivedAccountErr =
-        pure (htmlResponse (wrapPage env req (Just "This account is archived and can no longer receive imports.") Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
-  case lookupParam "targetAccountId" params >>= parseAccountIdText of
-    Nothing -> noAccount
-    Just aid -> case lookupAccount aid accounts of
-      Nothing -> noAccount
-      Just acc
-        | isArchived acc -> archivedAccountErr
-        | otherwise -> case lookup "statementFile" files of
-            Nothing -> noFile
-            Just fileInfo -> case parseStatement (fileContent fileInfo) of
-              Left parseErr -> pure (htmlResponse (wrapPage env req Nothing Nothing (uploadForm (appCsrfToken env) accounts (Just parseErr))))
-              Right stmt -> case ibanConflict acc stmt of
-                Just msg -> pure (htmlResponse (wrapPage env req (Just msg) Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
-                Nothing -> do
-                  classified <- classifyDuplicates conn aid (stmt.rows)
-                  categories <- filter (not . isArchivedCategory) <$> Db.listCategories conn
-                  pure (htmlResponse (wrapPage env req Nothing Nothing (previewTable (appCsrfToken env) acc accounts categories classified)))
+  parsed <- parseMultipartCached env req previewParseOptions
+  case parsed of
+    Left reason ->
+      pure (htmlResponseStatus status400 (wrapPage env req (Just reason) Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
+    Right (params, files) -> do
+      let noFile = pure (htmlResponse (wrapPage env req (Just "Choose a file to upload.") Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
+          noAccount = pure (htmlResponse (wrapPage env req (Just "Choose a target account.") Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
+          archivedAccountErr =
+            pure (htmlResponse (wrapPage env req (Just "This account is archived and can no longer receive imports.") Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
+      case lookupParam "targetAccountId" params >>= parseAccountIdText of
+        Nothing -> noAccount
+        Just aid -> case lookupAccount aid accounts of
+          Nothing -> noAccount
+          Just acc
+            | isArchived acc -> archivedAccountErr
+            | otherwise -> case lookup "statementFile" files of
+                Nothing -> noFile
+                Just fileInfo -> case parseStatement (fileContent fileInfo) of
+                  Left parseErr -> pure (htmlResponse (wrapPage env req Nothing Nothing (uploadForm (appCsrfToken env) accounts (Just parseErr))))
+                  Right stmt -> case ibanConflict acc stmt of
+                    Just msg -> pure (htmlResponse (wrapPage env req (Just msg) Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
+                    Nothing -> do
+                      classified <- classifyDuplicates conn aid (stmt.rows)
+                      categories <- filter (not . isArchivedCategory) <$> Db.listCategories conn
+                      pure (htmlResponse (wrapPage env req Nothing Nothing (previewTable (appCsrfToken env) acc accounts categories classified)))
 
 parseStatement :: LBS.ByteString -> Either ImportParseError ParsedStatement
 parseStatement bytes
@@ -374,9 +397,20 @@ maxCommitRows = 5000
 
 handleCommit :: AppEnv -> Request -> Connection -> IO Response
 handleCommit env req conn = do
-  (params, _files) <- parseRequestBodyEx commitParseOptions lbsBackEnd req
   accounts <- Db.listAccounts conn
   categories <- Db.listCategories conn
+  parsed <- parseMultipartCached env req commitParseOptions
+  case parsed of
+    Left reason ->
+      pure (htmlResponseStatus status400 (wrapPage env req (Just reason) Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
+    Right (params, _files) -> handleCommitParsed env req conn accounts categories params
+
+-- | 'handleCommit''s body once the request's fields have been parsed
+-- (whether freshly or from the 'Vault.Vault' cache) — split out purely
+-- so that parse step's own 'Left' branch doesn't have to share this
+-- one's indentation.
+handleCommitParsed :: AppEnv -> Request -> Connection -> [Account] -> [Category] -> [Param] -> IO Response
+handleCommitParsed env req conn accounts categories params = do
   let invalidSubmission = htmlResponse (wrapPage env req (Just "Invalid import submission.") Nothing (uploadForm (appCsrfToken env) accounts Nothing))
   case (lookupParam "targetAccountId" params >>= parseAccountIdText, lookupParam "rowCount" params >>= parseIntParam) of
     (Just aid, Just rowCount)

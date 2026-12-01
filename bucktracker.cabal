@@ -100,6 +100,7 @@ library
       base >=4.7 && <5
     , bytestring
     , containers
+    , cookie
     , cryptohash-sha256
     , direct-sqlite
     , directory
@@ -117,6 +118,7 @@ library
     , text
     , time
     , uuid
+    , vault
     , wai
     , wai-app-static
     , wai-extra
@@ -144,7 +146,10 @@ executable bucktracker-exe
       base >=4.7 && <5
     , bucktracker
     , filepath
+    , http-types
     , text
+    , vault
+    , wai
     , warp
   default-language: GHC2021
 
@@ -216,6 +221,7 @@ test-suite bucktracker-test
     , sqlite-simple
     , text
     , time
+    , vault
     , wai
     , wai-extra
   default-language: GHC2021

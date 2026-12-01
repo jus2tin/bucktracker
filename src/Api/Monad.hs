@@ -17,6 +17,7 @@ import Api.Middleware (CsrfToken)
 import Control.Monad.Except (MonadError)
 import Control.Monad.IO.Class (MonadIO, liftIO)
 import Control.Monad.Reader (MonadReader, ReaderT, asks, runReaderT)
+import qualified Data.Vault.Lazy as Vault
 import Data.Pool (Pool)
 import Data.Text (Text)
 import Data.Time (Day)
@@ -24,6 +25,8 @@ import Data.Time.LocalTime (getZonedTime, localDay, zonedTimeToLocalTime)
 import Database.SQLite.Simple (Connection)
 import qualified Db.Pool as Pool
 import Domain.Types (YearMonth, dayToYearMonth, parseYearMonth)
+import qualified Network.Wai.Parse as WaiParse
+import qualified Data.ByteString.Lazy as LBS
 import Servant (Handler, ServerError)
 
 data AppEnv = AppEnv
@@ -46,6 +49,11 @@ data AppEnv = AppEnv
     -- 'Db.Backup.createTimestampedBackup' directly on it rather than
     -- taking any path from the request (there is no path parameter to
     -- validate: path traversal is eliminated by construction).
+  , appMultipartVaultKey :: Vault.Key ([WaiParse.Param], [WaiParse.File LBS.ByteString])
+    -- ^ The 'Vault.Key' "Api.Middleware" caches its own one-shot
+    -- multipart parse under, and "Api.Import" reads back (AUDIT-24) —
+    -- generated once in @app\/Main.hs@ via 'Vault.newKey', so it stays
+    -- ordinary 'IO' rather than an @unsafePerformIO@ top-level constant.
   }
 
 newtype AppM a = AppM (ReaderT AppEnv Handler a)

@@ -4,12 +4,15 @@ import Api (application)
 import Api.Middleware (generateCsrfToken)
 import Api.Monad (AppEnv (AppEnv))
 import Config (Config (configDbPath, configPort), loadConfig)
-import Control.Exception (bracket)
+import Control.Exception (SomeException, bracket)
+import qualified Data.Vault.Lazy as Vault
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Db.Backup (BackupError, checkIntegrity, createTimestampedBackup, backupTo)
 import Db.Pool (closePool, createPool, withConnection)
-import Network.Wai.Handler.Warp (defaultSettings, runSettings, setHost, setPort)
+import Network.HTTP.Types (hContentType, status500)
+import Network.Wai (Response, responseLBS)
+import Network.Wai.Handler.Warp (defaultSettings, runSettings, setHost, setOnExceptionResponse, setPort)
 import Paths_bucktracker (getDataDir)
 import System.Environment (getArgs)
 import System.Exit (exitFailure, exitSuccess)
@@ -49,13 +52,16 @@ runServer config = do
   -- Generated once per process (Track B §2.2): every previously-issued
   -- @bt_csrf@ cookie is invalidated the moment the server restarts.
   csrfToken <- generateCsrfToken
+  -- Also generated once per process (AUDIT-24) — see
+  -- 'Api.Monad.appMultipartVaultKey'.
+  multipartVaultKey <- Vault.newKey
   -- 'bracket' (not a bare 'createPool'/let-it-leak): on a graceful
   -- shutdown (Ctrl-C/SIGTERM) or a Warp startup failure (e.g. the port
   -- is already in use), 'closePool' still runs and checkpoints the WAL
   -- back into the main database file (Track B §1.2) instead of leaving
   -- a @.db-wal@ for the next start to deal with.
   bracket (createPool (configDbPath config)) closePool $ \pool -> do
-    let env = AppEnv pool staticDir (configPort config) csrfToken (configDbPath config)
+    let env = AppEnv pool staticDir (configPort config) csrfToken (configDbPath config) multipartVaultKey
     putStrLn ("bucktracker: database ready at " <> configDbPath config <> " (migrations applied).")
     putStrLn ("bucktracker: listening on http://localhost:" <> show (configPort config))
     -- Warp's plain 'run' binds to every network interface (defaultSettings'
@@ -65,7 +71,18 @@ runServer config = do
     -- Bind explicitly to loopback instead. Not exposed as an env var on
     -- purpose: an app with no auth should not make it easy to accidentally
     -- widen this.
-    runSettings (setHost "127.0.0.1" (setPort (configPort config) defaultSettings)) (application env)
+    --
+    -- 'setOnExceptionResponse' (AUDIT-24): an explicit, generic 500
+    -- body with zero exception details — never leaking a stack trace
+    -- or exception message to the client, regardless of whatever
+    -- Warp's own default happens to render.
+    runSettings
+      (setOnExceptionResponse genericErrorResponse (setHost "127.0.0.1" (setPort (configPort config) defaultSettings)))
+      (application env)
+
+genericErrorResponse :: SomeException -> Response
+genericErrorResponse _ =
+  responseLBS status500 [(hContentType, "text/plain; charset=utf-8")] "Internal Server Error"
 
 -- | @--integrity-check@: opens the configured database, runs
 -- @PRAGMA integrity_check@, and exits non-zero with the reasons on
