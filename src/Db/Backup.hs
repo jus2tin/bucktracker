@@ -21,8 +21,11 @@ module Db.Backup
   ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (SomeException, bracket, onException, try)
+import Control.Exception (bracket, onException, try)
+import Control.Exception.Safe (tryAny)
 import Control.Monad (forM_, void, when)
+import qualified Data.UUID as UUID
+import Data.UUID.V4 (nextRandom)
 import Data.List (isPrefixOf, isSuffixOf, sortOn)
 import Data.Ord (Down (Down))
 import Data.Text (Text)
@@ -61,7 +64,12 @@ data BackupError
 -- 100 pages at a time with a 10ms yield in between, so a concurrent
 -- HTMX writer on @conn@ is never starved for long; retries on
 -- @SQLITE_BUSY@\/@SQLITE_LOCKED@ for up to ~5s. The copy is staged at
--- @destPath <.> "tmp"@ and only 'renameFile'd into place once
+-- a fresh, UUID-suffixed path (AUDIT-25 — not the fixed
+-- @destPath <.> "tmp"@ this used to be: two concurrent backups whose
+-- own @destPath@s happen to collide, e.g. from
+-- 'uniqueBackupPath''s own existence-check racing across two
+-- processes, would otherwise also collide on the exact same @.tmp@
+-- staging file) and only 'renameFile'd into place once
 -- @PRAGMA integrity_check@ confirms it — @destPath@ itself is therefore
 -- either absent/unchanged or a fully-verified backup, never a
 -- half-written one. Refuses outright to "back up" a database onto
@@ -73,8 +81,7 @@ backupTo conn sourceDbPath destPath = do
     then pure (Left BackupDestinationMatchesSource)
     else do
       createDirectoryIfMissing True (takeDirectory destPath)
-      let tmpPath = destPath <.> "tmp"
-      removeIfExists tmpPath
+      tmpPath <- uniqueTmpPath destPath
       stepResult <- runRawBackup conn tmpPath `onException` ignoringExceptions (removeFile tmpPath)
       case stepResult of
         Left err -> do
@@ -90,6 +97,15 @@ backupTo conn sourceDbPath destPath = do
               renameFile tmpPath destPath
               pure (Right ())
 
+-- | A fresh, guaranteed-unique staging path alongside @destPath@
+-- (AUDIT-25) — a random v4 UUID, not a counter or a timestamp, so two
+-- concurrent 'backupTo' calls can never pick the same one even when
+-- they land in the very same second.
+uniqueTmpPath :: FilePath -> IO FilePath
+uniqueTmpPath destPath = do
+  uuid <- nextRandom
+  pure (destPath <> "." <> UUID.toString uuid <.> "tmp")
+
 -- | A plain file copy would never collide with itself, but the online
 -- backup API opens @destPath@ as a second, independent connection to
 -- what could be the exact same file as @sourceDbPath@ — corrupting
@@ -99,19 +115,26 @@ backupTo conn sourceDbPath destPath = do
 -- case-insensitive, and 'canonicalizePath' does not itself normalize
 -- case, so two differently-cased spellings of the same real path (e.g.
 -- from a @BUCKTRACKER_DB_PATH@ typed in a different case than the OS
--- returns) must still be caught here.
+-- returns) must still be caught here. Canonicalizes a side's directory
+-- only if it already exists (AUDIT-25) — unlike 'canonicalizePath'
+-- itself, this never *creates* @sourceDbPath@'s or @destPath@'s parent
+-- directory just to answer what should be a read-only question; a
+-- rejected self-overwrite must leave the filesystem exactly as it
+-- found it.
 isSelfOverwrite :: FilePath -> FilePath -> IO Bool
 isSelfOverwrite sourceDbPath destPath
   | sourceDbPath == ":memory:" = pure False
   | otherwise = do
-      createDirectoryIfMissing True (takeDirectory sourceDbPath)
-      createDirectoryIfMissing True (takeDirectory destPath)
-      sourceDir <- canonicalizePath (takeDirectory sourceDbPath)
-      destDir <- canonicalizePath (takeDirectory destPath)
+      sourceDir <- canonicalizeIfExists (takeDirectory sourceDbPath)
+      destDir <- canonicalizeIfExists (takeDirectory destPath)
       pure
         ( equalFilePath sourceDir destDir
             && equalFilePath (takeFileName sourceDbPath) (takeFileName destPath)
         )
+  where
+    canonicalizeIfExists dir = do
+      exists <- doesDirectoryExist dir
+      if exists then canonicalizePath dir else pure dir
 
 -- | Opens the destination @.tmp@ file as a raw direct-sqlite
 -- 'Raw.Database' (the online backup API needs that, not a sqlite-simple
@@ -222,4 +245,4 @@ removeIfExists path = do
   when exists (removeFile path)
 
 ignoringExceptions :: IO () -> IO ()
-ignoringExceptions io = void (try @SomeException io)
+ignoringExceptions io = void (tryAny io)

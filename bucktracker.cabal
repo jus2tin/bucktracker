@@ -61,6 +61,10 @@ library
       Db.Pool
       Db.Recurring
       Db.Transaction
+      Db.Transaction.Edit
+      Db.Transaction.Query
+      Db.Transaction.Row
+      Db.Transaction.Write
       Db.Tx
       Domain
       Domain.Account
@@ -70,6 +74,8 @@ library
       Domain.Import
       Domain.Import.AbnTab
       Domain.Import.Camt053
+      Domain.Money
+      Domain.Parse
       Domain.Recurring
       Domain.Report
       Domain.Transaction
@@ -94,6 +100,7 @@ library
       base >=4.7 && <5
     , bytestring
     , containers
+    , cookie
     , cryptohash-sha256
     , direct-sqlite
     , directory
@@ -104,12 +111,14 @@ library
     , lucid
     , mtl
     , resource-pool
+    , safe-exceptions
     , servant-lucid
     , servant-server
     , sqlite-simple
     , text
     , time
     , uuid
+    , vault
     , wai
     , wai-app-static
     , wai-extra
@@ -137,7 +146,10 @@ executable bucktracker-exe
       base >=4.7 && <5
     , bucktracker
     , filepath
+    , http-types
     , text
+    , vault
+    , wai
     , warp
   default-language: GHC2021
 
@@ -205,9 +217,11 @@ test-suite bucktracker-test
     , hspec
     , hspec-wai
     , http-types
+    , mtl
     , sqlite-simple
     , text
     , time
+    , vault
     , wai
     , wai-extra
   default-language: GHC2021

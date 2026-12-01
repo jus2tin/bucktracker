@@ -12,16 +12,19 @@ module Db.Pool
   , createPool
   , withConnection
   , closePool
+  , MaintenanceOpenError (..)
+  , openExistingForMaintenance
   ) where
 
-import Control.Exception (Exception, SomeException, bracketOnError, onException, throwIO, try)
+import Control.Exception (Exception, bracket, bracketOnError, onException, throwIO)
+import Control.Exception.Safe (tryAny)
 import Control.Monad (when)
 import Data.Pool (Pool, defaultPoolConfig, destroyAllResources, newPool, setNumStripes, withResource)
 import Data.Text (Text)
 import Database.SQLite.Simple (Connection, Only, close, execute_, open, query_)
 import Db.Backup (BackupError, createTimestampedBackup)
 import Db.Migrations (hasPendingUpgrade, runMigrations)
-import System.Directory (createDirectoryIfMissing)
+import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.FilePath (takeDirectory)
 
 -- | Builds the pool for the given SQLite file and runs the migrations
@@ -113,5 +116,34 @@ withConnection = withResource
 -- otherwise that blocks on Windows on a still-open handle.
 closePool :: Pool Connection -> IO ()
 closePool pool = do
-  _ <- try @SomeException (withResource pool (\conn -> execute_ conn "PRAGMA wal_checkpoint(TRUNCATE)"))
+  _ <- tryAny (withResource pool (\conn -> execute_ conn "PRAGMA wal_checkpoint(TRUNCATE)"))
   destroyAllResources pool
+
+-- | Why 'openExistingForMaintenance' refused to open @dbPath@.
+newtype MaintenanceOpenError = MissingDatabaseFile FilePath
+  deriving stock (Eq, Show)
+
+-- | Opens @dbPath@ for a CLI maintenance command (@--integrity-check@\/
+-- @--backup@, AUDIT-25) — deliberately *not* 'createPool': never
+-- creates an empty database on a typo'd path (checks 'doesFileExist'
+-- first and returns 'Left' instead), never switches @journal_mode@ to
+-- @WAL@, never runs 'Db.Migrations.runMigrations', and never
+-- checkpoints the WAL — a read-only inspection or a backup of
+-- whatever's already on disk must never itself be the thing that
+-- mutates the schema or the journal mode out from under a database the
+-- regular server might open again right after. Sets @query_only = ON@
+-- when @readOnly@, so even a programming mistake elsewhere in the
+-- maintenance path can't accidentally write through this connection.
+-- A single, unpooled connection — these commands run once and exit.
+openExistingForMaintenance :: Bool -> FilePath -> (Connection -> IO a) -> IO (Either MaintenanceOpenError a)
+openExistingForMaintenance readOnly dbPath action = do
+  exists <- doesFileExist dbPath
+  if not exists
+    then pure (Left (MissingDatabaseFile dbPath))
+    else Right <$> bracket (openMaintenanceConnection readOnly dbPath) close action
+
+openMaintenanceConnection :: Bool -> FilePath -> IO Connection
+openMaintenanceConnection readOnly dbPath = bracketOnError (open dbPath) close $ \conn -> do
+  execute_ conn "PRAGMA busy_timeout = 5000"
+  when readOnly (execute_ conn "PRAGMA query_only = ON")
+  pure conn

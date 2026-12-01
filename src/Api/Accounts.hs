@@ -33,7 +33,8 @@ import Api.Html
   , xText_
   )
 import Api.Middleware (CsrfToken)
-import Api.Monad (AppM, askCsrfToken, askDbPath, withConn)
+import Api.Monad (AppM, askBackupLock, askCsrfToken, askDbPath, withConn)
+import Control.Concurrent.MVar (withMVar)
 import Api.Money (centsToEuroText, parseSignedEuros)
 import qualified Db.Account as Db
 import Db.Backup (createTimestampedBackup)
@@ -41,16 +42,14 @@ import qualified Db.Transaction as Db
 import Db.Tx (withReadSnapshot)
 import Domain.Account (Account, isArchived, normalizeIban)
 import Domain.Budget (accountBalance, clearedBalance)
-import Domain.Error (DomainError (EmptyName))
+import Domain.Error (DomainError (AccountHasNonZeroBalance, AccountHasUnreconciledTransactions, EmptyName))
 import Domain.Transaction (Transaction)
 import Domain.Types
   ( AccountId (AccountId)
   , AccountType
-  , TransactionStatus (Reconciled)
   , accountTypeFromText
   , accountTypeToText
   , centsValue
-  , zeroCents
   )
 import System.FilePath (takeFileName)
 import Web.FormUrlEncoded (FromForm)
@@ -138,15 +137,12 @@ archiveAccountHandler hx rawId = do
   csrf <- askCsrfToken
   withConn $ \conn -> do
     let aid = AccountId rawId
-    txs <- Db.listTransactionsForAccount conn aid
-    if accountBalance aid txs /= zeroCents
-      then withError conn csrf hx "Cannot archive an account with a non-zero balance."
-      else
-        if any ((/= Reconciled) . (.status)) txs
-          then withError conn csrf hx "Cannot archive an account with unreconciled transactions."
-          else do
-            Db.archiveAccount conn aid
-            renderFragment conn csrf hx Nothing Nothing
+    result <- Db.archiveAccountIfClean conn aid
+    case result of
+      Left AccountHasNonZeroBalance -> withError conn csrf hx "Cannot archive an account with a non-zero balance."
+      Left AccountHasUnreconciledTransactions -> withError conn csrf hx "Cannot archive an account with unreconciled transactions."
+      Left _ -> withError conn csrf hx "Could not archive account."
+      Right () -> renderFragment conn csrf hx Nothing Nothing
 
 unarchiveAccountHandler :: Maybe Text -> Int64 -> AppM (Html ())
 unarchiveAccountHandler hx rawId = do
@@ -215,8 +211,12 @@ createBackupHandler :: Maybe Text -> AppM (Html ())
 createBackupHandler hx = do
   csrf <- askCsrfToken
   dbPath <- askDbPath
+  backupLock <- askBackupLock
   withConn $ \conn -> do
-    result <- createTimestampedBackup conn dbPath "bucktracker" 20
+    -- AUDIT-25: serialized via appBackupLock, so two concurrent clicks
+    -- on "Create Backup" never race Db.Backup.uniqueBackupPath's own
+    -- existence check against each other.
+    result <- withMVar backupLock (\() -> createTimestampedBackup conn dbPath "bucktracker" 20)
     case result of
       Left _ -> withError conn csrf hx "Could not create backup."
       Right path ->

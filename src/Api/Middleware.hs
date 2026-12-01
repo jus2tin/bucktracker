@@ -13,7 +13,7 @@ module Api.Middleware
   , securityMiddleware
   ) where
 
-import Control.Exception (SomeException, try)
+import Control.Exception.Safe (tryAny)
 import Data.Bits (xor, (.|.))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
@@ -23,6 +23,7 @@ import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
+import qualified Data.Vault.Lazy as Vault
 import Data.Word (Word8)
 import qualified Data.UUID as UUID
 import Data.UUID.V4 (nextRandom)
@@ -49,15 +50,19 @@ import Network.Wai
   , requestMethod
   , responseLBS
   , setRequestBodyChunks
+  , vault
   )
 import Network.Wai.Parse
-  ( ParseRequestBodyOptions
+  ( File
+  , Param
+  , ParseRequestBodyOptions
   , defaultParseRequestBodyOptions
   , lbsBackEnd
   , parseRequestBodyEx
   , setMaxRequestFileSize
   , setMaxRequestNumFiles
   )
+import qualified Web.Cookie as Cookie
 
 -- | 256-bit per-boot secret (64 lowercase hex characters from two v4
 -- UUIDs). Deliberately omits a stock 'Show' instance so the token
@@ -79,11 +84,16 @@ generateCsrfToken = do
     stripHyphens = Text.filter (/= '-')
 
 -- | What the middleware stack needs to know: which port is "ours" for
--- the @Host@\/@Origin@ allowlists, and the one boot secret every CSRF
--- check compares against.
+-- the @Host@\/@Origin@ allowlists, the one boot secret every CSRF
+-- check compares against, and the 'Vault.Key' 'checkFinalCsrf' caches
+-- its own one-shot multipart parse under (AUDIT-24) — generated once
+-- at startup (@app\/Main.hs@) via 'Vault.newKey', threaded through
+-- 'Api.Monad.AppEnv' rather than an @unsafePerformIO@ top-level
+-- constant, so allocating it stays ordinary, pure-looking 'IO'.
 data SecurityConfig = SecurityConfig
-  { secPort      :: Int
-  , secCsrfToken :: CsrfToken
+  { secPort              :: Int
+  , secCsrfToken         :: CsrfToken
+  , secMultipartVaultKey :: Vault.Key ([Param], [File LBS.ByteString])
   }
 
 -- | Composed outer-to-inner exactly per Track B §2.3: response headers
@@ -146,9 +156,18 @@ csrfAndBodyLimitMiddleware cfg app req respond
             csrfResult <- checkFinalCsrf cfg req bodyBytes
             case csrfResult of
               Left msg -> respond (forbiddenResponse msg)
-              Right () -> do
+              Right maybeMultipart -> do
                 req' <- replayBody bodyBytes req
-                app req' respond
+                app (cacheMultipart maybeMultipart req') respond
+  where
+    -- | AUDIT-24: when 'checkFinalCsrf' already had to parse this
+    -- request's multipart body in full (the non-JS, no-@X-CSRF-Token@
+    -- path) just to find its @_csrf@ field, stashes that same parse
+    -- result in the request's 'Vault.Vault' so "Api.Import" can read
+    -- it back in O(1) instead of parsing the (up to 10 MiB) body a
+    -- second time.
+    cacheMultipart Nothing req' = req'
+    cacheMultipart (Just parsed) req' = req' {vault = Vault.insert (secMultipartVaultKey cfg) parsed (vault req')}
 
 isSafeMethod :: BS.ByteString -> Bool
 isSafeMethod m = m == methodGet || m == methodHead
@@ -238,14 +257,18 @@ replayBody bodyBytes req = do
 -- independent 'replayBody' call, never the one the caller goes on to
 -- hand to Servant — leaving @bodyBytes@ itself, and the eventual
 -- downstream replay, completely unaffected.
-checkFinalCsrf :: SecurityConfig -> Request -> BS.ByteString -> IO (Either BS.ByteString ())
+-- | 'Right' carries the multipart parse 'csrfAndBodyLimitMiddleware'
+-- should cache in the 'Vault.Vault' (AUDIT-24), when this had to parse
+-- the body at all to reach its verdict: 'Nothing' for the
+-- @X-CSRF-Token@-header and @application\/x-www-form-urlencoded@
+-- paths (neither ever parses multipart), 'Just' for the multipart
+-- path, win or lose.
+checkFinalCsrf :: SecurityConfig -> Request -> BS.ByteString -> IO (Either BS.ByteString (Maybe ([Param], [File LBS.ByteString])))
 checkFinalCsrf cfg req bodyBytes = case lookup "X-CSRF-Token" (requestHeaders req) of
   Just v
-    | constTimeEq v expected -> pure (Right ())
+    | constTimeEq v expected -> pure (Right Nothing)
     | otherwise -> pure (Left csrfError)
-  Nothing -> do
-    matches <- formOrMultipartCsrfMatches
-    pure (if matches then Right () else Left csrfError)
+  Nothing -> formOrMultipartCsrfMatches
   where
     expected = tokenBytes (secCsrfToken cfg)
     csrfError = "Forbidden: missing or invalid CSRF token"
@@ -253,7 +276,11 @@ checkFinalCsrf cfg req bodyBytes = case lookup "X-CSRF-Token" (requestHeaders re
 
     formOrMultipartCsrfMatches
       | isFormUrlEncoded contentType =
-          pure (maybe False (\v -> constTimeEq v expected) (lookup "_csrf" (parseSimpleQuery bodyBytes)))
+          pure
+            ( if maybe False (\v -> constTimeEq v expected) (lookup "_csrf" (parseSimpleQuery bodyBytes))
+                then Right Nothing
+                else Left csrfError
+            )
       | isMultipartFormData contentType = do
           -- A fresh, independent one-shot stream over the *already*
           -- fully-read bodyBytes — not req's own (exhausted) stream,
@@ -262,11 +289,13 @@ checkFinalCsrf cfg req bodyBytes = case lookup "X-CSRF-Token" (requestHeaders re
           -- AUDIT-12: a malformed multipart boundary/header can make
           -- parseRequestBodyEx throw; without this, that turns into an
           -- unhandled 500 instead of the 403 a bad request deserves.
-          parsed <- try @SomeException (parseRequestBodyEx csrfMultipartParseOptions lbsBackEnd parseReq)
+          parsed <- tryAny (parseRequestBodyEx csrfMultipartParseOptions lbsBackEnd parseReq)
           pure $ case parsed of
-            Left _ -> False
-            Right (params, _files) -> maybe False (\v -> constTimeEq v expected) (lookup "_csrf" params)
-      | otherwise = pure False
+            Left _ -> Left csrfError
+            Right result@(params, _files)
+              | maybe False (\v -> constTimeEq v expected) (lookup "_csrf" params) -> Right (Just result)
+              | otherwise -> Left csrfError
+      | otherwise = pure (Left csrfError)
 
 isFormUrlEncoded :: Maybe BS.ByteString -> Bool
 isFormUrlEncoded Nothing = False
@@ -326,20 +355,17 @@ trimSpaces = BS8.dropWhileEnd (== ' ') . BS8.dropWhile (== ' ')
 -- false-negative '403'.
 lookupCookies :: BS.ByteString -> [Header] -> [BS.ByteString]
 lookupCookies name hdrs =
-  [v | (k, hv) <- hdrs, k == hCookie, (k', v) <- parseCookies hv, k' == name]
-
-parseCookies :: BS.ByteString -> [(BS.ByteString, BS.ByteString)]
-parseCookies = map (splitOnEquals . trimSpaces) . BS8.split ';'
-  where
-    splitOnEquals kv = let (k, v) = BS8.break (== '=') kv in (k, BS.drop 1 v)
+  [v | (k, hv) <- hdrs, k == hCookie, (k', v) <- Cookie.parseCookies hv, k' == name]
 
 -- | Note: in GHC 9.10 (base-4.20), 'foldl'' is exported by Prelude —
 -- do NOT import Data.List (foldl') or -Wall emits a redundant-import
--- warning.
+-- warning. A manual index loop (AUDIT-24), not 'BS.zipWith': @zipWith@
+-- allocates an intermediate @[Word8]@ the length of the shorter
+-- string purely to immediately fold it away again.
 constTimeEq :: BS.ByteString -> BS.ByteString -> Bool
 constTimeEq a b
   | BS.length a /= BS.length b = False
-  | otherwise = foldl' (.|.) (0 :: Word8) (BS.zipWith xor a b) == 0
+  | otherwise = foldl' (\acc i -> acc .|. xor (BS.index a i) (BS.index b i)) (0 :: Word8) [0 .. BS.length a - 1] == 0
 
 forbiddenResponse :: BS.ByteString -> Response
 forbiddenResponse msg = responseLBS status403 [(hContentType, "text/plain; charset=utf-8")] (LBS.fromStrict msg)

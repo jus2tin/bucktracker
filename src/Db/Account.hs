@@ -10,10 +10,14 @@ module Db.Account
   , getAccount
   , listAccounts
   , archiveAccount
+  , archiveAccountIfClean
   , unarchiveAccount
   , setAccountIban
   ) where
 
+import Control.Monad (when)
+import Control.Monad.Except (throwError)
+import Control.Monad.IO.Class (liftIO)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import Data.Time (getCurrentTime)
@@ -21,6 +25,7 @@ import Database.SQLite.Simple
   ( Connection
   , FromRow (..)
   , Only (Only)
+  , Query
   , execute
   , field
   , lastInsertRowId
@@ -28,9 +33,10 @@ import Database.SQLite.Simple
   , query_
   )
 import Db.Field ()
+import Db.Tx (withImmediateTransactionE)
 import Domain.Account (Account, normalizeIban, unsafeReconstructAccount)
-import Domain.Error (DomainError)
-import Domain.Types (AccountId (..), AccountType)
+import Domain.Error (DomainError (..))
+import Domain.Types (AccountId (..), AccountType, Cents, zeroCents)
 import Domain.Validation (nonEmptyName)
 
 instance FromRow Account where
@@ -83,3 +89,63 @@ archiveAccount conn aid = do
 unarchiveAccount :: Connection -> AccountId -> IO ()
 unarchiveAccount conn aid =
   execute conn "UPDATE accounts SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL" (Only aid)
+
+-- | Like 'archiveAccount', but atomically (AUDIT-22) rejects archiving
+-- an account that still has a non-zero balance, or that still has any
+-- not-yet-'Domain.Types.Reconciled' transaction even at a zero balance
+-- (DECISIONS.md §11, AUDIT-04): archiving hides it from every "new
+-- entry" picker and permanently hides the reconcile control, so an
+-- account with offsetting Uncleared rows (e.g. +€100/-€100) would
+-- otherwise lose its only path to ever reconciling those rows. The
+-- balance\/status check and the write both run inside one
+-- 'withImmediateTransactionE' — 'Api.Accounts.archiveAccountHandler'
+-- used to run this same check and write as two separate, unlocked pool
+-- checkouts, leaving a window for a concurrently-inserted transaction
+-- to slip in between them. Computes the balance directly in SQL
+-- (summing @transactions.amount@ for 'Domain.Transaction.Inflow'\/
+-- 'Domain.Transaction.TransferLeg' rows, plus @transaction_lines.amount@
+-- for 'Domain.Transaction.Categorized' ones) rather than via
+-- "Db.Transaction"\/'Domain.Budget.accountBalance': "Db.Transaction"
+-- itself already depends on "Db.Account" (for its own account-existence
+-- checks), so depending on it back here would be an import cycle — see
+-- 'Domain.Budget.accountBalance'\/'Domain.Transaction.transactionAmount'
+-- for the Haskell-level definition this mirrors. A no-op (not an
+-- error) on an unknown id, consistent with 'archiveAccount'.
+archiveAccountIfClean :: Connection -> AccountId -> IO (Either DomainError ())
+archiveAccountIfClean conn aid = withImmediateTransactionE conn $ do
+  direct <- liftIO (sumCents conn directAmountSql aid)
+  fromLines <- liftIO (sumCents conn lineAmountSql aid)
+  when (direct <> fromLines /= zeroCents) (throwError AccountHasNonZeroBalance)
+  unreconciled <- liftIO (countRows conn unreconciledCountSql aid)
+  when (unreconciled > 0) (throwError AccountHasUnreconciledTransactions)
+  liftIO (archiveAccount conn aid)
+  where
+    directAmountSql =
+      "SELECT COALESCE(SUM(amount), 0) FROM transactions \
+      \WHERE account_id = ? AND kind IN ('inflow', 'transfer')"
+    lineAmountSql =
+      "SELECT COALESCE(SUM(tl.amount), 0) FROM transaction_lines tl \
+      \JOIN transactions t ON t.id = tl.transaction_id \
+      \WHERE t.account_id = ? AND t.kind = 'categorized'"
+    unreconciledCountSql =
+      "SELECT COUNT(*) FROM transactions WHERE account_id = ? AND status != 'reconciled'"
+
+-- | A total @SELECT@-one-aggregate-row helper (never a partial list
+-- pattern match): a @SUM@\/@COUNT@ with no @GROUP BY@ always returns
+-- exactly one row, but nothing in the type system says so, so both
+-- this and 'countRows' still fall back to a zero total on the (dead,
+-- but total) empty case instead of a partial pattern match (CLAUDE.md
+-- "Total functions only").
+sumCents :: Connection -> Query -> AccountId -> IO Cents
+sumCents conn sql aid = do
+  rows <- query conn sql (Only aid) :: IO [Only Cents]
+  case rows of
+    [Only total] -> pure total
+    _            -> pure zeroCents
+
+countRows :: Connection -> Query -> AccountId -> IO Int
+countRows conn sql aid = do
+  rows <- query conn sql (Only aid) :: IO [Only Int]
+  case rows of
+    [Only n] -> pure n
+    _        -> pure 0

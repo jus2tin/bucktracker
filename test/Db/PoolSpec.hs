@@ -1,13 +1,16 @@
 module Db.PoolSpec (spec) where
 
-import Control.Exception (bracket)
+import Control.Exception (bracket, try)
 import Data.List (isPrefixOf)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Database.SQLite.Simple (Only (Only), close, execute_, open, query_)
-import Db.Account (listAccounts)
+import Database.SQLite.Simple (Only (Only), SQLError, close, execute_, open, query_)
+import Db.Account (insertAccount, listAccounts)
+import Db.Backup (checkIntegrity, createTimestampedBackup)
 import Db.Migrations (applyMigration)
-import Db.Pool (closePool, createPool, withConnection)
+import Db.Pool (MaintenanceOpenError (MissingDatabaseFile), closePool, createPool, openExistingForMaintenance, withConnection)
+import Db.Setup (expectRight)
+import Domain.Types (AccountType (Checking))
 import Paths_bucktracker (getDataDir)
 import System.Directory
   ( doesDirectoryExist
@@ -123,6 +126,117 @@ spec =
       removeFileIfExists (dbPath <> "-wal")
       removeFileIfExists (dbPath <> "-shm")
       removeIfExists backupsDir
+
+    -- | @--init-db@ (AUDIT-25, app/Main.hs's 'runInitDb') is exactly
+    -- 'createPool' followed by 'closePool' on a path that may not even
+    -- exist yet — this verifies that flow actually leaves behind a
+    -- database that 'openExistingForMaintenance' can then open clean,
+    -- both for an integrity check and for a backup, without ever
+    -- having to boot Warp.
+    it "--init-db (createPool/closePool on a missing path) leaves a database that passes checkIntegrity and a backup" $ do
+      tmpDir <- getTemporaryDirectory
+      let dbPath = tmpDir </> "bucktracker-init-db-test.db"
+          backupsDir = tmpDir </> "backups"
+      removeFileIfExists dbPath
+      removeFileIfExists (dbPath <> "-wal")
+      removeFileIfExists (dbPath <> "-shm")
+      removeIfExists backupsDir
+
+      bracket (createPool dbPath) closePool (\_ -> pure ())
+
+      integrityResult <- openExistingForMaintenance True dbPath checkIntegrity
+      case integrityResult of
+        Right (Right ()) -> pure ()
+        other -> expectationFailure ("expected a clean integrity_check, got " <> show other)
+
+      backupResult <- openExistingForMaintenance False dbPath (\conn -> createTimestampedBackup conn dbPath "manual" 20)
+      case backupResult of
+        Right (Right backupPath) -> doesFileExist backupPath `shouldReturn` True
+        other -> expectationFailure ("expected a successful backup, got " <> show other)
+
+      removeFileIfExists dbPath
+      removeFileIfExists (dbPath <> "-wal")
+      removeFileIfExists (dbPath <> "-shm")
+      removeIfExists backupsDir
+
+    describe "openExistingForMaintenance (AUDIT-25)" $ do
+      it "returns Left (MissingDatabaseFile _) for a non-existent path, creating zero files" $ do
+        tmpDir <- getTemporaryDirectory
+        let dbPath = tmpDir </> "bucktracker-maintenance-missing-test.db"
+        removeFileIfExists dbPath
+
+        result <- openExistingForMaintenance True dbPath (\_ -> pure ())
+        result `shouldBe` Left (MissingDatabaseFile dbPath)
+        exists <- doesFileExist dbPath
+        exists `shouldBe` False
+
+      it "never switches journal_mode to WAL or runs migrations, unlike createPool" $ do
+        tmpDir <- getTemporaryDirectory
+        let dbPath = tmpDir </> "bucktracker-maintenance-no-migrate-test.db"
+        removeFileIfExists dbPath
+        removeFileIfExists (dbPath <> "-wal")
+        removeFileIfExists (dbPath <> "-shm")
+        -- A raw, schema-less database file (never through createPool) —
+        -- the only way to tell "openExistingForMaintenance ran
+        -- migrations" apart from "there was nothing to migrate" is to
+        -- start from a file with no schema_migrations table at all.
+        bracket (open dbPath) close (\conn -> execute_ conn "CREATE TABLE marker (id INTEGER PRIMARY KEY)")
+
+        result <-
+          openExistingForMaintenance False dbPath $ \conn -> do
+            [Only journalMode] <- query_ conn "PRAGMA journal_mode" :: IO [Only Text]
+            tables <- query_ conn "SELECT name FROM sqlite_master WHERE type = 'table'" :: IO [Only Text]
+            pure (journalMode, tables)
+        case result of
+          Right (journalMode, tables) -> do
+            Text.toLower journalMode `shouldNotBe` "wal"
+            map (\(Only t) -> t) tables `shouldBe` ["marker"] -- no schema_migrations table ever appeared
+          Left err -> expectationFailure ("expected Right, got " <> show err)
+
+        removeFileIfExists dbPath
+        removeFileIfExists (dbPath <> "-wal")
+        removeFileIfExists (dbPath <> "-shm")
+
+      it "read-only (query_only = ON) rejects a write through the connection" $ do
+        tmpDir <- getTemporaryDirectory
+        let dbPath = tmpDir </> "bucktracker-maintenance-readonly-test.db"
+        removeFileIfExists dbPath
+        bracket (createPool dbPath) closePool $ \pool -> do
+          _ <- withConnection pool (\conn -> insertAccount conn "Checking" Checking "") >>= expectRight
+          pure ()
+
+        result <-
+          openExistingForMaintenance True dbPath $ \conn -> do
+            attempt <- try (execute_ conn "INSERT INTO accounts (name, type, archived_at) VALUES ('Hack', 'checking', NULL)") :: IO (Either SQLError ())
+            pure attempt
+        case result of
+          Right (Left _) -> pure () -- the write was rejected, as expected
+          Right (Right ()) -> expectationFailure "expected the write to be rejected under query_only = ON"
+          Left err -> expectationFailure ("expected Right, got " <> show err)
+
+        removeFileIfExists dbPath
+        removeFileIfExists (dbPath <> "-wal")
+        removeFileIfExists (dbPath <> "-shm")
+
+      it "does not apply a pending migration to the source DB (readOnly = False, matching --backup)" $ do
+        tmpDir <- getTemporaryDirectory
+        let dbPath = tmpDir </> "bucktracker-maintenance-pending-migration-test.db"
+        removeFileIfExists dbPath
+        migrationsDir <- (</> "migrations") <$> getDataDir
+        bracket (open dbPath) close $ \conn -> do
+          execute_
+            conn
+            "CREATE TABLE IF NOT EXISTS schema_migrations (filename TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
+          applyMigration conn migrationsDir "0001_initial.sql"
+
+        result <- openExistingForMaintenance False dbPath (\conn -> query_ conn "SELECT filename FROM schema_migrations" :: IO [Only String])
+        case result of
+          Right rows -> length rows `shouldBe` 1 -- still only 0001 — 0002/0003/0004 were never applied
+          Left err -> expectationFailure ("expected Right, got " <> show err)
+
+        removeFileIfExists dbPath
+        removeFileIfExists (dbPath <> "-wal")
+        removeFileIfExists (dbPath <> "-shm")
 
 removeIfExists :: FilePath -> IO ()
 removeIfExists dir = do

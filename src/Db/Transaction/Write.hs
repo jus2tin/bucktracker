@@ -1,0 +1,433 @@
+-- | Inserting new transaction rows (AUDIT-22, split out of the former
+-- 810-LOC @Db.Transaction@): every @insert*@\/@requireAccount*@ helper,
+-- shared by both a fresh create and "Db.Transaction.Edit"'s
+-- delete-then-reinsert edits.
+module Db.Transaction.Write
+  ( insertInflow
+  , insertInflowInTx
+  , insertInflowRows
+  , insertSpending
+  , insertSpendingInTx
+  , insertSpendingRows
+  , insertTransfer
+  , insertTransferWithHashes
+  , insertTransferWithHashesInTx
+  , insertTransferRows
+  , attachImportHash
+  , requireAccount
+  , requireActiveAccount
+  , requireActiveAccountUnless
+  , requireActiveCategory
+  , requireActiveCategoryUnless
+  ) where
+
+import Control.Monad (forM_, unless, when)
+import Control.Monad.Except (ExceptT, runExceptT, throwError)
+import Control.Monad.IO.Class (liftIO)
+import Data.List.NonEmpty (NonEmpty, toList)
+import Data.Maybe (isJust)
+import Data.Text (Text)
+import Data.Time (Day, getCurrentTime)
+import Database.SQLite.Simple (Connection, Only (Only), changes, execute, lastInsertRowId, query)
+import Db.Account (getAccount)
+import Db.Tx (withImmediateTransactionE)
+import Domain.Account (Account, isArchived, isOnBudget, sameBudgetStatus)
+import Domain.Error (DomainError (..))
+import Domain.Transaction
+  ( Categorization (TransferLeg)
+  , Transaction
+  , TransactionLine (..)
+  , mkInflowTransaction
+  , mkSpendingTransaction
+  , unsafeReconstructTransaction
+  )
+import Domain.Types
+  ( AccountId (AccountId)
+  , CategoryId
+  , Cents
+  , ImportHash
+  , TransactionId (TransactionId)
+  , TransactionStatus
+  , TransferId (TransferId)
+  , negateCents
+  , zeroCents
+  )
+
+-- | Mirrors 'insertSpendingE' (AUDIT-22): rejects an inflow targeting an
+-- account that doesn't exist or is already archived, inside the same
+-- 'withImmediateTransactionE' as the insert itself — closing the same
+-- race 'insertSpendingE' already closes for categorized transactions
+-- (an inflow used to have no account check of its own at all, relying
+-- solely on the Api layer's own pre-fetched, unlocked snapshot).
+insertInflowE
+  :: Connection
+  -> AccountId
+  -> Day
+  -> Text
+  -> TransactionStatus
+  -> Cents
+  -> Maybe ImportHash
+  -> ExceptT DomainError IO Transaction
+insertInflowE conn accId day payee status amount importHash = do
+  _ <- requireActiveAccount conn accId
+  liftIO (insertInflowRows conn accId day payee status amount importHash)
+
+insertInflow
+  :: Connection
+  -> AccountId
+  -> Day
+  -> Text
+  -> TransactionStatus
+  -> Cents
+  -> Maybe ImportHash
+  -> IO (Either DomainError Transaction)
+insertInflow conn accId day payee status amount importHash =
+  withImmediateTransactionE conn (insertInflowE conn accId day payee status amount importHash)
+
+-- | 'insertInflow''s body, without the 'withImmediateTransactionE'
+-- wrapper — see 'insertSpendingInTx' for why this exists (AUDIT-10):
+-- @\/import\/commit@'s 'Db.Import.commitImportBatch' is already running
+-- inside its own single transaction, so 'insertInflow' itself (which
+-- opens its own) is unusable there.
+insertInflowInTx
+  :: Connection
+  -> AccountId
+  -> Day
+  -> Text
+  -> TransactionStatus
+  -> Cents
+  -> Maybe ImportHash
+  -> IO (Either DomainError Transaction)
+insertInflowInTx conn accId day payee status amount importHash =
+  runExceptT (insertInflowE conn accId day payee status amount importHash)
+
+-- | Amount and payee come from 'Domain.Transaction.mkInflowTransaction'
+-- — the insert only builds the row, the domain object comes from the
+-- same smart constructor as in Phase 1. No validation of its own — the
+-- raw helper behind both 'insertInflowE' and
+-- 'Db.Transaction.Edit.updateInflow'. Must already be running inside a
+-- 'withImmediateTransaction'\/'withImmediateTransactionE', same as
+-- 'insertSpendingRows'.
+insertInflowRows
+  :: Connection
+  -> AccountId
+  -> Day
+  -> Text
+  -> TransactionStatus
+  -> Cents
+  -> Maybe ImportHash
+  -> IO Transaction
+insertInflowRows conn accId day payee status amount importHash = do
+  execute
+    conn
+    ( "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
+      \VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)"
+    )
+    (accId, day, payee, status, "inflow" :: Text, amount, importHash)
+  txId' <- TransactionId <$> lastInsertRowId conn
+  pure (mkInflowTransaction txId' accId day payee status amount importHash)
+
+-- | Rejects a 'Domain.Transaction.Categorized' transaction on a
+-- tracking or archived account before it's ever persisted — this is
+-- the enforcement point for invariant 1 that Phase 2 originally left
+-- out: a tracking account's balance is excluded from
+-- 'Domain.Budget.onBudgetBalanceTotal', so letting categorized spending
+-- land there would make money silently appear/disappear in the budget.
+-- (See 'Domain.Budget.categoryActivity' for the matching defense-in-depth
+-- check on the read side.) The account lookup and the insert itself
+-- both run inside the same 'withImmediateTransactionE' (Track B §1.2,
+-- AUDIT-22): otherwise a concurrent archive/type-change on @accId@
+-- could land in the narrow window between a separate check and this
+-- insert.
+insertSpendingE
+  :: Connection
+  -> AccountId
+  -> Day
+  -> Text
+  -> TransactionStatus
+  -> NonEmpty TransactionLine
+  -> Maybe ImportHash
+  -> ExceptT DomainError IO Transaction
+insertSpendingE conn accId day payee status lines' importHash = do
+  acc <- requireActiveAccount conn accId
+  unless (isOnBudget acc) (throwError CategorizedTransactionRequiresOnBudgetAccount)
+  mapM_ (requireActiveCategory conn . (.categoryId)) (toList lines')
+  liftIO (insertSpendingRows conn accId day payee status lines' importHash)
+
+insertSpending
+  :: Connection
+  -> AccountId
+  -> Day
+  -> Text
+  -> TransactionStatus
+  -> NonEmpty TransactionLine
+  -> Maybe ImportHash
+  -> IO (Either DomainError Transaction)
+insertSpending conn accId day payee status lines' importHash =
+  withImmediateTransactionE conn (insertSpendingE conn accId day payee status lines' importHash)
+
+-- | 'insertSpending''s body, without the 'withImmediateTransactionE'
+-- wrapper (AUDIT-10) — for a caller (@\/import\/commit@'s
+-- 'Db.Import.commitImportBatch') that's already running the whole
+-- surrounding batch inside its own single transaction: SQLite can't
+-- nest a second @BEGIN@ inside one already open, so 'insertSpending'
+-- itself is unusable there.
+insertSpendingInTx
+  :: Connection
+  -> AccountId
+  -> Day
+  -> Text
+  -> TransactionStatus
+  -> NonEmpty TransactionLine
+  -> Maybe ImportHash
+  -> IO (Either DomainError Transaction)
+insertSpendingInTx conn accId day payee status lines' importHash =
+  runExceptT (insertSpendingE conn accId day payee status lines' importHash)
+
+-- | No validation of its own — the raw helper behind both
+-- 'insertSpending' and 'Db.Transaction.Edit.updateSpending'. Must
+-- already be running inside a 'withImmediateTransaction'\/
+-- 'withImmediateTransactionE' (Track B §1.3): inserting the parent row
+-- and every line is two-or-more statements that should never be left
+-- half-done.
+insertSpendingRows
+  :: Connection
+  -> AccountId
+  -> Day
+  -> Text
+  -> TransactionStatus
+  -> NonEmpty TransactionLine
+  -> Maybe ImportHash
+  -> IO Transaction
+insertSpendingRows conn accId day payee status lines' importHash = do
+  execute
+    conn
+    ( "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
+      \VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?)"
+    )
+    (accId, day, payee, status, "categorized" :: Text, importHash)
+  txId' <- TransactionId <$> lastInsertRowId conn
+  forM_ (toList lines') $ \line ->
+    execute
+      conn
+      "INSERT INTO transaction_lines (transaction_id, category_id, amount) VALUES (?, ?, ?)"
+      (txId', line.categoryId, line.amount)
+  pure (mkSpendingTransaction txId' accId day payee status lines' importHash)
+
+-- | The two legs of a transfer, with a caller-chosen 'ImportHash' per
+-- leg. Validates, in this order: (1) the two accounts must differ
+-- (same check as Phase 1's pure @mkTransferPair@); (2) the amount must
+-- be strictly positive (AUDIT-08, defense in depth beneath
+-- 'Api.Money.parsePositiveEuros'); (3) both accounts must exist and be
+-- active (AUDIT-22 — e.g. a transfer whose target was archived between
+-- the create form being rendered and this request landing); (4) they
+-- must have the same budget status ('sameBudgetStatus') — the rule
+-- enforced in Phase 2 from DECISIONS.md §3/§7. Every lookup and both
+-- legs' insert all run inside the same 'withImmediateTransactionE'
+-- (Track B §1.2, AUDIT-21/22).
+insertTransferWithHashesE
+  :: Connection
+  -> (AccountId, AccountId) -- ^ (from, to)
+  -> Day
+  -> TransactionStatus
+  -> Cents -- ^ the transferred amount, as a positive value
+  -> (Maybe ImportHash, Maybe ImportHash) -- ^ (from leg's hash, to leg's hash)
+  -> ExceptT DomainError IO (Transaction, Transaction)
+insertTransferWithHashesE conn (fromAccId, toAccId) day status amount (fromHash, toHash) = do
+  fromAcc <- requireActiveAccount conn fromAccId
+  toAcc <- requireActiveAccount conn toAccId
+  unless (sameBudgetStatus fromAcc toAcc) (throwError TransferRequiresMatchingBudgetStatus)
+  liftIO (insertTransferRows conn (fromAccId, toAccId) day (status, status) (fromHash, toHash) amount)
+
+insertTransfer
+  :: Connection
+  -> (AccountId, AccountId) -- ^ (from, to)
+  -> Day
+  -> TransactionStatus
+  -> Cents -- ^ the transferred amount, as a positive value
+  -> IO (Either DomainError (Transaction, Transaction))
+insertTransfer conn pair@(fromAccId, toAccId) day status amount
+  | fromAccId == toAccId = pure (Left TransferRequiresDistinctAccounts)
+  | amount <= zeroCents = pure (Left TransferAmountMustBePositive)
+  | otherwise = withImmediateTransactionE conn (insertTransferWithHashesE conn pair day status amount (Nothing, Nothing))
+
+-- | Like 'insertTransfer', but places an independent, caller-chosen
+-- 'ImportHash' on each leg (AUDIT-09: the caller — @\/import\/commit@
+-- — decides which leg is @targetAccount@'s own imported row and hashes
+-- *that* one; this function has no opinion on which side that is,
+-- unlike the fixed "@from@ always gets the hash" shape this replaces).
+-- Used when an imported row turns out to be an internal transfer: the
+-- counterpart leg stays unhashed until (if ever) the *other* account's
+-- own statement import recognizes it as the same transfer and links it
+-- via 'attachImportHash', per the spec's "CRITICAL Internal-Transfer
+-- Deduplication Rule" (§4.2).
+insertTransferWithHashes
+  :: Connection
+  -> (AccountId, AccountId) -- ^ (from, to)
+  -> Day
+  -> TransactionStatus
+  -> Cents -- ^ the transferred amount, as a positive value
+  -> (Maybe ImportHash, Maybe ImportHash) -- ^ (from leg's hash, to leg's hash)
+  -> IO (Either DomainError (Transaction, Transaction))
+insertTransferWithHashes conn pair@(fromAccId, toAccId) day status amount hashes
+  | fromAccId == toAccId = pure (Left TransferRequiresDistinctAccounts)
+  | amount <= zeroCents = pure (Left TransferAmountMustBePositive)
+  | otherwise = withImmediateTransactionE conn (insertTransferWithHashesE conn pair day status amount hashes)
+
+-- | 'insertTransferWithHashes''s body, without the
+-- 'withImmediateTransactionE' wrapper — see 'insertSpendingInTx' for
+-- why this exists (AUDIT-10). Repeats the same two pure distinct-
+-- accounts/positive-amount guards 'insertTransferWithHashes' itself
+-- checks (AUDIT-22): a caller already inside an existing transaction
+-- (@\/import\/commit@'s 'Db.Import.commitImportBatch') reaches this
+-- function directly, bypassing that public wrapper entirely, so
+-- without its own copy of these guards it could otherwise insert a
+-- same-account or non-positive-amount transfer pair.
+insertTransferWithHashesInTx
+  :: Connection
+  -> (AccountId, AccountId)
+  -> Day
+  -> TransactionStatus
+  -> Cents
+  -> (Maybe ImportHash, Maybe ImportHash)
+  -> IO (Either DomainError (Transaction, Transaction))
+insertTransferWithHashesInTx conn pair@(fromAccId, toAccId) day status amount hashes
+  | fromAccId == toAccId = pure (Left TransferRequiresDistinctAccounts)
+  | amount <= zeroCents = pure (Left TransferAmountMustBePositive)
+  | otherwise = runExceptT (insertTransferWithHashesE conn pair day status amount hashes)
+
+-- | Links an existing, not-yet-hashed 'Domain.Transaction.TransferLeg'
+-- row — on @aid@ specifically, never cross-account (AUDIT-11) — to an
+-- imported statement row from the *other* account's own import (§4.2's
+-- internal-transfer dedup rule): one side's import created both legs
+-- via 'insertTransferWithHashes' (hashing only its own leg); when the
+-- other account's statement is imported later and recognizes that
+-- existing, still-unhashed leg as the same transfer, this attaches
+-- *its* hash to that leg instead of a second transfer pair ever being
+-- inserted. The @WHERE@ clause is the actual security boundary, not
+-- just documentation: scoped to @aid@'s own row, still a @transfer@,
+-- and not already hashed, so a crafted @existingId@ can never leak
+-- into overwriting a different account's row, re-hash an
+-- already-imported one, or mutate a non-transfer transaction. Returns
+-- 'False' (a no-op) when nothing matched, rather than silently
+-- "succeeding" on a request that touched nothing.
+attachImportHash :: Connection -> AccountId -> TransactionId -> ImportHash -> IO Bool
+attachImportHash conn aid txId' importHash = do
+  execute
+    conn
+    "UPDATE transactions SET import_hash = ? WHERE id = ? AND account_id = ? AND kind = 'transfer' AND import_hash IS NULL"
+    (importHash, txId', aid)
+  changedRows <- changes conn
+  pure (changedRows > 0)
+
+-- | No validation of its own — the raw helper behind both
+-- 'insertTransfer' and 'Db.Transaction.Edit.updateTransfer'. Must
+-- already be running inside a 'withImmediateTransaction'\/
+-- 'withImmediateTransactionE' (Track B §1.3): the two legs and the
+-- shared @transfers@ row are three statements that should never be
+-- left half-done. Takes the "from" and "to" legs' statuses *separately*
+-- (AUDIT-02): a fresh 'insertTransfer' passes the same status for both,
+-- but 'Db.Transaction.Edit.updateTransfer' must be able to preserve
+-- each existing leg's own independent status instead of clobbering one
+-- with the other's.
+insertTransferRows
+  :: Connection
+  -> (AccountId, AccountId)
+  -> Day
+  -> (TransactionStatus, TransactionStatus)
+  -> (Maybe ImportHash, Maybe ImportHash) -- ^ (from leg's hash, to leg's hash)
+  -> Cents
+  -> IO (Transaction, Transaction)
+insertTransferRows conn (fromAccId, toAccId) day (fromStatus, toStatus) (fromHash, toHash) amount =
+  insertBothLegs conn fromAccId toAccId day fromStatus toStatus fromHash toHash amount
+
+requireAccount :: Connection -> AccountId -> ExceptT DomainError IO Account
+requireAccount conn aid = do
+  maybeAcc <- liftIO (getAccount conn aid)
+  case maybeAcc of
+    Nothing -> throwError (UnknownAccountId rawId)
+    Just acc -> pure acc
+  where
+    AccountId rawId = aid
+
+-- | Like 'requireAccount', but also rejects an account that exists but
+-- is already archived (AUDIT-22) — the default for a brand new write
+-- (a fresh transfer\/spending transaction can never target an archived
+-- account). See 'requireActiveAccountUnless' for an edit, which may
+-- need to keep an existing archived account in place.
+requireActiveAccount :: Connection -> AccountId -> ExceptT DomainError IO Account
+requireActiveAccount conn aid = do
+  acc <- requireAccount conn aid
+  when (isArchived acc) (throwError ArchivedAccount)
+  pure acc
+
+-- | 'requireAccount' when @alreadyOnThisAccount@ (the transaction\/leg
+-- being edited already lived on this very account before the edit), or
+-- 'requireActiveAccount' otherwise (AUDIT-22) — matches
+-- "Api.Transactions"'s own "an edit may keep an existing archived
+-- account, never move onto a different, newly chosen one" rule
+-- (AUDIT-03.3) at the Db layer too, as defense in depth against the
+-- same race 'requireActiveAccount' itself closes.
+requireActiveAccountUnless :: Bool -> Connection -> AccountId -> ExceptT DomainError IO Account
+requireActiveAccountUnless alreadyOnThisAccount conn aid
+  | alreadyOnThisAccount = requireAccount conn aid
+  | otherwise = requireActiveAccount conn aid
+
+-- | Rejects a 'TransactionLine' whose 'CategoryId' doesn't exist, or
+-- already names an archived category (AUDIT-22) — the same
+-- "missing"\/"archived" conflation into a single 'ArchivedCategory' as
+-- 'Db.Assignment.setAssignmentIfActive', checked against a fresh,
+-- in-transaction read rather than a pre-fetched, unlocked @[Category]@
+-- snapshot taken at the Api layer.
+requireActiveCategory :: Connection -> CategoryId -> ExceptT DomainError IO ()
+requireActiveCategory conn cid = do
+  rows <- liftIO (query conn "SELECT archived_at FROM categories WHERE id = ?" (Only cid) :: IO [Only (Maybe Text)])
+  case rows of
+    [] -> throwError ArchivedCategory
+    (Only archivedAt : _) -> when (isJust archivedAt) (throwError ArchivedCategory)
+
+-- | Like 'requireActiveCategoryUnless' is to 'requireActiveAccountUnless'
+-- — a no-op when @alreadyOnThisLine@ (this category was already one of
+-- the transaction's existing split lines before the edit), matching
+-- "Api.Transactions"'s own AUDIT-03.3 rule at the Db layer too.
+requireActiveCategoryUnless :: Bool -> Connection -> CategoryId -> ExceptT DomainError IO ()
+requireActiveCategoryUnless alreadyOnThisLine conn cid
+  | alreadyOnThisLine = pure ()
+  | otherwise = requireActiveCategory conn cid
+
+insertBothLegs
+  :: Connection
+  -> AccountId
+  -> AccountId
+  -> Day
+  -> TransactionStatus
+  -> TransactionStatus
+  -> Maybe ImportHash
+  -> Maybe ImportHash
+  -> Cents
+  -> IO (Transaction, Transaction)
+insertBothLegs conn fromAccId toAccId day fromStatus toStatus fromHash toHash amount = do
+  transferId <- allocateTransferId conn
+  fromTxId <- insertTransferLeg conn transferId fromAccId day fromStatus (negateCents amount) toAccId fromHash
+  toTxId <- insertTransferLeg conn transferId toAccId day toStatus amount fromAccId toHash
+  pure
+    ( unsafeReconstructTransaction fromTxId fromAccId day "Transfer" fromStatus (TransferLeg transferId toAccId (negateCents amount)) fromHash
+    , unsafeReconstructTransaction toTxId toAccId day "Transfer" toStatus (TransferLeg transferId fromAccId amount) toHash
+    )
+
+allocateTransferId :: Connection -> IO TransferId
+allocateTransferId conn = do
+  now <- getCurrentTime
+  execute conn "INSERT INTO transfers (created_at) VALUES (?)" (Only now)
+  TransferId <$> lastInsertRowId conn
+
+insertTransferLeg
+  :: Connection -> TransferId -> AccountId -> Day -> TransactionStatus -> Cents -> AccountId -> Maybe ImportHash -> IO TransactionId
+insertTransferLeg conn transferId accId day status amount counterpartId importHash = do
+  execute
+    conn
+    ( "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
+      \VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    )
+    (accId, day, "Transfer" :: Text, status, "transfer" :: Text, amount, transferId, counterpartId, importHash)
+  TransactionId <$> lastInsertRowId conn

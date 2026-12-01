@@ -3,10 +3,16 @@
 -- Plain, structural constructors (no free-form error text): the Api layer
 -- translates this itself into an HTTP status and a message in the user's
 -- language. See DECISIONS.md §3 for the reasoning behind each case.
+--
+-- Deliberately carries a raw 'Data.Int.Int64' rather than
+-- 'Domain.Types.AccountId' in 'UnknownAccountId': 'Domain.Types' itself
+-- imports this module (for 'Domain.Types.mkYearMonth'), so a
+-- 'Domain.Types.AccountId' field here would be a module import cycle.
 module Domain.Error
   ( DomainError (..)
   ) where
 
+import Data.Int (Int64)
 import Data.Text (Text)
 
 data DomainError
@@ -86,4 +92,36 @@ data DomainError
     -- 'ArchivedCategoryGroup': an archived category is a dead end for
     -- new recurring rules too.
     ArchivedTargetCategory
+  | -- | A write (a transfer leg, a categorized line, a spending
+    -- transaction) named an 'Domain.Types.AccountId' that doesn't
+    -- exist at all (AUDIT-22) — replaces the uncaught @UnknownAccount@
+    -- IO exception 'Db.Transaction.requireAccount' used to throw
+    -- (an unhandled @500@) with an ordinary, catchable 'DomainError'.
+    -- Carries the raw account id (see the module-level note).
+    UnknownAccountId Int64
+  | -- | A write targeted an account that exists but is already
+    -- archived (AUDIT-22) — e.g. a transfer whose "to"\/"from" account
+    -- was archived between the create form being rendered and this
+    -- request landing.
+    ArchivedAccount
+  | -- | A write targeted a category that exists but is already
+    -- archived (AUDIT-22) — same idea as 'ArchivedAccount', for a
+    -- categorized transaction's target.
+    ArchivedCategory
+  | -- | 'Db.Account.archiveAccountIfClean' rejected archiving an
+    -- account whose balance isn't zero (AUDIT-22, atomic form of the
+    -- check 'Api.Accounts.archiveAccountHandler' used to run as two
+    -- separate, unlocked pool checkouts — DECISIONS.md §11).
+    AccountHasNonZeroBalance
+  | -- | 'Db.Account.archiveAccountIfClean' rejected archiving an
+    -- account that still has a not-yet-'Domain.Types.Reconciled'
+    -- transaction, even at a zero balance (AUDIT-22, same reasoning as
+    -- 'AccountHasNonZeroBalance').
+    AccountHasUnreconciledTransactions
+  | -- | 'Db.Category.archiveCategoryGroupIfEmpty' rejected archiving a
+    -- group that still has active (non-archived) categories in it
+    -- (AUDIT-22, atomic form of the check
+    -- 'Api.Categories.archiveCategoryGroupHandler' used to run as two
+    -- separate, unlocked pool checkouts — DECISIONS.md §11).
+    CategoryGroupHasActiveCategories
   deriving stock (Eq, Show)

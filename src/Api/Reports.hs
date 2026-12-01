@@ -11,9 +11,9 @@ module Api.Reports
 
 import Control.Monad (unless)
 import Data.List (find)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import qualified Data.Text.Read as TextRead
 import Lucid
 import Servant
 import Servant.HTML.Lucid (HTML)
@@ -46,6 +46,7 @@ import Db.Tx (withReadSnapshot)
 import Domain.Account (Account, isArchived, isOnBudget)
 import Domain.Budget (accountBalance)
 import Domain.Category (Category, CategoryGroup)
+import Domain.Parse (parseStrictInt)
 import Domain.Report
 import Domain.Transaction (Transaction)
 import Domain.Types
@@ -103,9 +104,7 @@ reportsHandler monthParam rangeParam excludeOpeningParam = do
 -- same "total fallback on bad input" shape as 'Api.Monad.resolveViewedMonth'.
 parseRange :: Maybe Text -> Int
 parseRange Nothing = 12
-parseRange (Just t) = case TextRead.decimal t of
-  Right (n, rest) | Text.null rest, n >= 1 -> min 60 n
-  _                                        -> 12
+parseRange (Just t) = fromMaybe 12 (parseStrictInt 1 60 t)
 
 -- | @?excludeOpening=true@ is the only value that turns the toggle on
 -- — anything else (missing, @"false"@, garbage) behaves as off.

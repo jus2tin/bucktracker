@@ -16,12 +16,15 @@ Requires [Stack](https://docs.haskellstack.org/) (resolver
 stack build --fast                                    # compile (library + executable)
 stack test                                            # hspec + QuickCheck: Domain, Db, Api
 stack run                                             # start the server (http://localhost:8080)
+stack exec bucktracker-exe -- --init-db               # create an empty database (if missing) and apply migrations
 stack exec bucktracker-exe -- --backup                # create a verified, timestamped backup (in a backups/ folder beside the database)
 stack exec bucktracker-exe -- --integrity-check       # run SQLite PRAGMA integrity_check
 ```
 
-The database and its migrations are set up automatically on first run
-— there's nothing to seed or initialize by hand.
+The database and its migrations are set up automatically on first server
+start (`stack run`) — or explicitly with `--init-db`. Both `--backup` and
+`--integrity-check` require an existing database file and will never
+create, migrate, or alter WAL mode on a missing or stale file.
 
 ## Configuration
 

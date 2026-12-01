@@ -17,6 +17,7 @@ import Network.HTTP.Types
   , methodGet
   , methodPost
   , status200
+  , status400
   , status403
   , status413
   )
@@ -117,6 +118,58 @@ spec = describe "Api.Import (Track C §4.2)" $ do
             )
         simpleStatus resp `shouldBe` status403
 
+  describe "POST /import/{preview,commit} malformed multipart on the X-CSRF-Token header path (AUDIT-24)" $ do
+    -- The X-CSRF-Token header path never parses the body itself inside
+    -- Api.Middleware.checkFinalCsrf (it short-circuits on the header
+    -- match alone), so a malformed multipart body only ever gets
+    -- parsed once it reaches Api.Import's own handler — previously
+    -- with no try/catch of its own, turning into an unhandled 500. A
+    -- missing/mismatched boundary alone doesn't make wai-extra's
+    -- parser throw (it degrades to zero parts), so this instead trips
+    -- its own num-files cap: two file parts against preview's 1-file
+    -- limit, one file part against commit's 0-file limit.
+    it "returns 400, not a 500 crash, for /import/preview (exceeds the 1-file cap)" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        let twoFiles = LBS.fromStrict (BS.concat [filePart "f1" "a.txt" "hello", filePart "f2" "b.txt" "world", closingBoundary])
+        resp <-
+          srequest'
+            app
+            (SRequest (mkRequest methodPost "/import/preview" [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf, multipartContentType]) twoFiles)
+        simpleStatus resp `shouldBe` status400
+
+    it "returns 400, not a 500 crash, for /import/commit (exceeds the 0-file cap)" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        let oneFile = LBS.fromStrict (BS.concat [filePart "f1" "a.txt" "hello", closingBoundary])
+        resp <-
+          srequest'
+            app
+            (SRequest (mkRequest methodPost "/import/commit" [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf, multipartContentType]) oneFile)
+        simpleStatus resp `shouldBe` status400
+
+  describe "POST /import/commit file upload via the Vault-cached multipart parse (AUDIT-24 / AUDIT-12)" $
+    -- The non-JS, no-X-CSRF-Token-header path makes 'Api.Middleware.checkFinalCsrf'
+    -- parse this exact multipart body itself (to find its own _csrf
+    -- field), under its own, more permissive 1-file options — then
+    -- caches that very parse result in the Vault for "Api.Import" to
+    -- read back. Without a file-part check of its own, 'handleCommit'
+    -- would return that cached (params, files) pair straight through,
+    -- completely bypassing 'commitParseOptions''s 0-file cap, since the
+    -- body is never reparsed with those options at all.
+    it "rejects a file part reaching /import/commit only through the CSRF middleware's own cached parse, with 400" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        resp <-
+          srequest'
+            app
+            ( commitRequestWithFile
+                [hostHeader "localhost:8080", cookieHeader csrf]
+                [("targetAccountId", "1"), ("rowCount", "0"), ("_csrf", tokenBytes csrf)]
+                "not a real statement"
+            )
+        simpleStatus resp `shouldBe` status400
+
   describe "POST /import/preview category <select> (AUDIT-13: at most one selected)" $
     it "never marks more than one <option> as selected, even with several active categories" $
       withRawTestApp $ \(csrf, app) -> do
@@ -208,7 +261,7 @@ spec = describe "Api.Import (Track C §4.2)" $ do
         simpleStatus resp `shouldBe` status200
         bodyContains "Invalid import submission" resp `shouldBe` True
 
-    it "skips (does not import) a row whose chosen category has since been archived" $
+    it "AUDIT-23: a checked row whose chosen category has since been archived aborts the whole commit with a 400, instead of silently importing 0 rows as if nothing were wrong" $
       withRawTestApp $ \(csrf, app) -> do
         _ <- createAccount app csrf
         _ <- createCategoryGroup app csrf "Everyday"
@@ -233,8 +286,32 @@ spec = describe "Api.Import (Track C §4.2)" $ do
                 , ("row0_existingId", "")
                 ]
             )
-        simpleStatus resp `shouldBe` status200
-        bodyContains "0 row(s) imported" resp `shouldBe` True
+        simpleStatus resp `shouldBe` status400
+        bodyContains "Row 1" resp `shouldBe` True
+        bodyContains "archived" resp `shouldBe` True
+
+    it "AUDIT-23: a checked row with no category selected (the disabled placeholder's empty action) aborts the commit with a 400, writing nothing" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        resp <-
+          srequest'
+            app
+            ( commitRequest
+                [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf]
+                [ ("targetAccountId", "1")
+                , ("rowCount", "1")
+                , ("row0_selected", "on")
+                , ("row0_date", "2026-11-15")
+                , ("row0_amount", "-5.00")
+                , ("row0_payee", "Groceries Shop")
+                , ("row0_hash", "no-category-hash")
+                , ("row0_action", "")
+                , ("row0_existingId", "")
+                ]
+            )
+        simpleStatus resp `shouldBe` status400
+        bodyContains "Row 1" resp `shouldBe` True
+        bodyContains "missing category selection" resp `shouldBe` True
 
 -- | Creates "Checking" (id 1, since this is a fresh test database) so
 -- the preview tests have a real target account to post against.
@@ -339,6 +416,10 @@ previewRequestWithFile headers fields fileContent =
 
 commitRequest :: [Header] -> [(BS.ByteString, BS.ByteString)] -> SRequest
 commitRequest headers fields = SRequest (mkRequest methodPost "/import/commit" (multipartContentType : headers)) (multipartBody fields)
+
+commitRequestWithFile :: [Header] -> [(BS.ByteString, BS.ByteString)] -> BS.ByteString -> SRequest
+commitRequestWithFile headers fields fileContent =
+  SRequest (mkRequest methodPost "/import/commit" (multipartContentType : headers)) (multipartBodyWithFile fields fileContent)
 
 -- * Small request helpers (mirrors "Api.SecuritySpec"'s own local helpers)
 

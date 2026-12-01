@@ -10,7 +10,6 @@ import Data.Int (Int64)
 import Data.List (find)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import qualified Data.Text.Read as TextRead
 import Database.SQLite.Simple (Connection)
 import GHC.Generics (Generic)
 import Lucid
@@ -39,6 +38,7 @@ import Domain.Category
   , isArchivedGroup
   )
 import Domain.Error (DomainError (..))
+import Domain.Parse (parseStrictInt64)
 import Domain.Types (CategoryGroupId (CategoryGroupId), CategoryId (CategoryId), dayToYearMonth, zeroCents)
 import Web.FormUrlEncoded (FromForm)
 
@@ -104,12 +104,11 @@ archiveCategoryGroupHandler hx rawId = do
   csrf <- askCsrfToken
   withConn $ \conn -> do
     let gid = CategoryGroupId rawId
-    categories <- Db.listCategories conn
-    if any (\c -> c.groupId == gid && not (isArchivedCategory c)) categories
-      then withError conn csrf hx "Cannot archive a group that still has active categories."
-      else do
-        Db.archiveCategoryGroup conn gid
-        renderFragment conn csrf hx Nothing
+    result <- Db.archiveCategoryGroupIfEmpty conn gid
+    case result of
+      Left CategoryGroupHasActiveCategories -> withError conn csrf hx "Cannot archive a group that still has active categories."
+      Left _ -> withError conn csrf hx "Could not archive category group."
+      Right () -> renderFragment conn csrf hx Nothing
 
 unarchiveCategoryGroupHandler :: Maybe Text -> Int64 -> AppM (Html ())
 unarchiveCategoryGroupHandler hx rawId = do
@@ -339,6 +338,4 @@ categoryIdText (CategoryId i) = Text.pack (show i)
 -- | Parses a decimal id out of an HTML @\<select\>@'s value, total and
 -- without 'Prelude.read' (CLAUDE.md "Total functions only").
 parseCategoryGroupId :: Text -> Maybe CategoryGroupId
-parseCategoryGroupId t = case TextRead.decimal t of
-  Right (n, rest) | Text.null rest -> Just (CategoryGroupId n)
-  _                                -> Nothing
+parseCategoryGroupId t = CategoryGroupId <$> parseStrictInt64 1 maxBound t

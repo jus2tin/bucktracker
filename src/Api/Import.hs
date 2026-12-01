@@ -23,7 +23,8 @@ module Api.Import
   , importServer
   ) where
 
-import Control.Monad (guard, when)
+import Control.Exception.Safe (tryAny)
+import Control.Monad (when)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.ByteString.Lazy.Char8 as LBS8
@@ -34,11 +35,11 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
 import qualified Data.Text.Encoding.Error as TextEncodingError
-import qualified Data.Text.Read as TextRead
+import qualified Data.Vault.Lazy as Vault
 import Database.SQLite.Simple (Connection)
 import Lucid
 import Lucid.Base (makeAttribute)
-import Network.HTTP.Types (status200, status404)
+import Network.HTTP.Types (Status, status200, status400, status404)
 import Network.Wai
   ( Request
   , Response
@@ -46,9 +47,11 @@ import Network.Wai
   , requestHeaders
   , requestMethod
   , responseLBS
+  , vault
   )
 import Network.Wai.Parse
-  ( FileInfo (fileContent)
+  ( File
+  , FileInfo (fileContent)
   , Param
   , ParseRequestBodyOptions
   , defaultParseRequestBodyOptions
@@ -61,7 +64,7 @@ import Servant hiding (Param)
 
 import Api.Html (csrfForm_, errorBanner, page, successBanner, xData_, xOn_)
 import Api.Middleware (CsrfToken)
-import Api.Monad (AppEnv (appCsrfToken, appPool), AppM)
+import Api.Monad (AppEnv (appCsrfToken, appMultipartVaultKey, appPool), AppM)
 import Api.Money (centsToEuroText)
 import qualified Db.Account as Db
 import qualified Db.Category as Db
@@ -77,11 +80,11 @@ import Domain.Import
   , StatementFormat (..)
   , normalizeAccountDigits
   , normalizeAccountId
-  , parseEuroCentsFlexible
-  , parseIsoDashedDate
   )
 import Domain.Import.AbnTab (parseAbnTab)
 import Domain.Import.Camt053 (parseCamt053)
+import Domain.Money (parseSignedEuros)
+import Domain.Parse (parseIsoDashedDate, parseStrictInt, parseStrictInt64)
 import Domain.Types
   ( AccountId (AccountId)
   , CategoryId (CategoryId)
@@ -115,7 +118,15 @@ notFound :: Response
 notFound = responseLBS status404 [("Content-Type", "text/plain; charset=utf-8")] "Not Found"
 
 htmlResponse :: Html () -> Response
-htmlResponse html = responseLBS status200 [("Content-Type", "text/html; charset=utf-8")] (renderBS html)
+htmlResponse = htmlResponseStatus status200
+
+-- | Like 'htmlResponse', but under a caller-chosen status — AUDIT-23:
+-- an invalid \/import\/commit submission (whether rejected before
+-- ever calling 'Db.Import.commitImportBatch', or because that batch
+-- itself rolled back) is a client error, not the bare @200@ a
+-- cheerful "row(s) imported" success deserves.
+htmlResponseStatus :: Status -> Html () -> Response
+htmlResponseStatus status html = responseLBS status [("Content-Type", "text/html; charset=utf-8")] (renderBS html)
 
 isHxRequest :: Request -> Bool
 isHxRequest req = lookup "HX-Request" (requestHeaders req) == Just "true"
@@ -133,6 +144,21 @@ previewParseOptions = setMaxRequestNumFiles 1 (setMaxRequestFileSize (10 * 1024 
 -- part outright, rather than silently accepting and ignoring one.
 commitParseOptions :: ParseRequestBodyOptions
 commitParseOptions = setMaxRequestNumFiles 0 defaultParseRequestBodyOptions
+
+-- | Reads 'Api.Middleware.checkFinalCsrf''s own cached multipart parse
+-- out of the request's 'Vault.Vault' when it's there (AUDIT-24: the
+-- non-JS, no-@X-CSRF-Token@ path already had to parse this exact body
+-- in full just to find its @_csrf@ field) — otherwise parses it fresh
+-- here (the @X-CSRF-Token@ header path, which never touches the body
+-- at all), wrapped in 'tryAny' so a malformed multipart boundary\/
+-- header surfaces as a caught 'Left', never an unhandled @500@
+-- (AUDIT-24; mirrors the @try@ 'Api.Middleware.checkFinalCsrf' already
+-- had around its own parse).
+parseMultipartCached
+  :: AppEnv -> Request -> ParseRequestBodyOptions -> IO (Either Text ([Param], [File LBS.ByteString]))
+parseMultipartCached env req opts = case Vault.lookup (appMultipartVaultKey env) (vault req) of
+  Just cached -> pure (Right cached)
+  Nothing -> either (const (Left "Could not read this upload; it may be malformed or too large.")) Right <$> tryAny (parseRequestBodyEx opts lbsBackEnd req)
 
 -- * GET /import
 
@@ -186,28 +212,32 @@ parseErrorMessage err = case err of
 
 handlePreview :: AppEnv -> Request -> Connection -> IO Response
 handlePreview env req conn = do
-  (params, files) <- parseRequestBodyEx previewParseOptions lbsBackEnd req
   accounts <- Db.listAccounts conn
-  let noFile = pure (htmlResponse (wrapPage env req (Just "Choose a file to upload.") Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
-      noAccount = pure (htmlResponse (wrapPage env req (Just "Choose a target account.") Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
-      archivedAccountErr =
-        pure (htmlResponse (wrapPage env req (Just "This account is archived and can no longer receive imports.") Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
-  case lookupParam "targetAccountId" params >>= parseAccountIdText of
-    Nothing -> noAccount
-    Just aid -> case lookupAccount aid accounts of
-      Nothing -> noAccount
-      Just acc
-        | isArchived acc -> archivedAccountErr
-        | otherwise -> case lookup "statementFile" files of
-            Nothing -> noFile
-            Just fileInfo -> case parseStatement (fileContent fileInfo) of
-              Left parseErr -> pure (htmlResponse (wrapPage env req Nothing Nothing (uploadForm (appCsrfToken env) accounts (Just parseErr))))
-              Right stmt -> case ibanConflict acc stmt of
-                Just msg -> pure (htmlResponse (wrapPage env req (Just msg) Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
-                Nothing -> do
-                  classified <- classifyDuplicates conn aid (stmt.rows)
-                  categories <- filter (not . isArchivedCategory) <$> Db.listCategories conn
-                  pure (htmlResponse (wrapPage env req Nothing Nothing (previewTable (appCsrfToken env) acc accounts categories classified)))
+  parsed <- parseMultipartCached env req previewParseOptions
+  case parsed of
+    Left reason ->
+      pure (htmlResponseStatus status400 (wrapPage env req (Just reason) Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
+    Right (params, files) -> do
+      let noFile = pure (htmlResponse (wrapPage env req (Just "Choose a file to upload.") Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
+          noAccount = pure (htmlResponse (wrapPage env req (Just "Choose a target account.") Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
+          archivedAccountErr =
+            pure (htmlResponse (wrapPage env req (Just "This account is archived and can no longer receive imports.") Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
+      case lookupParam "targetAccountId" params >>= parseAccountIdText of
+        Nothing -> noAccount
+        Just aid -> case lookupAccount aid accounts of
+          Nothing -> noAccount
+          Just acc
+            | isArchived acc -> archivedAccountErr
+            | otherwise -> case lookup "statementFile" files of
+                Nothing -> noFile
+                Just fileInfo -> case parseStatement (fileContent fileInfo) of
+                  Left parseErr -> pure (htmlResponse (wrapPage env req Nothing Nothing (uploadForm (appCsrfToken env) accounts (Just parseErr))))
+                  Right stmt -> case ibanConflict acc stmt of
+                    Just msg -> pure (htmlResponse (wrapPage env req (Just msg) Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
+                    Nothing -> do
+                      classified <- classifyDuplicates conn aid (stmt.rows)
+                      categories <- filter (not . isArchivedCategory) <$> Db.listCategories conn
+                      pure (htmlResponse (wrapPage env req Nothing Nothing (previewTable (appCsrfToken env) acc accounts categories classified)))
 
 parseStatement :: LBS.ByteString -> Either ImportParseError ParsedStatement
 parseStatement bytes
@@ -367,20 +397,69 @@ maxCommitRows = 5000
 
 handleCommit :: AppEnv -> Request -> Connection -> IO Response
 handleCommit env req conn = do
-  (params, _files) <- parseRequestBodyEx commitParseOptions lbsBackEnd req
   accounts <- Db.listAccounts conn
   categories <- Db.listCategories conn
+  parsed <- parseMultipartCached env req commitParseOptions
+  case parsed of
+    Left reason ->
+      pure (htmlResponseStatus status400 (wrapPage env req (Just reason) Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
+    -- AUDIT-24/AUDIT-12: 'parseMultipartCached' may return a parse the
+    -- CSRF middleware cached in the Vault under its own, more
+    -- permissive 'Api.Middleware.csrfMultipartParseOptions' (up to one
+    -- file, for /import/preview's benefit) rather than this handler's
+    -- own 'commitParseOptions' (zero files) — a cached parse already
+    -- containing a file part would otherwise reach here unchecked.
+    -- Defense in depth: reject any file part on this route explicitly,
+    -- regardless of which options actually parsed the body.
+    Right (_params, files) | not (null files) ->
+      pure (htmlResponseStatus status400 (wrapPage env req (Just "This form does not accept file uploads.") Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
+    Right (params, _files) -> handleCommitParsed env req conn accounts categories params
+
+-- | 'handleCommit''s body once the request's fields have been parsed
+-- (whether freshly or from the 'Vault.Vault' cache) — split out purely
+-- so that parse step's own 'Left' branch doesn't have to share this
+-- one's indentation.
+handleCommitParsed :: AppEnv -> Request -> Connection -> [Account] -> [Category] -> [Param] -> IO Response
+handleCommitParsed env req conn accounts categories params = do
   let invalidSubmission = htmlResponse (wrapPage env req (Just "Invalid import submission.") Nothing (uploadForm (appCsrfToken env) accounts Nothing))
   case (lookupParam "targetAccountId" params >>= parseAccountIdText, lookupParam "rowCount" params >>= parseIntParam) of
     (Just aid, Just rowCount)
       | rowCount < 0 || rowCount > maxCommitRows -> pure invalidSubmission
       | Just targetAccount <- lookupAccount aid accounts, not (isArchived targetAccount) -> do
-          let inputs = [r | i <- [0 .. rowCount - 1], Just r <- [resolveCommitRow targetAccount accounts categories params i]]
-          (imported, skipped) <- commitImportBatch conn targetAccount.id inputs
-          pure
-            ( htmlResponse
-                (wrapPage env req Nothing (Just (summaryText imported skipped)) (uploadForm (appCsrfToken env) accounts Nothing))
-            )
+          let resolved = [resolveCommitRow targetAccount accounts categories params i | i <- [0 .. rowCount - 1]]
+              invalidRows = [err | Left err <- resolved]
+              inputs = [r | Right (Just r) <- resolved]
+          -- AUDIT-23: a checked-but-invalid row (an unselected
+          -- category, an archived target, ...) used to be silently
+          -- dropped here, so "OK: N row(s) imported" could quietly
+          -- undercount what the user actually asked for. Any such row
+          -- now aborts the whole commit — before 'commitImportBatch'
+          -- ever runs — with a 400 naming every offending row.
+          if not (null invalidRows)
+            then
+              pure
+                ( htmlResponseStatus
+                    status400
+                    (wrapPage env req (Just (invalidRowsMessage invalidRows)) Nothing (uploadForm (appCsrfToken env) accounts Nothing))
+                )
+            else do
+              result <- commitImportBatch conn targetAccount.id inputs
+              case result of
+                -- AUDIT-23: commitImportBatch itself now rolls back
+                -- the *entire* batch on any DomainError (e.g. a
+                -- concurrent archive mid-batch) instead of silently
+                -- discarding just that one row's write.
+                Left _ ->
+                  pure
+                    ( htmlResponseStatus
+                        status400
+                        (wrapPage env req (Just "Could not import: nothing was imported. Please try again.") Nothing (uploadForm (appCsrfToken env) accounts Nothing))
+                    )
+                Right (imported, skipped) ->
+                  pure
+                    ( htmlResponse
+                        (wrapPage env req Nothing (Just (summaryText imported skipped)) (uploadForm (appCsrfToken env) accounts Nothing))
+                    )
       | otherwise -> pure invalidSubmission
     _ -> pure invalidSubmission
 
@@ -389,49 +468,67 @@ summaryText imported 0 = Text.pack (show imported) <> " row(s) imported."
 summaryText imported skipped =
   Text.pack (show imported) <> " row(s) imported (" <> Text.pack (show skipped) <> " already imported, skipped)."
 
+-- | One 1-based row number and a short, specific reason it failed
+-- re-validation — e.g. @(3, "missing category selection")@.
+invalidRowsMessage :: [(Int, Text)] -> Text
+invalidRowsMessage errs =
+  "Could not import: nothing was imported. " <> Text.intercalate "; " (map rowMessage errs) <> "."
+  where
+    rowMessage (rowNum, reason) = "Row " <> Text.pack (show rowNum) <> ": " <> reason
+
 -- | Re-validates and resolves one posted row into a
--- 'Db.Import.CommitRowInput', or 'Nothing' if it wasn't checked, is
--- malformed, or its action's target no longer exists\/is archived
--- (AUDIT-10) — every check here runs again at commit time, never
--- trusting what the preview page rendered minutes earlier.
-resolveCommitRow :: Account -> [Account] -> [Category] -> [Param] -> Int -> Maybe CommitRowInput
-resolveCommitRow targetAccount accounts categories params i = do
-  guard selected
-  day <- field "date" >>= parseIsoDashedDate
-  amount <- field "amount" >>= parseEuroCentsFlexible
-  guard (amount /= zeroCents)
-  rawPayee <- field "payee"
-  payee <- either (const Nothing) Just (validatePayee rawPayee)
-  hashRaw <- field "hash"
-  actionText <- field "action"
-  action <- resolveAction actionText
-  pure (CommitRowInput day amount payee (ImportHash hashRaw) action)
+-- 'Db.Import.CommitRowInput' (AUDIT-10 — every check here runs again
+-- at commit time, never trusting what the preview page rendered
+-- minutes earlier): @Right Nothing@ for a row that wasn't even
+-- checked (silently skipped, same as always); @Left (rowNum, reason)@
+-- for a row that *was* checked but is malformed, missing its category
+-- selection, or names an invalid\/archived target (AUDIT-23 — this
+-- used to be silently dropped as 'Nothing', indistinguishable from an
+-- unchecked row); @Right (Just input)@ once it's fully valid.
+resolveCommitRow :: Account -> [Account] -> [Category] -> [Param] -> Int -> Either (Int, Text) (Maybe CommitRowInput)
+resolveCommitRow targetAccount accounts categories params i
+  | not selected = Right Nothing
+  | otherwise = either (Left . (,) (i + 1)) (Right . Just) checked
   where
     field suffix = lookupParam (fieldName suffix) params
     selected = field "selected" == Just "on"
     fieldName suffix = "row" <> Text.pack (show i) <> "_" <> suffix
 
-    resolveAction :: Text -> Maybe CommitAction
+    checked :: Either Text CommitRowInput
+    checked = do
+      day <- maybe (Left "missing or invalid date") Right (field "date" >>= parseIsoDashedDate)
+      amount <- maybe (Left "missing or invalid amount") Right (field "amount" >>= parseSignedEuros)
+      when (amount == zeroCents) (Left "amount must not be zero")
+      rawPayee <- maybe (Left "missing payee") Right (field "payee")
+      payee <- either (const (Left "invalid payee")) Right (validatePayee rawPayee)
+      hashRaw <- maybe (Left "missing row hash") Right (field "hash")
+      actionText <- maybe (Left "missing action") Right (field "action")
+      action <- resolveAction actionText
+      pure (CommitRowInput day amount payee (ImportHash hashRaw) action)
+
+    resolveAction :: Text -> Either Text CommitAction
     resolveAction actionText
-      | actionText == "inflow" = Just CommitInflow
-      | Just catIdText <- Text.stripPrefix "category:" actionText = do
-          cid <- CategoryId <$> parseInt64Text catIdText
-          cat <- find ((== cid) . (.id)) categories
-          guard (not (isArchivedCategory cat))
-          pure (CommitCategory cid)
-      | Just otherIdText <- Text.stripPrefix "transfer:" actionText = do
-          otherId <- parseAccountIdText otherIdText
-          otherAcc <- lookupAccount otherId accounts
-          guard (otherId /= targetAccount.id && not (isArchived otherAcc) && sameBudgetStatus otherAcc targetAccount)
-          -- Only ever carries a real id when "Domain.Import"'s own
-          -- duplicate classification already matched this exact row
-          -- against an existing transaction on *this* account during
-          -- preview (see 'Db.Import.possibleMatch') — a forged id
-          -- that doesn't actually meet AUDIT-11's scoped WHERE clause
-          -- (same account, still a transfer, still unhashed) is
-          -- safely rejected there, not here.
-          pure (CommitTransfer otherId (field "existingId" >>= parseTransactionIdParam))
-      | otherwise = Nothing
+      | actionText == "inflow" = Right CommitInflow
+      | Just catIdText <- Text.stripPrefix "category:" actionText =
+          case CategoryId <$> parseInt64Text catIdText >>= \cid -> find ((== cid) . (.id)) categories of
+            Just cat | not (isArchivedCategory cat) -> Right (CommitCategory cat.id)
+            _ -> Left "selected category no longer exists or is archived"
+      | Just otherIdText <- Text.stripPrefix "transfer:" actionText =
+          case parseAccountIdText otherIdText >>= \otherId -> lookupAccount otherId accounts of
+            Just otherAcc
+              | otherAcc.id /= targetAccount.id && not (isArchived otherAcc) && sameBudgetStatus otherAcc targetAccount ->
+                  -- Only ever carries a real id when "Domain.Import"'s
+                  -- own duplicate classification already matched this
+                  -- exact row against an existing transaction on
+                  -- *this* account during preview (see
+                  -- 'Db.Import.possibleMatch') — a forged id that
+                  -- doesn't actually meet AUDIT-11's scoped WHERE
+                  -- clause (same account, still a transfer, still
+                  -- unhashed) is safely rejected there, not here.
+                  Right (CommitTransfer otherAcc.id (field "existingId" >>= parseTransactionIdParam))
+            _ -> Left "selected transfer target no longer exists, is archived, or isn't a valid transfer target"
+      | actionText == "" = Left "missing category selection"
+      | otherwise = Left "invalid action"
 
 -- * Small, shared parsers (no 'Prelude.read')
 
@@ -442,22 +539,18 @@ decodeUtf8Lenient :: BS.ByteString -> Text
 decodeUtf8Lenient = TextEncoding.decodeUtf8With TextEncodingError.lenientDecode
 
 parseAccountIdText :: Text -> Maybe AccountId
-parseAccountIdText t = AccountId <$> parseInt64Text t
+parseAccountIdText t = AccountId <$> parseStrictInt64 1 maxBound t
 
 parseTransactionIdParam :: Text -> Maybe TransactionId
 parseTransactionIdParam t
   | Text.null t = Nothing
-  | otherwise = TransactionId <$> parseInt64Text t
+  | otherwise = TransactionId <$> parseStrictInt64 1 maxBound t
 
 parseIntParam :: Text -> Maybe Int
-parseIntParam t = case TextRead.decimal t of
-  Right (n, rest) | Text.null rest -> Just n
-  _ -> Nothing
+parseIntParam = parseStrictInt 0 maxCommitRows
 
 parseInt64Text :: Text -> Maybe Int64
-parseInt64Text t = case TextRead.decimal t of
-  Right (n, rest) | Text.null rest -> Just n
-  _ -> Nothing
+parseInt64Text = parseStrictInt64 1 maxBound
 
 lookupAccount :: AccountId -> [Account] -> Maybe Account
 lookupAccount aid = find ((== aid) . (.id))

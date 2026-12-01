@@ -60,6 +60,7 @@ library:
   dependencies:
   - bytestring
   - containers
+  - cookie            # Web.Cookie.parseCookies: RFC 6265 Cookie header parsing in Api.Middleware
   - cryptohash-sha256 # Domain.Import.ImportHash: pure SHA-256 for the dedup fingerprint
   - direct-sqlite    # for Db.Backup: the online backup API isn't in sqlite-simple itself
   - directory        # XDG data path for the default DB file
@@ -70,11 +71,13 @@ library:
   - lucid
   - mtl
   - resource-pool
+  - safe-exceptions   # Db.Tx/Db.Pool/Db.Backup/Api.Middleware: tryAny never catches SomeAsyncException
   - servant-lucid     # MimeRender HTML (Html ()) for Servant handlers
   - servant-server    # also re-exports the bare "Servant" convenience module every Api.* imports
   - sqlite-simple
   - time
   - uuid
+  - vault             # Api.Middleware/Api.Import: caches one multipart parse per request
   - wai
   - wai-app-static
   - wai-extra         # Network.Wai.Parse.parseRequestBodyEx: multipart /import uploads + CSRF
@@ -91,6 +94,9 @@ executables:
     dependencies:
     - bucktracker
     - filepath
+    - http-types
+    - vault
+    - wai
     - warp
 
 tests:
@@ -117,3 +123,5 @@ tests:
     - filepath
     - time
     - containers
+    - mtl
+    - vault

@@ -9,21 +9,26 @@ module Api.Monad
   , withConn
   , askCsrfToken
   , askDbPath
+  , askBackupLock
   , localToday
   , resolveViewedMonth
   ) where
 
 import Api.Middleware (CsrfToken)
+import Control.Concurrent.MVar (MVar)
 import Control.Monad.Except (MonadError)
 import Control.Monad.IO.Class (MonadIO, liftIO)
 import Control.Monad.Reader (MonadReader, ReaderT, asks, runReaderT)
+import qualified Data.ByteString.Lazy as LBS
 import Data.Pool (Pool)
 import Data.Text (Text)
 import Data.Time (Day)
 import Data.Time.LocalTime (getZonedTime, localDay, zonedTimeToLocalTime)
+import qualified Data.Vault.Lazy as Vault
 import Database.SQLite.Simple (Connection)
 import qualified Db.Pool as Pool
 import Domain.Types (YearMonth, dayToYearMonth, parseYearMonth)
+import qualified Network.Wai.Parse as WaiParse
 import Servant (Handler, ServerError)
 
 data AppEnv = AppEnv
@@ -46,6 +51,17 @@ data AppEnv = AppEnv
     -- 'Db.Backup.createTimestampedBackup' directly on it rather than
     -- taking any path from the request (there is no path parameter to
     -- validate: path traversal is eliminated by construction).
+  , appMultipartVaultKey :: Vault.Key ([WaiParse.Param], [WaiParse.File LBS.ByteString])
+    -- ^ The 'Vault.Key' "Api.Middleware" caches its own one-shot
+    -- multipart parse under, and "Api.Import" reads back (AUDIT-24) —
+    -- generated once in @app\/Main.hs@ via 'Vault.newKey', so it stays
+    -- ordinary 'IO' rather than an @unsafePerformIO@ top-level constant.
+  , appBackupLock :: MVar ()
+    -- ^ Serializes @POST \/accounts\/backup@ (AUDIT-25, 'withBackupLock')
+    -- — without it, two concurrent clicks could both pass
+    -- 'Db.Backup.uniqueBackupPath''s own existence check for the same
+    -- timestamped name before either has created it, then both start
+    -- writing a backup under that one @destPath@.
   }
 
 newtype AppM a = AppM (ReaderT AppEnv Handler a)
@@ -69,6 +85,15 @@ askCsrfToken = asks appCsrfToken
 -- | The SQLite file in use — see 'appDbPath'.
 askDbPath :: AppM FilePath
 askDbPath = asks appDbPath
+
+-- | The per-process backup lock — see 'appBackupLock'. Fetched in
+-- 'AppM' (like 'askCsrfToken'\/'askDbPath') and then held with
+-- 'Control.Concurrent.MVar.withMVar' around the actual backup call
+-- inside the handler's own 'withConn' block (AUDIT-25), so two
+-- concurrent @POST \/accounts\/backup@ requests can never run
+-- 'Db.Backup.createTimestampedBackup' at the same time.
+askBackupLock :: AppM (MVar ())
+askBackupLock = asks appBackupLock
 
 -- | Today's date in the system's *local* timezone, not UTC
 -- ('getCurrentTime'/'utctDay' alone) — a user west of UTC (anywhere in

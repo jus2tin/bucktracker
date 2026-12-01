@@ -13,11 +13,9 @@ module Api.Budget
   , budgetServer
   ) where
 
-import Data.Int (Int64)
 import Data.List (find)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import qualified Data.Text.Read as TextRead
 import Database.SQLite.Simple (Connection)
 import GHC.Generics (Generic)
 import Lucid
@@ -61,6 +59,7 @@ import Domain.Category
   , CategoryGroup
   , isArchivedCategory
   )
+import Domain.Parse (parseStrictInt64)
 import Domain.Types
   ( Cents
   , CategoryId (CategoryId)
@@ -131,8 +130,10 @@ assignHandler hx form = do
             Just cat
               | isArchivedCategory cat -> withError conn csrf hx ym "Cannot assign money to an archived category."
               | otherwise -> do
-                  Db.setAssignment conn cid ym amt
-                  renderFragment conn csrf hx ym Nothing
+                  result <- Db.setAssignmentIfActive conn cid ym amt
+                  case result of
+                    Left _ -> withError conn csrf hx ym "Cannot assign money to an archived category."
+                    Right () -> renderFragment conn csrf hx ym Nothing
 
 withError :: Connection -> CsrfToken -> Maybe Text -> YearMonth -> Text -> IO (Html ())
 withError conn csrf hx ym msg = renderFragment conn csrf hx ym (Just msg)
@@ -314,9 +315,4 @@ categoryIdText (CategoryId i) = Text.pack (show i)
 -- | Parses a decimal id out of an HTML @\<select\>@'s value, total and
 -- without 'Prelude.read' (CLAUDE.md "Total functions only").
 parseCategoryId :: Text -> Maybe CategoryId
-parseCategoryId t = CategoryId <$> parseInt64 t
-
-parseInt64 :: Text -> Maybe Int64
-parseInt64 t = case TextRead.decimal t of
-  Right (n, rest) | Text.null rest -> Just n
-  _                                -> Nothing
+parseCategoryId t = CategoryId <$> parseStrictInt64 1 maxBound t

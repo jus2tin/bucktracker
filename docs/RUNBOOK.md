@@ -35,11 +35,15 @@ Bucktracker runs SQLite in **Write-Ahead Logging (`WAL`)** mode. While the serve
 ### 2.1 Taking a Safe Backup
 
 #### Option A — Online Backup While Running (Recommended)
-Uses SQLite's online backup API (`src/Db/Backup.hs`), staging in `<dest>.tmp` in 100-page chunks (with 10 ms yields and `SQLITE_BUSY` retries), verifying `PRAGMA integrity_check(10)` on the copy, and atomically renaming it into place with zero `-wal` sidecar needed:
+Uses SQLite's online backup API (`src/Db/Backup.hs`), staging in a UUID-named `<dest>.<uuid>.tmp` file in 100-page chunks (with 10 ms yields and `SQLITE_BUSY` retries), verifying `PRAGMA integrity_check(10)` on the copy, and atomically renaming it into place with zero `-wal` sidecar needed:
 - **Automatic pre-migration backups (`Db.Pool.createPool`):** Whenever an already-initialized database has pending `.sql` migrations (`Db.Migrations.hasPendingUpgrade`), Bucktracker automatically writes `<dbDir>/backups/pre-migration-YYYYMMDD-HHMMSS-NN.db` (retaining the newest `10`) *before* applying any migration, aborting startup if the backup fails.
-- **Web UI:** Click **Create Backup** on `/accounts` (`POST /accounts/backup`) → writes `<dbDir>/backups/bucktracker-YYYYMMDD-HHMMSS-NN.db` (retaining the newest `20`) and verifies `PRAGMA integrity_check` automatically.
+- **Web UI:** Click **Create Backup** on `/accounts` (`POST /accounts/backup`) → writes `<dbDir>/backups/bucktracker-YYYYMMDD-HHMMSS-NN.db` (retaining the newest `20`), serialized via `appBackupLock`, and verifies `PRAGMA integrity_check` automatically.
 - **CLI:**
+  *(Both `--backup` and `--integrity-check` open existing databases via `Db.Pool.openExistingForMaintenance`, exiting non-zero on missing files without creating an empty database, running pending migrations, or changing WAL mode. Use `--init-db` first if you need to create and migrate a fresh database file without starting Warp.)*
   ```powershell
+  # Optional: create & migrate an empty DB without starting the server
+  stack exec bucktracker-exe -- --init-db
+
   # Writes <dbDir>/backups/manual-YYYYMMDD-HHMMSS-NN.db (retains newest 20)
   stack exec bucktracker-exe -- --backup
 
@@ -83,7 +87,7 @@ Uses SQLite's online backup API (`src/Db/Backup.hs`), staging in `<dest>.tmp` in
 ## 3. Database & Financial Integrity Checks
 
 ### 3.1 Physical & Referential Integrity
-Run via CLI:
+Run via CLI (opens strictly read-only via `openExistingForMaintenance`, `PRAGMA query_only = ON`, exits non-zero if missing):
 ```powershell
 stack exec bucktracker-exe -- --integrity-check
 ```

@@ -960,16 +960,29 @@ you're most likely to bump into early. That's the whole goal.
   monthly baselines, `StatusPaid`/`StatusFunded`/`StatusDue` evaluation,
   and an atomic, idempotent one-click "Fund Recurring" action writing
   standard `assignments` rows (`311b299`).
+- **Record Encapsulation (`AUDIT-16`..`AUDIT-19`) & Wave 1 Hardening (`AUDIT-20`..`AUDIT-25`):**
+  sealed all invariant-guarded domain entities with read-only
+  `GHC.Records.HasField` instances and `OverloadedRecordDot`
+  (`NoFieldSelectors`), added `Domain.Parse`/`Domain.Money`
+  overflow-safe parsers, hardened `Db.Tx` (`safe-exceptions` `tryAny`,
+  `COMMIT` rollback protection, `withImmediateTransactionE`,
+  `ReadTx`/`WriteTx`), split `Db.Transaction` into
+  `Row`/`Query`/`Write`/`Edit` with in-transaction entity checks,
+  eliminated silent `/import/commit` row drops, added `Vault`-cached
+  single-parse multipart handling + `Web.Cookie.parseCookies` + Warp
+  error sanitization, and isolated `--integrity-check`/`--backup` from
+  pool initialization via `openExistingForMaintenance` + `--init-db`
+  (`9e1b1da`, `10ce552`).
 
 **Planned next, in order:**
 
-- **Queued Record Encapsulation & Hardening Remediation (`AUDIT-16`..`AUDIT-35`):**
-  seal invariant-guarded domain types with read-only `GHC.Records.HasField`
-  instances & `OverloadedRecordDot` (`NoFieldSelectors`,
-  [`2026-11-30-domain-encapsulation-and-optics-audit.md`](../reviews/2026-11-30-domain-encapsulation-and-optics-audit.md))
-  and execute the 3-wave hardening, handler/view decomposition, and type-safety
-  queue (`2026-11-30-hardening-and-decomposition-queue.md`, plus
-  `2026-11-30-post-track-e-audit.md`).
+- **Wave 2 & Wave 3 Hardening, Decomposition & Type Safety (`AUDIT-26`..`AUDIT-35`):**
+  execute Wave 2 (`Api.Error`/`Api.Form`/`Api.View.*` decomposition and
+  `ExceptT` flattening) and Wave 3 (smart value `newtype`s, CAMT/Report
+  hardening, $O(T)$ fold speedups, trigger-based `0005` schema checks,
+  and WAL concurrency/QuickCheck property tests) per
+  [`2026-11-30-hardening-and-decomposition-queue.md`](../reviews/2026-11-30-hardening-and-decomposition-queue.md)
+  and [`2026-11-30-post-track-e-audit.md`](../reviews/2026-11-30-post-track-e-audit.md).
 - **Track F — Future projections & saved scenarios (`/forecast`).** A
   *pure simulation* (`src/Domain/Projection.hs`) layered on top of the
   real ledger and Track E's recurring rules — never writing to

@@ -25,10 +25,10 @@ import Domain.Import
   , StatementFormat (FormatCamt053)
   , camt053FallbackHash
   , camt053Hash
-  , parseEuroCentsFlexible
-  , parseIsoDashedDate
   )
 import Domain.Import.AbnTab (parseAbnDescription)
+import Domain.Money (parseSignedEuros)
+import Domain.Parse (parseIsoDashedDate)
 import Domain.Types (Cents, negateCents)
 
 parseCamt053 :: LBS.ByteString -> Either ImportParseError ParsedStatement
@@ -124,7 +124,7 @@ amountFromNtry :: XML.Element -> Either ImportParseError Cents
 amountFromNtry ntry = do
   amtEl <- require (MalformedXml "entry missing Amt") (childNamed "Amt" ntry)
   checkCcy amtEl
-  amt <- require (MalformedXml "entry has an unparseable Amt") (parseEuroCentsFlexible (elementText amtEl))
+  amt <- require (MalformedXml "entry has an unparseable Amt") (parseSignedEuros (elementText amtEl))
   ind <- require (MalformedXml "entry missing CdtDbtInd") (textOfChild "CdtDbtInd" ntry)
   pure (if ind == "DBIT" then negateCents amt else amt)
 
@@ -156,7 +156,7 @@ amountFromTxDtls :: XML.Element -> XML.Element -> Text -> Either ImportParseErro
 amountFromTxDtls txd ntry ind = do
   amtEl <- require (MalformedXml "TxDtls missing an amount") (followPath ["AmtDtls", "TxAmt", "Amt"] txd <|> childNamed "Amt" ntry)
   checkCcy amtEl
-  amt <- require (MalformedXml "TxDtls has an unparseable amount") (parseEuroCentsFlexible (elementText amtEl))
+  amt <- require (MalformedXml "TxDtls has an unparseable amount") (parseSignedEuros (elementText amtEl))
   pure (if ind == "DBIT" then negateCents amt else amt)
 
 -- | Direction-sensitive counterparty (§3.2): outgoing (@DBIT@) looks
@@ -213,7 +213,7 @@ balanceFor codes stmt = case matchingBalances of
   (balEl : _) -> do
     amtEl <- require (MalformedXml "balance missing Amt") (childNamed "Amt" balEl)
     checkCcy amtEl
-    rawAmt <- require (MalformedXml "balance has an unparseable Amt") (parseEuroCentsFlexible (elementText amtEl))
+    rawAmt <- require (MalformedXml "balance has an unparseable Amt") (parseSignedEuros (elementText amtEl))
     ind <- require (MalformedXml "balance missing CdtDbtInd") (textOfChild "CdtDbtInd" balEl)
     pure (Just (if ind == "DBIT" then negateCents rawAmt else rawAmt))
   where

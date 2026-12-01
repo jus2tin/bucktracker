@@ -58,12 +58,13 @@ jobs:
       - name: Build and run test suite (-Werror)
         run: stack test --fast --ghc-options="-Werror" --test-arguments="--format=progress"
 
-      - name: Verify CLI integrity-check and backup flags on fresh DB
+      - name: Verify CLI init-db, integrity-check, and backup flags on fresh DB
         shell: bash
         run: |
           TMP_DB="$RUNNER_TEMP/bucktracker-ci-smoke.db"
           TMP_BACKUP="$RUNNER_TEMP/bucktracker-ci-backup.db"
           rm -f "$TMP_DB" "$TMP_DB-wal" "$TMP_DB-shm" "$TMP_BACKUP"
+          BUCKTRACKER_DB_PATH="$TMP_DB" stack exec bucktracker-exe -- --init-db
           BUCKTRACKER_DB_PATH="$TMP_DB" stack exec bucktracker-exe -- --integrity-check
           BUCKTRACKER_DB_PATH="$TMP_DB" stack exec bucktracker-exe -- --backup "$TMP_BACKUP"
           rm -f "$TMP_DB" "$TMP_DB-wal" "$TMP_DB-shm" "$TMP_BACKUP"

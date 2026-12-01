@@ -3,6 +3,7 @@ module Db.CategorySpec (spec) where
 import Db.Category
   ( archiveCategory
   , archiveCategoryGroup
+  , archiveCategoryGroupIfEmpty
   , insertCategory
   , insertCategoryGroup
   , listCategories
@@ -13,7 +14,8 @@ import Db.Category
   )
 import Db.Setup (expectRight, withTestDb)
 import Domain.Category (isArchivedCategory, isArchivedGroup)
-import Domain.Error (DomainError (ArchivedCategoryGroup, EmptyName))
+import Domain.Error (DomainError (ArchivedCategoryGroup, CategoryGroupHasActiveCategories, EmptyName))
+import Domain.Types (CategoryGroupId (CategoryGroupId))
 import Test.Hspec
 
 spec :: Spec
@@ -74,3 +76,32 @@ spec = around withTestDb $
       result `shouldBe` Left ArchivedCategoryGroup
       inGroup <- listCategoriesInGroup conn (group.id)
       inGroup `shouldBe` []
+
+    it "rejects a new category in a group that doesn't exist at all (AUDIT-22)" $ \conn -> do
+      result <- insertCategory conn (CategoryGroupId 999999) "Rent"
+      result `shouldBe` Left ArchivedCategoryGroup
+      allCats <- listCategories conn
+      allCats `shouldBe` []
+
+    describe "archiveCategoryGroupIfEmpty (AUDIT-22)" $ do
+      it "archives a group with no categories at all" $ \conn -> do
+        group <- insertCategoryGroup conn "Empty Group" >>= expectRight
+        result <- archiveCategoryGroupIfEmpty conn (group.id)
+        result `shouldBe` Right ()
+        groupsAfter <- listCategoryGroups conn
+        map isArchivedGroup groupsAfter `shouldBe` [True]
+
+      it "archives a group whose only categories are already archived" $ \conn -> do
+        group <- insertCategoryGroup conn "Group" >>= expectRight
+        cat <- insertCategory conn (group.id) "Old Category" >>= expectRight
+        archiveCategory conn (cat.id)
+        result <- archiveCategoryGroupIfEmpty conn (group.id)
+        result `shouldBe` Right ()
+
+      it "rejects archiving a group that still has an active category, leaving it unarchived" $ \conn -> do
+        group <- insertCategoryGroup conn "Group" >>= expectRight
+        _ <- insertCategory conn (group.id) "Rent" >>= expectRight
+        result <- archiveCategoryGroupIfEmpty conn (group.id)
+        result `shouldBe` Left CategoryGroupHasActiveCategories
+        groupsAfter <- listCategoryGroups conn
+        map isArchivedGroup groupsAfter `shouldBe` [False]

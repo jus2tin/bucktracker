@@ -10,10 +10,10 @@ import Domain.Import
   ( ImportParseError (..)
   , ImportedRow (..)
   , ParsedStatement (..)
-  , parseIsoDashedDate
   )
 import Domain.Import.AbnTab (parseAbnTab)
 import Domain.Import.Camt053 (parseCamt053)
+import Domain.Parse (parseIsoDashedDate)
 import Domain.Types (Cents, cents)
 import Test.Hspec
 
@@ -152,6 +152,9 @@ spec = do
 
     it "rejects a year above 2200" $
       parseIsoDashedDate "2201-01-01" `shouldBe` Nothing
+
+    it "rejects a 20-digit year that would wrap Int64, instead of silently accepting a wrapped date (AUDIT-20)" $
+      parseIsoDashedDate "18446744073709553642-05-01" `shouldBe` Nothing
 
   describe "parseAbnTab (AUDIT-10: bounded year in dateFromDigitParts)" $
     it "rejects a row dated outside [1900, 2200]" $ do
