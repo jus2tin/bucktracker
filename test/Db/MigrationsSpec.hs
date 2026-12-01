@@ -1,30 +1,42 @@
 module Db.MigrationsSpec (spec) where
 
-import Control.Exception (try)
+import Control.Exception (SomeException, try)
 import qualified Data.ByteString as BS
 import qualified Data.Text as Text
 import Data.Text.Encoding (encodeUtf8)
 import Data.Time (getCurrentTime)
-import Database.SQLite.Simple (Connection, Only, execute, execute_, open, query_)
+import Database.SQLite.Simple (Connection, Only (Only), execute, execute_, open, query_)
 import Db.Migrations (InvalidMigrationEncoding, applyMigration, hasPendingUpgrade, runMigrations)
 import Db.Setup (withTestDb)
-import System.Directory (getTemporaryDirectory)
-import System.FilePath (takeFileName)
+import Paths_bucktracker (getDataDir)
+import System.Directory (getTemporaryDirectory, listDirectory)
+import System.FilePath (takeExtension, takeFileName, (</>))
 import System.IO (hClose, openBinaryTempFile)
 import Test.Hspec
+
+-- | The number of @.sql@ files under @migrations/@, counted the same
+-- way 'Db.Migrations.runMigrations' itself discovers them -- so this
+-- spec never again hardcodes a count that silently goes stale the next
+-- time a migration is added (it did, at a fixed @4@, until AUDIT-32).
+expectedMigrationCount :: IO Int
+expectedMigrationCount = do
+  migrationsDir <- (</> "migrations") <$> getDataDir
+  length . filter (\f -> takeExtension f == ".sql") <$> listDirectory migrationsDir
 
 spec :: Spec
 spec = do
   around withTestDb $
     describe "runMigrations" $ do
       it "leaves every migration file applied behind" $ \conn -> do
+        expected <- expectedMigrationCount
         rows <- query_ conn "SELECT filename FROM schema_migrations" :: IO [Only String]
-        length rows `shouldBe` 4
+        length rows `shouldBe` expected
 
       it "is idempotent: running it a second time changes nothing and doesn't fail" $ \conn -> do
         runMigrations conn -- withTestDb already ran it once; this is the second time
+        expected <- expectedMigrationCount
         rows <- query_ conn "SELECT filename FROM schema_migrations" :: IO [Only String]
-        length rows `shouldBe` 4
+        length rows `shouldBe` expected
 
   describe "applyMigration (H-4 regression: explicit UTF-8, not the system locale)" $ do
     it "applies a file containing multi-byte UTF-8 content (e.g. an accented character) without failing" $ do
@@ -52,6 +64,76 @@ spec = do
       execute conn "INSERT INTO schema_migrations (filename, applied_at) VALUES (?, ?)" ("0001_initial.sql" :: Text.Text, now)
       hasPendingUpgrade conn `shouldReturn` True
 
+  around withTestDb $
+    describe "0005_schema_check_constraints.sql triggers (AUDIT-32)" $ do
+      describe "non-empty trimmed name" $ do
+        it "rejects inserting an account with a whitespace-only name" $ \conn ->
+          shouldThrowSqlError (insertAccount conn "   ")
+
+        it "rejects updating an account's name to whitespace-only" $ \conn -> do
+          insertAccount conn "Checking"
+          shouldThrowSqlError (updateAccountName conn 1 "   ")
+
+        it "rejects inserting a category_group with an empty name" $ \conn ->
+          shouldThrowSqlError (insertCategoryGroup conn "")
+
+        it "rejects updating a category_group's name to empty" $ \conn -> do
+          insertCategoryGroup conn "Bills"
+          shouldThrowSqlError (updateCategoryGroupName conn 1 "")
+
+        it "rejects inserting a category with a whitespace-only name" $ \conn -> do
+          insertCategoryGroup conn "Bills"
+          shouldThrowSqlError (insertCategory conn 1 "   ")
+
+        it "rejects updating a category's name to whitespace-only" $ \conn -> do
+          insertCategoryGroup conn "Bills"
+          insertCategory conn 1 "Rent"
+          shouldThrowSqlError (updateCategoryName conn 1 " ")
+
+        it "still allows a legitimate non-empty name" $ \conn ->
+          insertAccount conn "Checking" `shouldReturn` ()
+
+      describe "assignments.year BETWEEN 1900 AND 2200" $ do
+        it "rejects inserting an assignment with year 1800" $ \conn -> do
+          insertCategoryGroup conn "Bills"
+          insertCategory conn 1 "Rent"
+          shouldThrowSqlError (insertAssignment conn 1 1800 1)
+
+        it "rejects inserting an assignment with year 2300" $ \conn -> do
+          insertCategoryGroup conn "Bills"
+          insertCategory conn 1 "Rent"
+          shouldThrowSqlError (insertAssignment conn 1 2300 1)
+
+        it "rejects updating an assignment's year out of range" $ \conn -> do
+          insertCategoryGroup conn "Bills"
+          insertCategory conn 1 "Rent"
+          insertAssignment conn 1 2024 1
+          shouldThrowSqlError (updateAssignmentYear conn 1 1800)
+
+        it "still allows a legitimate in-range year" $ \conn -> do
+          insertCategoryGroup conn "Bills"
+          insertCategory conn 1 "Rent"
+          insertAssignment conn 1 2024 1 `shouldReturn` ()
+
+      describe "transactions: no self-transfer" $ do
+        it "rejects inserting a transfer leg whose counterpart is its own account" $ \conn -> do
+          insertAccount conn "Checking"
+          insertTransfer conn 1
+          shouldThrowSqlError (insertTransferLeg conn 1 1 1)
+
+        it "rejects updating a transfer leg's counterpart to its own account" $ \conn -> do
+          insertAccount conn "Checking"
+          insertAccount conn "Savings"
+          insertTransfer conn 1
+          insertTransferLeg conn 1 1 2
+          shouldThrowSqlError (updateTransactionCounterpart conn 1 1)
+
+        it "still allows a legitimate transfer between two different accounts" $ \conn -> do
+          insertAccount conn "Checking"
+          insertAccount conn "Savings"
+          insertTransfer conn 1
+          insertTransferLeg conn 1 1 2 `shouldReturn` ()
+
 -- | A bare connection with just the @schema_migrations@ table that
 -- 'applyMigration' writes to — everything 'runMigrations' itself would
 -- normally create first, without going through the real migrations
@@ -67,6 +149,77 @@ openWithMigrationsTable = do
 isLeftEncodingError :: Either InvalidMigrationEncoding () -> Bool
 isLeftEncodingError (Left _) = True
 isLeftEncodingError (Right _) = False
+
+-- | Asserts that the given action throws (any exception) -- the
+-- triggers in 0005_schema_check_constraints.sql reject via SQLite's
+-- own @RAISE(ABORT, ...)@, which direct-sqlite surfaces as a plain
+-- 'Database.SQLite3.SQLError', not a typed domain exception (these are
+-- the last line of schema-level defence, below the already-typed
+-- 'Domain.Error' validation the API/domain layers go through first).
+shouldThrowSqlError :: IO () -> IO ()
+shouldThrowSqlError action = do
+  result <- try action :: IO (Either SomeException ())
+  result `shouldSatisfy` isLeft
+  where
+    isLeft (Left _) = True
+    isLeft (Right _) = False
+
+insertAccount :: Connection -> Text.Text -> IO ()
+insertAccount conn name =
+  execute conn "INSERT INTO accounts (name, type) VALUES (?, 'checking')" (Only name)
+
+updateAccountName :: Connection -> Int -> Text.Text -> IO ()
+updateAccountName conn accId name =
+  execute conn "UPDATE accounts SET name = ? WHERE id = ?" (name, accId)
+
+insertCategoryGroup :: Connection -> Text.Text -> IO ()
+insertCategoryGroup conn name =
+  execute conn "INSERT INTO category_groups (name) VALUES (?)" (Only name)
+
+updateCategoryGroupName :: Connection -> Int -> Text.Text -> IO ()
+updateCategoryGroupName conn groupId name =
+  execute conn "UPDATE category_groups SET name = ? WHERE id = ?" (name, groupId)
+
+insertCategory :: Connection -> Int -> Text.Text -> IO ()
+insertCategory conn groupId name =
+  execute conn "INSERT INTO categories (group_id, name) VALUES (?, ?)" (groupId, name)
+
+updateCategoryName :: Connection -> Int -> Text.Text -> IO ()
+updateCategoryName conn catId name =
+  execute conn "UPDATE categories SET name = ? WHERE id = ?" (name, catId)
+
+insertAssignment :: Connection -> Int -> Int -> Int -> IO ()
+insertAssignment conn catId year month =
+  execute
+    conn
+    "INSERT INTO assignments (category_id, year, month, amount) VALUES (?, ?, ?, 0)"
+    (catId, year, month)
+
+updateAssignmentYear :: Connection -> Int -> Int -> IO ()
+updateAssignmentYear conn assignmentId year =
+  execute conn "UPDATE assignments SET year = ? WHERE id = ?" (year, assignmentId)
+
+insertTransfer :: Connection -> Int -> IO ()
+insertTransfer conn transferId =
+  execute conn "INSERT INTO transfers (id, created_at) VALUES (?, datetime('now'))" (Only transferId)
+
+-- | One leg of a transfer -- deliberately lets the caller pass
+-- @accountId == counterpartAccountId@ so the self-transfer tests above
+-- can exercise the trigger directly at the SQL layer.
+insertTransferLeg :: Connection -> Int -> Int -> Int -> IO ()
+insertTransferLeg conn transferId accountId counterpartAccountId =
+  execute
+    conn
+    "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id) \
+    \VALUES (?, '2024-01-01', 'Transfer', 'cleared', 'transfer', 100, ?, ?)"
+    (accountId, transferId, counterpartAccountId)
+
+updateTransactionCounterpart :: Connection -> Int -> Int -> IO ()
+updateTransactionCounterpart conn transactionId counterpartAccountId =
+  execute
+    conn
+    "UPDATE transactions SET counterpart_account_id = ? WHERE id = ?"
+    (counterpartAccountId, transactionId)
 
 tempMigrationFile :: BS.ByteString -> IO (FilePath, FilePath)
 tempMigrationFile contents = do

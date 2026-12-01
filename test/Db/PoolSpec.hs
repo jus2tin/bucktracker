@@ -114,9 +114,14 @@ spec =
           "CREATE TABLE IF NOT EXISTS schema_migrations (filename TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
         applyMigration conn migrationsDir "0001_initial.sql"
 
+      totalMigrationFiles <- length <$> listDirectory migrationsDir
       bracket (createPool dbPath) closePool $ \pool -> do
         rows <- withConnection pool (`query_` "SELECT filename FROM schema_migrations") :: IO [Only String]
-        length rows `shouldBe` 4 -- 0001 (already applied) + 0002, 0003, and 0004 (just applied)
+        -- 0001 (already applied above) + every other migration file
+        -- that createPool's runMigrations just applied -- a literal
+        -- count here goes stale every time a migration file is added
+        -- (AUDIT-32 bumped the real count from 4 to 5).
+        length rows `shouldBe` totalMigrationFiles
 
       backupFiles <- listDirectory backupsDir
       filter ("pre-migration-" `isPrefixOf`) backupFiles `shouldSatisfy` (not . null)
