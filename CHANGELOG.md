@@ -9,6 +9,10 @@ and this project adheres to the
 ## [Unreleased]
 
 ### Added
+- **Track UX Step UX-2 — Consolidated Navigation, Persistent Accounts Strip & Global `+ Transaction` Modal (`Api.{Html,View.Common,Accounts,Budget,Transactions,Reports,Recurring,Import}`, `static/{app.css,app.js}`, 563 tests):**
+  - Collapsed header navigation in `Api.Html.pageShell` to a single `<nav>` (`Budget`, `Transactions`, `Reports`, semantic `<details class="nav-more">` `Tools` menu for `/recurring` / `/import` / `/accounts`, and `+ Transaction` button), preserving single-`<nav>` fragment detection across HTMX specs.
+  - Added `Api.View.Common` `accountsStripAside` / `accountsStripAsideWithBanner` (`UX2-01` single-root strip banners), `pageWithStrip`, `pageOrFragmentWithStrip`, and relocated `reconcileForm` so every full page renders the persistent `<aside id="accounts-strip">` (grouped `On-Budget` / `Tracking` / `Archived`, inline reconcile drawers with `returnTo="accounts-strip"`) and every balance-mutating HTMX response (`/accounts/*`, `/transactions/*`, `/import/commit`) ships an OOB `#accounts-strip` update.
+  - Added `GET /transactions/quick-add` (`quickAddHandler`), `<dialog id="global-tx-dialog">` (`showModal()`, `htmx:afterSwap` focus, `n` shortcut fallback in `static/app.js`), and distinct `quick-add-{expense,inflow,transfer}-details` drawers with pre-opened Expense form (`UX2-02`).
 - **Track UX Step UX-1 — Ordering, Rename & Reconciliation Metadata (`migrations/0006_ux_ordering_and_reconciled_at.sql`, `Domain.{Account,Category}`, `Db.{Account,Category,Transaction,Transaction.Edit}`, 554 tests):**
   - Added `sort_order` columns to `category_groups` and `categories` (backfilled to `id`) and nullable `accounts.last_reconciled_at` (`0006`), exposed via read-only `HasField` instances (`sortOrder`, `lastReconciledAt`) and `ReorderDirection (MoveUp | MoveDown)`.
   - Updated `Db.Category` listings to `ORDER BY sort_order, id`, appended new inserts at `COALESCE(MAX(sort_order), 0) + 1`, and added `renameCategoryGroup`/`renameCategory` (`nonEmptyName`) plus atomic active-sibling `reorderCategoryGroup`/`reorderCategory` swaps (`UX1-01`).

@@ -418,7 +418,8 @@ details.entry-drawer > summary[role="button"]:focus-visible {
   color: var(--pico-muted-color);
 }
 
-/* Inline reconcile row on /accounts. */
+/* Inline reconcile row on /accounts and the persistent Accounts Strip
+   (Api.View.Common.reconcileForm). */
 .reconcile-inline {
   display: flex;
   align-items: center;
@@ -426,4 +427,101 @@ details.entry-drawer > summary[role="button"]:focus-visible {
 }
 .reconcile-inline input {
   margin-block-end: 0;
+}
+
+/* Consolidated <nav>'s "Tools" disclosure menu and the global
+   "+ Transaction" button (Api.Html.page, Track UX Step UX-2). */
+details.nav-more {
+  display: inline-block;
+  margin: 0;
+}
+details.nav-more > summary {
+  inline-size: auto;
+}
+.nav-add-tx {
+  inline-size: auto;
+  margin: 0;
+  padding: 0.35rem 0.85rem;
+}
+
+/* Persistent Accounts Strip (Api.View.Common.accountsStripAside) — an
+   <aside>, never a second <nav> (fragment-vs-page tests tell the two
+   apart by that element's absence). */
+#accounts-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.25rem;
+  padding: 0.6rem 1rem;
+  margin-block-end: var(--pico-spacing);
+  background-color: var(--pico-card-background-color);
+  border-block-end: 1px solid var(--pico-muted-border-color);
+}
+.strip-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+.strip-group-label {
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--pico-muted-color);
+}
+.strip-acc {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+.strip-acc-link {
+  display: inline-flex;
+  gap: 0.4rem;
+  text-decoration: none;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.strip-acc-meta {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--pico-muted-color);
+  white-space: nowrap;
+}
+.strip-uncleared-badge {
+  color: var(--pico-primary);
+}
+details.strip-reconcile-drawer {
+  margin: 0;
+}
+details.strip-reconcile-drawer > summary {
+  inline-size: auto;
+  padding: 0.15rem 0.5rem;
+}
+details.strip-reconcile-drawer > form {
+  margin-block-start: 0.4rem;
+}
+
+/* Global "+ Transaction" dialog (Api.Html.globalTxDialog, Track UX
+   Step UX-2) — Pico v2 already styles a bare <dialog>; just enough
+   here to position its own header/close button. */
+dialog.quick-tx-dialog > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-block-end: var(--pico-spacing);
+}
+.close-dialog {
+  inline-size: auto;
+  margin: 0;
+  padding: 0.2rem 0.6rem;
+  background: none;
+  border: none;
+  font-size: 1.1rem;
+  line-height: 1;
+  color: var(--pico-muted-color);
+}
+.close-dialog:hover,
+.close-dialog:focus {
+  color: var(--pico-color);
+  background: none;
 }

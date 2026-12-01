@@ -13,6 +13,13 @@ module Api.View.Common
   , archiveToggleButton
   , tableWrapper
 
+    -- * Persistent Accounts Strip (Track UX Step UX-2)
+  , accountsStripAside
+  , accountsStripAsideWithBanner
+  , pageWithStrip
+  , pageOrFragmentWithStrip
+  , reconcileForm
+
     -- * Id rendering
   , idText
   , accountIdText
@@ -28,25 +35,49 @@ module Api.View.Common
   , lookupNameOrDash
   ) where
 
+import Control.Monad (unless, when)
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import Data.Time (UTCTime)
+import Data.Time.Format (defaultTimeLocale, formatTime)
 import Lucid
+import Lucid.Base (makeAttribute)
 
-import Api.Html (ariaLabel_, csrfForm_, hxConfirm_, hxPost_, hxSwap_, hxTarget_)
+import Api.Html
+  ( ariaLabel_
+  , csrfForm_
+  , errorBanner
+  , hxConfirm_
+  , hxPost_
+  , hxSwap_
+  , hxSwapOob_
+  , hxTarget_
+  , pageShell
+  , successBanner
+  , xData_
+  , xModel_
+  , xOn_
+  , xText_
+  )
 import Api.Middleware (CsrfToken)
+import Api.Money (centsToEuroText)
+import Db.Transaction (AccountStripItem (..))
 import Domain.Account (Account)
+import qualified Domain.Account as Account (isArchived, isOnBudget)
 import Domain.Category (Category, CategoryGroup)
 import Domain.Types
   ( AccountId (AccountId)
   , CategoryGroupId (CategoryGroupId)
   , CategoryId (CategoryId)
+  , Cents
   , RecurringRuleId (RecurringRuleId)
   , TransactionId (TransactionId)
   , YearMonth
+  , centsValue
   , nextYearMonth
   , prevYearMonth
   , yearMonthToText
@@ -113,6 +144,139 @@ archiveToggleButton csrf routeBase hxTargetSel isArchived confirmMsg
 tableWrapper :: Text -> Html () -> Html ()
 tableWrapper label =
   div_ [class_ "table-wrapper", tabindex_ "0", role_ "region", ariaLabel_ label]
+
+-- * Persistent Accounts Strip (Track UX Step UX-2)
+
+-- | 'Api.Html.page', with the persistent Accounts Strip rendered
+-- between the header\/nav and @\<main\>@ — every full-page load on
+-- @\/budget@\/@\/transactions@\/@\/reports@\/@\/accounts@\/@\/recurring@\/
+-- @\/import@ goes through this instead of 'Api.Html.page' directly.
+pageWithStrip :: CsrfToken -> Text -> [AccountStripItem] -> Html () -> Html ()
+pageWithStrip csrf title items = pageShell csrf title (accountsStripAside False csrf items)
+
+-- | Like 'Api.Html.pageOrFragment', but for a page that also carries
+-- the Accounts Strip: a full (non-HTMX) load gets 'pageWithStrip';
+-- an HTMX response gets just @content@ plus an out-of-band
+-- @accountsStripAside True@ sibling, so a balance-mutating response
+-- from @\/accounts\/*@\/@\/transactions\/*@\/@\/import\/commit@ keeps
+-- @#accounts-strip@ in sync without that strip ever being the
+-- triggering form's own @hx-target@.
+pageOrFragmentWithStrip :: CsrfToken -> Maybe Text -> Text -> [AccountStripItem] -> Html () -> Html ()
+pageOrFragmentWithStrip csrf (Just "true") _     items content = content <> accountsStripAside True csrf items
+pageOrFragmentWithStrip csrf _             title items content = pageWithStrip csrf title items content
+
+-- | The @\<aside id="accounts-strip"\>@ itself — every active (and
+-- every archived-but-still-non-zero, per 'Db.Transaction.loadAccountsStripSnapshot')
+-- account, grouped under @On-Budget@\/@Tracking@\/@Archived@ (never a
+-- second @\<nav\>@: fragment-vs-page tests tell the two apart by that
+-- element's absence). @isOob@ attaches @hx-swap-oob="outerHTML"@ so
+-- this same markup can also ride along, out-of-band, inside an
+-- unrelated HTMX response (see 'pageOrFragmentWithStrip'). No banner
+-- slot of its own — see 'accountsStripAsideWithBanner'.
+accountsStripAside :: Bool -> CsrfToken -> [AccountStripItem] -> Html ()
+accountsStripAside isOob csrf = accountsStripAsideWithBanner isOob csrf Nothing Nothing
+
+-- | Like 'accountsStripAside', but with @errorBanner err <> successBanner
+-- successMsg@ rendered *inside* @\<aside id="accounts-strip"\>@, before
+-- the @.strip-group@s (UX2-01) — so a response whose own @hx-target@ is
+-- @#accounts-strip@ itself (reconciling from the strip's own drawer,
+-- 'Api.Accounts.reconcileAccountHandler') carries exactly one root
+-- element to swap via @hx-swap="outerHTML"@, instead of a banner
+-- sibling that would otherwise stack up above the strip on every
+-- subsequent swap (each one only ever replacing the @\<aside\>@ it
+-- lands inside of, never the stray banner left outside it).
+accountsStripAsideWithBanner :: Bool -> CsrfToken -> Maybe Text -> Maybe Text -> [AccountStripItem] -> Html ()
+accountsStripAsideWithBanner isOob csrf err successMsg items =
+  aside_ (id_ "accounts-strip" : [hxSwapOob_ "outerHTML" | isOob]) $ do
+    errorBanner err
+    successBanner successMsg
+    stripGroup "On-Budget" csrf (filter (\i -> Account.isOnBudget i.account && not (Account.isArchived i.account)) items)
+    stripGroup "Tracking" csrf (filter (\i -> not (Account.isOnBudget i.account) && not (Account.isArchived i.account)) items)
+    stripGroup "Archived" csrf (filter (Account.isArchived . (.account)) items)
+
+-- | One group heading plus its chips — omitted entirely when empty, so
+-- an all-on-budget (or brand new, onboarding) ledger never shows a
+-- bare "Tracking"\/"Archived" heading over nothing.
+stripGroup :: Text -> CsrfToken -> [AccountStripItem] -> Html ()
+stripGroup _ _ [] = mempty
+stripGroup label csrf items =
+  div_ [class_ "strip-group"] $ do
+    span_ [class_ "strip-group-label"] (toHtml label)
+    mapM_ (stripChip csrf) items
+
+-- | One account's chip: name + live balance (linking to its own
+-- @\/transactions?account=\<id\>@ filter), its reconciliation status,
+-- an "N uncleared" badge when that's non-zero, and — for a non-archived
+-- account — an inline, progressive-disclosure reconcile drawer reusing
+-- 'reconcileForm'.
+stripChip :: CsrfToken -> AccountStripItem -> Html ()
+stripChip csrf item = div_ [class_ "strip-acc"] $ do
+  a_ [class_ "strip-acc-link", href_ ("/transactions?account=" <> accountIdText item.account.id)] $ do
+    toHtml item.account.name
+    " "
+    span_ [class_ "amount"] (toHtml (centsToEuroText item.balance))
+  p_ [class_ "strip-acc-meta"] $ do
+    toHtml (reconciledStatusText item.account.lastReconciledAt)
+    when (item.unclearedCount > 0) $
+      span_ [class_ "strip-uncleared-badge"] (toHtml (" " <> Text.pack (show item.unclearedCount) <> " uncleared"))
+  unless (Account.isArchived item.account) $
+    details_ [class_ "strip-reconcile-drawer"] $ do
+      summary_ [role_ "button", class_ "secondary outline btn-sm"] "Reconcile"
+      reconcileForm csrf "#accounts-strip" "accounts-strip" item.clearedBalance item.account
+
+-- | "Reconciled YYYY-MM-DD", or "Never reconciled" — see
+-- 'Domain.Account.Account''s @lastReconciledAt@ field.
+reconciledStatusText :: Maybe UTCTime -> Text
+reconciledStatusText Nothing = "Never reconciled"
+reconciledStatusText (Just t) = "Reconciled " <> Text.pack (formatTime defaultTimeLocale "%Y-%m-%d" t)
+
+-- | Compares against a precomputed 'Domain.Budget.clearedBalance'
+-- server-side ('Api.Accounts.reconcileAccountHandler') — signed (an
+-- overdrawn checking account or a negative-balance liability can
+-- reconcile too, Architect review S-2.2), with a live Alpine
+-- @reconcileCalc@ wrapper that shows @Cleared − Statement =
+-- Difference@ as the user types, before they even click "Reconcile" —
+-- purely a preview; the server-side comparison is still what decides
+-- whether anything actually gets written. Shared by 'Api.View.Accounts'
+-- (targeting @#accounts-content@, no @returnTo@) and 'stripChip'
+-- (targeting @#accounts-strip@ itself, with @returnTo="accounts-strip"@
+-- so 'Api.Accounts.reconcileAccountHandler' knows to render back just
+-- the strip instead of the full Accounts page content) — moved here
+-- from 'Api.View.Accounts' (Track UX Step UX-2) purely so both call
+-- sites can share it without an import cycle (that module itself
+-- imports this one).
+reconcileForm :: CsrfToken -> Text -> Text -> Cents -> Account -> Html ()
+reconcileForm csrf hxTargetSel returnToValue cleared acc =
+  let routePath = "/accounts/" <> accountIdText acc.id <> "/reconcile"
+  in csrfForm_
+       csrf
+       [ method_ "post"
+       , action_ routePath
+       , hxPost_ routePath
+       , hxTarget_ hxTargetSel
+       , hxSwap_ "outerHTML"
+       , xData_ "reconcileCalc()"
+       , dataClearedCents_ (Text.pack (show (centsValue cleared)))
+       ]
+       $ do
+         unless (Text.null returnToValue) (input_ [type_ "hidden", name_ "returnTo", value_ returnToValue])
+         div_ [class_ "reconcile-inline"] $ do
+           input_
+             [ type_ "text"
+             , name_ "statementBalance"
+             , placeholder_ "Statement balance"
+             , xModel_ "statementBalance"
+             , xOn_ "input" "recalc()"
+             ]
+           button_ [type_ "submit", class_ "secondary outline btn-sm"] "Reconcile"
+           p_ [xText_ "differenceLabel"] ""
+
+-- | @data-cleared-cents@ — the account's current 'clearedBalance', in
+-- integer cents, for 'reconcileForm'\'s Alpine component to read
+-- without re-deriving it (and without doing its own currency math on
+-- anything other than whatever the user is currently typing).
+dataClearedCents_ :: Text -> Attribute
+dataClearedCents_ = makeAttribute "data-cleared-cents"
 
 -- | Shared by every @*IdText@ below: a raw database key rendered as
 -- plain decimal text, for building route paths and hidden form fields.

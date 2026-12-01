@@ -224,12 +224,60 @@ document.addEventListener('alpine:init', () => {
   }));
 });
 
-// Global keyboard shortcuts for the <details> entry drawers on
-// /transactions (Api.Transactions.newInflowForm/newSpendingForm/
-// newTransferForm): n/i/t open one, Escape closes whichever is open.
-// Plain DOM, not an Alpine component — this has no per-element state
-// of its own, just document-level key handling, so it runs
-// independently of Alpine's lifecycle entirely.
+// Opens one of the <details> entry drawers on /transactions
+// (Api.Transactions.newInflowForm/newSpendingForm/newTransferForm),
+// mimicking the native exclusive-<details> behavior the
+// `name="entry-drawer"` attribute (Api.Transactions) asks browsers
+// for, so keyboard shortcuts behave identically even in a browser
+// without HTMLDetailsElement.prototype.name support.
+function openEntryDrawer(details) {
+  document.querySelectorAll('details.entry-drawer[open]').forEach((open) => {
+    if (open !== details) open.open = false;
+  });
+  details.open = true;
+  const firstField = details.querySelector('input:not([type="hidden"]), select');
+  if (firstField) firstField.focus();
+}
+
+// The global "+ Transaction" dialog (Api.Html's <dialog
+// id="global-tx-dialog">, Track UX Step UX-2): a native <dialog>, not
+// an Alpine component — showModal()/Escape-to-close are both already
+// handled by the browser itself, so there's no focus trap to get
+// wrong by hand. One delegated click listener covers every page
+// (#global-add-tx-btn lives in the shared nav, present on every page)
+// and every dialog's own close button (data-close-dialog, in case a
+// future dialog besides #global-tx-dialog needs the same pattern).
+document.addEventListener('click', (event) => {
+  const addBtn = event.target.closest('#global-add-tx-btn');
+  if (addBtn) {
+    const dialog = document.getElementById('global-tx-dialog');
+    if (dialog) {
+      htmx.ajax('GET', addBtn.dataset.quickAddUrl, '#global-tx-body');
+      dialog.showModal();
+    }
+    return;
+  }
+  const closeBtn = event.target.closest('[data-close-dialog]');
+  if (closeBtn) {
+    const dialog = document.getElementById(closeBtn.dataset.closeDialog);
+    if (dialog) dialog.close();
+  }
+});
+
+// Focuses the quick-add panel's first field once it's actually
+// swapped into #global-tx-body (Api.Transactions.quickAddHandler) —
+// checked by id so this doesn't steal focus from an unrelated swap
+// elsewhere on the page.
+document.addEventListener('htmx:afterSwap', (event) => {
+  if (event.target.id !== 'global-tx-body') return;
+  const firstField = event.target.querySelector('input:not([type="hidden"]), select');
+  if (firstField) firstField.focus();
+});
+
+// Global keyboard shortcuts: n/i/t open an entry drawer, Escape closes
+// whichever is open. Plain DOM, not an Alpine component — this has no
+// per-element state of its own, just document-level key handling, so
+// it runs independently of Alpine's lifecycle entirely.
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     document.querySelectorAll('details[open]').forEach((details) => {
@@ -240,11 +288,30 @@ document.addEventListener('keydown', (event) => {
 
   const target = event.target;
   const isTyping =
-    target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
+    target &&
+    (target.tagName === 'INPUT' ||
+      target.tagName === 'TEXTAREA' ||
+      target.tagName === 'SELECT' ||
+      target.isContentEditable);
   if (isTyping || event.metaKey || event.ctrlKey || event.altKey) return;
 
+  // "n" prefers the /transactions toolbar's own drawer when it's on
+  // the page; everywhere else it opens the global +Transaction dialog
+  // instead (Track UX Step UX-2) — "i"/"t" stay /transactions-only,
+  // since the global dialog's own quick-add panel already offers all
+  // three forms together.
+  if (event.key === 'n') {
+    const expenseDetails = document.getElementById('new-expense-details');
+    if (expenseDetails) {
+      openEntryDrawer(expenseDetails);
+    } else {
+      const addBtn = document.getElementById('global-add-tx-btn');
+      if (addBtn) addBtn.click();
+    }
+    return;
+  }
+
   const detailsIdByKey = {
-    n: 'new-expense-details',
     i: 'new-inflow-details',
     t: 'new-transfer-details',
   };
@@ -252,15 +319,5 @@ document.addEventListener('keydown', (event) => {
   if (!detailsId) return;
 
   const details = document.getElementById(detailsId);
-  if (!details) return;
-  // Mimics the native exclusive-<details> behavior the `name="entry-drawer"`
-  // attribute (Api.Transactions) asks browsers for, so keyboard shortcuts
-  // behave identically even in a browser without
-  // HTMLDetailsElement.prototype.name support.
-  document.querySelectorAll('details.entry-drawer[open]').forEach((open) => {
-    if (open !== details) open.open = false;
-  });
-  details.open = true;
-  const firstField = details.querySelector('input:not([type="hidden"]), select');
-  if (firstField) firstField.focus();
+  if (details) openEntryDrawer(details);
 });
