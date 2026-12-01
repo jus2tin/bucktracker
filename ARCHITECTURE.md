@@ -249,14 +249,19 @@ impossible to *construct*, rather than validating it after the fact.
   record fields under module-local `DuplicateRecordFields` +
   `NoFieldSelectors`. The only way to build one from outside `Domain/`
   is through a smart constructor (`mkAccount`, `mkYearMonth`,
-  `mkRecurringRule`, `mkInflowTransaction`, `mkSpendingTransaction`,
+  `mkPositiveCents`, `mkDayOfMonth`, `mkMonthOfYear`, `mkIban`,
+  `mkNonEmptyName`, `mkRecurringSchedule`, `mkRecurringRule`,
+  `mkInflowTransaction`, `mkSpendingTransaction`,
   `mkTransferPair`) that validates as it goes (`mkYearMonth` bounds
   months to `1..12` and years to `1900..2200` via `InvalidMonth` /
-  `InvalidYear`; `Domain.Validation.nonEmptyName` trims whitespace,
+  `InvalidYear`, and `dayToYearMonth` clamps untrusted `Day`s to
+  `[1900, 2200]`; `Domain.Validation.nonEmptyName` trims whitespace,
   caps names at `80` characters, and rejects control characters;
-  `mkTransferPair` enforces strictly positive amounts via
-  `TransferAmountMustBePositive`), or — for the `Db` layer reading
-  already-valid data back out of storage — a clearly-named
+  `RecurringSchedule` seals monthly vs. quarterly/annual `MonthOfYear`
+  anchors alongside `PositiveCents`, `DayOfMonth`, `Iban`, and
+  `RecurringRuleDraft`; `mkTransferPair` enforces strictly positive
+  amounts via `TransferAmountMustBePositive`), or — for the `Db` layer
+  reading already-valid data back out of storage — a clearly-named
   `unsafeReconstruct*` function that skips validation on purpose and
   says so in its name. External callers read fields via read-only
   `GHC.Records.HasField` instances (`OverloadedRecordDot`, e.g.
@@ -574,13 +579,17 @@ sides:
     (`reconcileCell`) before those rows were reconciled.
   - A **category** cannot be archived while its folded
     `Domain.Budget.available` balance is non-zero in the current month
-    **or any future month** (`Api.Categories.archiveCategoryHandler` via
-    `hasNonZeroBalanceFromNowOn`, using `Domain.Budget.monthsThrough` +
-    `rolloverMonths` across all months `>= today`, preventing future
-    assignments from being stranded). On `/budget`, archived categories
-    with zero `Carried In`, `Assigned`, `Activity`, and `Available` are
-    hidden from the table while remaining inside `rolloverMonths` so
-    Invariant 1 holds across the entire ledger history.
+    **or any future month** (`CategoryHasNonZeroBalance`) **or** while
+    any active `RecurringRule` targets it (`CategoryHasActiveRecurringRules`),
+    both checked atomically inside `Db.Budget.archiveCategoryIfClean`
+    (`withImmediateTransactionE`, called by
+    `Api.Categories.archiveCategoryHandler` using `monthsThrough` +
+    `rolloverMonths` across all months `>= today` plus
+    `Db.Category.hasActiveRecurringRules`), preventing stranded future
+    assignments or orphaned recurring obligations. On `/budget`,
+    archived categories with zero `Carried In`, `Assigned`, `Activity`,
+    and `Available` are hidden from the table while remaining inside
+    `rolloverMonths` so Invariant 1 holds across the entire ledger history.
   - A **category group** cannot be archived while any child category in
     it is still active (`Api.Categories.archiveCategoryGroupHandler` ->
     atomic `Db.Category.archiveCategoryGroupIfEmpty`).
@@ -624,20 +633,20 @@ The ABN AMRO bank-statement importer (`Track C`) is structured around pure parsi
 
 ### Historical reporting and zero-JS SVG charts (/reports)
 
-- **Pure integer reporting engine (`src/Domain/Report.hs`):** `buildNetWorthSeries` (including archived accounts per the Historical Truth Rule, partitioning `nwpTotalAssets` and `nwpTotalDebts`), `buildSpendingBreakdown` (on-budget `Categorized` lines with refund netting before group flooring), and `buildCashFlowSeries` (`excludeOpening` toggle filtering `"Opening Balance"` payees) all run strictly in `Cents` and integer `BasisPoints` (`allocateBasisPoints` largest-remainder allocation) with zero `Double`/`Float`.
+- **Pure integer reporting engine (`src/Domain/Report.hs`):** `buildAccountSnapshots` (`sweepBalances` over per-account ascending deltas, supporting non-consecutive gap months), `buildNetWorthSeries` (including archived accounts per the Historical Truth Rule, partitioning `totalAssets` and `totalDebts`), `buildSpendingBreakdown` (on-budget `Categorized` lines with refund netting before group flooring), and `buildCashFlowSeries` (`OpeningBalancePolicy`: `IncludeOpeningBalances | ExcludeOpeningBalances` toggle filtering `"Opening Balance"` payees) all run strictly in `Cents` and integer `BasisPoints` (`allocateBasisPoints` largest-remainder allocation and `clampToInt64`-bounded `ratioBasisPoints`) with zero `Double`/`Float`.
 - **Zero-JS inline SVG & handler (`src/Api/Svg.hs`, `src/Api/Reports.hs`, `src/Api/Money.hs`, `static/app.css`):** `Api.Svg` renders integer-scaled `<svg>` charts via `Lucid.Base` without inline `style="..."` attributes or extra Cabal dependencies, styled exclusively via semantic CSS classes in `static/app.css`. `GET /reports` loads `accounts`, `groups`, `categories`, and `transactions` inside a single `withConn` + `withReadSnapshot` and renders KPI cards, the net-worth chart + account snapshot table, monthly spending breakdown, and cash-flow table.
 
 ### Recurring obligations & sinking funds (/recurring)
 
 - **Orthogonal schedule & clean-ledger design (`migrations/0004_recurring_rules.sql`, `DECISIONS.md` §10/§13):** `recurring_rules` stores `name`, `payee_match`, `target_category_id` (`ON DELETE RESTRICT`), `amount` (`> 0`), `cadence` (`'monthly' | 'quarterly' | 'annual'`), `expected_day` (`1..31`), cadence-coupled `anchor_month`, `is_fixed_obligation`, and nullable `archived_at`. Rules never generate phantom/synthetic `transactions` rows.
-- **Pure sinking-fund & funding engine (`src/Domain/Recurring.hs`):** `mkRecurringRule` / `validateRecurringInputs` guard construction (`RecurringRule` sealed behind read-only `HasField` instances); `clampDayInMonth` clamps expected days `1..31` to calendar month length; `monthlyAccrualForMonth` slices quarterly (`3`) and annual (`12`) amounts with `Domain.Types.splitEvenly` so every consecutive `n`-month billing cycle sums to exact `rule.amount`; `baselineMonthlyAmount` (`fixedObligationMonthlyBaseline` / `discretionaryMonthlyBaseline`) performs pooled `Integer` ceiling division `ceil((12*M + 4*Q + A) / 12)`; `evaluateRecurringMonth` derives `StatusPaid` (case-insensitive `rule.payeeMatch` infix on a negative `Categorized` outflow line in the target category during `ym`), `StatusFunded` (category `cm.assigned >= sum(accruals)`), or `StatusDue`; and `computeFundingPlan` (`FundFixedOnly` / `FundAll`) computes an idempotent, non-reducing per-category target assignment map.
-- **Atomic persistence & PRG HTTP layer (`src/Db/Recurring.hs`, `src/Db/Field.hs`, `src/Api/Recurring.hs`, `static/app.css`):** `Db.Recurring` provides CRUD (verifying `isActiveCategory` inside `withImmediateTransaction`), idempotent `archiveRecurringRule`/`unarchiveRecurringRule`, and atomic `applyFundingPlan` calling only `Db.Assignment.setAssignment`. `GET /recurring` runs inside one `withConn` + `withReadSnapshot`; mutations use `csrfForm_` + `303 See Other` PRG redirects (or `400`/`404` `errorBanner` full-page responses) and pure-CSS status badges (`.badge-status`, `.badge-paid`, `.badge-funded`, `.badge-due`).
+- **Pure sinking-fund & funding engine (`src/Domain/Recurring.hs`):** `mkRecurringRule` / `validateRecurringInputs` / `mkRecurringSchedule` guard construction (`RecurringRule` sealed behind read-only `HasField` instances with `PositiveCents`, `DayOfMonth`, and algebraic `RecurringSchedule`, plus `RecurringRuleDraft` input records); `clampDayInMonth` clamps expected days `1..31` to calendar month length; `monthlyAccrualForMonth` slices quarterly (`3`) and annual (`12`) amounts with `Domain.Types.splitEvenly` so every consecutive `n`-month billing cycle sums to exact `rule.amount`; `baselineMonthlyAmount` (`fixedObligationMonthlyBaseline` / `discretionaryMonthlyBaseline`) performs pooled `Integer` ceiling division `ceil((12*M + 4*Q + A) / 12)`; `evaluateRecurringMonth` excludes archived-target rules and derives `StatusPaid` (case-insensitive non-blank `rule.payeeMatch` infix on a negative `Categorized` outflow line in the target category during `ym`), `StatusFunded` (category `cm.assigned >= sum(accruals)`), or `StatusDue`; and `computeFundingPlan` (`FundFixedOnly` / `FundAll`) computes an idempotent, non-reducing per-category target assignment map.
+- **Atomic persistence & PRG HTTP layer (`src/Db/Recurring.hs`, `src/Db/Field.hs`, `src/Api/Recurring.hs`, `static/app.css`):** `Db.Recurring` provides CRUD via `RawRecurringRuleRow` / `assembleRecurringRule` (single-row `isActiveCategory` inside `withImmediateTransaction`), idempotent `archiveRecurringRule`, guarded `unarchiveRecurringRule` inside `withImmediateTransactionE` (`Left ArchivedTargetCategory` if target category is archived/missing), and atomic `applyFundingPlan` calling only `Db.Assignment.setAssignment`. `GET /recurring` runs via `Db.Budget.loadBudgetHistory`; mutations use `csrfForm_` + `303 See Other` PRG redirects (or `400`/`404` `errorBanner` full-page responses) and pure-CSS status badges (`.badge-status`, `.badge-paid`, `.badge-funded`, `.badge-due`).
 
 ## Where do I change X?
 
 | I want to... | Touch these files |
 |---|---|
-| Change `/reports` math, SVG charts, KPI cards, or spending breakdown | `src/Domain/Report.hs` (`BasisPoints`, `buildNetWorthSeries`, `buildSpendingBreakdown`, `buildCashFlowSeries`); `src/Api/Svg.hs` (pure-`Integer` SVG combinators); `src/Api/Reports.hs` (`GET /reports` handler) & `src/Api/View/Reports.hs` (Lucid views, using `Api.View.Common.kpiCard`); `src/Api/Money.hs` (`basisPointsToPercentText`); `static/app.css` (`.kpi-*`, `.chart-*`); `test/{Domain/ReportSpec,Api/ReportsSpec}.hs` |
+| Change `/reports` math, SVG charts, KPI cards, or spending breakdown | `src/Domain/Report.hs` (`BasisPoints`, `buildAccountSnapshots`, `buildNetWorthSeries`, `buildSpendingBreakdown`, `OpeningBalancePolicy`, `buildCashFlowSeries`); `src/Api/Svg.hs` (pure-`Integer` SVG combinators); `src/Api/Reports.hs` (`GET /reports` handler) & `src/Api/View/Reports.hs` (Lucid views, using `Api.View.Common.kpiCard`); `src/Api/Money.hs` (`basisPointsToPercentText`); `static/app.css` (`.kpi-*`, `.chart-*`); `test/{Domain/ReportSpec,Api/ReportsSpec}.hs` |
 | Parse a new bank statement format, change `ImportHash` rules, or edit `/import` preview/commit | `src/Domain/Import.hs` and `src/Domain/Import/{Camt053,AbnTab}.hs` (pure parsers & hashes); `src/Db/Import.hs` (`classifyDuplicates`, `commitImportBatch`); `src/Api/Import.hs` (`parseMultipartCached`, upload/preview/commit, `resolveCommitRow`, `ibanConflict`) & `src/Api/View/Import.hs` (Lucid views, `matchingAccount`); `src/Api/Middleware.hs` (multipart CSRF, `Vault` cache, body caps); `static/app.js` (`importPreview`); `test/{Domain,Db,Api}/ImportSpec.hs` |
 | Add a field to `Account` (or `Category`/`CategoryGroup`) | New numbered file in `migrations/` (the column); `src/Domain/Account.hs` (the `_acc*` field, read-only `HasField` instance, `mkAccount`, `unsafeReconstructAccount`); `src/Db/Field.hs` if it's a new scalar type; `src/Db/Account.hs` (the `FromRow` instance and every `SELECT`/`INSERT`); `src/Api/Accounts.hs` (form decoding/handler) & `src/Api/View/Accounts.hs` (the HTML form field and table column) |
 | Change what happens at month rollover (e.g. partial carry, a cap) | `src/Domain/Budget.hs` (`rolloverCategoryMonth`, `rolloverMonths`); `src/Db/Budget.hs` (`loadBudgetHistory`); `test/Domain/BudgetSpec.hs` (the QuickCheck properties — change the law, change the test); `DECISIONS.md` §3/§5 (the invariant is written down there — keep it honest) |
@@ -656,4 +665,4 @@ The ABN AMRO bank-statement importer (`Track C`) is structured around pure parsi
 | Change what deleting/editing a transaction allows or blocks | `src/Db/Transaction.hs` facade -> `src/Db/Transaction/{Row,Query,Write,Edit}.hs` — `withReplaceable` (over `withImmediateTransactionE` + `transferSiblingsOf` lock check), `deleteTransaction`, `updateInflow`/`updateSpending`/`updateTransfer` (`preservedImportHash`, `expectInflow`/`expectCategorized`/`expectTransferLeg`, in-tx `requireActiveAccount*`/`requireActiveCategory*`); `src/Api/View/Transactions.hs` (`isLockedTransaction`) & `src/Api/Transactions.hs` (`movesOntoArchived*`); `src/Domain/Error.hs` (`CannotModifyReconciledTransaction`, `TransactionKindMismatch`, `UnknownAccountId`, `ArchivedAccount`, `ArchivedCategory`); `test/Db/TransactionSpec.hs` |
 | Change month navigation, the local-date default, or add it to a new page | `src/Api/Monad.hs` (`localToday`, `resolveViewedMonth` — shared by every page with a `?month=`); `src/Domain/Types.hs` (`mkYearMonth` `[1900, 2200]` year bound, `yearMonthToText`/`parseYearMonth`); `src/Domain/Parse.hs` (`parseIsoDashedDate`); `src/Api/View/Common.hs` (`monthNav`, `monthNavWithSuffix` — deliberately a `<ul>`, never a `<nav>` — see "Month navigation, local dates, and the account filter") |
 | Change the account filter on `/transactions`, or add one to another page | `src/Api/Transactions.hs` (`parseAccountFilterText`, `QueryParam "account" Text`) & `src/Api/View/Transactions.hs` (`accountFilterBanner`); linked from `src/Api/View/Accounts.hs`'s `accountRow` |
-| Change what archiving/unarchiving an account, category, or group allows or blocks | `src/Db/Account.hs` (`archiveAccount`, `archiveAccountIfClean`, `unarchiveAccount`); `src/Db/Category.hs` (`archiveCategoryGroup`, `archiveCategoryGroupIfEmpty`, `unarchiveCategoryGroup`, `archiveCategory`, `unarchiveCategory`, `insertCategory`'s `ArchivedCategoryGroup` check); `src/Db/Assignment.hs` (`setAssignmentIfActive`); `src/Api/Accounts.hs` (`archiveAccountHandler`, `unarchiveAccountHandler`) & `src/Api/View/Accounts.hs` (`reconcileCell`); `src/Api/Categories.hs` (`archiveCategoryGroupHandler`, `archiveCategoryHandler`, `hasNonZeroBalanceFromNowOn`); `src/Api/Budget.hs` (`assignHandler`) & `src/Api/View/Budget.hs` (`isVisible`); `src/Api/View/Common.hs` (`archiveToggleButton`); `src/Api/Transactions.hs` (`create*Handler`, `movesOntoArchived*`) & `src/Api/View/Transactions/Forms.hs` (`accountChoices`, `categoryChoices`) |
+| Change what archiving/unarchiving an account, category, or group allows or blocks | `src/Db/Account.hs` (`archiveAccount`, `archiveAccountIfClean`, `unarchiveAccount`); `src/Db/Category.hs` (`archiveCategoryGroup`, `archiveCategoryGroupIfEmpty`, `unarchiveCategoryGroup`, `archiveCategory`, `hasActiveRecurringRules`, `unarchiveCategory`, `insertCategory`'s `ArchivedCategoryGroup` check); `src/Db/Budget.hs` (`archiveCategoryIfClean`); `src/Db/Assignment.hs` (`setAssignmentIfActive`); `src/Db/Recurring.hs` (`unarchiveRecurringRule` `ArchivedTargetCategory` guard); `src/Api/Accounts.hs` (`archiveAccountHandler`, `unarchiveAccountHandler`) & `src/Api/View/Accounts.hs` (`reconcileCell`); `src/Api/Categories.hs` (`archiveCategoryGroupHandler`, `archiveCategoryHandler`); `src/Api/Budget.hs` (`assignHandler`) & `src/Api/View/Budget.hs` (`isVisible`); `src/Api/View/Common.hs` (`archiveToggleButton`); `src/Api/Transactions.hs` (`create*Handler`, `movesOntoArchived*`) & `src/Api/View/Transactions/Forms.hs` (`accountChoices`, `categoryChoices`) |

@@ -19,6 +19,10 @@ module Domain.Report
   , NetWorthPoint (..)
   , buildNetWorthSeries
 
+    -- * Per-account snapshots
+  , AccountSnapshot (..)
+  , buildAccountSnapshots
+
     -- * Monthly spending breakdown
   , CategorySpending (..)
   , GroupSpending (..)
@@ -26,6 +30,7 @@ module Domain.Report
 
     -- * Monthly cash flow
   , CashFlowMonth (..)
+  , OpeningBalancePolicy (..)
   , buildCashFlowSeries
   ) where
 
@@ -36,11 +41,11 @@ import qualified Data.Map.Strict as Map
 import Data.Ord (Down (Down))
 import qualified Data.Set as Set
 import Domain.Account (Account, isOnBudget)
-import Domain.Budget (accountBalance)
 import Domain.Category (Category, CategoryGroup)
-import Domain.Transaction (Categorization (..), Transaction, TransactionLine (..))
+import Domain.Transaction (Categorization (..), Transaction, TransactionLine (..), transactionAmount)
 import Domain.Types
-  ( Cents
+  ( AccountId
+  , Cents
   , CategoryGroupId
   , CategoryId
   , YearMonth
@@ -69,10 +74,25 @@ zeroBp = BasisPoints 0
 -- there's no set of sibling shares this has to sum exactly against, so
 -- ordinary integer division is enough. @denominator <= 0@ has no
 -- meaningful ratio and returns 'zeroBp' rather than dividing by zero.
+-- The division itself happens in unbounded 'Integer' (so it can never
+-- overflow), but the result is then clamped (AUDIT-30) before landing
+-- in the 'Int64'-backed 'BasisPoints' — an extreme ratio (e.g. a tiny
+-- denominator against a large numerator) saturates at the 'Int64'
+-- bound instead of silently wrapping around to a bogus sign.
 ratioBasisPoints :: Cents -> Cents -> BasisPoints
 ratioBasisPoints numerator denominator
   | denominator <= zeroCents = zeroBp
-  | otherwise = BasisPoints (fromInteger (quot (toInteger (centsValue numerator) * 10000) (toInteger (centsValue denominator))))
+  | otherwise = BasisPoints (clampToInt64 (quot (toInteger (centsValue numerator) * 10000) (toInteger (centsValue denominator))))
+
+-- | Saturates an unbounded 'Integer' to the 'Int64' range instead of
+-- 'fromInteger'\'s silent wraparound (AUDIT-30) — used wherever a
+-- derived ratio could, in principle, exceed what an 'Int64'-backed
+-- type can represent.
+clampToInt64 :: Integer -> Int64
+clampToInt64 n
+  | n > toInteger (maxBound :: Int64) = maxBound
+  | n < toInteger (minBound :: Int64) = minBound
+  | otherwise = fromInteger n
 
 -- | Deterministic largest-remainder allocation (R-4): every row with a
 -- non-negative amount gets a share of @total@ in basis points, and
@@ -87,21 +107,24 @@ ratioBasisPoints numerator denominator
 allocateBasisPoints :: Cents -> [(k, Cents)] -> [(k, BasisPoints)]
 allocateBasisPoints total rows
   | total <= zeroCents || null rows = [(k, zeroBp) | (k, _) <- rows]
-  | otherwise = [(k, bpFor idx) | (idx, (k, _)) <- indexed]
+  | otherwise = [(k, bpFor idx base) | (idx, k, base, _) <- shares]
   where
-    indexed = zip [0 :: Int ..] rows
     totalI = toInteger (centsValue total)
-    shares = Map.fromList
-      [ (idx, quotRem (toInteger (centsValue amt) * 10000) totalI)
-      | (idx, (_, amt)) <- indexed
+    -- Each row's (index, key, floor share, remainder) travels together
+    -- from the start (AUDIT-30), so 'bpFor' never needs to re-look the
+    -- share back up by index afterwards — the partial 'Map.!' this
+    -- used to need (every index here is guaranteed present only because
+    -- 'shares' built the map itself) is gone because there is no map.
+    shares =
+      [ (idx, k, base, remainder)
+      | (idx, (k, amt)) <- zip [0 :: Int ..] rows
+      , let (base, remainder) = quotRem (toInteger (centsValue amt) * 10000) totalI
       ]
-    baseSum = sum [b | (b, _) <- Map.elems shares]
+    baseSum = sum [b | (_, _, b, _) <- shares]
     leftover = 10000 - baseSum
-    rankedByRemainder = sortOn (\idx -> (Down (snd (shares Map.! idx)), idx)) (Map.keys shares)
-    bumped = Set.fromList (take (fromInteger (max 0 leftover)) rankedByRemainder)
-    bpFor idx =
-      let (base, _) = shares Map.! idx
-      in BasisPoints (fromInteger (base + if Set.member idx bumped then 1 else 0))
+    rankedByRemainder = sortOn (\(idx, _, _, remainder) -> (Down remainder, idx)) shares
+    bumped = Set.fromList [idx | (idx, _, _, _) <- take (fromInteger (max 0 leftover)) rankedByRemainder]
+    bpFor idx base = BasisPoints (fromInteger (base + if Set.member idx bumped then 1 else 0))
 
 -- | One month's net worth snapshot. See
 -- @docs\/phases\/track-d-reporting-spec.md@ §2.1.
@@ -116,25 +139,96 @@ data NetWorthPoint = NetWorthPoint
   , monthlyChange       :: Maybe Cents -- ^ 'Nothing' for the first point in the window; else netWorth - prev.
   } deriving stock (Eq, Show)
 
--- | Builds the net-worth time series across @months@ (ascending).
--- @accounts@ must include archived ones: filtering them out would
--- retroactively erase their historical balance from every month before
--- they were archived (the "Historical Truth Rule", spec §2.1) — this
--- function has no way to enforce that at the type level, so it simply
--- trusts every account it's given and sums all of them, archived or
--- not. @totalAssets@ and @totalDebts@ are partitioned per *account*
--- (not from the already-aggregated @onBudgetCash@/@trackingAssets@),
--- so R-2 (@totalAssets >= 0@, @totalDebts <= 0@, and their sum is
--- exactly @netWorth@) holds by construction, regardless of how the
--- on-budget/tracking split happens to net out.
+-- | One account's month-end cumulative balance at every point in
+-- @months@ — the shared bucket-once-then-running-sum computation behind
+-- both 'buildNetWorthSeries' and 'Api.View.Reports.accountSnapshotTable'
+-- (AUDIT-31), so neither has to re-filter/re-sum the whole ledger once
+-- per @(account, month)@ pair.
+data AccountSnapshot = AccountSnapshot
+  { accountId :: AccountId
+  , balances  :: [(YearMonth, Cents)]
+    -- ^ One entry per month in @months@, in the same order, each the
+    -- cumulative balance as of that month's end (i.e. including every
+    -- transaction up to and including that month, not just ones falling
+    -- inside @months@ itself — see 'buildAccountSnapshots').
+  } deriving stock (Eq, Show)
+
+-- | Every account's month-end balance across @months@ (ascending),
+-- each computed via one bucket-by-@(AccountId, YearMonth)@ pass over
+-- @txs@ followed by a running sum ('scanl'), instead of re-filtering
+-- and re-summing @txs@ from scratch for every @(account, month)@ pair
+-- (@O(T log T + M * |accounts|)@ instead of @O(M * |accounts| * T)@,
+-- AUDIT-31). @months@ is typically a trailing window, not full
+-- history, so the running sum starts from an "opening balance" — every
+-- transaction strictly before @months@'s first entry — rather than from
+-- 'zeroCents', exactly matching what re-filtering @txs@ with @date <=
+-- month@ from scratch would have included.
+buildAccountSnapshots :: [Account] -> [YearMonth] -> [Transaction] -> [AccountSnapshot]
+buildAccountSnapshots accounts months txs = map snapshotFor accounts
+  where
+    -- Every transaction's delta, bucketed by @(AccountId, YearMonth)@ and
+    -- then grouped into one ascending @(YearMonth, Cents)@ list per
+    -- account. Deliberately keyed by *every* month a transaction falls
+    -- in, not just ones present in @months@: @months@ can have
+    -- non-consecutive gaps (e.g. a trailing window sampled every few
+    -- months), and a transaction dated inside a skipped month must
+    -- still land in the next later month's cumulative balance (R-1) —
+    -- 'sweepBalances' is what actually carries it there.
+    perAccountDeltas :: Map.Map AccountId [(YearMonth, Cents)]
+    perAccountDeltas =
+      Map.map Map.toAscList $
+        Map.fromListWith (Map.unionWith (<>))
+          [ (tx.accountId, Map.singleton (dayToYearMonth tx.date) (transactionAmount tx)) | tx <- txs ]
+
+    snapshotFor a = AccountSnapshot
+      { accountId = a.id
+      , balances  = sweepBalances (Map.findWithDefault [] a.id perAccountDeltas) months
+      }
+
+    -- Walks @months@ (ascending) and one account's deltas (also
+    -- ascending) in lockstep, folding every not-yet-consumed delta dated
+    -- on or before the current month into the running total before
+    -- emitting it. Because @span@ only ever looks at the *unconsumed*
+    -- prefix of @deltas@, each delta is folded in exactly once and the
+    -- whole sweep costs @O(|deltas| + |months|)@ per account, not
+    -- @O(|deltas| * |months|)@.
+    sweepBalances :: [(YearMonth, Cents)] -> [YearMonth] -> [(YearMonth, Cents)]
+    sweepBalances = go zeroCents
+      where
+        go _ _ [] = []
+        go running deltas (m : ms) =
+          let (due, rest) = span ((<= m) . fst) deltas
+              running' = running <> mconcat (map snd due)
+          in (m, running') : go running' rest ms
+
+-- | Builds the net-worth time series across @months@ (ascending), from
+-- the same bucket-once 'buildAccountSnapshots' every @(account, month)@
+-- balance comes from (AUDIT-31). @accounts@ must include archived
+-- ones: filtering them out would retroactively erase their historical
+-- balance from every month before they were archived (the "Historical
+-- Truth Rule", spec §2.1) — this function has no way to enforce that at
+-- the type level, so it simply trusts every account it's given and sums
+-- all of them, archived or not. @totalAssets@ and @totalDebts@ are
+-- partitioned per *account* (not from the already-aggregated
+-- @onBudgetCash@/@trackingAssets@), so R-2 (@totalAssets >= 0@,
+-- @totalDebts <= 0@, and their sum is exactly @netWorth@) holds by
+-- construction, regardless of how the on-budget/tracking split happens
+-- to net out.
 buildNetWorthSeries :: [Account] -> [YearMonth] -> [Transaction] -> [NetWorthPoint]
 buildNetWorthSeries accounts months txs = zipWith attachChange (Nothing : map (Just . (.netWorth)) points) points
   where
+    snapshots = buildAccountSnapshots accounts months txs
+    onBudgetIds = Set.fromList [a.id | a <- accounts, isOnBudget a]
+
+    balancesByMonth :: Map.Map YearMonth [(AccountId, Cents)]
+    balancesByMonth = Map.fromListWith (<>)
+      [ (m, [(s.accountId, bal)]) | s <- snapshots, (m, bal) <- s.balances ]
+
     points = map pointFor months
 
     pointFor month' = NetWorthPoint
       { month               = month'
-      , onBudgetCash        = mconcat (map balanceAt onBudgetIds)
+      , onBudgetCash        = mconcat [bal | (aid, bal) <- rows, Set.member aid onBudgetIds]
       , trackingAssets      = mconcat (filter (> zeroCents) trackingBalances)
       , trackingLiabilities = mconcat (filter (< zeroCents) trackingBalances)
       , totalAssets         = mconcat (filter (>= zeroCents) allBalances)
@@ -143,12 +237,9 @@ buildNetWorthSeries accounts months txs = zipWith attachChange (Nothing : map (J
       , monthlyChange       = Nothing -- filled in by 'attachChange'
       }
       where
-        cutoffTxs = [tx | tx <- txs, dayToYearMonth tx.date <= month']
-        balanceAt aid = accountBalance aid cutoffTxs
-        onBudgetIds = [a.id | a <- accounts, isOnBudget a]
-        trackingIds = [a.id | a <- accounts, not (isOnBudget a)]
-        trackingBalances = map balanceAt trackingIds
-        allBalances = map balanceAt (onBudgetIds ++ trackingIds)
+        rows = Map.findWithDefault [] month' balancesByMonth
+        trackingBalances = [bal | (aid, bal) <- rows, not (Set.member aid onBudgetIds)]
+        allBalances = map snd rows
 
     attachChange prevNetWorth pt = pt { monthlyChange = fmap (\prev -> pt.netWorth <> negateCents prev) prevNetWorth }
 
@@ -264,17 +355,23 @@ data CashFlowMonth = CashFlowMonth
   , savingsRateBp  :: Maybe BasisPoints -- ^ @netCashFlow \/ inflows@, only when @inflows@ is positive.
   } deriving stock (Eq, Show)
 
+-- | Whether 'buildCashFlowSeries' counts an 'Inflow' whose payee is
+-- literally @"Opening Balance"@ (spec §2.3's documented convention —
+-- v0.1 has no separate opening-balance flag to filter on instead).
+-- Sealed as a named two-constructor type (AUDIT-30) rather than a bare
+-- 'Bool' so a call site reads as a policy choice, not an unlabelled
+-- @True@/@False@ whose meaning only the function's Haddock explains.
+data OpeningBalancePolicy = IncludeOpeningBalances | ExcludeOpeningBalances
+  deriving stock (Eq, Show)
+
 -- | Builds the monthly cash-flow series, restricted to on-budget
 -- accounts (a tracking account's inflow/activity isn't part of the
 -- household's cash flow — spec §2.3). Deliberately leaves out every
 -- 'TransferLeg': R-5 relies on a same-status transfer's two legs
 -- summing to zero within the on-budget total they both belong to, which
 -- only holds if cash flow doesn't double-count them on top of that.
--- @excludeOpening@ drops any 'Inflow' whose payee is literally
--- @"Opening Balance"@ (spec §2.3's documented convention — v0.1 has no
--- separate opening-balance flag to filter on instead).
-buildCashFlowSeries :: Bool -> [Account] -> [YearMonth] -> [Transaction] -> [CashFlowMonth]
-buildCashFlowSeries excludeOpening accounts months txs = map pointFor months
+buildCashFlowSeries :: OpeningBalancePolicy -> [Account] -> [YearMonth] -> [Transaction] -> [CashFlowMonth]
+buildCashFlowSeries openingPolicy accounts months txs = map pointFor months
   where
     onBudgetIds = Set.fromList [a.id | a <- accounts, isOnBudget a]
     isOpeningBalance tx = tx.payee == "Opening Balance"
@@ -292,7 +389,7 @@ buildCashFlowSeries excludeOpening accounts months txs = map pointFor months
         inflows' = mconcat
           [ amt
           | tx <- monthTxs
-          , not (excludeOpening && isOpeningBalance tx)
+          , not (openingPolicy == ExcludeOpeningBalances && isOpeningBalance tx)
           , Inflow amt <- [tx.categorization]
           ]
         netCategorized = mconcat

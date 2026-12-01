@@ -23,7 +23,13 @@ import qualified Db.Category as Db
 import qualified Db.Transaction as Db
 import Db.Tx (withReadSnapshot)
 import Domain.Parse (parseStrictInt)
-import Domain.Report (buildCashFlowSeries, buildNetWorthSeries, buildSpendingBreakdown)
+import Domain.Report
+  ( OpeningBalancePolicy (..)
+  , buildAccountSnapshots
+  , buildCashFlowSeries
+  , buildNetWorthSeries
+  , buildSpendingBreakdown
+  )
 import Domain.Types (YearMonth, prevYearMonth)
 import Lucid (Html)
 
@@ -57,11 +63,12 @@ reportsHandler monthParam rangeParam excludeOpeningParam = do
       categories <- Db.listCategories conn
       txs <- Db.listAllTransactions conn
       let netWorth = buildNetWorthSeries accounts months txs
+          snapshots = buildAccountSnapshots accounts months txs
           spending = buildSpendingBreakdown accounts categories groups ym txs
-          cashFlow = buildCashFlowSeries excludeOpening accounts months txs
+          cashFlow = buildCashFlowSeries (if excludeOpening then ExcludeOpeningBalances else IncludeOpeningBalances) accounts months txs
       pure
         ( page csrf "Reports"
-            (reportsContent ym range excludeOpening accounts months txs categories groups netWorth spending cashFlow)
+            (reportsContent ym range excludeOpening accounts snapshots categories groups netWorth spending cashFlow)
         )
 
 -- | @?range=@: any whole number of months, defaulting (and falling

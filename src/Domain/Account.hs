@@ -19,7 +19,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (UTCTime)
 import Domain.Error (DomainError)
-import Domain.Types (AccountId, AccountType (..), isOnBudgetType)
+import Domain.Types (AccountId, AccountType (..), Iban, isOnBudgetType, mkIban)
 import Domain.Validation (nonEmptyName)
 import GHC.Records (HasField (getField))
 
@@ -31,8 +31,8 @@ import GHC.Records (HasField (getField))
 -- active; an archived account keeps existing for historical
 -- transactions, but no longer belongs in new pickers.
 --
--- @iban@: optional, normalized (see 'normalizeIban') IBAN linking this
--- account to a real bank account, so Track C's importer can
+-- @iban@: optional, sealed (see 'Domain.Types.mkIban') IBAN linking
+-- this account to a real bank account, so Track C's importer can
 -- auto-match an uploaded statement to the right account and
 -- auto-detect internal transfers via a counterparty IBAN match.
 -- 'Nothing' means not linked yet.
@@ -48,7 +48,7 @@ data Account = Account
   , _accName       :: Text
   , _accType       :: AccountType
   , _accArchivedAt :: Maybe UTCTime
-  , _accIban       :: Maybe Text
+  , _accIban       :: Maybe Iban
   } deriving stock (Eq, Show)
 
 instance HasField "id" Account AccountId where
@@ -63,16 +63,18 @@ instance HasField "accountType" Account AccountType where
 instance HasField "archivedAt" Account (Maybe UTCTime) where
   getField Account {_accArchivedAt = x} = x
 
-instance HasField "iban" Account (Maybe Text) where
+instance HasField "iban" Account (Maybe Iban) where
   getField Account {_accIban = x} = x
 
 -- | A newly created account is, by definition, not archived yet. The
 -- IBAN is taken raw (as it arrived from an HTML form field, "" when
--- left blank) and normalized via 'normalizeIban' rather than requiring
--- the caller to do that first.
+-- left blank) and sealed via 'Domain.Types.mkIban' rather than
+-- requiring the caller to do that first; an invalid\/overlong IBAN
+-- quietly becomes 'Nothing' here (AUDIT-29), same as a blank one — the
+-- account is still created, just without a linked IBAN.
 mkAccount :: AccountId -> Text -> AccountType -> Text -> Either DomainError Account
 mkAccount aid name ty rawIban =
-  (\n -> Account aid n ty Nothing (normalizeIban rawIban)) <$> nonEmptyName "account" name
+  (\n -> Account aid n ty Nothing (mkIban rawIban)) <$> nonEmptyName "account" name
 
 -- | Rebuilds an 'Account' from data that's already valid — a row read
 -- back from storage, which only exists because 'mkAccount'/'nonEmptyName'
@@ -82,7 +84,7 @@ mkAccount aid name ty rawIban =
 -- into an 'Account' without re-running validation on every read; it is
 -- not a second smart constructor, and any other caller is responsible
 -- for the invariant itself.
-unsafeReconstructAccount :: AccountId -> Text -> AccountType -> Maybe UTCTime -> Maybe Text -> Account
+unsafeReconstructAccount :: AccountId -> Text -> AccountType -> Maybe UTCTime -> Maybe Iban -> Account
 unsafeReconstructAccount = Account
 
 -- | Uppercase, alphanumeric-only, every whitespace character stripped
@@ -90,8 +92,12 @@ unsafeReconstructAccount = Account
 -- spaces, and the bank's own compact "NL91ABNA0417164300" both
 -- normalize identically) — 'Nothing' for an empty or whitespace-only
 -- input, since "" isn't a meaningful IBAN to store. Shared by
--- 'Domain.Import' for matching an uploaded statement's own account
--- IBAN and counterparty IBANs against this same normalized form.
+-- 'Domain.Import' for matching an uploaded statement's own account IBAN
+-- and counterparty IBANs against this same normalized form — kept as
+-- plain 'Text' (not 'Domain.Types.Iban') here deliberately: that
+-- matching happens against free-form statement text that may itself be
+-- blank or over-length, long before (if ever) it becomes a real
+-- 'Domain.Types.Iban' (AUDIT-29/AUDIT-30).
 normalizeIban :: Text -> Maybe Text
 normalizeIban raw =
   let cleaned = Text.map toUpper (Text.filter isAlphaNum raw)

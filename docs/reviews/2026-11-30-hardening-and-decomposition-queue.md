@@ -39,11 +39,11 @@ All new Hackage dependencies are present in Stackage **`lts-24.68`** (zero `extr
 | `AUDIT-26` | Wave 2 | HIGH | `F-01`/`F-10`/`F-14` (`Api.Error`, `Api.Form`, `Api.View.Common`, `Db.Budget.loadBudgetHistory`) — ✅ Resolved (`42bcc2b`, `39a5812`) |
 | `AUDIT-27` | Wave 2 | HIGH | `F-01`/`F-02`/`F-12`/`D-1A`/`D-2A` (decompose `Api.Transactions` + `ExceptT` flattening) — ✅ Resolved (`c7ff612`) |
 | `AUDIT-28` | Wave 2 | HIGH | `F-01`/`F-02`/`F-10`/`F-12`/`F-15` (remaining `Api.View.*` partials, flatten handlers, fix `editRuleForm`) — ✅ Resolved (`51ac37e`) |
-| `AUDIT-29` | Wave 3 | MEDIUM | `F-08`/`D-4A` (`RecurringSchedule`, `DayOfMonth`, `PositiveCents`, `NonEmptyName`, `Iban`, `dayToYearMonth`, `RecurringRuleDraft`) |
-| `AUDIT-30` | Wave 3 | MEDIUM | `F-08`/`F-15` (`Camt053` `CreditDebit`, multi-`NtryDtls`, IBAN norm, `partitionEithers`; `Report` total `allocateBasisPoints`, `OpeningBalancePolicy`) |
-| `AUDIT-31` | Wave 3 | MEDIUM | `F-09` ($O(T)$ `rolloverMonths` & `buildNetWorthSeries`, scoped `fetchLinesGrouped`, single-row `isActiveCategory`) |
-| `AUDIT-32` | Wave 3 | MEDIUM | `F-11`/`F-16` (`migrations/0005_schema_check_constraints.sql`, before Track F's `0006_forecast_scenarios.sql`) |
-| `AUDIT-33` | Wave 3 | MEDIUM | `F-13`/`D-6A` (`async` + `temporary`, `Db.PoolSpec` fix, importer QuickCheck properties, WAL concurrency & XSS tests) |
+| `AUDIT-29` | Wave 3 | MEDIUM | `F-08`/`D-4A` (`RecurringSchedule`, `DayOfMonth`, `PositiveCents`, `NonEmptyName`, `Iban`, `dayToYearMonth`, `RecurringRuleDraft`) — ✅ Resolved (`a48aa06`) |
+| `AUDIT-30` | Wave 3 | MEDIUM | `F-08`/`F-15` (`Camt053` `CreditDebit`, multi-`NtryDtls`, IBAN norm, `partitionEithers`; `Report` total `allocateBasisPoints`, `OpeningBalancePolicy`) — ✅ Resolved (`45b7a09`) |
+| `AUDIT-31` | Wave 3 | MEDIUM | `F-09` ($O(T)$ `rolloverMonths` & `buildNetWorthSeries`, scoped `fetchLinesGrouped`, single-row `isActiveCategory`) — ✅ Resolved (`4c71a3b`, `e9dc06a`) |
+| `AUDIT-32` | Wave 3 | MEDIUM | `F-11`/`F-16` (`migrations/0005_schema_check_constraints.sql`, before Track F's `0006_forecast_scenarios.sql`) — ✅ Resolved (`8343d90`, `e9dc06a`) |
+| `AUDIT-33` | Wave 3 | MEDIUM | `F-13`/`D-6A` (`async` + `temporary`, `Db.PoolSpec` fix, importer QuickCheck properties, WAL concurrency & XSS tests) — ✅ Resolved (`702cb17`, `e9dc06a`) |
 
 ---
 
@@ -227,8 +227,9 @@ All new Hackage dependencies are present in Stackage **`lts-24.68`** (zero `extr
   3. Introduce `RecurringRuleDraft` record to eliminate the 8-tuple in `Api.Recurring.parseRecurringForm` (`:234`) and the 9–10 positional parameters in `Db.Recurring.insertRecurringRule` / `updateRecurringRule` (`:82-132`).
   4. Enforce `[1900, 2200]` in `dayToYearMonth` (`Domain/Types.hs:127-130`) / `Db.Field` `Day` decode or return `Either DomainError YearMonth` where `Day` is untrusted.
 - **Acceptance Criteria:**
-  - [ ] Illegal recurring rule states (monthly with anchor month, quarterly/annual without anchor month, non-positive amount, day `0`/`32`) are unrepresentable in `RecurringRule`.
-  - [ ] `Db.Account.setAccountIban` accepts `Maybe Iban`, never raw `Maybe Text`.
+  - [x] Illegal recurring rule states (monthly with anchor month, quarterly/annual without anchor month, non-positive amount, day `0`/`32`) are unrepresentable in `RecurringRule`.
+  - [x] `Db.Account.setAccountIban` accepts `Maybe Iban`, never raw `Maybe Text`.
+- **Status:** Resolved (`a48aa06`; `NonEmptyName`/`mkNonEmptyName` added in `Domain.Validation` for new fields without rippling existing `.name` read sites).
 
 ---
 
@@ -246,8 +247,9 @@ All new Hackage dependencies are present in Stackage **`lts-24.68`** (zero `extr
      - Replace the bare `Bool` in `buildCashFlowSeries` (`:273`) with `data OpeningBalancePolicy = IncludeOpeningBalances | ExcludeOpeningBalances`.
      - Guard `ratioBasisPoints` (`:72`) against `Int64` overflow when scaling extreme ratios (`clampToInt64`).
 - **Acceptance Criteria:**
-  - [ ] Zero partial `Map.!` calls anywhere in `src/`.
-  - [ ] `test/Domain/ImportSpec.hs` covers invalid `<CdtDbtInd>` rejection and multi-`<NtryDtls>` batch entries.
+  - [x] Zero partial `Map.!` calls anywhere in `src/`.
+  - [x] `test/Domain/ImportSpec.hs` covers invalid `<CdtDbtInd>` rejection and multi-`<NtryDtls>` batch entries.
+- **Status:** Resolved (`45b7a09`; `.hlint.yaml` temporary `Domain.Report` allowlist removed).
 
 ---
 
@@ -260,7 +262,8 @@ All new Hackage dependencies are present in Stackage **`lts-24.68`** (zero `extr
   3. **`Db.Transaction` scoped `fetchLinesGrouped`:** Scope `SELECT transaction_id, category_id, amount FROM transaction_lines` to match the parent query (`WHERE transaction_id IN (SELECT id FROM transactions WHERE ...)` or month/account predicate) instead of scanning the entire `transaction_lines` table on every `listTransactionsInMonth` / `listTransactionsForAccount`, and build `NonEmpty` via `cons` + `NE.reverse` in $O(k)$ instead of $O(k^2)$ `old <> new`.
   4. **`Db.Recurring.isActiveCategory`:** Query `SELECT archived_at FROM categories WHERE id = ?` instead of loading the entire `categories` table.
 - **Acceptance Criteria:**
-  - [ ] All QuickCheck invariants in `Domain.BudgetSpec` and `Domain.ReportSpec` pass with zero behavioral change.
+  - [x] All QuickCheck invariants in `Domain.BudgetSpec` and `Domain.ReportSpec` pass with zero behavioral change.
+- **Status:** Resolved (`4c71a3b`, plus `e9dc06a` fixing `buildAccountSnapshots` gap-month sweep via `sweepBalances`).
 
 ---
 
@@ -276,7 +279,8 @@ All new Hackage dependencies are present in Stackage **`lts-24.68`** (zero `extr
      - `NEW.kind != 'transfer' OR NEW.account_id != NEW.counterpart_account_id` on `transactions` (`BEFORE INSERT` & `BEFORE UPDATE`).
   3. Omit any no-op `PRAGMA foreign_keys = ON;` statement from `0005_schema_check_constraints.sql` and all future migrations (`Db.Pool.openConfigured` sets it per connection).
 - **Acceptance Criteria:**
-  - [ ] `Db.MigrationsSpec` validates constraint rejection (`empty name`, `year = 1800`, self-transfer) on both `INSERT` and `UPDATE` at the SQLite layer without breaking existing valid databases.
+  - [x] `Db.MigrationsSpec` validates constraint rejection (`empty name`, `year = 1800`, self-transfer) on both `INSERT` and `UPDATE` at the SQLite layer without breaking existing valid databases.
+- **Status:** Resolved (`8343d90`, plus `e9dc06a` stripping tab/CR/LF via `trim(NEW.name, char(9, 10, 13, 32))`).
 
 ---
 
@@ -295,4 +299,5 @@ All new Hackage dependencies are present in Stackage **`lts-24.68`** (zero `extr
   6. Add multi-threaded WAL concurrency tests (`Control.Concurrent.Async.concurrently_`) against a file-backed pooled DB exercising concurrent `updateSpending`, `reconcileAccountIfMatches`, `commitImportBatch`, and `createTimestampedBackup`.
   7. Add XSS/HTML-escaping tests in `test/Api/*Spec.hs` asserting payees, account names, category names, and `data-payee` attributes containing `<script>alert(1)</script>`, `"`, `'`, and `&` render properly escaped.
 - **Acceptance Criteria:**
-  - [ ] `stack test --fast --ghc-options="-Werror"` passes with zero warnings, zero flaky temp-dir failures, and full concurrency/XSS/PBT coverage.
+  - [x] `stack test --fast --ghc-options="-Werror"` passes with zero warnings, zero flaky temp-dir failures, and full concurrency/XSS/PBT coverage.
+- **Status:** Resolved (`702cb17`, plus `e9dc06a` filtering `Db.PoolSpec` migration count to `.sql` files).

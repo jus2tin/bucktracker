@@ -126,6 +126,17 @@ spec = withTestApp $ do
       liftIO (bodyContains "123.45" response `shouldBe` True)
       liftIO (bodyContains "Ready to Assign" response `shouldBe` True)
 
+    it "escapes a <script>/& payload in a payee instead of rendering it as live HTML (AUDIT-33 XSS regression)" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      day <- liftIO today
+      response <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "<script>alert(1)</script> & co"), ("inflowAmount", "1.00")]
+      liftIO (bodyContains "<script>alert(1)</script>" response `shouldBe` False)
+      liftIO (bodyContains "&lt;script&gt;alert(1)&lt;/script&gt;" response `shouldBe` True)
+      liftIO (bodyContains "&amp; co" response `shouldBe` True)
+
     it "rejects an unknown account with an error message, without adding a row" $ do
       day <- liftIO today
       response <-

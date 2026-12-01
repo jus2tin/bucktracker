@@ -29,14 +29,20 @@ import Domain.Recurring
   ( RecurringMonthSummary (..)
   , RecurringRule
   , RecurringRuleView (..)
+  , RecurringSchedule (..)
   , RecurringStatus (StatusDue, StatusFunded, StatusPaid)
   , isArchivedRecurringRule
+  , scheduleAnchorMonth
+  , scheduleCadence
   )
 import Domain.Types
   ( CategoryId
   , RecurringCadence (CadenceAnnual, CadenceMonthly, CadenceQuarterly)
   , YearMonth
   , cadenceToText
+  , dayOfMonthToInt
+  , monthOfYearToInt
+  , positiveCentsToCents
   , yearMonthToText
   )
 
@@ -178,7 +184,7 @@ ruleRow csrf categories view = tr_ $ do
       div_ [class_ "rule-payee-subtitle"] (toHtml rule.payeeMatch)
   td_ (toHtml (categoryNameFor categories rule.categoryId))
   td_ (toHtml (cadenceText rule))
-  td_ [class_ "amount"] (toHtml (centsToEuroText rule.amount))
+  td_ [class_ "amount"] (toHtml (centsToEuroText (positiveCentsToCents rule.amount)))
   td_ [class_ "amount"] (toHtml (centsToEuroText view.monthlyAccrual))
   td_ (statusBadge view.status)
   td_ (ruleActions csrf categories rule)
@@ -207,10 +213,14 @@ editRuleForm csrf categories rule =
       input_ [type_ "text", name_ "rfName", value_ rule.name]
       input_ [type_ "text", name_ "rfPayeeMatch", value_ rule.payeeMatch]
       select_ [name_ "rfCategoryId"] (mapM_ (categoryOptionSelected rule.categoryId) (categoryChoicesFor rule.categoryId categories))
-      input_ [type_ "text", name_ "rfAmount", value_ (centsToEuroText rule.amount)]
-      cadenceSelect (Just rule.cadence)
-      input_ [type_ "text", name_ "rfExpectedDay", value_ (Text.pack (show rule.expectedDay))]
-      input_ [type_ "text", name_ "rfAnchorMonth", value_ (maybe "" (Text.pack . show) rule.anchorMonth)]
+      input_ [type_ "text", name_ "rfAmount", value_ (centsToEuroText (positiveCentsToCents rule.amount))]
+      cadenceSelect (Just (scheduleCadence rule.schedule))
+      input_ [type_ "text", name_ "rfExpectedDay", value_ (Text.pack (show (dayOfMonthToInt rule.expectedDay)))]
+      input_
+        [ type_ "text"
+        , name_ "rfAnchorMonth"
+        , value_ (maybe "" (Text.pack . show . monthOfYearToInt) (scheduleAnchorMonth rule.schedule))
+        ]
       fixedCheckbox rule.isFixedObligation
       button_ [type_ "submit"] "Save"
   where
@@ -252,17 +262,22 @@ archivedRuleRow csrf categories rule = tr_ $ do
   td_ (toHtml rule.name)
   td_ (toHtml (categoryNameFor categories rule.categoryId))
   td_ (toHtml (cadenceText rule))
-  td_ [class_ "amount"] (toHtml (centsToEuroText rule.amount))
+  td_ [class_ "amount"] (toHtml (centsToEuroText (positiveCentsToCents rule.amount)))
   td_ (archiveToggleForm csrf rule)
 
 -- | @"Monthly · day 1"@, @"Quarterly · Jan, Apr, Jul, Oct"@,
 -- @"Annual · Dec 15"@ — the cadence/anchor summary shown on every rule
--- row (Track E spec §5.3).
+-- row (Track E spec §5.3). Every 'RecurringSchedule' constructor is
+-- matched explicitly (AUDIT-29): unlike the old
+-- 'Domain.Types.RecurringCadence' + @Maybe Int@ pair, there is no
+-- longer a reachable-but-impossible case needing @fromMaybe 1@\/
+-- @maybe "?"@ fallbacks.
 cadenceText :: RecurringRule -> Text
-cadenceText r = case r.cadence of
-  CadenceMonthly -> "Monthly · day " <> Text.pack (show r.expectedDay)
-  CadenceQuarterly -> "Quarterly · " <> quarterMonthsText (fromMaybe 1 r.anchorMonth)
-  CadenceAnnual -> "Annual · " <> maybe "?" monthAbbrev r.anchorMonth <> " " <> Text.pack (show r.expectedDay)
+cadenceText r = case r.schedule of
+  ScheduleMonthly -> "Monthly · day " <> Text.pack (show (dayOfMonthToInt r.expectedDay))
+  ScheduleQuarterly anchor -> "Quarterly · " <> quarterMonthsText (monthOfYearToInt anchor)
+  ScheduleAnnual anchor ->
+    "Annual · " <> monthAbbrev (monthOfYearToInt anchor) <> " " <> Text.pack (show (dayOfMonthToInt r.expectedDay))
   where
     quarterMonthsText anchor =
       Text.intercalate ", " [monthAbbrev (((anchor - 1 + offset) `mod` 12) + 1) | offset <- [0, 3, 6, 9]]

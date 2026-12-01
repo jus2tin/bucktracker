@@ -143,19 +143,125 @@ mainSpec = do
       budgetAfterSecond <- get "/budget?month=2026-11"
       liftIO (simpleBody budgetAfterSecond `shouldBe` simpleBody budgetAfterFirst)
 
-  describe "editing a rule whose target category is since archived (AUDIT-28)" $
-    it "keeps that category selected in the edit form, labelled (archived), instead of silently dropping it" $ do
+  describe "POST /recurring/fund with mode=all (AUDIT-35)" $
+    it "funds a fixed and a discretionary rule in one click, leaving the correct Ready to Assign" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Housing")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Rent"), ("groupId", "1")]
+      _ <- postHtmlForm "/category-groups" [("name", "Entertainment")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Streaming"), ("groupId", "2")]
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("inflowAccountId", "1"), ("inflowDate", "2026-11-01"), ("inflowPayee", "Salary"), ("inflowAmount", "3000.00")]
+      _ <-
+        postHtmlForm
+          "/recurring"
+          [ ("rfName", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00")
+          , ("rfCadence", "monthly"), ("rfExpectedDay", "1"), ("rfIsFixed", "true")
+          ]
+      _ <-
+        postHtmlForm
+          "/recurring"
+          [("rfName", "Netflix"), ("rfCategoryId", "2"), ("rfAmount", "500.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
+
+      fundResp <- postHtmlForm "/recurring/fund" [("frfMonth", "2026-11"), ("frfMode", "all")]
+      liftIO (simpleStatus fundResp `shouldBe` status303)
+      liftIO (lookup hLocation (simpleHeaders fundResp) `shouldBe` Just "/recurring?month=2026-11&funded=2")
+
+      budgetAfter <- get "/budget?month=2026-11"
+      liftIO (bodyContains "1000.00" budgetAfter `shouldBe` True)
+      liftIO (bodyContains "500.00" budgetAfter `shouldBe` True)
+      -- budgetBalancesAccounts (Invariant 1): 3000.00 inflow - 1000.00
+      -- - 500.00 assigned leaves exactly 1500.00 Ready to Assign.
+      liftIO (bodyContains "Ready to Assign: 1500.00" budgetAfter `shouldBe` True)
+
+  describe "POST /recurring targeting an archived category (AUDIT-35)" $
+    it "is rejected with a 400 and a clear error banner" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Housing")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Rent"), ("groupId", "1")]
+      _ <- postHtmlForm "/categories/1/archive" []
+      response <-
+        postHtmlForm
+          "/recurring"
+          [("rfName", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
+      liftIO (simpleStatus response `shouldBe` status400)
+      liftIO (bodyContains "archived category" response `shouldBe` True)
+
+  describe "POST /recurring with quarterly/annual cadence (AUDIT-35)" $ do
+    it "creates a quarterly rule when a valid anchor month is given" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Insurance")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Car Insurance"), ("groupId", "1")]
+      response <-
+        postHtmlForm
+          "/recurring"
+          [ ("rfName", "Car Insurance"), ("rfCategoryId", "1"), ("rfAmount", "300.00")
+          , ("rfCadence", "quarterly"), ("rfExpectedDay", "1"), ("rfAnchorMonth", "2")
+          ]
+      liftIO (simpleStatus response `shouldBe` status303)
+      afterCreate <- get "/recurring"
+      liftIO (bodyContains "Car Insurance" afterCreate `shouldBe` True)
+      liftIO (bodyContains "Quarterly" afterCreate `shouldBe` True)
+
+    it "rejects a quarterly rule missing its anchor month with a 400" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Insurance")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Car Insurance"), ("groupId", "1")]
+      response <-
+        postHtmlForm
+          "/recurring"
+          [ ("rfName", "Car Insurance"), ("rfCategoryId", "1"), ("rfAmount", "300.00")
+          , ("rfCadence", "quarterly"), ("rfExpectedDay", "1")
+          ]
+      liftIO (simpleStatus response `shouldBe` status400)
+      liftIO (bodyContains "Anchor month" response `shouldBe` True)
+
+    it "rejects an annual rule with an out-of-range anchor month with a 400" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Insurance")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Home Insurance"), ("groupId", "1")]
+      response <-
+        postHtmlForm
+          "/recurring"
+          [ ("rfName", "Home Insurance"), ("rfCategoryId", "1"), ("rfAmount", "600.00")
+          , ("rfCadence", "annual"), ("rfExpectedDay", "1"), ("rfAnchorMonth", "13")
+          ]
+      liftIO (simpleStatus response `shouldBe` status400)
+      liftIO (bodyContains "Anchor month" response `shouldBe` True)
+
+  describe "archiving a category an active recurring rule still targets (AUDIT-34)" $
+    it "is blocked, so /recurring never has to render an active rule against an archived category" $ do
       _ <- postHtmlForm "/category-groups" [("name", "Housing")]
       _ <- postHtmlForm "/categories" [("categoryName", "Rent"), ("groupId", "1")]
       _ <-
         postHtmlForm
           "/recurring"
           [("rfName", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
-      -- The category carries no balance yet, so archiving it succeeds
-      -- even though the rule above still targets it.
+      -- Before AUDIT-34, the category carried no balance yet so this
+      -- archive used to succeed even with the rule above still
+      -- targeting it (the scenario the old "(archived)" editRuleForm
+      -- label test here exercised) — leaving /recurring counting the
+      -- rule as StatusDue forever while "Fund All Recurring" silently
+      -- skipped it. Now it's rejected outright; see
+      -- test/Api/CategoriesSpec.hs for the error-banner assertion.
       _ <- postHtmlForm "/categories/1/archive" []
       response <- get "/recurring"
-      liftIO (bodyContains "Rent (archived)" response `shouldBe` True)
+      liftIO (bodyContains "Rent" response `shouldBe` True)
+      liftIO (bodyContains "Rent (archived)" response `shouldBe` False)
+
+  describe "unarchiving a rule onto an archived target category (AUDIT-34)" $
+    it "rejects with a 400 and an error banner, leaving the rule archived" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Housing")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Rent"), ("groupId", "1")]
+      _ <-
+        postHtmlForm
+          "/recurring"
+          [("rfName", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
+      _ <- postHtmlForm "/recurring/1/archive" []
+      _ <- postHtmlForm "/categories/1/archive" []
+      response <- postHtmlForm "/recurring/1/unarchive" []
+      liftIO (simpleStatus response `shouldBe` status400)
+      liftIO (bodyContains "archived category" response `shouldBe` True)
+      afterRejectedUnarchive <- get "/recurring"
+      liftIO (bodyContains "Archived Rules" afterRejectedUnarchive `shouldBe` True)
 
   describe "negative ?funded= (AUDIT-28)" $
     it "ignores a negative funded count instead of showing a nonsensical banner" $ do

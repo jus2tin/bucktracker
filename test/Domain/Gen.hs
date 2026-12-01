@@ -12,19 +12,22 @@ module Domain.Gen
   , genDayIn
   , genAccount
   , genCategory
+  , genArchivedAccount
+  , genArchivedCategory
+  , genOverflowDigits
   , World (..)
   , genWorld
   , MultiMonthWorld (..)
   , genMultiMonthWorld
   ) where
 
-import Control.Monad (zipWithM)
+import Control.Monad (replicateM, zipWithM)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Text as Text
-import Data.Time (Day, fromGregorian, gregorianMonthLength)
-import Domain.Account (Account, mkAccount)
+import Data.Time (Day, UTCTime (UTCTime), fromGregorian, gregorianMonthLength)
+import Domain.Account (Account, mkAccount, unsafeReconstructAccount)
 import Domain.Budget (Assignment (..), CategoryMonth (..))
-import Domain.Category (Category, mkCategory)
+import Domain.Category (Category, mkCategory, unsafeReconstructCategory)
 import Domain.Transaction
   ( Categorization (..)
   , Transaction
@@ -154,6 +157,37 @@ genCategory n gid =
     Right cat -> pure cat
     Left _    -> genCategory n gid -- unreachable: the name is never empty
 
+-- | An archived 'Account' (AUDIT-33) — 'mkAccount' can only ever
+-- produce a fresh, active one ('Domain.Account.mkAccount''s own
+-- Haddock), so this goes through 'unsafeReconstructAccount' instead,
+-- the same way 'Db.Account' rebuilds an archived row read back from
+-- storage. The exact archival timestamp never matters to any property
+-- test that uses this (only whether 'archivedAt' is 'Nothing' or not),
+-- so it's a fixed, arbitrary instant rather than another generator.
+genArchivedAccount :: Int -> AccountType -> Gen Account
+genArchivedAccount n ty =
+  pure (unsafeReconstructAccount (AccountId (fromIntegral n)) (Text.pack ("Archived Account " ++ show n)) ty
+          (Just fixedArchivedAt) Nothing)
+
+-- | An archived 'Category' (AUDIT-33) — see 'genArchivedAccount'.
+genArchivedCategory :: Int -> CategoryGroupId -> Gen Category
+genArchivedCategory n gid =
+  pure (unsafeReconstructCategory (CategoryId (fromIntegral n)) gid (Text.pack ("Archived Category " ++ show n)) (Just fixedArchivedAt))
+
+fixedArchivedAt :: UTCTime
+fixedArchivedAt = UTCTime (fromGregorian 2026 1 1) 0
+
+-- | A plain-digit 'Text' at least 20 characters long — always past the
+-- 19-digit max an unsigned 'Data.Int.Int64' can hold, and often past
+-- 'Domain.Parse.parseBoundedInteger''s own 30-character cap too — for
+-- exercising every parser built on 'Domain.Parse.parseStrictInt'\/
+-- 'parseStrictInt64' with the exact shape of input that used to wrap
+-- silently via 'Data.Text.Read.decimal' before AUDIT-20 bounded it.
+genOverflowDigits :: Gen Text.Text
+genOverflowDigits = do
+  n <- choose (20, 40)
+  Text.pack <$> replicateM n (elements ['0' .. '9'])
+
 genLine :: [Category] -> Gen TransactionLine
 genLine categories = do
   cat <- elements categories
@@ -268,16 +302,23 @@ genWorld = do
 data MultiMonthWorld = MultiMonthWorld
   { mmwAccounts     :: [Account]
   , mmwCategories   :: [Category]
-  , mmwMonths       :: [YearMonth] -- ^ non-empty, consecutive, ascending
+  , mmwMonths       :: [YearMonth] -- ^ non-empty, strictly ascending, but not necessarily consecutive (AUDIT-33)
   , mmwAssignments  :: [Assignment]
   , mmwTransactions :: [Transaction]
   } deriving stock (Show)
 
+-- | AUDIT-33: each step to the next generated month skips ahead by 1-3
+-- months instead of always exactly 1, so @mmwMonths@ regularly contains
+-- gaps — 'Domain.Budget.rolloverMonths' only ever folds left-to-right
+-- over whatever month list it's given (its own Haddock: "this doesn't
+-- re-sort or deduplicate it"), so a missing in-between month must still
+-- carry over correctly rather than silently assuming adjacency.
 genMultiMonthWorld :: Gen MultiMonthWorld
 genMultiMonthWorld = do
   startMonth <- genYearMonth
   nMonths <- choose (2, 4)
-  let months = take nMonths (iterate nextYearMonth startMonth)
+  gapSteps <- vectorOf (nMonths - 1) (choose (1, 3))
+  let months = scanl (flip advanceMonths) startMonth gapSteps
 
   nOnBudget <- choose (1, 3)
   nTracking <- choose (0, 2)
@@ -301,6 +342,12 @@ genMultiMonthWorld = do
     , mmwAssignments = concatMap fst perMonth
     , mmwTransactions = numberedTxs
     }
+
+-- | Applies 'Domain.Types.nextYearMonth' @n@ times — total, unlike
+-- indexing @n@ steps into the infinite @iterate nextYearMonth@ list
+-- with the partial @!!@.
+advanceMonths :: Int -> YearMonth -> YearMonth
+advanceMonths n = foldr (.) id (replicate n nextYearMonth)
 
 -- | One month's worth of assignments/transactions for 'genMultiMonthWorld'
 -- — the same per-month generation 'genWorld' does, factored out so it

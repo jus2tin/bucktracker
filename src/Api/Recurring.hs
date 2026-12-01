@@ -20,6 +20,7 @@ module Api.Recurring
   ) where
 
 import Control.Monad (when)
+import Data.Bifunctor (first)
 import Data.List (find)
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
@@ -44,18 +45,20 @@ import Domain.Budget (budgetFor)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Recurring
   ( FundMode (FundAll, FundFixedOnly)
+  , RecurringRuleDraft (..)
   , evaluateRecurringMonth
   , isArchivedRecurringRule
-  , validateRecurringInputs
+  , mkRecurringSchedule
   )
 import Domain.Parse (parseStrictInt, parseStrictInt64)
 import Domain.Types
   ( CategoryId (CategoryId)
-  , Cents
   , RecurringCadence (CadenceMonthly)
   , RecurringRuleId
   , YearMonth
   , cadenceFromText
+  , mkDayOfMonth
+  , mkPositiveCents
   , parseYearMonth
   , yearMonthToText
   )
@@ -129,7 +132,7 @@ renderPage conn csrf ym fundedParam err = do
   (_accounts, _groups, categories, budgets, txs) <- loadBudgetHistory conn ym
   rules <- Db.listRecurringRules conn
   let mb = budgetFor ym budgets
-      rms = evaluateRecurringMonth ym rules mb txs
+      rms = evaluateRecurringMonth ym rules categories mb txs
       archivedRules = filter isArchivedRecurringRule rules
   pure (page csrf "Recurring" (recurringContent csrf ym fundedParam err categories rms archivedRules))
 
@@ -155,8 +158,8 @@ createRecurringHandler form = do
     categories <- Db.listCategories conn
     case parseRecurringForm categories form of
       Left msg -> Left . htmlError err400 <$> renderPage conn csrf ym Nothing (Just msg)
-      Right (name, payee, cid, amt, cadence, day, mAnchor, isFixed) -> do
-        result <- Db.insertRecurringRule conn name payee cid amt cadence day mAnchor isFixed
+      Right draft -> do
+        result <- Db.insertRecurringRule conn draft
         case result of
           Left domainErr -> Left . htmlError err400 <$> renderPage conn csrf ym Nothing (Just (domainErrorText domainErr))
           Right _        -> pure (Right "/recurring")
@@ -170,8 +173,8 @@ editRecurringHandler rid form = do
     categories <- Db.listCategories conn
     case parseRecurringForm categories form of
       Left msg -> Left . htmlError err400 <$> renderPage conn csrf ym Nothing (Just msg)
-      Right (name, payee, cid, amt, cadence, day, mAnchor, isFixed) -> do
-        result <- Db.updateRecurringRule conn rid name payee cid amt cadence day mAnchor isFixed
+      Right draft -> do
+        result <- Db.updateRecurringRule conn rid draft
         case result of
           Left domainErr -> Left . htmlError err400 <$> renderPage conn csrf ym Nothing (Just (domainErrorText domainErr))
           Right Nothing  -> Left . htmlError err404 <$> renderPage conn csrf ym Nothing (Just "Unknown recurring rule.")
@@ -187,10 +190,21 @@ archiveRecurringHandler rid = do
   withConn $ \conn -> Db.archiveRecurringRule conn rid
   throwError (redirectTo "/recurring")
 
+-- | Unlike 'archiveRecurringHandler', this has a real failure case
+-- (AUDIT-34): 'Db.Recurring.unarchiveRecurringRule' rejects unarchiving
+-- onto a target category that's itself archived or missing, so a
+-- 'Left' re-renders the full page with an 'errorBanner' under a @400@ —
+-- same Post\/Redirect\/Get shape as 'createRecurringHandler'\/'editRecurringHandler'.
 unarchiveRecurringHandler :: RecurringRuleId -> AppM (Html ())
 unarchiveRecurringHandler rid = do
-  withConn $ \conn -> Db.unarchiveRecurringRule conn rid
-  throwError (redirectTo "/recurring")
+  csrf <- askCsrfToken
+  outcome <- withConn $ \conn -> do
+    ym <- resolveViewedMonth Nothing
+    result <- Db.unarchiveRecurringRule conn rid
+    case result of
+      Left domainErr -> Left . htmlError err400 <$> renderPage conn csrf ym Nothing (Just (domainErrorText domainErr))
+      Right ()       -> pure (Right "/recurring")
+  throwError (either id redirectTo outcome)
 
 fundRecurringHandler :: FundRecurringForm -> AppM (Html ())
 fundRecurringHandler form = do
@@ -213,30 +227,45 @@ parseFundMode _       = Nothing
 
 -- | Parses and cross-validates a submitted rule form against the
 -- already-loaded (so an unknown\/archived id is rejected without a
--- second query) category list, then hands the rest to
--- 'validateRecurringInputs' for the same checks 'Db.Recurring' itself
--- applies. A plain error message on 'Left', ready to drop straight into
--- an 'errorBanner'.
-parseRecurringForm
-  :: [Category] -> RecurringRuleForm
-  -> Either Text (Text, Text, CategoryId, Cents, RecurringCadence, Int, Maybe Int, Bool)
+-- second query) category list, then seals @amount@\/@schedule@\/
+-- @expectedDay@ via their own smart constructors (AUDIT-29) — any
+-- failure (including, via 'mkRecurringSchedule', an anchor month that
+-- doesn't match the chosen cadence) becomes a plain error message on
+-- 'Left', ready to drop straight into an 'errorBanner'. @name@\/
+-- @payeeMatch@ stay raw 'Text' in the resulting 'RecurringRuleDraft' —
+-- 'Db.Recurring' itself runs 'Domain.Recurring.validateRecurringInputs'
+-- on those before ever writing.
+parseRecurringForm :: [Category] -> RecurringRuleForm -> Either Text RecurringRuleDraft
 parseRecurringForm categories form = do
   cid <- maybe (Left "Unknown category.") Right (parseCategoryId (rfCategoryId form))
   cat <- maybe (Left "Unknown category.") Right (find ((== cid) . (.id)) categories)
   when (isArchivedCategory cat) (Left "Cannot target an archived category.")
   amt <- maybe (Left "Invalid amount.") Right (parsePositiveEuros (rfAmount form))
+  posAmt <- first domainErrorText (mkPositiveCents amt)
   cadence <- maybe (Left "Invalid cadence.") Right (cadenceFromText (rfCadence form))
-  day <- maybe (Left "Invalid expected day.") Right (parseIntText (rfExpectedDay form))
+  day <- maybe (Left "Invalid expected day.") Right (parseDayText (rfExpectedDay form))
+  dom <- first domainErrorText (mkDayOfMonth day)
   mAnchor <- case cadence of
     CadenceMonthly -> Right Nothing
-    _ -> case rfAnchorMonth form >>= nonBlank >>= parseIntText of
-      Just m | m >= 1 && m <= 12 -> Right (Just m)
-      _                         -> Left "Anchor month must be between 1 and 12 for a quarterly or annual rule."
+    _ -> case rfAnchorMonth form >>= nonBlank >>= parseMonthText of
+      Just m  -> Right (Just m)
+      Nothing -> Left "Anchor month must be between 1 and 12 for a quarterly or annual rule."
+  schedule <-
+    first
+      (const "Anchor month must be between 1 and 12 for a quarterly or annual rule.")
+      (mkRecurringSchedule cadence mAnchor)
   let payee = fromMaybe (rfName form) (nonBlank =<< rfPayeeMatch form)
       isFixed = isJust (rfIsFixed form)
-  case validateRecurringInputs (rfName form) payee amt cadence day mAnchor of
-    Left domainErr -> Left (domainErrorText domainErr)
-    Right (validName, validPayee) -> Right (validName, validPayee, cid, amt, cadence, day, mAnchor, isFixed)
+  pure
+    RecurringRuleDraft
+      { name = rfName form
+      , payeeMatch = payee
+      , categoryId = cid
+      , amount = posAmt
+      , schedule = schedule
+      , expectedDay = dom
+      , isFixedObligation = isFixed
+      }
 
 nonBlank :: Text -> Maybe Text
 nonBlank t = if Text.null (Text.strip t) then Nothing else Just t
@@ -244,5 +273,8 @@ nonBlank t = if Text.null (Text.strip t) then Nothing else Just t
 parseCategoryId :: Text -> Maybe CategoryId
 parseCategoryId t = CategoryId <$> parseStrictInt64 1 maxBound t
 
-parseIntText :: Text -> Maybe Int
-parseIntText = parseStrictInt 1 31
+parseDayText :: Text -> Maybe Int
+parseDayText = parseStrictInt 1 31
+
+parseMonthText :: Text -> Maybe Int
+parseMonthText = parseStrictInt 1 12

@@ -49,7 +49,7 @@ Every multi-table `withReadSnapshot` block currently living in `src/Api/*` moves
 |---|---|---|
 | `Api.Budget` | Already migrated (`AUDIT-26`) | `Db.Budget.loadBudgetHistory` |
 | `Api.Accounts` | `listAccounts`, `listAllTransactions` | `Db.Account.loadAccountsSnapshot :: DbConn -> IO ([Account], [Transaction])` |
-| `Api.Categories` | `listAccounts`, `listCategoryGroups`, `listCategories`, `listAllTransactions` + `rolloverMonths` prep | `Db.Category.loadCategoriesSnapshot :: DbConn -> YearMonth -> IO ([Account], [CategoryGroup], [Category], [MonthlyBudget])` |
+| `Api.Categories` | `listCategoryGroups`, `listCategories` | `Db.Category.loadCategoriesSnapshot :: DbConn -> IO ([CategoryGroup], [Category])` *(category-archive balance checks already moved into `Db.Budget.archiveCategoryIfClean`)* |
 | `Api.Transactions` | `listTransactionsInMonth`, `listAccounts`, `listCategories` | `Db.Transaction.loadTransactionsPage :: DbConn -> YearMonth -> IO ([Transaction], [Account], [Category])` |
 | `Api.Reports` | `listAccounts`, `listCategoryGroups`, `listCategories`, `listAllTransactions` | `Db.Budget.loadReportsSnapshot :: DbConn -> IO ([Account], [CategoryGroup], [Category], [Transaction])` *(or in `Db.Account` / `Db.Report`)* |
 | `Api.Import` | `listAccounts`, `listCategories` / `listTransactionsForAccount` | `Db.Import.loadImportContext` + `Db.Import.preparePreview` |

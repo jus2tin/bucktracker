@@ -18,6 +18,7 @@ module Db.Transaction.Row
 
 import Control.Exception (Exception, throwIO)
 import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -27,9 +28,9 @@ import Database.SQLite.Simple
   , FromRow (..)
   , Only (Only)
   , Query
+  , ToRow
   , field
   , query
-  , query_
   )
 import Db.Field ()
 import Domain.Transaction
@@ -160,12 +161,17 @@ fetchLines conn txId' = do
 -- 'Categorized' row — an O(N) round trip in a loop — with at most one
 -- single @SELECT@ for the whole batch, used by every multi-row listing
 -- in "Db.Transaction.Query". Skips that @SELECT@ entirely when none of
--- @rows@ is 'Categorized' in the first place.
-rowsToTransactions :: Connection -> [TransactionRow] -> IO [Transaction]
-rowsToTransactions conn rows = do
+-- @rows@ is 'Categorized' in the first place. @predicateClause@\/
+-- @predicateParams@ (AUDIT-31) must match the parent query's own
+-- @WHERE@ clause exactly (e.g. @"account_id = ?"@ with the same
+-- 'AccountId') — passed straight through to 'fetchLinesGrouped' so the
+-- @transaction_lines@ scan is scoped to the same rows the caller
+-- already fetched, instead of the whole table.
+rowsToTransactions :: ToRow q => Connection -> Query -> q -> [TransactionRow] -> IO [Transaction]
+rowsToTransactions conn predicateClause predicateParams rows = do
   linesMap <-
     if any ((== "categorized") . trKind) rows
-      then fetchLinesGrouped conn
+      then fetchLinesGrouped conn predicateClause predicateParams
       else pure Map.empty
   traverse (\row -> assembleTransaction (lookupLinesOrThrow linesMap row) row) rows
 
@@ -178,16 +184,34 @@ lookupLinesOrThrow linesMap row =
     pure
     (Map.lookup (trId row) linesMap)
 
--- | Every row of @transaction_lines@, in one round trip, grouped by
--- 'TransactionId' — rows for the same transaction stay in the same
--- ascending-@id@ order 'fetchLines' itself relies on (@O(N log N)@ via
--- repeated 'Map.insertWith', not a concern at this data volume). Note:
--- in GHC 9.10 (base-4.20), 'foldl'' is exported by Prelude — do NOT
--- import Data.List (foldl') or -Wall emits a redundant-import warning.
-fetchLinesGrouped :: Connection -> IO (Map.Map TransactionId (NonEmpty TransactionLine))
-fetchLinesGrouped conn = do
-  rows <- query_ conn "SELECT transaction_id, category_id, amount FROM transaction_lines ORDER BY transaction_id, id"
-  pure (foldl' addLine Map.empty rows)
+-- | Every row of @transaction_lines@ belonging to a transaction
+-- matching @predicateClause@\/@predicateParams@, in one round trip,
+-- grouped by 'TransactionId' (AUDIT-31: scoped via a correlated
+-- subquery against @transactions@ instead of scanning
+-- @transaction_lines@ unconditionally — the exact scope
+-- 'rowsToTransactions'\' callers need is whatever rows they themselves
+-- already fetched). Rows for the same transaction stay in the same
+-- ascending-@id@ order 'fetchLines' itself relies on: each one is
+-- 'NonEmpty.cons'ed onto the front as it arrives (@O(1)@ per row, unlike
+-- the @old <> new@ this replaces, which cost @O(k)@ per row for a
+-- transaction's @k@-th line), so the per-transaction lists are built in
+-- descending-@id@ order and then 'NonEmpty.reverse'd back once at the
+-- end — @O(N)@ overall instead of @O(N^2)@ in the worst case (one
+-- transaction with many split lines). Note: in GHC 9.10 (base-4.20),
+-- 'foldl'' is exported by Prelude — do NOT import Data.List (foldl') or
+-- -Wall emits a redundant-import warning.
+fetchLinesGrouped
+  :: ToRow q => Connection -> Query -> q -> IO (Map.Map TransactionId (NonEmpty TransactionLine))
+fetchLinesGrouped conn predicateClause predicateParams = do
+  rows <-
+    query
+      conn
+      ( "SELECT transaction_id, category_id, amount FROM transaction_lines"
+          <> " WHERE transaction_id IN (SELECT id FROM transactions WHERE " <> predicateClause <> ")"
+          <> " ORDER BY transaction_id, id"
+      )
+      predicateParams
+  pure (Map.map NonEmpty.reverse (foldl' addLine Map.empty rows))
   where
     addLine acc (GroupedLineRow tid lineRow) =
-      Map.insertWith (flip (<>)) tid (toTransactionLine lineRow :| []) acc
+      Map.insertWith (NonEmpty.cons . NonEmpty.head) tid (toTransactionLine lineRow :| []) acc

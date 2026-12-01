@@ -1,21 +1,28 @@
 module Domain.ImportSpec (spec) where
 
+import Control.Exception (SomeException, evaluate, try)
+import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.ByteString.Lazy.Char8 as LBS8
 import Data.List (find, nub)
 import Data.Text (Text)
+import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
-import Data.Time (Day, fromGregorian)
+import Data.Time (Day, fromGregorian, toGregorian)
+import Data.Word (Word8)
 import Domain.Import
   ( ImportParseError (..)
   , ImportedRow (..)
   , ParsedStatement (..)
   )
-import Domain.Import.AbnTab (parseAbnTab)
+import Domain.Gen (genOverflowDigits)
+import Domain.Import.AbnTab (decodeBytesTotal, parseAbnTab)
 import Domain.Import.Camt053 (parseCamt053)
+import Domain.Money (centsToEuroText)
 import Domain.Parse (parseIsoDashedDate)
 import Domain.Types (Cents, cents)
 import Test.Hspec
+import Test.QuickCheck
 
 camt053Path, sampleTabPath, overlapTabPath :: FilePath
 camt053Path = "test/fixtures/abn-amro/abn_amro_sample.camt053.xml"
@@ -156,6 +163,10 @@ spec = do
     it "rejects a 20-digit year that would wrap Int64, instead of silently accepting a wrapped date (AUDIT-20)" $
       parseIsoDashedDate "18446744073709553642-05-01" `shouldBe` Nothing
 
+    it "rejects any >= 20-digit year, generalizing the fixed AUDIT-20 example (AUDIT-33)" $
+      forAll genOverflowDigits $ \overflowYear ->
+        parseIsoDashedDate (overflowYear <> "-05-01") === Nothing
+
   describe "parseAbnTab (AUDIT-10: bounded year in dateFromDigitParts)" $
     it "rejects a row dated outside [1900, 2200]" $ do
       let line = "417164300\tEUR\t18991231\t100,00\t50,00\t18991231\t-50,00\tTest"
@@ -190,6 +201,163 @@ spec = do
 
     it "returns Left EmptyStatement when the statement has no entries at all" $
       parseCamt053 (camt053With "") `shouldBe` Left EmptyStatement
+
+  describe "parseCamt053 (AUDIT-30: total CdtDbtInd parsing, multi-NtryDtls collection)" $ do
+    it "rejects an entry whose <CdtDbtInd> is neither CRDT nor DBIT, instead of defaulting to a positive credit" $ do
+      let xml =
+            camt053With
+              "<Ntry><NtryRef>N1</NtryRef><Amt Ccy=\"EUR\">10.00</Amt><CdtDbtInd>BOGUS</CdtDbtInd><Sts>BOOK</Sts>\
+              \<BookgDt><Dt>2026-11-01</Dt></BookgDt><AcctSvcrRef>REF1</AcctSvcrRef></Ntry>"
+      case parseCamt053 xml of
+        Left (MalformedXml _) -> pure ()
+        other -> expectationFailure ("expected Left (MalformedXml ...), got " <> show other)
+
+    it "rejects a <TxDtls>-level <CdtDbtInd> that is neither CRDT nor DBIT" $ do
+      let xml =
+            camt053With
+              "<Ntry><NtryRef>N1</NtryRef><Sts>BOOK</Sts><BookgDt><Dt>2026-11-01</Dt></BookgDt>\
+              \<NtryDtls><TxDtls><AmtDtls><TxAmt><Amt Ccy=\"EUR\">10.00</Amt></TxAmt></AmtDtls><CdtDbtInd>WRONG</CdtDbtInd></TxDtls></NtryDtls></Ntry>"
+      case parseCamt053 xml of
+        Left (MalformedXml _) -> pure ()
+        other -> expectationFailure ("expected Left (MalformedXml ...), got " <> show other)
+
+    it "collects <TxDtls> across every <NtryDtls> sibling, not just the first" $ do
+      let xml =
+            camt053With
+              "<Ntry><NtryRef>N1</NtryRef><Sts>BOOK</Sts><BookgDt><Dt>2026-11-01</Dt></BookgDt>\
+              \<NtryDtls><TxDtls><AmtDtls><TxAmt><Amt Ccy=\"EUR\">10.00</Amt></TxAmt></AmtDtls><CdtDbtInd>CRDT</CdtDbtInd></TxDtls></NtryDtls>\
+              \<NtryDtls><TxDtls><AmtDtls><TxAmt><Amt Ccy=\"EUR\">20.00</Amt></TxAmt></AmtDtls><CdtDbtInd>DBIT</CdtDbtInd></TxDtls></NtryDtls></Ntry>"
+      case parseCamt053 xml of
+        Right stmt -> map (.amount) stmt.rows `shouldMatchList` [cents 1000, cents (-2000)]
+        Left err -> expectationFailure ("expected a successful parse, got " <> show err)
+
+  describe "decodeBytesTotal (AUDIT-33: total across every Word8 value)" $ do
+    it "decodes every possible single byte (0x00..0xFF) without throwing" $
+      mapM_ (evaluate . Text.length . decodeBytesTotal . BS.singleton) [minBound .. maxBound :: Word8]
+
+    it "decodes an arbitrary ByteString without throwing (QuickCheck)" $
+      property $ \ws -> ioProperty $ do
+        result <- try (evaluate (Text.length (decodeBytesTotal (BS.pack ws)))) :: IO (Either SomeException Int)
+        pure (either (const False) (const True) result)
+
+  describe "parseCamt053 / parseAbnTab crash-freedom (AUDIT-33)" $ do
+    it "parseCamt053 never throws for an arbitrary ByteString, malformed or not" $
+      property $ \ws -> ioProperty $ do
+        result <- try (evaluate (forceStatement (parseCamt053 (LBS.pack ws)))) :: IO (Either SomeException Int)
+        pure (either (const False) (const True) result)
+
+    it "parseAbnTab never throws for an arbitrary ByteString, malformed or not" $
+      property $ \ws -> ioProperty $ do
+        result <- try (evaluate (forceStatement (parseAbnTab (LBS.pack ws)))) :: IO (Either SomeException Int)
+        pure (either (const False) (const True) result)
+
+  describe "synthetic .TAB generator (AUDIT-33: round-trip + window invariance)" $ do
+    it "round-trips: every synthetic row it encodes, parseAbnTab parses back out in the same order" $
+      forAll (listOf1 genSynthTabRow) $ \synthRows ->
+        case parseAbnTab (encodeSynthRows synthRows) of
+          Left err -> counterexample ("expected a successful parse of a synthetic statement, got " <> show err) False
+          Right stmt ->
+            conjoin
+              [ (row.bookingDate, row.amount) === (stBookDay synth, stAmt synth)
+              | (synth, row) <- zip synthRows stmt.rows
+              ]
+              .&&. length stmt.rows === length synthRows
+
+    it "any contiguous slice of the generated rows hashes identically to importing that slice standalone" $
+      forAll (listOf1 genSynthTabRow) $ \allRows ->
+        forAll (chooseSlice (length allRows)) $ \(start, len) ->
+          let sliceRows = take len (drop start allRows)
+          in case (parseAbnTab (encodeSynthRows allRows), parseAbnTab (encodeSynthRows sliceRows)) of
+               (Right fullStmt, Right sliceStmt) ->
+                 let fullSliceHashes = map (.importHash) (take len (drop start fullStmt.rows))
+                     sliceHashes = map (.importHash) sliceStmt.rows
+                 in fullSliceHashes === sliceHashes
+               (fullResult, sliceResult) ->
+                 counterexample
+                   ( "expected both the full statement and the slice to parse successfully; full="
+                       <> either show (const "Right _") fullResult
+                       <> ", slice="
+                       <> either show (const "Right _") sliceResult
+                   )
+                   False
+
+-- | Forces enough of a parse result to actually exercise the parser
+-- (every field is already 'StrictData', but a @[ImportedRow]@ field is
+-- only forced to its outermost cons cell by that alone) — used only by
+-- the crash-freedom properties above, which care about "did this
+-- throw", not the resulting value.
+forceStatement :: Either ImportParseError ParsedStatement -> Int
+forceStatement = either (const 0) (\stmt -> length stmt.rows + Text.length stmt.accountRef)
+
+-- | One syntactically- and semantically-valid synthetic @.TAB@ row
+-- (AUDIT-33): every field is already within the bounds
+-- 'Domain.Import.AbnTab.parseTabLine' requires (@EUR@ currency, a
+-- balanced @start + amt = end@, a year in @[1900, 2200]@), so
+-- 'parseAbnTab' always succeeds on whatever 'encodeSynthRows' below
+-- produces from a list of these — needed to test genuine round-trip/
+-- window-invariance behavior rather than error-path rejection (already
+-- covered by the golden-fixture and hand-written malformed-input tests
+-- above).
+data SynthTabRow = SynthTabRow
+  { stAcct    :: Text
+  , stBookDay :: Day
+  , stValDay  :: Day
+  , stStart   :: Cents
+  , stAmt     :: Cents
+  , stDesc    :: Text
+  } deriving stock (Show)
+
+genSynthTabRow :: Gen SynthTabRow
+genSynthTabRow =
+  SynthTabRow
+    <$> genDigits
+    <*> genDay
+    <*> genDay
+    <*> genAmount
+    <*> genAmount
+    <*> genDesc
+  where
+    genDigits = Text.pack <$> listOf1 (elements ['0' .. '9'])
+    genDay = fromGregorian <$> choose (2000, 2100) <*> choose (1, 12) <*> choose (1, 28)
+    genAmount = cents <$> choose (-100000000, 100000000)
+    -- Letters/digits/spaces only: a literal tab or newline in the
+    -- description would corrupt the very column/line split the
+    -- encoded statement depends on.
+    genDesc = Text.pack <$> listOf (elements (['a' .. 'z'] ++ ['A' .. 'Z'] ++ ['0' .. '9'] ++ " "))
+
+-- | The exact 8 tab-separated columns 'Domain.Import.AbnTab.parseTabLine'
+-- expects, in order: account, currency, booking date, opening balance,
+-- closing balance, value date, signed amount, free-text description.
+encodeSynthRow :: SynthTabRow -> Text
+encodeSynthRow row =
+  Text.intercalate
+    "\t"
+    [ stAcct row
+    , "EUR"
+    , formatYyyymmdd (stBookDay row)
+    , centsToEuroText (stStart row)
+    , centsToEuroText (stStart row <> stAmt row)
+    , formatYyyymmdd (stValDay row)
+    , centsToEuroText (stAmt row)
+    , stDesc row
+    ]
+
+encodeSynthRows :: [SynthTabRow] -> LBS.ByteString
+encodeSynthRows rows = LBS.fromStrict (TextEncoding.encodeUtf8 (Text.intercalate "\n" (map encodeSynthRow rows)))
+
+formatYyyymmdd :: Day -> Text
+formatYyyymmdd day = Text.pack (show y) <> Text.pack (pad2 m) <> Text.pack (pad2 d)
+  where
+    (y, m, d) = toGregorian day
+    pad2 n = let s = show n in if length s < 2 then '0' : s else s
+
+-- | A random contiguous @(startIndex, length)@ slice of a row list of
+-- the given size — @n@ is always @>= 1@ ('listOf1' guarantees it).
+chooseSlice :: Int -> Gen (Int, Int)
+chooseSlice n = do
+  start <- choose (0, n - 1)
+  len <- choose (1, n - start)
+  pure (start, len)
 
 -- | A minimal, otherwise-valid CAMT.053 document wrapping whatever
 -- @\<Ntry\>@ XML the caller supplies — for exercising one specific

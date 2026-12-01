@@ -13,6 +13,7 @@ module Db.Category
   , listCategories
   , listCategoriesInGroup
   , archiveCategory
+  , hasActiveRecurringRules
   , unarchiveCategory
   ) where
 
@@ -139,6 +140,17 @@ archiveCategory :: Connection -> CategoryId -> IO ()
 archiveCategory conn cid = do
   now <- getCurrentTime
   execute conn "UPDATE categories SET archived_at = ? WHERE id = ? AND archived_at IS NULL" (now, cid)
+
+-- | 'True' iff any active (unarchived) 'Domain.Recurring.RecurringRule'
+-- targets @cid@ — a raw query against @recurring_rules@ rather than a
+-- call into 'Db.Recurring' (which already imports this module for
+-- 'listCategories', so the reverse import would be a cycle); mirrors
+-- 'Db.Recurring.isActiveCategory''s own choice to query the other
+-- module's table directly instead of importing it.
+hasActiveRecurringRules :: Connection -> CategoryId -> IO Bool
+hasActiveRecurringRules conn cid = do
+  rows <- query conn "SELECT 1 FROM recurring_rules WHERE target_category_id = ? AND archived_at IS NULL LIMIT 1" (Only cid)
+  pure (not (null (rows :: [Only Int])))
 
 -- | The undo for 'archiveCategory' — see 'Db.Account.unarchiveAccount'.
 unarchiveCategory :: Connection -> CategoryId -> IO ()

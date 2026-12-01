@@ -86,6 +86,13 @@ spec = withTestApp $ do
       response <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
       liftIO (bodyContains "Groceries" response `shouldBe` True)
 
+    it "escapes a <script>/& payload in a category name instead of rendering it as live HTML (AUDIT-33 XSS regression)" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      response <- postHtmlForm "/categories" [("categoryName", "<script>alert(1)</script> & co"), ("groupId", "1")]
+      liftIO (bodyContains "<script>alert(1)</script>" response `shouldBe` False)
+      liftIO (bodyContains "&lt;script&gt;alert(1)&lt;/script&gt;" response `shouldBe` True)
+      liftIO (bodyContains "&amp; co" response `shouldBe` True)
+
     it "rejects an unknown group id with an error message, without adding a row" $ do
       response <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "999")]
       liftIO (bodyContains "Unknown category group" response `shouldBe` True)
@@ -131,6 +138,32 @@ spec = withTestApp $ do
       response <- postHtmlForm "/categories/1/archive" []
       liftIO (bodyContains "non-zero balance" response `shouldBe` True)
       liftIO (bodyContains "Archived" response `shouldBe` False)
+
+    -- AUDIT-34: without this, /recurring would keep counting the rule
+    -- below as StatusDue forever, while "Fund All Recurring" silently
+    -- skips it (Domain.Recurring.computeFundingPlan already excludes
+    -- any rule whose target category is archived).
+    it "rejects archiving a category that an active recurring rule still targets" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Housing")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Rent"), ("groupId", "1")]
+      _ <-
+        postHtmlForm
+          "/recurring"
+          [("rfName", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
+      response <- postHtmlForm "/categories/1/archive" []
+      liftIO (bodyContains "recurring rule" response `shouldBe` True)
+      liftIO (bodyContains "Archived" response `shouldBe` False)
+
+    it "archives a category once the only recurring rule targeting it is itself archived" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Housing")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Rent"), ("groupId", "1")]
+      _ <-
+        postHtmlForm
+          "/recurring"
+          [("rfName", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
+      _ <- postHtmlForm "/recurring/1/archive" []
+      response <- postHtmlForm "/categories/1/archive" []
+      liftIO (bodyContains "Archived" response `shouldBe` True)
 
   describe "POST /categories/:id/unarchive" $
     it "unarchives the category: the status reverts, Archive comes back" $ do

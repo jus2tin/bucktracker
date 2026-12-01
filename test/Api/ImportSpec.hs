@@ -200,6 +200,29 @@ spec = describe "Api.Import (Track C §4.2)" $ do
             selectBlock = fst (TL.breakOn "</select>" (snd (TL.breakOn "<select" bodyText)))
         (length (TL.splitOn "selected" selectBlock) - 1) `shouldBe` 1
 
+  describe "POST /import/preview payee escaping (AUDIT-33 XSS regression)" $
+    it "escapes a <script>/& payload in a payee, including inside the data-payee attribute" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        -- A plain free-text description (no "/TRTP/"/"BEA"/"GEA" prefix,
+        -- so 'Domain.Import.AbnTab.parseLegacyOrFreeText' takes it
+        -- as-is, rather than the slash-tagged format, which would
+        -- itself split on the "/" inside "</script>").
+        let tabLine =
+              "417164300\tEUR\t20261115\t100,00\t50,00\t20261115\t-50,00\t<script>alert(1)</script> & co"
+        resp <-
+          srequest'
+            app
+            (previewRequestWithFile [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf] [("targetAccountId", "1")] tabLine)
+        simpleStatus resp `shouldBe` status200
+        bodyContains "<script>alert(1)</script>" resp `shouldBe` False
+        bodyContains "&lt;script&gt;alert(1)&lt;/script&gt;" resp `shouldBe` True
+        bodyContains "&amp; co" resp `shouldBe` True
+        -- The raw payload must not escape a 'data-payee="..."' attribute
+        -- boundary either: an unescaped '"' there would let the payload
+        -- close the attribute early and inject a live attribute/tag.
+        bodyContains "data-payee=\"<script>" resp `shouldBe` False
+
   describe "POST /import/preview transfer matching (AUDIT-14)" $
     it "never pre-selects an opposite-budget-status or archived IBAN match as a transfer target" $
       withRawTestApp $ \(csrf, app) -> do

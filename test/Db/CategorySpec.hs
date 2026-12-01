@@ -1,5 +1,8 @@
 module Db.CategorySpec (spec) where
 
+import Data.Either (fromRight)
+import Db.Assignment (setAssignment)
+import Db.Budget (archiveCategoryIfClean)
 import Db.Category
   ( archiveCategory
   , archiveCategoryGroup
@@ -12,11 +15,49 @@ import Db.Category
   , unarchiveCategory
   , unarchiveCategoryGroup
   )
+import Db.Recurring (archiveRecurringRule, insertRecurringRule)
 import Db.Setup (expectRight, withTestDb)
 import Domain.Category (isArchivedCategory, isArchivedGroup)
-import Domain.Error (DomainError (ArchivedCategoryGroup, CategoryGroupHasActiveCategories, EmptyName))
-import Domain.Types (CategoryGroupId (CategoryGroupId))
+import Domain.Error
+  ( DomainError
+      ( ArchivedCategoryGroup
+      , CategoryGroupHasActiveCategories
+      , CategoryHasActiveRecurringRules
+      , CategoryHasNonZeroBalance
+      , EmptyName
+      )
+  )
+import Domain.Recurring (RecurringRuleDraft (..), mkRecurringSchedule)
+import Domain.Types
+  ( CategoryGroupId (CategoryGroupId)
+  , CategoryId
+  , RecurringCadence (CadenceMonthly)
+  , YearMonth
+  , cents
+  , mkDayOfMonth
+  , mkPositiveCents
+  , mkYearMonth
+  )
 import Test.Hspec
+
+-- | The one month every test in this module's @archiveCategoryIfClean@
+-- block treats as "today" — arbitrary, just fixed so every test shares
+-- the same reference point. Same "recurse on the unreachable Left"
+-- fallback convention as 'simpleRuleDraft' (CLAUDE.md "Total functions
+-- only" — no 'Prelude.error', even in a test fixture).
+testMonth :: YearMonth
+testMonth = fromRight testMonth (mkYearMonth 2026 1)
+
+-- | A minimal, already-valid 'RecurringRuleDraft' targeting @cid@ — same
+-- "recurse on the unreachable Left" fallback convention as
+-- 'Db.RecurringSpec.draft', just for the one shape this module needs.
+simpleRuleDraft :: CategoryId -> RecurringRuleDraft
+simpleRuleDraft cid =
+  RecurringRuleDraft "Netflix" "Netflix" cid (toPositiveCents (cents 1500)) toSchedule (toDayOfMonth 15) False
+  where
+    toPositiveCents c = fromRight (toPositiveCents (cents 1)) (mkPositiveCents c)
+    toDayOfMonth d = fromRight (toDayOfMonth 1) (mkDayOfMonth d)
+    toSchedule = fromRight toSchedule (mkRecurringSchedule CadenceMonthly Nothing)
 
 spec :: Spec
 spec = around withTestDb $
@@ -105,3 +146,50 @@ spec = around withTestDb $
         result `shouldBe` Left CategoryGroupHasActiveCategories
         groupsAfter <- listCategoryGroups conn
         map isArchivedGroup groupsAfter `shouldBe` [False]
+
+    describe "archiveCategoryIfClean (AUDIT-22/34, Wave 3 audit follow-up)" $ do
+      it "archives a category with no recurring rules targeting it and a zero balance" $ \conn -> do
+        group <- insertCategoryGroup conn "Group" >>= expectRight
+        cat <- insertCategory conn group.id "Rent" >>= expectRight
+        result <- archiveCategoryIfClean conn testMonth cat.id
+        result `shouldBe` Right ()
+        catsAfter <- listCategories conn
+        map isArchivedCategory catsAfter `shouldBe` [True]
+
+      it "rejects archiving a category with a non-zero balance in the given month, leaving it unarchived" $ \conn -> do
+        group <- insertCategoryGroup conn "Group" >>= expectRight
+        cat <- insertCategory conn group.id "Rent" >>= expectRight
+        setAssignment conn cat.id testMonth (cents 5000)
+        result <- archiveCategoryIfClean conn testMonth cat.id
+        result `shouldBe` Left CategoryHasNonZeroBalance
+        catsAfter <- listCategories conn
+        map isArchivedCategory catsAfter `shouldBe` [False]
+
+      it "rejects archiving a category with a zero balance now but a non-zero one already assigned in a later month" $ \conn -> do
+        group <- insertCategoryGroup conn "Group" >>= expectRight
+        cat <- insertCategory conn group.id "Rent" >>= expectRight
+        let laterMonth = fromRight testMonth (mkYearMonth 2026 2)
+        setAssignment conn cat.id laterMonth (cents 5000)
+        result <- archiveCategoryIfClean conn testMonth cat.id
+        result `shouldBe` Left CategoryHasNonZeroBalance
+        catsAfter <- listCategories conn
+        map isArchivedCategory catsAfter `shouldBe` [False]
+
+      it "rejects archiving a category an active recurring rule still targets, leaving it unarchived" $ \conn -> do
+        group <- insertCategoryGroup conn "Group" >>= expectRight
+        cat <- insertCategory conn group.id "Rent" >>= expectRight
+        _ <- insertRecurringRule conn (simpleRuleDraft cat.id) >>= expectRight
+        result <- archiveCategoryIfClean conn testMonth cat.id
+        result `shouldBe` Left CategoryHasActiveRecurringRules
+        catsAfter <- listCategories conn
+        map isArchivedCategory catsAfter `shouldBe` [False]
+
+      it "archives the category once the only rule targeting it is itself archived" $ \conn -> do
+        group <- insertCategoryGroup conn "Group" >>= expectRight
+        cat <- insertCategory conn group.id "Rent" >>= expectRight
+        rule <- insertRecurringRule conn (simpleRuleDraft cat.id) >>= expectRight
+        archiveRecurringRule conn rule.id
+        result <- archiveCategoryIfClean conn testMonth cat.id
+        result `shouldBe` Right ()
+        catsAfter <- listCategories conn
+        map isArchivedCategory catsAfter `shouldBe` [True]

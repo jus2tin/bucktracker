@@ -48,6 +48,5 @@
     - {name: [Prelude.cycle, Data.List.cycle], within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): cycle throws on empty lists."}
     - {name: Data.Maybe.fromJust, within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): pattern match or use maybe / fromMaybe."}
     - {name: Data.List.NonEmpty.fromList, within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): use Data.List.NonEmpty.nonEmpty instead of fromList."}
-    # TODO(AUDIT-30): remove Domain.Report once allocateBasisPoints drops Map.!
-    - {name: ["Data.Map.!", "Data.Map.Strict.!"], within: [Domain.Report, Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): use Data.Map.Strict.lookup or findWithDefault instead of (!)."}
+    - {name: ["Data.Map.!", "Data.Map.Strict.!"], within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): use Data.Map.Strict.lookup or findWithDefault instead of (!)."}
     - {name: [Data.Text.head, Data.Text.tail, Data.Text.init, Data.Text.last], within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): use Data.Text.uncons or Data.Text.unsnoc instead of partial Text accessors."}

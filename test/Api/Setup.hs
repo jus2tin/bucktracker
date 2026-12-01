@@ -24,9 +24,13 @@
 --     those three headers on every single request.
 --
 -- Both close their pool and delete their temp directory after every
--- @it@ block ('Control.Exception.bracket', nested so 'closePool'
--- always runs — and releases every Windows SQLite file lock — before
--- 'removePathForcibly' touches the directory it lived in).
+-- @it@ block ('System.IO.Temp.withSystemTempDirectory' nested inside
+-- 'Control.Exception.bracket', so 'closePool' always runs — and
+-- releases every Windows SQLite file lock — before the temp directory
+-- callback returns and the directory itself is removed; AUDIT-33
+-- replaced the former 'System.IO.openTempFile'\/'removeFile'\/
+-- 'createDirectory' dance, a TOCTOU race between two processes'
+-- test runs picking the same unique name).
 module Api.Setup
   ( withTestApp
   , withRawTestApp
@@ -46,6 +50,7 @@ import Data.Bifunctor (bimap)
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.Text.Encoding as TextEncoding
+import qualified Data.Text.Encoding.Error as TextEncodingError
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
 import Db.Pool (closePool, createPool)
@@ -54,9 +59,8 @@ import Network.HTTP.Types.URI (renderSimpleQuery)
 import Network.Wai (Application, Middleware, requestHeaderHost, requestHeaders)
 import Network.Wai.Test (SResponse (simpleBody))
 import Paths_bucktracker (getDataDir)
-import System.Directory (createDirectory, getTemporaryDirectory, removeFile, removePathForcibly)
 import System.FilePath ((</>))
-import System.IO (hClose, openTempFile)
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec (Spec, SpecWith, around)
 import Test.Hspec.Wai (WaiSession, request)
 
@@ -70,7 +74,7 @@ testPort = 8080
 -- pool, both released before returning — even if @action@ throws.
 withRawTestApp :: ((CsrfToken, Application) -> IO ()) -> IO ()
 withRawTestApp action =
-  bracket acquireDir removePathForcibly $ \dir ->
+  withSystemTempDirectory "bucktracker-api-test" $ \dir ->
     bracket (createPool (dir </> "test.db")) closePool $ \pool -> do
       staticDir <- (</> "static") <$> getDataDir
       csrfToken <- generateCsrfToken
@@ -78,20 +82,6 @@ withRawTestApp action =
       backupLock <- newMVar ()
       let env = AppEnv pool staticDir testPort csrfToken (dir </> "test.db") multipartVaultKey backupLock
       action (csrfToken, application env)
-  where
-    -- 'openTempFile' (not 'System.Directory.createTempDirectory',
-    -- unavailable here) for a guaranteed-unique name, then swapped for
-    -- a same-named *directory* ('Db.Pool.createPool' itself creates
-    -- the one remaining file, @test.db@): 'removeFile' before
-    -- 'createDirectory' so the empty file 'openTempFile' leaves behind
-    -- never collides with it.
-    acquireDir = do
-      tmpDir <- getTemporaryDirectory
-      (path, handle) <- openTempFile tmpDir "bucktracker-api-test"
-      hClose handle
-      removeFile path
-      createDirectory path
-      pure path
 
 -- | See the module header.
 withTestApp :: SpecWith ((), Application) -> Spec
@@ -133,13 +123,19 @@ postHtmlFormHx path formParams =
     body = LBS.fromStrict (renderSimpleQuery False (map (bimap BS8.pack BS8.pack) formParams))
 
 -- | Whether a response body contains @needle@ — decoded as UTF-8
--- ('Data.Text.Lazy.Encoding.decodeUtf8'), not 'Data.ByteString.Lazy.Char8.unpack'
--- (which mis-decodes any multi-byte character, e.g. an accented payee
--- or category name, as several garbled Latin-1 characters instead).
+-- ('Data.Text.Lazy.Encoding.decodeUtf8With' 'TextEncodingError.lenientDecode'),
+-- not 'Data.ByteString.Lazy.Char8.unpack' (which mis-decodes any
+-- multi-byte character, e.g. an accented payee or category name, as
+-- several garbled Latin-1 characters instead) and not the partial
+-- 'TLE.decodeUtf8' (AUDIT-33: a byte sequence Lucid itself would never
+-- emit, but one a *test* assertion built from an XSS/escaping fixture
+-- could, must not crash the test with a decode exception instead of a
+-- clean assertion failure).
 bodyContains :: String -> SResponse -> Bool
-bodyContains needle = (TL.pack needle `TL.isInfixOf`) . TLE.decodeUtf8 . simpleBody
+bodyContains needle = (TL.pack needle `TL.isInfixOf`) . TLE.decodeUtf8With TextEncodingError.lenientDecode . simpleBody
 
 -- | Case-insensitive 'bodyContains' — e.g. Lucid's exact casing for the
 -- doctype declaration isn't a contract worth pinning a test to.
 bodyContainsCI :: String -> SResponse -> Bool
-bodyContainsCI needle = (TL.toLower (TL.pack needle) `TL.isInfixOf`) . TL.toLower . TLE.decodeUtf8 . simpleBody
+bodyContainsCI needle =
+  (TL.toLower (TL.pack needle) `TL.isInfixOf`) . TL.toLower . TLE.decodeUtf8With TextEncodingError.lenientDecode . simpleBody
