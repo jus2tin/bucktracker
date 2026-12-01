@@ -24,6 +24,10 @@ and this project adheres to the
   - Multipart `_csrf` validation in `Api.Middleware.checkFinalCsrf` (via independent `replayBody` + `try @SomeException`) and explicit `2 MiB` `/import/commit` + `10 MiB` `/import/preview` body-size caps.
 
 ### Changed
+- **MTL `Has*` `ReaderT` / `ExceptT` Pattern (Option B, `MTL-01`–`03`, 532 tests):**
+  - Added capability classes `HasCsrfToken`, `HasCreateBackup`, and `HasDbConn`, request-scoped `ConnEnv` / `ConnM` / `ActionM`, polymorphic accessors (`askCsrfToken`, `askCreateBackup`, `askDbConn`), `db` / `dbE` combinators, `withConnEnv`, `runConnMutation`, and `MonadIO`-polymorphic `localToday` / `resolveViewedMonth` in `Api.Monad` (keeping `withConn` for raw WAI `Api.Import`).
+  - Generalized `Api.Form`'s `hoistMaybe` / `hoistEither` / `ensure` to `MonadError e m` and exported shared `hoistDb`.
+  - Migrated `Api.{Accounts,Budget,Categories,Transactions,Reports,Recurring}` onto shared `ConnM` / `ActionM` / `db` / `dbE` plumbing, deleting every local `hoistDb` / `runMutation` / `runTransactionMutation` duplicate and avoidable `liftIO` / `conn` / `csrf` threading while preserving `createBackupHandler`'s out-of-pool backup invariant and concrete-`IO` `Db.*` signatures; added `test/Api/MonadSpec.hs` (`+12` tests).
 - **Storage Decoupling Level 1 (`DECOUPLE-01`–`DECOUPLE-03`, 520 tests):**
   - Added `src/Db/Handle.hs` exporting opaque `DbPool` and `DbConn` (`withDbConn`), converted every exported repository function in `Db.{Account,Assignment,Budget,Category,Import,Recurring,Transaction}` to take `DbConn`, and kept `Db.Transaction.{Row,Query,Write,Edit}` internal behind the `Db.Transaction` facade.
   - Consolidated all remaining handler-level `withReadSnapshot` blocks into `Db.*` snapshot loaders (`Db.Transaction.{loadAccountsSnapshot,loadTransactionsPage}`, `Db.Category.loadCategoriesSnapshot`, `Db.Budget.loadReportsSnapshot`, `Db.Recurring.loadRecurringSnapshot`, `Db.Import.{loadImportContext,preparePreview}`).

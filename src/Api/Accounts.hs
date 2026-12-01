@@ -7,9 +7,7 @@ module Api.Accounts
   , accountsServer
   ) where
 
-import Control.Monad.Except (ExceptT, runExceptT)
 import Control.Monad.IO.Class (liftIO)
-import Data.Bifunctor (first)
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -19,15 +17,22 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
-import Api.Form (ensure, hoistEither, hoistMaybe)
+import Api.Form (ensure, hoistMaybe)
 import Api.Html (pageOrFragment)
-import Api.Middleware (CsrfToken)
-import Api.Monad (AppM, askCreateBackup, askCsrfToken, withConn)
+import Api.Monad
+  ( AppM
+  , ConnM
+  , askCreateBackup
+  , askCsrfToken
+  , db
+  , dbE
+  , runConnMutation
+  , withConnEnv
+  )
 import Api.Money (centsToEuroText, parseSignedEuros)
 import Api.View.Accounts (accountsContent)
 import qualified Db.Account as Db
 import qualified Db.Transaction as Db
-import Db.Handle (DbConn)
 import Domain.Error (DomainError (EmptyName))
 import Domain.Types (AccountId, accountTypeFromText, mkIban)
 import System.FilePath (takeFileName)
@@ -86,37 +91,17 @@ accountsServer =
 -- | Exactly one pool checkout per request (Track B §1.4): 'renderFragment'
 -- folds its own several reads into one read snapshot
 -- ('Db.Transaction.loadAccountsSnapshot') on the single 'Db.Handle.DbConn'
--- 'withConn' borrows here.
+-- 'withConnEnv' borrows here.
 listAccountsHandler :: AppM (Html ())
-listAccountsHandler = do
-  csrf <- askCsrfToken
-  canBackUp <- isJust <$> askCreateBackup
-  withConn $ \conn -> renderFragment conn csrf Nothing canBackUp Nothing Nothing
+listAccountsHandler = withConnEnv (renderFragment Nothing Nothing Nothing)
 
--- | Every mutating handler's single entry point (AUDIT-28): borrows the
--- CSRF token and pool connection exactly once, runs @action@ as one flat
--- 'ExceptT' instead of a nested @case@ pyramid, and routes
--- 'Left'\/'Right' into 'renderFragment''s error\/success message slot —
--- same shape as 'Api.Transactions.runTransactionMutation'.
-runMutation :: Maybe Text -> (DbConn -> ExceptT Text IO (Maybe Text)) -> AppM (Html ())
-runMutation hx action = do
-  csrf <- askCsrfToken
-  canBackUp <- isJust <$> askCreateBackup
-  withConn $ \conn -> do
-    result <- runExceptT (action conn)
-    case result of
-      Left msg -> renderFragment conn csrf hx canBackUp (Just msg) Nothing
-      Right successMsg -> renderFragment conn csrf hx canBackUp Nothing successMsg
-
--- | Lifts a database mutation's 'Either' 'DomainError' into 'ExceptT',
--- translating the error with @toText@ ('Api.Error.domainErrorText', or
--- 'accountErrorText' where this page's existing wording for a
--- constructor differs from the generic one) — same shape as
--- 'Api.Transactions.hoistDb'.
-hoistDb :: (DomainError -> Text) -> IO (Either DomainError a) -> ExceptT Text IO a
-hoistDb toText action = do
-  result <- liftIO action
-  hoistEither (first toText result)
+-- | Every mutating handler's single entry point (AUDIT-28): routes the
+-- mutation's 'Left'\/'Right' outcome into 'renderFragment''s error\/
+-- success message slot within one 'withConnEnv' checkout — same shape
+-- as 'Api.Transactions.renderOutcome'.
+renderOutcome :: Maybe Text -> Either Text (Maybe Text) -> ConnM (Html ())
+renderOutcome hx (Left msg) = renderFragment hx (Just msg) Nothing
+renderOutcome hx (Right successMsg) = renderFragment hx Nothing successMsg
 
 -- | "Name must not be empty." — this page's own, non-generic wording
 -- for 'Domain.Error.EmptyName' (every constructor's @kind@ argument,
@@ -129,9 +114,9 @@ accountErrorText (EmptyName _) = "Name must not be empty."
 accountErrorText err = domainErrorText err
 
 createAccountHandler :: Maybe Text -> NewAccountForm -> AppM (Html ())
-createAccountHandler hx form = runMutation hx $ \conn -> do
+createAccountHandler hx form = runConnMutation (renderOutcome hx) $ do
   ty <- hoistMaybe "Unknown account type." (accountTypeFromText (accountType form))
-  _ <- hoistDb accountErrorText (Db.insertAccount conn (name form) ty (fromMaybe "" (accountIban form)))
+  _ <- dbE accountErrorText (\conn -> Db.insertAccount conn (name form) ty (fromMaybe "" (accountIban form)))
   pure Nothing
 
 -- | Blocks archiving an account that still has a non-zero balance, or
@@ -141,13 +126,13 @@ createAccountHandler hx form = runMutation hx $ \conn -> do
 -- so an account with offsetting Uncleared rows (e.g. +€100/-€100) would
 -- otherwise lose its only path to ever reconciling those rows.
 archiveAccountHandler :: Maybe Text -> AccountId -> AppM (Html ())
-archiveAccountHandler hx aid = runMutation hx $ \conn -> do
-  hoistDb accountErrorText (Db.archiveAccountIfClean conn aid)
+archiveAccountHandler hx aid = runConnMutation (renderOutcome hx) $ do
+  _ <- dbE accountErrorText (`Db.archiveAccountIfClean` aid)
   pure Nothing
 
 unarchiveAccountHandler :: Maybe Text -> AccountId -> AppM (Html ())
-unarchiveAccountHandler hx aid = runMutation hx $ \conn -> do
-  liftIO (Db.unarchiveAccount conn aid)
+unarchiveAccountHandler hx aid = runConnMutation (renderOutcome hx) $ do
+  db (`Db.unarchiveAccount` aid)
   pure Nothing
 
 -- | The reconciliation workflow (DECISIONS.md §4/§3): compares
@@ -162,11 +147,11 @@ unarchiveAccountHandler hx aid = runMutation hx $ \conn -> do
 -- 'Db.reconcileAccountIfMatches', in one SQL transaction on one
 -- connection (AUDIT-05).
 reconcileAccountHandler :: Maybe Text -> AccountId -> ReconcileForm -> AppM (Html ())
-reconcileAccountHandler hx aid form = runMutation hx $ \conn -> do
+reconcileAccountHandler hx aid form = runConnMutation (renderOutcome hx) $ do
   stmt <- hoistMaybe "Invalid statement balance." (parseSignedEuros (statementBalance form))
-  accounts <- liftIO (Db.listAccounts conn)
+  accounts <- db Db.listAccounts
   ensure "Unknown account." (any ((== aid) . (.id)) accounts)
-  result <- liftIO (Db.reconcileAccountIfMatches conn aid stmt)
+  result <- db (\conn -> Db.reconcileAccountIfMatches conn aid stmt)
   case result of
     Right () -> pure (Just "Account reconciled.")
     Left cleared ->
@@ -182,8 +167,8 @@ reconcileAccountHandler hx aid form = runMutation hx $ \conn -> do
 -- after the fact (Track C §4.1) — a no-op write on an unknown id,
 -- consistent with every other per-account handler here.
 setAccountIbanHandler :: Maybe Text -> AccountId -> SetAccountIbanForm -> AppM (Html ())
-setAccountIbanHandler hx aid form = runMutation hx $ \conn -> do
-  liftIO (Db.setAccountIban conn aid (mkIban (iban form)))
+setAccountIbanHandler hx aid form = runConnMutation (renderOutcome hx) $ do
+  db (\conn -> Db.setAccountIban conn aid (mkIban (iban form)))
   pure Nothing
 
 -- | Manual, user-triggered backup from the Accounts page (Track B
@@ -195,23 +180,22 @@ setAccountIbanHandler hx aid form = runMutation hx $ \conn -> do
 -- hides the "Create Backup" control then, so this is defense in depth
 -- against a direct POST. Runs @createBackup@ (which, via
 -- 'Db.Backup.mkSerializedBackupAction', borrows its own pool
--- connection internally) *before* 'withConn' borrows this handler's
+-- connection internally) *before* 'withConnEnv' borrows this handler's
 -- own — Carbon's Level 1 audit flagged the previous ordering, which
 -- held two pool connections at once and could starve the 4-connection
 -- pool under concurrent requests.
 createBackupHandler :: Maybe Text -> AppM (Html ())
 createBackupHandler hx = do
-  csrf <- askCsrfToken
   maybeCreateBackup <- askCreateBackup
   result <- liftIO (sequence maybeCreateBackup)
-  withConn $ \conn -> case result of
-    Nothing -> renderFragment conn csrf hx False Nothing Nothing
-    Just (Left _) -> renderFragment conn csrf hx True (Just "Could not create backup.") Nothing
+  withConnEnv $ case result of
+    Nothing -> renderFragment hx Nothing Nothing
+    Just (Left _) -> renderFragment hx (Just "Could not create backup.") Nothing
     Just (Right path) ->
-      renderFragment conn csrf hx True Nothing (Just ("Backup created and verified: " <> Text.pack (takeFileName path)))
+      renderFragment hx Nothing (Just ("Backup created and verified: " <> Text.pack (takeFileName path)))
 
--- | Every handler renders back through this, on the one 'Db.Handle.DbConn'
--- it was already given. A plain (non-HTMX) request gets a full page
+-- | Every handler renders back through this, on the one checked-out
+-- 'Db.Handle.DbConn'. A plain (non-HTMX) request gets a full page
 -- back — the progressive-enhancement fallback for when HTMX didn't
 -- load — an HTMX request gets just the @#accounts-content@ fragment
 -- it's about to swap in (hx-swap="outerHTML"); see
@@ -219,7 +203,9 @@ createBackupHandler hx = do
 -- ('Db.Transaction.loadAccountsSnapshot', Track B §1.4/DECOUPLE-01), so
 -- the balance/status figures and the full transaction list can never
 -- be a mismatched pair from two different points in time.
-renderFragment :: DbConn -> CsrfToken -> Maybe Text -> Bool -> Maybe Text -> Maybe Text -> IO (Html ())
-renderFragment conn csrf hx canBackUp err successMsg = do
-  (accounts, txs) <- Db.loadAccountsSnapshot conn
+renderFragment :: Maybe Text -> Maybe Text -> Maybe Text -> ConnM (Html ())
+renderFragment hx err successMsg = do
+  csrf <- askCsrfToken
+  canBackUp <- isJust <$> askCreateBackup
+  (accounts, txs) <- db Db.loadAccountsSnapshot
   pure (pageOrFragment csrf hx "Accounts" (accountsContent csrf err successMsg canBackUp accounts txs))

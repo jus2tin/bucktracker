@@ -33,13 +33,11 @@ import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
 import Api.Html (page)
-import Api.Middleware (CsrfToken)
-import Api.Monad (AppM, askCsrfToken, resolveViewedMonth, withConn)
+import Api.Monad (AppM, ConnM, askCsrfToken, db, resolveViewedMonth, withConnEnv)
 import Api.Money (parsePositiveEuros)
 import Api.View.Recurring (recurringContent)
 import qualified Db.Category as Db
 import qualified Db.Recurring as Db
-import Db.Handle (DbConn)
 import Domain.Budget (budgetFor)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Recurring
@@ -114,21 +112,20 @@ recurringServer =
 
 -- | Exactly one pool checkout per request (Track B §1.4): 'renderPage'
 -- folds its own several reads into one 'Db.Recurring.loadRecurringSnapshot'
--- on the single 'Db.Handle.DbConn' 'withConn' borrows here.
+-- on the single 'Db.Handle.DbConn' 'withConnEnv' borrows here.
 listRecurringHandler :: Maybe Text -> Maybe Int -> AppM (Html ())
-listRecurringHandler monthParam fundedParam = do
-  csrf <- askCsrfToken
-  withConn $ \conn -> do
-    ym <- resolveViewedMonth monthParam
-    renderPage conn csrf ym fundedParam Nothing
+listRecurringHandler monthParam fundedParam = withConnEnv $ do
+  ym <- resolveViewedMonth monthParam
+  renderPage ym fundedParam Nothing
 
 -- | Every GET (and every error re-render) goes through this, on the one
--- 'Db.Handle.DbConn' it was already given — same shape as
+-- checked-out 'Db.Handle.DbConn' — same shape as
 -- 'Api.Budget.renderFragment', just always a full 'page' (no HTMX
 -- fragment branch here, see the module header).
-renderPage :: DbConn -> CsrfToken -> YearMonth -> Maybe Int -> Maybe Text -> IO (Html ())
-renderPage conn csrf ym fundedParam err = do
-  (_accounts, _groups, categories, budgets, txs, rules) <- Db.loadRecurringSnapshot conn ym
+renderPage :: YearMonth -> Maybe Int -> Maybe Text -> ConnM (Html ())
+renderPage ym fundedParam err = do
+  csrf <- askCsrfToken
+  (_accounts, _groups, categories, budgets, txs, rules) <- db (`Db.loadRecurringSnapshot` ym)
   let mb = budgetFor ym budgets
       rms = evaluateRecurringMonth ym rules categories mb txs
       archivedRules = filter isArchivedRecurringRule rules
@@ -150,32 +147,30 @@ redirectTo location = err303 { errHeaders = [("Location", TextEncoding.encodeUtf
 
 createRecurringHandler :: RecurringRuleForm -> AppM (Html ())
 createRecurringHandler form = do
-  csrf <- askCsrfToken
-  outcome <- withConn $ \conn -> do
+  outcome <- withConnEnv $ do
     ym <- resolveViewedMonth Nothing
-    categories <- Db.listCategories conn
+    categories <- db Db.listCategories
     case parseRecurringForm categories form of
-      Left msg -> Left . htmlError err400 <$> renderPage conn csrf ym Nothing (Just msg)
+      Left msg -> Left . htmlError err400 <$> renderPage ym Nothing (Just msg)
       Right draft -> do
-        result <- Db.insertRecurringRule conn draft
+        result <- db (`Db.insertRecurringRule` draft)
         case result of
-          Left domainErr -> Left . htmlError err400 <$> renderPage conn csrf ym Nothing (Just (domainErrorText domainErr))
+          Left domainErr -> Left . htmlError err400 <$> renderPage ym Nothing (Just (domainErrorText domainErr))
           Right _        -> pure (Right "/recurring")
   throwError (either id redirectTo outcome)
 
 editRecurringHandler :: RecurringRuleId -> RecurringRuleForm -> AppM (Html ())
 editRecurringHandler rid form = do
-  csrf <- askCsrfToken
-  outcome <- withConn $ \conn -> do
+  outcome <- withConnEnv $ do
     ym <- resolveViewedMonth Nothing
-    categories <- Db.listCategories conn
+    categories <- db Db.listCategories
     case parseRecurringForm categories form of
-      Left msg -> Left . htmlError err400 <$> renderPage conn csrf ym Nothing (Just msg)
+      Left msg -> Left . htmlError err400 <$> renderPage ym Nothing (Just msg)
       Right draft -> do
-        result <- Db.updateRecurringRule conn rid draft
+        result <- db (\conn -> Db.updateRecurringRule conn rid draft)
         case result of
-          Left domainErr -> Left . htmlError err400 <$> renderPage conn csrf ym Nothing (Just (domainErrorText domainErr))
-          Right Nothing  -> Left . htmlError err404 <$> renderPage conn csrf ym Nothing (Just "Unknown recurring rule.")
+          Left domainErr -> Left . htmlError err400 <$> renderPage ym Nothing (Just (domainErrorText domainErr))
+          Right Nothing  -> Left . htmlError err404 <$> renderPage ym Nothing (Just "Unknown recurring rule.")
           Right (Just _) -> pure (Right "/recurring")
   throwError (either id redirectTo outcome)
 
@@ -185,7 +180,7 @@ editRecurringHandler rid form = do
 -- — nothing to validate, so there's no error branch at all.
 archiveRecurringHandler :: RecurringRuleId -> AppM (Html ())
 archiveRecurringHandler rid = do
-  withConn $ \conn -> Db.archiveRecurringRule conn rid
+  withConnEnv (db (`Db.archiveRecurringRule` rid))
   throwError (redirectTo "/recurring")
 
 -- | Unlike 'archiveRecurringHandler', this has a real failure case
@@ -195,26 +190,24 @@ archiveRecurringHandler rid = do
 -- same Post\/Redirect\/Get shape as 'createRecurringHandler'\/'editRecurringHandler'.
 unarchiveRecurringHandler :: RecurringRuleId -> AppM (Html ())
 unarchiveRecurringHandler rid = do
-  csrf <- askCsrfToken
-  outcome <- withConn $ \conn -> do
+  outcome <- withConnEnv $ do
     ym <- resolveViewedMonth Nothing
-    result <- Db.unarchiveRecurringRule conn rid
+    result <- db (`Db.unarchiveRecurringRule` rid)
     case result of
-      Left domainErr -> Left . htmlError err400 <$> renderPage conn csrf ym Nothing (Just (domainErrorText domainErr))
+      Left domainErr -> Left . htmlError err400 <$> renderPage ym Nothing (Just (domainErrorText domainErr))
       Right ()       -> pure (Right "/recurring")
   throwError (either id redirectTo outcome)
 
 fundRecurringHandler :: FundRecurringForm -> AppM (Html ())
 fundRecurringHandler form = do
-  csrf <- askCsrfToken
-  outcome <- withConn $ \conn -> do
+  outcome <- withConnEnv $ do
     ym0 <- resolveViewedMonth Nothing
     case parseYearMonth (frfMonth form) of
-      Nothing -> Left . htmlError err400 <$> renderPage conn csrf ym0 Nothing (Just "Invalid month.")
+      Nothing -> Left . htmlError err400 <$> renderPage ym0 Nothing (Just "Invalid month.")
       Just ym -> case parseFundMode (frfMode form) of
-        Nothing -> Left . htmlError err400 <$> renderPage conn csrf ym Nothing (Just "Invalid funding mode.")
+        Nothing -> Left . htmlError err400 <$> renderPage ym Nothing (Just "Invalid funding mode.")
         Just mode -> do
-          n <- Db.applyFundingPlan conn ym mode
+          n <- db (\conn -> Db.applyFundingPlan conn ym mode)
           pure (Right ("/recurring?month=" <> yearMonthToText ym <> "&funded=" <> Text.pack (show n)))
   throwError (either id redirectTo outcome)
 

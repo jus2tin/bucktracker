@@ -175,6 +175,7 @@ test-suite bucktracker-test
       Api.BudgetSpec
       Api.CategoriesSpec
       Api.ImportSpec
+      Api.MonadSpec
       Api.MoneySpec
       Api.RecurringSpec
       Api.ReportsSpec
@@ -233,6 +234,7 @@ test-suite bucktracker-test
     , hspec-wai
     , http-types
     , mtl
+    , servant-server
     , sqlite-simple
     , temporary
     , text

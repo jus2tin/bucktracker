@@ -1,6 +1,7 @@
 # Engineering Specification — MTL `Has*` `ReaderT` / `ExceptT` Pattern (Option B)
 
 - **Date:** 2026-12-01
+- **Status:** ✅ **Complete** (implemented in commit `46ba92f`; release gate merged 2026-12-01; see [`2026-12-01-mtl-has-reader-pattern.md`](../handoffs/2026-12-01-mtl-has-reader-pattern.md))
 - **Author:** Carbon / Gemini (Architect), for Justin (Product Owner) & Claude (Developer)
 - **Sequencing Gate:** Execute **immediately after Storage Decoupling Level 1 (`6ee49f4`)** and **strictly before Track UX (`Steps UX-1`..`UX-5`)** and **Track F (`/forecast`)**, so Track UX's new handlers (`POST /budget/copy-previous`, `POST /budget/move`, inline category management, and `/budget` category creation/reordering) are written once against shared `ConnM` / `ActionM` / `hoistDb` combinators.
 - **Prerequisites:** [`storage-decoupling-level1-spec.md`](storage-decoupling-level1-spec.md) ✅ complete (`80f6bff`, `6ee49f4`).
@@ -201,10 +202,10 @@ hoistDb toText action = liftIO action >>= hoistEither . first toText
 
 ## 4. Acceptance Criteria
 
-- [ ] Zero local `hoistDb`, `runMutation`, or `runTransactionMutation` duplicates remain in `src/Api/**`.
-- [ ] Zero avoidable `liftIO` / manual `DbConn` / `CsrfToken` threading remains across `Api.{Accounts,Budget,Categories,Transactions,Reports,Recurring}` (preserving `createBackupHandler`'s intentional `liftIO (sequence maybeCreateBackup)` outside `withConnEnv`, and `Api.Import` as raw WAI).
-- [ ] `src/Db/*` continues returning concrete `IO` (zero `MonadIO`-generalized repository functions).
-- [ ] `Api.Accounts.createBackupHandler` still executes `maybeCreateBackup` strictly *before* checking out `ConnEnv` / `DbConn` (never holding two pool slots simultaneously).
-- [ ] Zero new Hackage dependencies in `package.yaml` and zero `TemplateHaskell` anywhere in the repo.
-- [ ] All `hspec` + `QuickCheck` tests pass under `stack test --fast --ghc-options="-Werror"`.
-- [ ] `hlint src/ app/ test/` exits with `0` (`No hints`).
+- [x] Zero local `hoistDb`, `runMutation`, or `runTransactionMutation` duplicates remain in `src/Api/**`.
+- [x] Zero avoidable `liftIO` / manual `DbConn` / `CsrfToken` threading remains across `Api.{Accounts,Budget,Categories,Transactions,Reports,Recurring}` (preserving `createBackupHandler`'s intentional `liftIO (sequence maybeCreateBackup)` outside `withConnEnv`, and `Api.Import` as raw WAI).
+- [x] `src/Db/*` continues returning concrete `IO` (zero `MonadIO`-generalized repository functions).
+- [x] `Api.Accounts.createBackupHandler` still executes `maybeCreateBackup` strictly *before* checking out `ConnEnv` / `DbConn` (never holding two pool slots simultaneously).
+- [x] Zero new Hackage dependencies in `package.yaml` and zero `TemplateHaskell` anywhere in the repo.
+- [x] All `hspec` + `QuickCheck` tests pass under `stack test --fast --ghc-options="-Werror"`.
+- [x] `hlint src/ app/ test/` exits with `0` (`No hints`).

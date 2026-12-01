@@ -2,27 +2,50 @@
 -- CLAUDE.md "Error handling" and DECISIONS.md §2) — handlers can be
 -- tested this way without a running server, by supplying your own
 -- 'AppEnv' and calling 'runAppM'.
+--
+-- MTL `Has*` `ReaderT`\/`ExceptT` pattern (Option B,
+-- @docs\/phases\/mtl-has-reader-pattern-spec.md@): a request-scoped
+-- 'ConnEnv' carries exactly the capabilities ('HasDbConn',
+-- 'HasCsrfToken', 'HasCreateBackup') a handler needs, and
+-- 'askCsrfToken'\/'askCreateBackup'\/'askDbConn'\/'db'\/'dbE' are
+-- polymorphic over any 'MonadReader' environment that has them —
+-- 'AppM', 'ConnM', 'ActionM', or a future test environment — instead of
+-- each 'Api.*' module hand-rolling its own @runMutation@\/@hoistDb@ and
+-- threading 'DbConn'\/'CsrfToken'\/@canBackUp@ through every call.
 module Api.Monad
   ( AppEnv (..)
   , AppM
   , runAppM
   , withConn
+  , HasCsrfToken (..)
+  , HasCreateBackup (..)
+  , HasDbConn (..)
+  , ConnEnv (..)
+  , ConnM
+  , ActionM
   , askCsrfToken
   , askCreateBackup
+  , askDbConn
+  , db
+  , dbE
+  , withConnEnv
+  , runConnMutation
   , localToday
   , resolveViewedMonth
   ) where
 
 import Api.Middleware (CsrfToken)
-import Control.Monad.Except (MonadError)
+import Control.Monad.Except (ExceptT, MonadError, runExceptT, throwError)
 import Control.Monad.IO.Class (MonadIO, liftIO)
-import Control.Monad.Reader (MonadReader, ReaderT, asks, runReaderT)
+import Control.Monad.Reader (MonadReader, ReaderT, ask, asks, runReaderT)
+import Data.Bifunctor (first)
 import qualified Data.ByteString.Lazy as LBS
 import Data.Text (Text)
 import Data.Time (Day)
 import Data.Time.LocalTime (getZonedTime, localDay, zonedTimeToLocalTime)
 import qualified Data.Vault.Lazy as Vault
 import Db.Handle (DbConn, DbPool, withDbConn)
+import Domain.Error (DomainError)
 import Domain.Types (YearMonth, dayToYearMonth, parseYearMonth)
 import qualified Network.Wai.Parse as WaiParse
 import Servant (Handler, ServerError)
@@ -65,37 +88,126 @@ runAppM env (AppM action) = runReaderT action env
 -- | Borrow a connection from the pool for the duration of @action@ —
 -- 'Api.*' never sees a raw 'Database.SQLite.Simple.Connection' at all,
 -- only the opaque 'DbConn' (Storage Decoupling Level 1, DECOUPLE-02).
+-- Kept exported for "Api.Import" (a raw WAI 'Application', with no
+-- 'ConnM' of its own to run in) and for @test\/Api\/@ setups that still
+-- want a bare connection.
 withConn :: (DbConn -> IO a) -> AppM a
 withConn action = do
   pool <- asks appPool
   liftIO (withDbConn pool action)
 
--- | The current boot's CSRF secret — see 'appCsrfToken'.
-askCsrfToken :: AppM CsrfToken
-askCsrfToken = asks appCsrfToken
+-- | Environment capabilities readable by 'AppM', 'ConnM', and
+-- 'ActionM' (and any future test environment) via 'MonadReader' —
+-- see the module header.
+class HasCsrfToken env where
+  getCsrfToken :: env -> CsrfToken
+
+class HasCreateBackup env where
+  getCreateBackup :: env -> Maybe (IO (Either Text FilePath))
+
+class HasDbConn env where
+  getDbConn :: env -> DbConn
+
+instance HasCsrfToken AppEnv where
+  getCsrfToken = appCsrfToken
+
+instance HasCreateBackup AppEnv where
+  getCreateBackup = appCreateBackup
+
+-- | Single-connection request context created once per HTTP request by
+-- 'withConnEnv' (preserving Track B §1.4's one-pool-checkout rule).
+data ConnEnv = ConnEnv
+  { connDb           :: DbConn
+  , connCsrfToken    :: CsrfToken
+  , connCreateBackup :: Maybe (IO (Either Text FilePath))
+  }
+
+instance HasDbConn ConnEnv where
+  getDbConn = connDb
+
+instance HasCsrfToken ConnEnv where
+  getCsrfToken = connCsrfToken
+
+instance HasCreateBackup ConnEnv where
+  getCreateBackup = connCreateBackup
+
+-- | The request-scoped monad every mutation\/read handler below runs
+-- in once it has checked out its one 'DbConn' via 'withConnEnv'.
+type ConnM = ReaderT ConnEnv IO
+
+-- | 'ConnM' plus linear 'ExceptT' error short-circuiting — a mutating
+-- handler's validation pipeline runs here, so a 'throwError' anywhere
+-- in the chain skips straight to 'runConnMutation''s @onOutcome@.
+type ActionM = ExceptT Text ConnM
+
+-- | The current boot's CSRF secret — see 'appCsrfToken'\/'connCsrfToken'.
+askCsrfToken :: (MonadReader env m, HasCsrfToken env) => m CsrfToken
+askCsrfToken = asks getCsrfToken
 
 -- | The one backup action, if this backend has one — see
--- 'appCreateBackup'.
-askCreateBackup :: AppM (Maybe (IO (Either Text FilePath)))
-askCreateBackup = asks appCreateBackup
+-- 'appCreateBackup'\/'connCreateBackup'.
+askCreateBackup :: (MonadReader env m, HasCreateBackup env) => m (Maybe (IO (Either Text FilePath)))
+askCreateBackup = asks getCreateBackup
+
+-- | The connection checked out for this request — see 'connDb'.
+askDbConn :: (MonadReader env m, HasDbConn env) => m DbConn
+askDbConn = asks getDbConn
+
+-- | Run a plain @Db.*@ query or action against the checked-out 'DbConn'
+-- without repeating @askDbConn@ + @liftIO@ at every handler call site.
+-- Maps 1:1 to a future @withStore@ combinator in Level 2.
+db :: (MonadIO m, MonadReader env m, HasDbConn env) => (DbConn -> IO a) -> m a
+db f = askDbConn >>= liftIO . f
+
+-- | Run a fallible @Db.*@ action returning @IO (Either DomainError a)@
+-- against the checked-out 'DbConn', mapping 'DomainError' into the
+-- active @MonadError Text@ stack via @toText@.
+dbE
+  :: (MonadIO m, MonadReader env m, HasDbConn env, MonadError Text m)
+  => (DomainError -> Text)
+  -> (DbConn -> IO (Either DomainError a))
+  -> m a
+dbE toText f = do
+  conn <- askDbConn
+  result <- liftIO (f conn)
+  either throwError pure (first toText result)
+
+-- | Checks out exactly one 'DbConn' from 'appPool' for the duration
+-- of @action@, packing it alongside CSRF/backup capabilities into 'ConnEnv'.
+withConnEnv :: ConnM a -> AppM a
+withConnEnv action = do
+  env <- ask
+  liftIO $ withDbConn (appPool env) $ \conn ->
+    runReaderT
+      action
+      ConnEnv
+        { connDb = conn
+        , connCsrfToken = appCsrfToken env
+        , connCreateBackup = appCreateBackup env
+        }
+
+-- | Shared entry point for HTMX/HTML mutations running inside one
+-- 'withConnEnv' checkout with linear 'ExceptT Text' error short-circuiting.
+runConnMutation :: (Either Text a -> ConnM b) -> ActionM a -> AppM b
+runConnMutation onOutcome action =
+  withConnEnv (runExceptT action >>= onOutcome)
 
 -- | Today's date in the system's *local* timezone, not UTC
 -- ('getCurrentTime'/'utctDay' alone) — a user west of UTC (anywhere in
 -- the Americas, say) could otherwise see "today" roll over several
--- hours early or late (Track A Step 5, S-4). Plain 'IO', not 'AppM'
--- (Track B §1.4): every handler now does its own single 'withConn' per
--- request and runs its whole body — including this — inside that one
--- 'IO' callback, rather than opening a connection just to reach an
--- 'AppM' action that never needed one.
-localToday :: IO Day
-localToday = localDay . zonedTimeToLocalTime <$> getZonedTime
+-- hours early or late (Track A Step 5, S-4). Generalized to 'MonadIO'
+-- (MTL-01) so callers in 'AppM', 'ConnM', 'ActionM', or plain 'IO' call
+-- it directly without manual 'liftIO'.
+localToday :: MonadIO m => m Day
+localToday = liftIO (localDay . zonedTimeToLocalTime <$> getZonedTime)
 
 -- | @?month=YYYY-MM@ if present and valid, otherwise today's local
 -- month — never an error either way: an unparseable or missing
 -- @?month=@ just falls back, exactly as if it had been omitted.
 -- Shared by "Api.Budget" and "Api.Transactions", the two pages with
--- month navigation (Track A Step 5, S-4). Plain 'IO' — see 'localToday'.
-resolveViewedMonth :: Maybe Text -> IO YearMonth
+-- month navigation (Track A Step 5, S-4). Generalized to 'MonadIO' —
+-- see 'localToday'.
+resolveViewedMonth :: MonadIO m => Maybe Text -> m YearMonth
 resolveViewedMonth monthParam = case monthParam >>= parseYearMonth of
   Just ym -> pure ym
   Nothing -> dayToYearMonth <$> localToday
