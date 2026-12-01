@@ -310,6 +310,8 @@ details.entry-drawer > summary[role="button"]:focus-visible {
   margin-block-end: var(--pico-spacing);
 }
 .kpi-card {
+  display: flex;
+  flex-direction: column;
   padding: 0.85rem 1rem;
   background-color: var(--pico-card-background-color);
   border: 1px solid var(--pico-muted-border-color);
@@ -328,6 +330,7 @@ details.entry-drawer > summary[role="button"]:focus-visible {
   font-size: 1.35rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+  margin-block-start: auto;
 }
 .kpi-card > .kpi-change {
   display: block;
