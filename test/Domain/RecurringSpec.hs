@@ -10,6 +10,7 @@ import Data.Time (UTCTime (UTCTime), fromGregorian, toGregorian)
 import Domain.Account (mkAccount)
 import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..))
 import Domain.Category (Category, mkCategory, unsafeReconstructCategory)
+import Domain.Error (DomainError (..))
 import Domain.Gen (genYearMonth)
 import Domain.Recurring
 import Domain.Transaction (TransactionLine (..), mkSpendingTransaction)
@@ -240,6 +241,121 @@ spec = do
                rms.fixedRules `shouldBe` []
                rms.discretionaryRules `shouldBe` []
         _ -> expectationFailure "mkCategory/mkYearMonth should succeed for valid input"
+
+  -- | AUDIT-35: the older test above named "partial multi-rule funding"
+  -- places its two rules in *different* categories (cat1/cat2), so it
+  -- never actually exercises same-category pooling
+  -- ('categoryRequiredMap's 'Map.fromListWith' (<>)) at all — it's a
+  -- real test, just not of pooling. This one puts two rules in the
+  -- *same* category, with the assignment only covering one rule's own
+  -- accrual, so a broken per-rule (instead of per-category) comparison
+  -- would wrongly show the cheaper rule as 'StatusFunded'.
+  describe "evaluateRecurringMonth (AUDIT-35: true same-category pooling)" $
+    it "pools two rules sharing one category: an assignment covering only one rule's own accrual leaves both StatusDue" $
+      case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Housing", mkYearMonth 2026 11) of
+        (Right cat, Right november) ->
+          let rule1 = testRule (RecurringRuleId 1) "Rent" "Rent" cat.id (cents 1500) CadenceMonthly 1 Nothing True Nothing
+              rule2 = testRule (RecurringRuleId 2) "Insurance" "Insurance" cat.id (cents 3000) CadenceMonthly 1 Nothing True Nothing
+              cm = CategoryMonth cat.id november (cents 1500) zeroCents zeroCents
+              mb = MonthlyBudget november [cm] zeroCents
+              rms = evaluateRecurringMonth november [rule1, rule2] [cat] mb []
+              statusFor rid = lookup rid [(v.rule.id, v.status) | v <- rms.fixedRules]
+          in do
+               statusFor (RecurringRuleId 1) `shouldBe` Just StatusDue
+               statusFor (RecurringRuleId 2) `shouldBe` Just StatusDue
+        _ -> expectationFailure "mkCategory/mkYearMonth should succeed for valid input"
+
+  describe "isPaidInMonth (AUDIT-35: blank payeeMatch defense-in-depth)" $
+    it "never matches via a blank payeeMatch, even against a transaction with a matching outflow line" $
+      case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Entertainment", mkAccount (AccountId 1) "Checking" Checking "", mkYearMonth 2026 11) of
+        (Right cat, Right acc, Right november) ->
+          let rule = testRule (RecurringRuleId 1) "Blank payee" "" cat.id (cents 1500) CadenceMonthly 15 Nothing False Nothing
+              line = TransactionLine cat.id (cents (-1500)) :| []
+              tx = mkSpendingTransaction (TransactionId 1) acc.id (fromGregorian 2026 11 10) "Anything at all" Cleared line Nothing
+              mb = MonthlyBudget november [] zeroCents
+              rms = evaluateRecurringMonth november [rule] [cat] mb [tx]
+          in map (.status) rms.discretionaryRules `shouldBe` [StatusDue]
+        _ -> expectationFailure "mkCategory/mkAccount/mkYearMonth should succeed for valid input"
+
+  -- | AUDIT-35: 'genActiveRule' and every test above build a
+  -- 'RecurringRule' via 'testRule'/'unsafeReconstructRecurringRule',
+  -- bypassing 'validateRecurringInputs'/'mkRecurringRule' entirely. The
+  -- blocks below test those sanctioned-construction paths directly.
+  describe "validateRecurringInputs (AUDIT-35: direct smart-constructor validation)" $ do
+    it "rejects an empty name" $
+      validateRecurringInputs "" "Payee" `shouldBe` Left (EmptyName "recurring rule")
+
+    it "rejects an empty payee match" $
+      validateRecurringInputs "Name" "" `shouldBe` Left (EmptyName "payee match")
+
+    it "rejects a name containing a control character" $
+      validateRecurringInputs "Bad\tName" "Payee" `shouldBe` Left (InvalidCharacters "recurring rule")
+
+    it "rejects a name longer than 80 characters" $
+      validateRecurringInputs (Text.replicate 81 "x") "Payee" `shouldBe` Left (NameTooLong "recurring rule" 80)
+
+    it "trims and accepts a valid name/payee pair" $
+      validateRecurringInputs "  Netflix  " "  Netflix  " `shouldBe` Right ("Netflix", "Netflix")
+
+  describe "mkPositiveCents (AUDIT-29/35: amount sealing)" $ do
+    it "rejects a zero amount" $
+      mkPositiveCents zeroCents `shouldBe` Left RecurringAmountMustBePositive
+
+    it "rejects a negative amount" $
+      mkPositiveCents (cents (-1)) `shouldBe` Left RecurringAmountMustBePositive
+
+    it "accepts a strictly positive amount" $
+      (positiveCentsToCents <$> mkPositiveCents (cents 1500)) `shouldBe` Right (cents 1500)
+
+  describe "mkDayOfMonth (AUDIT-29/35: expected-day sealing)" $ do
+    it "rejects day 0" $
+      mkDayOfMonth 0 `shouldBe` Left (InvalidExpectedDay 0)
+
+    it "rejects day 32" $
+      mkDayOfMonth 32 `shouldBe` Left (InvalidExpectedDay 32)
+
+    it "accepts days 1 and 31" $ do
+      (dayOfMonthToInt <$> mkDayOfMonth 1) `shouldBe` Right 1
+      (dayOfMonthToInt <$> mkDayOfMonth 31) `shouldBe` Right 31
+
+  describe "mkRecurringSchedule (AUDIT-29/35: illegal cadence/anchor combinations are unrepresentable)" $ do
+    it "rejects a monthly cadence carrying a spurious anchor month" $
+      mkRecurringSchedule CadenceMonthly (Just 1) `shouldBe` Left (InvalidAnchorMonth (Just 1))
+
+    it "rejects a quarterly cadence missing its anchor month" $
+      mkRecurringSchedule CadenceQuarterly Nothing `shouldBe` Left (InvalidAnchorMonth Nothing)
+
+    it "rejects a quarterly cadence with an out-of-range anchor month" $
+      mkRecurringSchedule CadenceQuarterly (Just 13) `shouldBe` Left (InvalidAnchorMonth (Just 13))
+
+    it "rejects an annual cadence with anchor month 0" $
+      mkRecurringSchedule CadenceAnnual (Just 0) `shouldBe` Left (InvalidAnchorMonth (Just 0))
+
+    it "accepts a monthly cadence with no anchor" $
+      mkRecurringSchedule CadenceMonthly Nothing `shouldBe` Right ScheduleMonthly
+
+    it "accepts a quarterly cadence with a valid anchor" $
+      (scheduleCadence <$> mkRecurringSchedule CadenceQuarterly (Just 2)) `shouldBe` Right CadenceQuarterly
+
+  describe "mkRecurringRule (AUDIT-29/35: construction through the sanctioned draft path)" $ do
+    it "builds a fresh, unarchived rule from a valid draft" $
+      case (mkPositiveCents (cents 1500), mkDayOfMonth 1) of
+        (Right amt, Right day) ->
+          let draft = RecurringRuleDraft "Netflix" "Netflix" (CategoryId 1) amt ScheduleMonthly day False
+          in case mkRecurringRule (RecurringRuleId 1) draft of
+               Right rule -> do
+                 rule.name `shouldBe` "Netflix"
+                 rule.archivedAt `shouldBe` Nothing
+                 isArchivedRecurringRule rule `shouldBe` False
+               Left e -> expectationFailure ("expected Right, got Left " ++ show e)
+        _ -> expectationFailure "mkPositiveCents/mkDayOfMonth should succeed for valid input"
+
+    it "rejects a draft with an empty name" $
+      case (mkPositiveCents (cents 1500), mkDayOfMonth 1) of
+        (Right amt, Right day) ->
+          let draft = RecurringRuleDraft "" "Netflix" (CategoryId 1) amt ScheduleMonthly day False
+          in mkRecurringRule (RecurringRuleId 1) draft `shouldBe` Left (EmptyName "recurring rule")
+        _ -> expectationFailure "mkPositiveCents/mkDayOfMonth should succeed for valid input"
 
 -- | An archived copy of a 'Category' — 'Domain.Category' hides its own
 -- raw constructor too, so this goes through

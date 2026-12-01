@@ -359,13 +359,21 @@ data FundMode
 -- category with a strictly negative (outflow) amount, on a transaction
 -- whose payee contains the rule's payee match case-insensitively.
 -- Deliberately never matches a positive (refund) line — a refund never
--- counts as having paid the bill.
+-- counts as having paid the bill. The @not (Text.null needle)@ guard
+-- (AUDIT-35) is defense-in-depth: 'validateRecurringInputs' already
+-- rejects a blank @payeeMatch@ for any rule built the sanctioned way,
+-- but 'unsafeReconstructRecurringRule' (storage-row reconstruction, and
+-- any test fixture built the same way) bypasses that check, and
+-- @Text.isInfixOf "" _ == True@ for *every* string — so a blank needle
+-- would otherwise mark every transaction in the month as "paid" instead
+-- of none.
 isPaidInMonth :: YearMonth -> [Transaction] -> RecurringRule -> Bool
 isPaidInMonth ym txs r = any txMatches txs
   where
     needle = Text.toCaseFold r.payeeMatch
     txMatches tx =
-      dayToYearMonth tx.date == ym
+      not (Text.null needle)
+        && dayToYearMonth tx.date == ym
         && needle `Text.isInfixOf` Text.toCaseFold tx.payee
         && hasMatchingOutflowLine tx
     hasMatchingOutflowLine tx = case tx.categorization of
