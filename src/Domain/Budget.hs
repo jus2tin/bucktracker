@@ -29,6 +29,8 @@ module Domain.Budget
 
 import Data.List (find)
 import Data.List.NonEmpty (toList)
+import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import Domain.Account (Account, isOnBudget)
 import Domain.Transaction
   ( Categorization (..)
@@ -223,29 +225,80 @@ data MonthlyBudget = MonthlyBudget
 -- rollover per step. The very first month starts fresh: every
 -- category's carry and the Ready to Assign carry-in are both
 -- 'zeroCents', since there's no "month 0" to carry in from. @txs@ and
--- @assignments@ can safely span more than just @months@ (each step
--- filters to its own month internally, via 'buildCategoryMonth'/
--- 'readyToAssign').
+-- @assignments@ can safely span more than just @months@ (every lookup
+-- below goes through a 'Map' built once up front, so a wider
+-- @txs@\/@assignments@ than @months@ costs nothing extra per month).
+--
+-- AUDIT-31: @assignments@ and @txs@ are each bucketed into 'Map's
+-- exactly once before the month fold starts — assignments by
+-- @(YearMonth, CategoryId)@ and by @YearMonth@ alone; transactions into
+-- per-@(YearMonth, CategoryId)@ spending and per-@YearMonth@ inflow
+-- buckets, both restricted to on-budget accounts — so the fold itself
+-- is @O(M * C * log(M * C))@ map lookups instead of re-scanning all of
+-- @assignments@\/@txs@ for every @(month, category)@ pair (@O((A+T) *
+-- log(A+T) + M * C * log(M * C))@ overall). Produces byte-identical
+-- results to the equivalent naive 'buildCategoryMonth'\/'readyToAssign'
+-- calls this replaces.
 rolloverMonths
   :: [Account] -> [CategoryId] -> [YearMonth] -> [Assignment] -> [Transaction] -> [MonthlyBudget]
 rolloverMonths accounts categoryIds months assignments txs = reverse (foldl' step [] months)
   where
-    step [] month' = [buildMonth month' (const zeroCents) zeroCents]
-    step history@(prevMonth : _) month' =
-      buildMonth month' (carriedInFrom prevMonth) (rtaCarriedInFrom prevMonth) : history
+    onBudgetIds = Set.fromList [a.id | a <- accounts, isOnBudget a]
 
-    carriedInFrom prevMonth cid =
-      maybe zeroCents nextCarriedIn (find ((== cid) . (.categoryId)) prevMonth.categoryMonths)
+    -- Per-@(month, category)@ assigned amount, and per-month total
+    -- assigned across *every* category (not just @categoryIds@ —
+    -- 'readyToAssign' always deducts the whole month's assignments,
+    -- mirroring the un-indexed 'assignedTotal').
+    assignedByCategoryIndex :: Map.Map (YearMonth, CategoryId) Cents
+    assignedByCategoryIndex = Map.fromListWith (<>) [ ((a.month, a.categoryId), a.amount) | a <- assignments ]
+
+    assignedByMonthIndex :: Map.Map YearMonth Cents
+    assignedByMonthIndex = Map.fromListWith (<>) [ (a.month, a.amount) | a <- assignments ]
+
+    -- Per-@(month, category)@ 'Categorized' spending, and per-month
+    -- 'Inflow' total, both restricted to on-budget accounts in one pass
+    -- over @txs@ — mirrors 'categoryActivity'\/'accountInflows' exactly,
+    -- just bucketed once instead of re-filtered on every call.
+    (spendingIndex, inflowIndex) = foldl' bucketTx (Map.empty, Map.empty) txs
+
+    bucketTx acc@(spending, inflow) tx
+      | not (Set.member tx.accountId onBudgetIds) = acc
+      | otherwise = case tx.categorization of
+          Categorized ls ->
+            ( foldl' (\m l -> Map.insertWith (<>) (txMonth, l.categoryId) l.amount m) spending (toList ls)
+            , inflow
+            )
+          Inflow amount  -> (spending, Map.insertWith (<>) txMonth amount inflow)
+          TransferLeg {} -> acc
+      where
+        txMonth = dayToYearMonth tx.date
+
+    step [] month' = [buildMonth month' Map.empty zeroCents]
+    step history@(prevMonth : _) month' =
+      buildMonth month' prevCarryIndex (rtaCarriedInFrom prevMonth) : history
+      where
+        prevCarryIndex = Map.fromList [ (cm.categoryId, cm) | cm <- prevMonth.categoryMonths ]
 
     rtaCarriedInFrom prevMonth =
       prevMonth.readyToAssign
         <> mconcat (map ((.rtaAdjustment) . rolloverCategoryMonth) prevMonth.categoryMonths)
 
-    buildMonth month' carriedInOf rtaCarriedIn = MonthlyBudget
+    buildMonth month' prevCarryIndex rtaCarriedIn = MonthlyBudget
       { month          = month'
       , categoryMonths =
-          [ buildCategoryMonth accounts cid month' (carriedInOf cid) assignments txs | cid <- categoryIds ]
-      , readyToAssign  = readyToAssign rtaCarriedIn accounts month' assignments txs
+          [ CategoryMonth
+              { categoryId = cid
+              , month      = month'
+              , assigned   = Map.findWithDefault zeroCents (month', cid) assignedByCategoryIndex
+              , activity   = Map.findWithDefault zeroCents (month', cid) spendingIndex
+              , carriedIn  = maybe zeroCents nextCarriedIn (Map.lookup cid prevCarryIndex)
+              }
+          | cid <- categoryIds
+          ]
+      , readyToAssign =
+          rtaCarriedIn
+            <> Map.findWithDefault zeroCents month' inflowIndex
+            <> negateCents (Map.findWithDefault zeroCents month' assignedByMonthIndex)
       }
 
 -- | Every month from the earliest assignment/transaction through

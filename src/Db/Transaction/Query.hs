@@ -28,28 +28,36 @@ getTransaction conn txId' = do
     [row] -> Just <$> rowToTransaction conn row
     _ -> pure Nothing
 
+-- | @predicateClause@ (AUDIT-31) is reused verbatim for the scoped
+-- @transaction_lines@ lookup inside 'rowsToTransactions' — kept as the
+-- single source of truth for "which transactions does this listing
+-- cover" so the two queries can never drift apart.
 listTransactionsForAccount :: Connection -> AccountId -> IO [Transaction]
 listTransactionsForAccount conn accId = do
   rows <-
     query
       conn
-      ("SELECT " <> transactionColumnsSelect <> " FROM transactions WHERE account_id = ? ORDER BY date, id")
+      ("SELECT " <> transactionColumnsSelect <> " FROM transactions WHERE " <> predicateClause <> " ORDER BY date, id")
       (Only accId)
-  rowsToTransactions conn rows
+  rowsToTransactions conn predicateClause (Only accId) rows
+  where
+    predicateClause = "account_id = ?"
 
 -- | All transactions dated within the given calendar month. Needed to
 -- feed 'Domain.Budget.categoryActivity'/'accountInflows' (the Db layer
 -- delivers rows, the actual rollover calculation stays in Domain.Budget
--- — see CLAUDE.md "Architecture").
+-- — see CLAUDE.md "Architecture"). See 'listTransactionsForAccount' on
+-- why @predicateClause@ is shared with 'rowsToTransactions'.
 listTransactionsInMonth :: Connection -> YearMonth -> IO [Transaction]
 listTransactionsInMonth conn ym = do
   rows <-
     query
       conn
-      ("SELECT " <> transactionColumnsSelect <> " FROM transactions WHERE date >= ? AND date < ? ORDER BY date, id")
+      ("SELECT " <> transactionColumnsSelect <> " FROM transactions WHERE " <> predicateClause <> " ORDER BY date, id")
       (firstDay, firstDayNextMonth)
-  rowsToTransactions conn rows
+  rowsToTransactions conn predicateClause (firstDay, firstDayNextMonth) rows
   where
+    predicateClause = "date >= ? AND date < ?"
     firstDay = fromGregorian (fromIntegral ym.year) ym.month 1
     nextYm = nextYearMonth ym
     firstDayNextMonth = fromGregorian (fromIntegral nextYm.year) nextYm.month 1
@@ -58,11 +66,14 @@ listTransactionsInMonth conn ym = do
 -- unlike 'listTransactionsInMonth', deliberately not restricted to one
 -- month. Needed to fold the multi-month rollover
 -- ('Domain.Budget.rolloverMonths') from the first month with any
--- activity up through the current one (DECISIONS.md §8, H-5).
+-- activity up through the current one (DECISIONS.md §8, H-5). The
+-- always-true predicate below is deliberate (AUDIT-31 only scopes the
+-- two listings above that genuinely restrict to one account/month) —
+-- this one really does need every transaction's lines.
 listAllTransactions :: Connection -> IO [Transaction]
 listAllTransactions conn = do
   rows <- query_ conn ("SELECT " <> transactionColumnsSelect <> " FROM transactions ORDER BY date, id")
-  rowsToTransactions conn rows
+  rowsToTransactions conn "1 = 1" () rows
 
 -- | For a 'TransferLeg', every *other* row still sharing the same
 -- 'Domain.Types.TransferId' (there's exactly one: the other leg) —

@@ -5,6 +5,7 @@ module Api.View.Reports
   ) where
 
 import Data.List (find)
+import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Lucid
 
@@ -30,18 +31,16 @@ import Api.Svg
   )
 import Api.View.Common (kpiCard)
 import Control.Monad (unless)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Domain.Account (Account, isArchived, isOnBudget)
-import Domain.Budget (accountBalance)
 import Domain.Category (Category, CategoryGroup)
 import Domain.Report
-import Domain.Transaction (Transaction)
 import Domain.Types
   ( CategoryGroupId
   , CategoryId
   , YearMonth
   , centsValue
-  , dayToYearMonth
   , negateCents
   , nextYearMonth
   , prevYearMonth
@@ -54,17 +53,17 @@ import Domain.Types
 -- no HTMX fragment branch here the way there is on
 -- 'Api.Budget'\/'Api.Accounts').
 reportsContent
-  :: YearMonth -> Int -> Bool -> [Account] -> [YearMonth] -> [Transaction]
+  :: YearMonth -> Int -> Bool -> [Account] -> [AccountSnapshot]
   -> [Category] -> [CategoryGroup] -> [NetWorthPoint] -> [GroupSpending] -> [CashFlowMonth]
   -> Html ()
-reportsContent ym range excludeOpening accounts months txs categories groups netWorth spending cashFlow =
+reportsContent ym range excludeOpening accounts snapshots categories groups netWorth spending cashFlow =
   div_ [id_ "reports-content"] $ do
     reportsNav ym range excludeOpening
     kpiCards netWorth
 
     h2_ "Net Worth"
     netWorthChart netWorth
-    accountSnapshotTable ym months accounts txs
+    accountSnapshotTable ym accounts snapshots
 
     h2_ "Monthly Spending"
     spendingSection categories groups ym spending
@@ -203,8 +202,11 @@ netWorthChart points
 -- vs. tracking, hiding an archived account only if its balance was
 -- zero at *every* month in the selected window (spec §2.1) — a
 -- non-archived account is always shown, even sitting at €0 right now.
-accountSnapshotTable :: YearMonth -> [YearMonth] -> [Account] -> [Transaction] -> Html ()
-accountSnapshotTable ym months accounts txs =
+-- Does zero ledger filtering/summing itself (AUDIT-31): every balance
+-- comes straight out of @snapshots@, already computed once by
+-- 'Domain.Report.buildAccountSnapshots'.
+accountSnapshotTable :: YearMonth -> [Account] -> [AccountSnapshot] -> Html ()
+accountSnapshotTable ym accounts snapshots =
   div_ [class_ "table-wrapper", tabindex_ "0", role_ "region", ariaLabel_ "Account snapshot"] $
     table_ $ do
       thead_ $ tr_ $ do
@@ -218,9 +220,9 @@ accountSnapshotTable ym months accounts txs =
           tr_ [class_ "group-header"] (th_ [colspan_ "2"] "Tracking Accounts")
           mapM_ accountRow trackingVisible
   where
-    cutoffTxs m = [tx | tx <- txs, dayToYearMonth tx.date <= m]
-    balanceAt m aid = accountBalance aid (cutoffTxs m)
-    everNonZero aid = any (\m -> balanceAt m aid /= zeroCents) months
+    snapshotIndex = Map.fromList [(s.accountId, s) | s <- snapshots]
+    balanceAt m aid = fromMaybe zeroCents (Map.lookup aid snapshotIndex >>= lookup m . (.balances))
+    everNonZero aid = maybe False (any ((/= zeroCents) . snd) . (.balances)) (Map.lookup aid snapshotIndex)
     visible a = not (isArchived a) || everNonZero a.id
     visibleAccounts = filter visible accounts
     onBudgetVisible = filter isOnBudget visibleAccounts

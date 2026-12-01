@@ -12,7 +12,6 @@ module Db.Recurring
 
 import Control.Exception (Exception, throwIO)
 import Control.Monad (forM_)
-import Data.List (find)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
@@ -32,7 +31,6 @@ import Db.Assignment (listAssignmentsForMonth, setAssignment)
 import Db.Category (listCategories)
 import Db.Field ()
 import Db.Tx (withImmediateTransaction)
-import Domain.Category (isArchivedCategory)
 import Domain.Error (DomainError (ArchivedTargetCategory))
 import Domain.Recurring
   ( FundMode
@@ -198,13 +196,15 @@ updateRecurringRule conn rid draft =
             then pure (Right Nothing)
             else Right <$> getRecurringRule conn rid
 
--- | 'True' iff @cid@ names an existing, unarchived category — checked
--- via the already-loaded 'listCategories' rather than a second raw
--- query, same as 'Api.Categories''s existence checks.
+-- | 'True' iff @cid@ names an existing, unarchived category — a single
+-- indexed row lookup (AUDIT-31) instead of loading every category just
+-- to check one.
 isActiveCategory :: Connection -> CategoryId -> IO Bool
 isActiveCategory conn cid = do
-  cats <- listCategories conn
-  pure (maybe False (not . isArchivedCategory) (find ((== cid) . (.id)) cats))
+  rows <- query conn "SELECT archived_at FROM categories WHERE id = ?" (Only cid)
+  pure (case rows of
+    [Only (Nothing :: Maybe UTCTime)] -> True
+    _ -> False)
 
 -- | Idempotent (@AND archived_at IS NULL@) — see 'Db.Account.archiveAccount'.
 archiveRecurringRule :: Connection -> RecurringRuleId -> IO ()

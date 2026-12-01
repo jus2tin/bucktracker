@@ -19,6 +19,10 @@ module Domain.Report
   , NetWorthPoint (..)
   , buildNetWorthSeries
 
+    -- * Per-account snapshots
+  , AccountSnapshot (..)
+  , buildAccountSnapshots
+
     -- * Monthly spending breakdown
   , CategorySpending (..)
   , GroupSpending (..)
@@ -37,11 +41,11 @@ import qualified Data.Map.Strict as Map
 import Data.Ord (Down (Down))
 import qualified Data.Set as Set
 import Domain.Account (Account, isOnBudget)
-import Domain.Budget (accountBalance)
 import Domain.Category (Category, CategoryGroup)
-import Domain.Transaction (Categorization (..), Transaction, TransactionLine (..))
+import Domain.Transaction (Categorization (..), Transaction, TransactionLine (..), transactionAmount)
 import Domain.Types
-  ( Cents
+  ( AccountId
+  , Cents
   , CategoryGroupId
   , CategoryId
   , YearMonth
@@ -135,25 +139,79 @@ data NetWorthPoint = NetWorthPoint
   , monthlyChange       :: Maybe Cents -- ^ 'Nothing' for the first point in the window; else netWorth - prev.
   } deriving stock (Eq, Show)
 
--- | Builds the net-worth time series across @months@ (ascending).
--- @accounts@ must include archived ones: filtering them out would
--- retroactively erase their historical balance from every month before
--- they were archived (the "Historical Truth Rule", spec §2.1) — this
--- function has no way to enforce that at the type level, so it simply
--- trusts every account it's given and sums all of them, archived or
--- not. @totalAssets@ and @totalDebts@ are partitioned per *account*
--- (not from the already-aggregated @onBudgetCash@/@trackingAssets@),
--- so R-2 (@totalAssets >= 0@, @totalDebts <= 0@, and their sum is
--- exactly @netWorth@) holds by construction, regardless of how the
--- on-budget/tracking split happens to net out.
+-- | One account's month-end cumulative balance at every point in
+-- @months@ — the shared bucket-once-then-running-sum computation behind
+-- both 'buildNetWorthSeries' and 'Api.View.Reports.accountSnapshotTable'
+-- (AUDIT-31), so neither has to re-filter/re-sum the whole ledger once
+-- per @(account, month)@ pair.
+data AccountSnapshot = AccountSnapshot
+  { accountId :: AccountId
+  , balances  :: [(YearMonth, Cents)]
+    -- ^ One entry per month in @months@, in the same order, each the
+    -- cumulative balance as of that month's end (i.e. including every
+    -- transaction up to and including that month, not just ones falling
+    -- inside @months@ itself — see 'buildAccountSnapshots').
+  } deriving stock (Eq, Show)
+
+-- | Every account's month-end balance across @months@ (ascending),
+-- each computed via one bucket-by-@(AccountId, YearMonth)@ pass over
+-- @txs@ followed by a running sum ('scanl'), instead of re-filtering
+-- and re-summing @txs@ from scratch for every @(account, month)@ pair
+-- (@O(T log T + M * |accounts|)@ instead of @O(M * |accounts| * T)@,
+-- AUDIT-31). @months@ is typically a trailing window, not full
+-- history, so the running sum starts from an "opening balance" — every
+-- transaction strictly before @months@'s first entry — rather than from
+-- 'zeroCents', exactly matching what re-filtering @txs@ with @date <=
+-- month@ from scratch would have included.
+buildAccountSnapshots :: [Account] -> [YearMonth] -> [Transaction] -> [AccountSnapshot]
+buildAccountSnapshots accounts months txs = map snapshotFor accounts
+  where
+    deltaIndex :: Map.Map (AccountId, YearMonth) Cents
+    deltaIndex = Map.fromListWith (<>)
+      [ ((tx.accountId, dayToYearMonth tx.date), transactionAmount tx) | tx <- txs ]
+
+    openingIndex :: Map.Map AccountId Cents
+    openingIndex = case months of
+      (firstMonth : _) -> Map.fromListWith (<>)
+        [ (tx.accountId, transactionAmount tx) | tx <- txs, dayToYearMonth tx.date < firstMonth ]
+      [] -> Map.empty
+
+    snapshotFor a = AccountSnapshot
+      { accountId = a.id
+      , balances  = zip months (drop 1 (scanl (<>) opening deltas))
+      }
+      where
+        opening = Map.findWithDefault zeroCents a.id openingIndex
+        deltas  = [ Map.findWithDefault zeroCents (a.id, m) deltaIndex | m <- months ]
+
+-- | Builds the net-worth time series across @months@ (ascending), from
+-- the same bucket-once 'buildAccountSnapshots' every @(account, month)@
+-- balance comes from (AUDIT-31). @accounts@ must include archived
+-- ones: filtering them out would retroactively erase their historical
+-- balance from every month before they were archived (the "Historical
+-- Truth Rule", spec §2.1) — this function has no way to enforce that at
+-- the type level, so it simply trusts every account it's given and sums
+-- all of them, archived or not. @totalAssets@ and @totalDebts@ are
+-- partitioned per *account* (not from the already-aggregated
+-- @onBudgetCash@/@trackingAssets@), so R-2 (@totalAssets >= 0@,
+-- @totalDebts <= 0@, and their sum is exactly @netWorth@) holds by
+-- construction, regardless of how the on-budget/tracking split happens
+-- to net out.
 buildNetWorthSeries :: [Account] -> [YearMonth] -> [Transaction] -> [NetWorthPoint]
 buildNetWorthSeries accounts months txs = zipWith attachChange (Nothing : map (Just . (.netWorth)) points) points
   where
+    snapshots = buildAccountSnapshots accounts months txs
+    onBudgetIds = Set.fromList [a.id | a <- accounts, isOnBudget a]
+
+    balancesByMonth :: Map.Map YearMonth [(AccountId, Cents)]
+    balancesByMonth = Map.fromListWith (<>)
+      [ (m, [(s.accountId, bal)]) | s <- snapshots, (m, bal) <- s.balances ]
+
     points = map pointFor months
 
     pointFor month' = NetWorthPoint
       { month               = month'
-      , onBudgetCash        = mconcat (map balanceAt onBudgetIds)
+      , onBudgetCash        = mconcat [bal | (aid, bal) <- rows, Set.member aid onBudgetIds]
       , trackingAssets      = mconcat (filter (> zeroCents) trackingBalances)
       , trackingLiabilities = mconcat (filter (< zeroCents) trackingBalances)
       , totalAssets         = mconcat (filter (>= zeroCents) allBalances)
@@ -162,12 +220,9 @@ buildNetWorthSeries accounts months txs = zipWith attachChange (Nothing : map (J
       , monthlyChange       = Nothing -- filled in by 'attachChange'
       }
       where
-        cutoffTxs = [tx | tx <- txs, dayToYearMonth tx.date <= month']
-        balanceAt aid = accountBalance aid cutoffTxs
-        onBudgetIds = [a.id | a <- accounts, isOnBudget a]
-        trackingIds = [a.id | a <- accounts, not (isOnBudget a)]
-        trackingBalances = map balanceAt trackingIds
-        allBalances = map balanceAt (onBudgetIds ++ trackingIds)
+        rows = Map.findWithDefault [] month' balancesByMonth
+        trackingBalances = [bal | (aid, bal) <- rows, not (Set.member aid onBudgetIds)]
+        allBalances = map snd rows
 
     attachChange prevNetWorth pt = pt { monthlyChange = fmap (\prev -> pt.netWorth <> negateCents prev) prevNetWorth }
 
