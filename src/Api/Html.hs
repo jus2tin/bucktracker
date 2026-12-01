@@ -6,6 +6,7 @@
 -- ARCHITECTURE.md "Static assets"). No npm/JS build step anywhere.
 module Api.Html
   ( page
+  , pageShell
   , pageOrFragment
   , csrfForm_
   , errorBanner
@@ -14,6 +15,7 @@ module Api.Html
   , hxGet_
   , hxTarget_
   , hxSwap_
+  , hxSwapOob_
   , hxConfirm_
   , hxTrigger_
   , xData_
@@ -23,6 +25,9 @@ module Api.Html
   , xRef_
   , xModel_
   , ariaLabel_
+  , ariaLabelledby_
+  , dataQuickAddUrl_
+  , dataCloseDialog_
   ) where
 
 import Data.Text (Text)
@@ -31,8 +36,25 @@ import Lucid.Base (makeAttribute)
 
 import Api.Middleware (CsrfToken (CsrfToken))
 
+-- | Every page's full HTML shell, with an empty Accounts Strip slot —
+-- see 'pageShell'.
 page :: CsrfToken -> Text -> Html () -> Html ()
-page (CsrfToken tok) title content = doctypehtml_ $ do
+page csrf title = pageShell csrf title mempty
+
+-- | 'page', generalized with an extra slot between the header\/nav and
+-- @\<main\>@ for the persistent Accounts Strip (Track UX Step UX-2,
+-- @docs\/phases\/phase-02-hardening-and-forecasting.md@ lines 269-332);
+-- 'page' itself just calls this with an empty slot. The strip's own
+-- rendering ('Api.View.Common.accountsStripAside') lives outside this
+-- module, not because it couldn't be inlined here, but because its
+-- inline reconcile drawer reuses 'Api.View.Common.reconcileForm' —
+-- and that already depends on this module for 'csrfForm_'\/the @hx*@
+-- helpers, so this module calling back into 'Api.View.Common' would be
+-- an import cycle. 'Api.View.Common.pageWithStrip'\/'pageOrFragmentWithStrip'
+-- are what actually fill this slot in for every page that renders the
+-- strip.
+pageShell :: CsrfToken -> Text -> Html () -> Html () -> Html ()
+pageShell (CsrfToken tok) title stripHtml content = doctypehtml_ $ do
   head_ $ do
     meta_ [charset_ "utf-8"]
     meta_ [name_ "viewport", content_ "width=device-width, initial-scale=1"]
@@ -60,18 +82,60 @@ page (CsrfToken tok) title content = doctypehtml_ $ do
     script_ [defer_ "", src_ "/static/app.js"] ("" :: Text)
     script_ [defer_ "", src_ "/static/alpine-csp.min.js"] ("" :: Text)
   body_ $ do
+    -- Consolidated, single <nav> (Track UX Step UX-2): a fragment-vs-
+    -- page test tells the two apart by this element's absence, so there
+    -- must only ever be exactly one of these per page, here and nowhere
+    -- else — the Accounts Strip right below is deliberately an <aside>.
     header_ [class_ "container"] $
       nav_ $ do
         ul_ (li_ (strong_ "Bucktracker"))
         ul_ $ do
           li_ (a_ [href_ "/budget"] "Budget")
-          li_ (a_ [href_ "/recurring"] "Recurring")
-          li_ (a_ [href_ "/reports"] "Reports")
-          li_ (a_ [href_ "/accounts"] "Accounts")
-          li_ (a_ [href_ "/categories"] "Categories")
           li_ (a_ [href_ "/transactions"] "Transactions")
-          li_ (a_ [href_ "/import"] "Import")
+          li_ (a_ [href_ "/reports"] "Reports")
+          li_ navMoreMenu
+          li_ globalAddTxButton
+    stripHtml
     main_ [class_ "container"] content
+    globalTxDialog
+
+-- | The @Tools@ disclosure menu folding the three less-frequent pages
+-- (Recurring\/Import\/Accounts & Backups) out of the top-level nav —
+-- a plain, semantic @\<details\>@\/@\<summary\>@, no JS needed to open
+-- or close it.
+navMoreMenu :: Html ()
+navMoreMenu =
+  details_ [class_ "nav-more"] $ do
+    summary_ "Tools"
+    ul_ $ do
+      li_ (a_ [href_ "/recurring"] "Recurring")
+      li_ (a_ [href_ "/import"] "Import")
+      li_ (a_ [href_ "/accounts"] "Accounts & Backups")
+
+-- | Opens 'globalTxDialog' via @static\/app.js@, which reads this
+-- button's own @data-quick-add-url@ rather than a hardcoded path.
+globalAddTxButton :: Html ()
+globalAddTxButton =
+  button_
+    [type_ "button", id_ "global-add-tx-btn", class_ "nav-add-tx", dataQuickAddUrl_ "/transactions/quick-add"]
+    ("+ Transaction " <> kbd_ "n")
+
+-- | Empty on every page load — @static\/app.js@ fills @#global-tx-body@
+-- via @htmx.ajax('GET', ..., '#global-tx-body')@ when
+-- 'globalAddTxButton' is clicked (@GET \/transactions\/quick-add@, see
+-- 'Api.Transactions.quickAddHandler'), then calls @dialog.showModal()@.
+-- A native @\<dialog\>@, not an Alpine component: @showModal()@ and
+-- @Escape@-to-close are both already handled by the browser itself, so
+-- there's no focus trap to get wrong by hand.
+globalTxDialog :: Html ()
+globalTxDialog =
+  termWith "dialog" [id_ "global-tx-dialog", class_ "quick-tx-dialog", ariaLabelledby_ "quick-tx-title"] $ do
+    header_ $ do
+      strong_ [id_ "quick-tx-title"] "New Transaction"
+      button_
+        [type_ "button", class_ "close-dialog", dataCloseDialog_ "global-tx-dialog", ariaLabel_ "Close"]
+        "✕"
+    div_ [id_ "global-tx-body"] mempty
 
 -- | Wraps @content@ in 'page' unless this came from an HTMX request
 -- (the @HX-Request: true@ header; Servant hands this back as
@@ -131,6 +195,16 @@ hxTarget_ = makeAttribute "hx-target"
 hxSwap_ :: Text -> Attribute
 hxSwap_ = makeAttribute "hx-swap"
 
+-- | @hx-swap-oob="outerHTML"@ on an element elsewhere in a response
+-- body (Track UX Step UX-2): HTMX swaps it into the matching
+-- @id@ in the live DOM in addition to, and independent of, whatever
+-- the request's own @hx-target@ swaps in — how a mutation on
+-- @\/accounts\/*@\/@\/transactions\/*@\/@\/import\/commit@ keeps the
+-- persistent Accounts Strip (@#accounts-strip@) in sync without that
+-- strip ever being the thing the triggering form itself targets.
+hxSwapOob_ :: Text -> Attribute
+hxSwapOob_ = makeAttribute "hx-swap-oob"
+
 hxConfirm_ :: Text -> Attribute
 hxConfirm_ = makeAttribute "hx-confirm"
 
@@ -165,3 +239,21 @@ xModel_ = makeAttribute "x-model"
 -- | @aria-label@ — not a Lucid built-in attribute helper.
 ariaLabel_ :: Text -> Attribute
 ariaLabel_ = makeAttribute "aria-label"
+
+-- | @aria-labelledby@ — not a Lucid built-in attribute helper.
+ariaLabelledby_ :: Text -> Attribute
+ariaLabelledby_ = makeAttribute "aria-labelledby"
+
+-- | @data-quick-add-url@ on 'globalAddTxButton' — read by
+-- @static\/app.js@ instead of hardcoding @\/transactions\/quick-add@
+-- there (DECISIONS.md §12: never a dynamically interpolated inline
+-- handler, always a @data-*@ attribute the script reads itself).
+dataQuickAddUrl_ :: Text -> Attribute
+dataQuickAddUrl_ = makeAttribute "data-quick-add-url"
+
+-- | @data-close-dialog="<dialog id>"@ on a @\<button\>@ inside any
+-- @\<dialog\>@ — read by @static\/app.js@'s one delegated click
+-- listener to close that exact dialog, instead of each dialog needing
+-- its own inline handler.
+dataCloseDialog_ :: Text -> Attribute
+dataCloseDialog_ = makeAttribute "data-close-dialog"

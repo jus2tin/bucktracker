@@ -149,7 +149,11 @@ spec = withTestApp $ do
       -- raw string wouldn't be found verbatim in the response body
       liftIO (bodyContains "Nothing was changed" response `shouldBe` True)
       transactionsPage <- get "/transactions"
-      liftIO (bodyContains "reconciled" transactionsPage `shouldBe` False)
+      -- "status-reconciled" (the badge's own CSS class/text), not the
+      -- bare substring "reconciled": the persistent Accounts Strip
+      -- (Track UX Step UX-2) always shows "Never reconciled" on this
+      -- page too, which would otherwise make this assertion vacuous.
+      liftIO (bodyContains "status-reconciled" transactionsPage `shouldBe` False)
 
     it "rejects an unknown account, without creating or changing anything" $ do
       response <- postHtmlForm "/accounts/999/reconcile" [("statementBalance", "0.00")]
@@ -183,3 +187,33 @@ spec = withTestApp $ do
     it "creates a verified backup file and shows a success banner" $ do
       response <- postHtmlForm "/accounts/backup" []
       liftIO (bodyContains "Backup created and verified: bucktracker-" response `shouldBe` True)
+
+  describe "persistent Accounts Strip (Track UX Step UX-2)" $ do
+    it "shows 'Never reconciled' before, and 'Reconciled <today>' after, reconciling" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      today <- liftIO (showGregorian . utctDay <$> getCurrentTime)
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("inflowAccountId", "1"), ("inflowDate", today), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+      beforeReconcile <- get "/accounts"
+      liftIO (bodyContains "Never reconciled" beforeReconcile `shouldBe` True)
+      _ <- postHtmlForm "/transactions/1/clear" []
+      _ <- postHtmlForm "/accounts/1/reconcile" [("statementBalance", "100.00")]
+      afterReconcile <- get "/accounts"
+      liftIO (bodyContains "Reconciled " afterReconcile `shouldBe` True)
+      liftIO (bodyContains "Never reconciled" afterReconcile `shouldBe` False)
+
+    it "reconciling via the strip's own drawer (returnTo=accounts-strip) re-renders just #accounts-strip, with no <nav> and no #accounts-content" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      today <- liftIO (showGregorian . utctDay <$> getCurrentTime)
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("inflowAccountId", "1"), ("inflowDate", today), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+      _ <- postHtmlForm "/transactions/1/clear" []
+      response <-
+        postHtmlFormHx "/accounts/1/reconcile" [("statementBalance", "100.00"), ("returnTo", "accounts-strip")]
+      liftIO (bodyContains "id=\"accounts-strip\"" response `shouldBe` True)
+      liftIO (bodyContains "<nav" response `shouldBe` False)
+      liftIO (bodyContains "id=\"accounts-content\"" response `shouldBe` False)

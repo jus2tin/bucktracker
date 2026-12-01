@@ -32,12 +32,13 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
-import Api.Html (page)
 import Api.Monad (AppM, ConnM, askCsrfToken, db, resolveViewedMonth, withConnEnv)
 import Api.Money (parsePositiveEuros)
+import Api.View.Common (pageWithStrip)
 import Api.View.Recurring (recurringContent)
 import qualified Db.Category as Db
 import qualified Db.Recurring as Db
+import qualified Db.Transaction as Db
 import Domain.Budget (budgetFor)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Recurring
@@ -126,10 +127,11 @@ renderPage :: YearMonth -> Maybe Int -> Maybe Text -> ConnM (Html ())
 renderPage ym fundedParam err = do
   csrf <- askCsrfToken
   (_accounts, _groups, categories, budgets, txs, rules) <- db (`Db.loadRecurringSnapshot` ym)
+  stripItems <- db Db.loadAccountsStripSnapshot
   let mb = budgetFor ym budgets
       rms = evaluateRecurringMonth ym rules categories mb txs
       archivedRules = filter isArchivedRecurringRule rules
-  pure (page csrf "Recurring" (recurringContent csrf ym fundedParam err categories rms archivedRules))
+  pure (pageWithStrip csrf "Recurring" stripItems (recurringContent csrf ym fundedParam err categories rms archivedRules))
 
 -- | Wraps an already-rendered error page as a real @400@\/@404@
 -- 'ServerError' (never a bare @500@, Track E spec §5.3) — Servant's own

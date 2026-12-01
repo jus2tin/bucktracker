@@ -31,23 +31,23 @@ module Api.Transactions
 import Control.Monad (void)
 import Data.List (find)
 import Data.List.NonEmpty (NonEmpty ((:|)), toList)
+import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (Day)
-import GHC.Generics (Generic)
 import Lucid (Html)
 import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
 import Api.Form (ensure, hoistEither, hoistMaybe)
-import Api.Html (pageOrFragment)
 import Api.Monad (ActionM, AppM, ConnM, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
 import Api.Money (parseNonZeroSignedEuros, parsePositiveEuros)
 import qualified Db.Account as Db
 import qualified Db.Category as Db
 import qualified Db.Transaction as Db
-import Api.View.Transactions (transactionsContent)
+import Api.View.Common (accountsStripAside, pageOrFragmentWithStrip)
+import Api.View.Transactions (quickAddPanel, transactionsContent)
 import Domain.Account (Account, isArchived)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (..))
@@ -72,6 +72,7 @@ import Web.FormUrlEncoded (Form, FromForm (fromForm), lookupAll, parseUnique)
 
 type TransactionsApi =
   "transactions" :> QueryParam "month" Text :> QueryParam "account" Text :> Get '[HTML] (Html ())
+    :<|> "transactions" :> "quick-add" :> Get '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "transactions" :> "inflow" :> ReqBody '[FormUrlEncoded] NewInflowForm :> Post '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "transactions" :> "spending" :> ReqBody '[FormUrlEncoded] NewSpendingForm :> Post '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "transactions" :> "transfer" :> ReqBody '[FormUrlEncoded] NewTransferForm :> Post '[HTML] (Html ())
@@ -82,26 +83,44 @@ type TransactionsApi =
     :<|> Header "HX-Request" Text :> "transactions" :> Capture "id" TransactionId :> "edit-transfer" :> ReqBody '[FormUrlEncoded] NewTransferForm :> Post '[HTML] (Html ())
 
 -- | Fields are prefixed so the three forms on one page never collide
--- on a shared @name@ attribute — 'FromForm' parses by field name.
+-- on a shared @name@ attribute — 'FromForm' parses by field name (and
+-- so three records could never share one literal field name without
+-- 'DuplicateRecordFields', which this module doesn't enable). Each
+-- form's own @*QuickAddSource@ (Track UX Step UX-2) is a manual parse
+-- of the one, shared HTML hidden-field name @quickAddSource@ (see
+-- 'Api.View.Transactions.Forms.quickAddHiddenField') — present, holding
+-- @"quick-add"@, only when this came from the global @+Transaction@
+-- dialog's quick-add panel rather than the @\/transactions@ toolbar;
+-- see 'withError'\/'renderDefault'.
 data NewInflowForm = NewInflowForm
-  { inflowAccountId :: Text
-  , inflowDate      :: Text
-  , inflowPayee     :: Text
-  , inflowAmount    :: Text
+  { inflowAccountId      :: Text
+  , inflowDate           :: Text
+  , inflowPayee          :: Text
+  , inflowAmount         :: Text
+  , inflowQuickAddSource :: Maybe Text
   }
-  deriving stock (Generic)
-  deriving anyclass (FromForm)
+
+instance FromForm NewInflowForm where
+  fromForm :: Form -> Either Text NewInflowForm
+  fromForm f =
+    NewInflowForm
+      <$> parseUnique "inflowAccountId" f
+      <*> parseUnique "inflowDate" f
+      <*> parseUnique "inflowPayee" f
+      <*> parseUnique "inflowAmount" f
+      <*> pure (listToMaybe (lookupAll "quickAddSource" f))
 
 -- | A manual 'FromForm' instance instead of 'Generic' deriving:
 -- @lineCategoryId@/@lineAmount@ each repeat once per split line
 -- ('lookupAll' collects every value under that key, in submission
--- order).
+-- order). @spendingQuickAddSource@: see 'NewInflowForm'.
 data NewSpendingForm = NewSpendingForm
   { spendingAccountId :: Text
   , spendingDate      :: Text
   , spendingPayee     :: Text
   , spendingLineCategoryIds :: [Text]
   , spendingLineAmounts     :: [Text]
+  , spendingQuickAddSource  :: Maybe Text
   }
 
 instance FromForm NewSpendingForm where
@@ -113,19 +132,31 @@ instance FromForm NewSpendingForm where
       <*> parseUnique "spendingPayee" f
       <*> pure (lookupAll "lineCategoryId" f)
       <*> pure (lookupAll "lineAmount" f)
+      <*> pure (listToMaybe (lookupAll "quickAddSource" f))
 
+-- | @transferQuickAddSource@: see 'NewInflowForm'.
 data NewTransferForm = NewTransferForm
   { transferFromAccountId :: Text
   , transferToAccountId   :: Text
   , transferDate          :: Text
   , transferAmount        :: Text
+  , transferQuickAddSource :: Maybe Text
   }
-  deriving stock (Generic)
-  deriving anyclass (FromForm)
+
+instance FromForm NewTransferForm where
+  fromForm :: Form -> Either Text NewTransferForm
+  fromForm f =
+    NewTransferForm
+      <$> parseUnique "transferFromAccountId" f
+      <*> parseUnique "transferToAccountId" f
+      <*> parseUnique "transferDate" f
+      <*> parseUnique "transferAmount" f
+      <*> pure (listToMaybe (lookupAll "quickAddSource" f))
 
 transactionsServer :: ServerT TransactionsApi AppM
 transactionsServer =
   listTransactionsHandler
+    :<|> quickAddHandler
     :<|> createInflowHandler
     :<|> createSpendingHandler
     :<|> createTransferHandler
@@ -155,9 +186,15 @@ parseAccountFilterText t
 -- shape as 'Api.Accounts.renderOutcome'/'Api.Categories.renderOutcome':
 -- routes 'Left'\/'Right' to 'withError'\/'renderDefault', within the one
 -- 'Api.Monad.withConnEnv' checkout 'Api.Monad.runConnMutation' borrows.
-renderOutcome :: Maybe Text -> Either Text () -> ConnM (Html ())
-renderOutcome hx (Left msg) = withError hx msg
-renderOutcome hx (Right ()) = renderDefault hx
+-- @qas@ (Track UX Step UX-2): the submitted form's own
+-- @*QuickAddSource@, 'Just "quick-add"' only for a submission from the
+-- global quick-add dialog rather than the @\/transactions@ toolbar —
+-- see 'withError'\/'renderDefault'. Every non-create mutation
+-- (clear\/delete\/edit) always passes 'Nothing': none of those are
+-- reachable from the quick-add dialog.
+renderOutcome :: Maybe Text -> Maybe Text -> Either Text () -> ConnM (Html ())
+renderOutcome hx qas (Left msg) = withError hx qas msg
+renderOutcome hx qas (Right ()) = renderDefault hx qas
 
 -- | "Cannot <verb> a reconciled transaction." — the one
 -- 'DomainError' constructor whose wording differs per call site
@@ -191,13 +228,13 @@ validateInflowForm form = do
   pure (accounts, aid, day, payee, amt)
 
 createInflowHandler :: Maybe Text -> NewInflowForm -> AppM (Html ())
-createInflowHandler hx form = runConnMutation (renderOutcome hx) $ do
+createInflowHandler hx form = runConnMutation (renderOutcome hx form.inflowQuickAddSource) $ do
   (accounts, aid, day, payee, amt) <- validateInflowForm form
   ensure "Cannot add a transaction to an archived account." (not (maybe False isArchived (find ((== aid) . (.id)) accounts)))
   void (dbE domainErrorText (\conn -> Db.insertInflow conn aid day payee defaultStatus amt Nothing))
 
 editInflowHandler :: Maybe Text -> TransactionId -> NewInflowForm -> AppM (Html ())
-editInflowHandler hx txId' form = runConnMutation (renderOutcome hx) $ do
+editInflowHandler hx txId' form = runConnMutation (renderOutcome hx Nothing) $ do
   (accounts, aid, day, payee, amt) <- validateInflowForm form
   existing <- db (`Db.getTransaction` txId')
   ensure "Cannot move a transaction onto an archived account." (not (maybe False (movesOntoArchivedAccount accounts aid) existing))
@@ -233,14 +270,14 @@ validateSpendingForm form = do
   pure (accounts, categories, aid, day, payee, lines')
 
 createSpendingHandler :: Maybe Text -> NewSpendingForm -> AppM (Html ())
-createSpendingHandler hx form = runConnMutation (renderOutcome hx) $ do
+createSpendingHandler hx form = runConnMutation (renderOutcome hx form.spendingQuickAddSource) $ do
   (accounts, categories, aid, day, payee, lines') <- validateSpendingForm form
   ensure "Cannot add a transaction to an archived account." (not (maybe False isArchived (find ((== aid) . (.id)) accounts)))
   ensure "Cannot categorize a transaction against an archived category." (not (any (isArchivedLine categories) (toList lines')))
   void (dbE domainErrorText (\conn -> Db.insertSpending conn aid day payee defaultStatus lines' Nothing))
 
 editSpendingHandler :: Maybe Text -> TransactionId -> NewSpendingForm -> AppM (Html ())
-editSpendingHandler hx txId' form = runConnMutation (renderOutcome hx) $ do
+editSpendingHandler hx txId' form = runConnMutation (renderOutcome hx Nothing) $ do
   (accounts, categories, aid, day, payee, lines') <- validateSpendingForm form
   existing <- db (`Db.getTransaction` txId')
   ensure "Cannot move a transaction onto an archived account." (not (maybe False (movesOntoArchivedAccount accounts aid) existing))
@@ -280,7 +317,7 @@ validateTransferForm form = do
   pure (accounts, fromAid, toAid, day, amt)
 
 createTransferHandler :: Maybe Text -> NewTransferForm -> AppM (Html ())
-createTransferHandler hx form = runConnMutation (renderOutcome hx) $ do
+createTransferHandler hx form = runConnMutation (renderOutcome hx form.transferQuickAddSource) $ do
   (accounts, fromAid, toAid, day, amt) <- validateTransferForm form
   ensure
     "Cannot add a transaction to an archived account."
@@ -288,7 +325,7 @@ createTransferHandler hx form = runConnMutation (renderOutcome hx) $ do
   void (dbE domainErrorText (\conn -> Db.insertTransfer conn (fromAid, toAid) day defaultStatus amt))
 
 editTransferHandler :: Maybe Text -> TransactionId -> NewTransferForm -> AppM (Html ())
-editTransferHandler hx txId' form = runConnMutation (renderOutcome hx) $ do
+editTransferHandler hx txId' form = runConnMutation (renderOutcome hx Nothing) $ do
   (accounts, fromAid, toAid, day, amt) <- validateTransferForm form
   existing <- db (`Db.getTransaction` txId')
   ensure
@@ -311,28 +348,32 @@ movesOntoArchivedTransferAccount accounts fromAid toAid existing = case existing
 -- account-wide second step lives on Api.Accounts). A no-op on an
 -- unknown id or an already-Reconciled transaction.
 toggleClearedHandler :: Maybe Text -> TransactionId -> AppM (Html ())
-toggleClearedHandler hx txId' = runConnMutation (renderOutcome hx) $ db (`Db.setTransactionCleared` txId')
+toggleClearedHandler hx txId' = runConnMutation (renderOutcome hx Nothing) $ db (`Db.setTransactionCleared` txId')
 
 -- | Deletes a transaction (both legs, for a transfer). Blocked
 -- server-side on an already-'Reconciled' transaction; the page itself
 -- never renders a Delete button for one, so this is defense in depth.
 deleteTransactionHandler :: Maybe Text -> TransactionId -> AppM (Html ())
-deleteTransactionHandler hx txId' = runConnMutation (renderOutcome hx) $
+deleteTransactionHandler hx txId' = runConnMutation (renderOutcome hx Nothing) $
   void (dbE (reconciledErrorText "delete") (`Db.deleteTransaction` txId'))
 
 defaultStatus :: TransactionStatus
 defaultStatus = Uncleared
 
--- | Every mutating handler's error path — always re-renders the
--- default view (today's month, no account filter).
-withError :: Maybe Text -> Text -> ConnM (Html ())
-withError hx msg = do
+-- | Every mutating handler's error path — a quick-add-dialog
+-- submission (@qas = Just "quick-add"@) re-renders just
+-- @#quick-add-panel@; everything else re-renders the default register
+-- view (today's month, no account filter), see 'renderFragment'.
+withError :: Maybe Text -> Maybe Text -> Text -> ConnM (Html ())
+withError _ (Just "quick-add") msg = renderQuickAddPanel (Just msg) Nothing
+withError hx _ msg = do
   today <- localToday
   renderFragment hx (dayToYearMonth today) Nothing (Just msg)
 
 -- | Every mutating handler's success path — see 'withError'.
-renderDefault :: Maybe Text -> ConnM (Html ())
-renderDefault hx = do
+renderDefault :: Maybe Text -> Maybe Text -> ConnM (Html ())
+renderDefault _ (Just "quick-add") = renderQuickAddPanel Nothing (Just "Transaction added.")
+renderDefault hx _ = do
   today <- localToday
   renderFragment hx (dayToYearMonth today) Nothing Nothing
 
@@ -340,22 +381,57 @@ renderDefault hx = do
 -- @?account=@ and a mutation's default-view re-render, always on the
 -- one checked-out 'Db.Handle.DbConn' — a plain request gets a full page
 -- back, an HTMX request gets just the @#transactions-content@ fragment
--- (see 'Api.Html.pageOrFragment'). The reads share one read snapshot
--- ('Db.Transaction.loadTransactionsPage', Track B §1.4/DECOUPLE-01) so
--- the register and its pickers never disagree.
+-- plus an out-of-band @#accounts-strip@ update (see
+-- 'Api.View.Common.pageOrFragmentWithStrip'). Every read here shares
+-- one read snapshot per 'db' call
+-- ('Db.Transaction.loadTransactionsPage'\/'loadAccountsStripSnapshot',
+-- Track B §1.4/DECOUPLE-01), both against the one connection
+-- 'Api.Monad.withConnEnv' already checked out for this request.
 renderFragment :: Maybe Text -> YearMonth -> Maybe AccountId -> Maybe Text -> ConnM (Html ())
 renderFragment hx ym accountFilter err = do
   csrf <- askCsrfToken
   today <- localToday
   (transactionsInMonth, accounts, categories) <- db (`Db.loadTransactionsPage` ym)
+  stripItems <- db Db.loadAccountsStripSnapshot
   let transactions = maybe transactionsInMonth (\aid -> filter ((== aid) . (.accountId)) transactionsInMonth) accountFilter
   pure
-    ( pageOrFragment
+    ( pageOrFragmentWithStrip
         csrf
         hx
         "Transactions"
+        stripItems
         (transactionsContent csrf err today ym accountFilter accounts categories transactionsInMonth transactions)
     )
+
+-- | Renders the global @+Transaction@ dialog's quick-add panel on its
+-- own (Track UX Step UX-2) — unlike 'renderFragment', this never falls
+-- back to a full page: the dialog that hosts it can only ever be
+-- opened via JS\/HTMX in the first place (@static\/app.js@'s
+-- @showModal()@), so there's no non-JS path to it that would need one.
+-- Always carries a fresh out-of-band @#accounts-strip@ update
+-- alongside it, same reasoning as 'renderFragment'.
+renderQuickAddPanel :: Maybe Text -> Maybe Text -> ConnM (Html ())
+renderQuickAddPanel err successMsg = do
+  csrf <- askCsrfToken
+  today <- localToday
+  accounts <- db Db.listAccounts
+  categories <- db Db.listCategories
+  stripItems <- db Db.loadAccountsStripSnapshot
+  pure (quickAddPanel csrf err successMsg today accounts categories <> accountsStripAside True csrf stripItems)
+
+-- | @GET \/transactions\/quick-add@ (Track UX Step UX-2): the global
+-- @+Transaction@ dialog's body, fetched via @htmx.ajax@ into
+-- @#global-tx-body@ when @static\/app.js@'s @#global-add-tx-btn@ is
+-- clicked — never wrapped in 'Api.Html.page' (the dialog it fills is
+-- already part of every page's own chrome), so this never carries a
+-- second @\<nav\>@.
+quickAddHandler :: AppM (Html ())
+quickAddHandler = withConnEnv $ do
+  csrf <- askCsrfToken
+  today <- localToday
+  accounts <- db Db.listAccounts
+  categories <- db Db.listCategories
+  pure (quickAddPanel csrf Nothing Nothing today accounts categories)
 
 -- | Parses a decimal id out of an HTML @\<select\>@'s value, total and
 -- without 'Prelude.read'.

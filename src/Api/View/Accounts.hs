@@ -5,18 +5,16 @@ module Api.View.Accounts
   ) where
 
 import Data.Text (Text)
-import qualified Data.Text as Text
 import Lucid
-import Lucid.Base (makeAttribute)
 
-import Api.Html (csrfForm_, errorBanner, hxPost_, hxSwap_, hxTarget_, successBanner, xData_, xModel_, xOn_, xText_)
+import Api.Html (csrfForm_, errorBanner, hxPost_, hxSwap_, hxTarget_, successBanner)
 import Api.Middleware (CsrfToken)
 import Api.Money (centsToEuroText)
-import Api.View.Common (accountIdText, archiveToggleButton, tableWrapper)
+import Api.View.Common (accountIdText, archiveToggleButton, reconcileForm, tableWrapper)
 import Domain.Account (Account, isArchived)
 import Domain.Budget (accountBalance, clearedBalance)
 import Domain.Transaction (Transaction)
-import Domain.Types (AccountType, accountTypeToText, centsValue, ibanToText)
+import Domain.Types (AccountType, accountTypeToText, ibanToText)
 
 -- | The page\/fragment body for @\/accounts@ — see
 -- 'Api.Accounts.renderFragment'. @canBackUp@ (DECOUPLE-02) hides
@@ -111,48 +109,12 @@ ibanCell csrf acc =
 -- | No reconcile control once an account is archived (DECISIONS.md
 -- §11) — reconciling only ever matters for an account still receiving
 -- new activity, and an archived account's balance is required to
--- already be zero (see 'Api.Accounts.archiveAccountHandler').
+-- already be zero (see 'Api.Accounts.archiveAccountHandler'). Targets
+-- @#accounts-content@ with no @returnTo@ (the ordinary Accounts-page
+-- submission) — 'Api.View.Common.stripChip' reuses the same
+-- 'reconcileForm' targeting @#accounts-strip@ instead, with
+-- @returnTo="accounts-strip"@.
 reconcileCell :: CsrfToken -> [Transaction] -> Account -> Html ()
 reconcileCell csrf txs acc
   | isArchived acc = mempty
-  | otherwise = reconcileForm csrf txs acc
-
--- | Compares against 'Domain.Budget.clearedBalance' server-side
--- ('Api.Accounts.reconcileAccountHandler') — now signed (an overdrawn
--- checking account or a negative-balance liability can reconcile too,
--- Architect review S-2.2), with a live Alpine @reconcileCalc@ wrapper
--- that shows @Cleared − Statement = Difference@ as the user types,
--- before they even click "Reconcile" — purely a preview; the
--- server-side comparison in 'Api.Accounts.reconcileAccountHandler' is
--- still what decides whether anything actually gets written.
-reconcileForm :: CsrfToken -> [Transaction] -> Account -> Html ()
-reconcileForm csrf txs acc =
-  let routePath = "/accounts/" <> accountIdText acc.id <> "/reconcile"
-      cleared = clearedBalance acc.id txs
-  in csrfForm_
-       csrf
-       [ method_ "post"
-       , action_ routePath
-       , hxPost_ routePath
-       , hxTarget_ "#accounts-content"
-       , hxSwap_ "outerHTML"
-       , xData_ "reconcileCalc()"
-       , dataClearedCents_ (Text.pack (show (centsValue cleared)))
-       ]
-       $ div_ [class_ "reconcile-inline"] $ do
-         input_
-           [ type_ "text"
-           , name_ "statementBalance"
-           , placeholder_ "Statement balance"
-           , xModel_ "statementBalance"
-           , xOn_ "input" "recalc()"
-           ]
-         button_ [type_ "submit", class_ "secondary outline btn-sm"] "Reconcile"
-         p_ [xText_ "differenceLabel"] ""
-
--- | @data-cleared-cents@ — the account's current 'clearedBalance', in
--- integer cents, for 'reconcileForm'\'s Alpine component to read
--- without re-deriving it (and without doing its own currency math on
--- anything other than whatever the user is currently typing).
-dataClearedCents_ :: Text -> Attribute
-dataClearedCents_ = makeAttribute "data-cleared-cents"
+  | otherwise = reconcileForm csrf "#accounts-content" "" (clearedBalance acc.id txs) acc

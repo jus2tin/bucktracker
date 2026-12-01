@@ -15,10 +15,11 @@ import Data.Text (Text)
 import Servant
 import Servant.HTML.Lucid (HTML)
 
-import Api.Html (page)
 import Api.Monad (AppM, askCsrfToken, db, resolveViewedMonth, withConnEnv)
+import Api.View.Common (pageWithStrip)
 import Api.View.Reports (reportsContent)
 import qualified Db.Budget as Db
+import qualified Db.Transaction as Db
 import Domain.Parse (parseStrictInt)
 import Domain.Report
   ( OpeningBalancePolicy (..)
@@ -55,12 +56,13 @@ reportsHandler monthParam rangeParam excludeOpeningParam = withConnEnv $ do
       excludeOpening = parseExcludeOpening excludeOpeningParam
       months = monthsWindow ym range
   (accounts, groups, categories, txs) <- db Db.loadReportsSnapshot
+  stripItems <- db Db.loadAccountsStripSnapshot
   let netWorth = buildNetWorthSeries accounts months txs
       snapshots = buildAccountSnapshots accounts months txs
       spending = buildSpendingBreakdown accounts categories groups ym txs
       cashFlow = buildCashFlowSeries (if excludeOpening then ExcludeOpeningBalances else IncludeOpeningBalances) accounts months txs
   pure
-    ( page csrf "Reports"
+    ( pageWithStrip csrf "Reports" stripItems
         (reportsContent ym range excludeOpening accounts snapshots categories groups netWorth spending cashFlow)
     )
 

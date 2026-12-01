@@ -16,10 +16,12 @@ import Lucid
 import Lucid.Base (makeAttribute)
 import Network.Wai (Request, requestHeaders)
 
-import Api.Html (csrfForm_, errorBanner, page, successBanner, xData_, xOn_)
+import Api.Html (csrfForm_, errorBanner, successBanner, xData_, xOn_)
 import Api.Middleware (CsrfToken)
 import Api.Money (centsToEuroText)
 import Api.Monad (AppEnv (appCsrfToken))
+import Api.View.Common (accountsStripAside, pageWithStrip)
+import Db.Transaction (AccountStripItem)
 import Domain.Account (Account, isArchived, isOnBudget, sameBudgetStatus)
 import Domain.Category (Category)
 import Domain.Import
@@ -39,15 +41,15 @@ import Domain.Types
 
 -- | Wraps @content@ as a full page (a plain, non-HTMX request — the
 -- progressive-enhancement fallback for when HTMX didn't load) or as a
--- bare @#import-content@ fragment (an HTMX request) — see
--- 'Api.Html.pageOrFragment'; this module's own is hand-rolled rather
--- than reusing that helper because @\/import@ is a raw WAI
--- 'Network.Wai.Application', not a typed Servant handler with an
--- @HX-Request@ 'Servant.Header'.
-wrapPage :: AppEnv -> Request -> Maybe Text -> Maybe Text -> Html () -> Html ()
-wrapPage env req err successMsg content
-  | isHxRequest req = fragment
-  | otherwise = page (appCsrfToken env) "Import" fragment
+-- bare @#import-content@ fragment plus an out-of-band @#accounts-strip@
+-- update (an HTMX request) — see 'Api.View.Common.pageOrFragmentWithStrip';
+-- this module's own is hand-rolled rather than reusing that helper
+-- because @\/import@ is a raw WAI 'Network.Wai.Application', not a
+-- typed Servant handler with an @HX-Request@ 'Servant.Header'.
+wrapPage :: AppEnv -> Request -> [AccountStripItem] -> Maybe Text -> Maybe Text -> Html () -> Html ()
+wrapPage env req stripItems err successMsg content
+  | isHxRequest req = fragment <> accountsStripAside True (appCsrfToken env) stripItems
+  | otherwise = pageWithStrip (appCsrfToken env) "Import" stripItems fragment
   where
     fragment = div_ [id_ "import-content"] $ do
       errorBanner err

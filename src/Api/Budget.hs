@@ -23,13 +23,14 @@ import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
 import Api.Form (ensure, hoistMaybe)
-import Api.Html (pageOrFragment)
 import Api.Monad (AppM, ConnM, askCsrfToken, db, dbE, resolveViewedMonth, runConnMutation, withConnEnv)
 import Api.Money (parseSignedEuros)
 import Api.View.Budget (budgetContent)
+import Api.View.Common (pageOrFragmentWithStrip)
 import qualified Db.Assignment as Db
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
+import qualified Db.Transaction as Db
 import Domain.Budget (MonthlyBudget (..), budgetFor)
 import Domain.Category (isArchivedCategory)
 import Domain.Types (CategoryId (CategoryId), YearMonth)
@@ -97,21 +98,24 @@ assignHandler hx form = do
 -- back — the progressive-enhancement fallback for when HTMX didn't
 -- load — an HTMX request gets just the @#budget-content@ fragment
 -- it's about to swap in (hx-swap="outerHTML"); see
--- 'Api.Html.pageOrFragment'. 'Db.Budget.loadBudgetHistory' wraps its
--- several reads in one read snapshot (Track B §1.4) so they all see
--- the same point-in-time view of the ledger, instead of each
+-- 'Api.View.Common.pageOrFragmentWithStrip'. 'Db.Budget.loadBudgetHistory'
+-- wraps its several reads in one read snapshot (Track B §1.4) so they
+-- all see the same point-in-time view of the ledger, instead of each
 -- potentially racing a write landing on a different connection in
--- between.
+-- between; the Accounts Strip's own snapshot is a second, separate
+-- read against that same checked-out connection.
 renderFragment :: Maybe Text -> YearMonth -> Maybe Text -> ConnM (Html ())
 renderFragment hx ym err = do
   csrf <- askCsrfToken
   (_accounts, groups, categories, budgets, _txs) <- db (`Db.loadBudgetHistory` ym)
+  stripItems <- db Db.loadAccountsStripSnapshot
   let viewedBudget = budgetFor ym budgets
   pure
-    ( pageOrFragment
+    ( pageOrFragmentWithStrip
         csrf
         hx
         "Budget"
+        stripItems
         (budgetContent csrf err ym groups categories viewedBudget.categoryMonths viewedBudget.readyToAssign)
     )
 

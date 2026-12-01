@@ -6,6 +6,7 @@
 -- module).
 module Api.View.Transactions
   ( transactionsContent
+  , quickAddPanel
   , accountFilterBanner
   , transactionsTable
   , transactionRow
@@ -24,7 +25,7 @@ import qualified Data.Text as Text
 import Data.Time (Day)
 import Lucid
 
-import Api.Html (csrfForm_, errorBanner, hxConfirm_, hxPost_, hxSwap_, hxTarget_)
+import Api.Html (csrfForm_, errorBanner, hxConfirm_, hxPost_, hxSwap_, hxTarget_, successBanner)
 import Api.Middleware (CsrfToken)
 import Api.Money (centsToEuroText)
 import Api.View.Common (accountNameMap, categoryNameMap, lookupNameOrDash, monthNavWithSuffix, tableWrapper, transactionIdText)
@@ -67,13 +68,28 @@ transactionsContent csrf err today ym accountFilter accounts categories allTxsIn
     monthNavWithSuffix "/transactions" (accountQuerySuffix accountFilter) ym
     accountFilterBanner accounts accountFilter
     div_ [class_ "entry-toolbar"] $ do
-      newSpendingForm csrf today accounts categories
-      newInflowForm csrf today accounts
-      newTransferForm csrf today accounts
+      newSpendingForm csrf False today accounts categories
+      newInflowForm csrf False today accounts
+      newTransferForm csrf False today accounts
     transactionsTable csrf accounts categories allTxsInMonth transactions
   where
     accountQuerySuffix Nothing = ""
     accountQuerySuffix (Just (AccountId i)) = "&account=" <> Text.pack (show i)
+
+-- | The global @+Transaction@ dialog's body (@GET \/transactions\/quick-add@,
+-- Track UX Step UX-2) — the same three entry forms as 'transactionsContent''s
+-- own toolbar, just targeting @#quick-add-panel@ (itself) instead of
+-- @#transactions-content@, which may not even exist in the DOM on
+-- whichever page the dialog was opened from. See
+-- 'Api.Transactions.quickAddHandler'\/'Api.Transactions.renderQuickAddPanel'.
+quickAddPanel :: CsrfToken -> Maybe Text -> Maybe Text -> Day -> [Account] -> [Category] -> Html ()
+quickAddPanel csrf err successMsg today accounts categories =
+  div_ [id_ "quick-add-panel"] $ do
+    errorBanner err
+    successBanner successMsg
+    newSpendingForm csrf True today accounts categories
+    newInflowForm csrf True today accounts
+    newTransferForm csrf True today accounts
 
 -- | "Showing: <account> [show all accounts]", only when a @?account=@
 -- filter is active.

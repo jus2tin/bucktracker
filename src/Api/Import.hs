@@ -73,8 +73,10 @@ import Servant hiding (Param)
 import Api.Error (domainErrorText)
 import Api.Monad (AppEnv (appCsrfToken, appMultipartVaultKey, appPool), AppM)
 import qualified Db.Category as Db
+import qualified Db.Transaction as Db
 import Db.Import (CommitAction (..), CommitRowInput (..), loadImportContext, preparePreview, commitImportBatch)
 import Db.Handle (DbConn, withDbConn)
+import Db.Transaction (AccountStripItem)
 import Api.View.Import (previewTable, uploadForm, wrapPage)
 import Domain.Account (Account, isArchived, sameBudgetStatus)
 import Domain.Category (Category, isArchivedCategory)
@@ -166,7 +168,8 @@ parseMultipartCached env req opts = case Vault.lookup (appMultipartVaultKey env)
 handleShowForm :: AppEnv -> Request -> DbConn -> IO Response
 handleShowForm env req conn = do
   accounts <- loadImportContext conn
-  pure (htmlResponse (wrapPage env req Nothing Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
+  stripItems <- Db.loadAccountsStripSnapshot conn
+  pure (htmlResponse (wrapPage env req stripItems Nothing Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
 
 parseStatement :: LBS.ByteString -> Either ImportParseError ParsedStatement
 parseStatement bytes
@@ -199,12 +202,15 @@ ibanConflict acc stmt = do
 handlePreview :: AppEnv -> Request -> DbConn -> IO Response
 handlePreview env req conn = do
   accounts <- loadImportContext conn
-  either id id <$> runExceptT (previewSteps env req conn accounts)
+  stripItems <- Db.loadAccountsStripSnapshot conn
+  either id id <$> runExceptT (previewSteps env req conn accounts stripItems)
 
 -- | 'handlePreview''s body, as a flat early-exit chain — see the
--- module header.
-previewSteps :: AppEnv -> Request -> DbConn -> [Account] -> ExceptT Response IO Response
-previewSteps env req conn accounts = do
+-- module header. Never writes anything (the module header's own
+-- "stateless... preview, never writes"), so @stripItems@ fetched once
+-- up front in 'handlePreview' stays accurate for every branch here.
+previewSteps :: AppEnv -> Request -> DbConn -> [Account] -> [AccountStripItem] -> ExceptT Response IO Response
+previewSteps env req conn accounts stripItems = do
   parsed <- liftIO (parseMultipartCached env req previewParseOptions)
   (params, files) <- either (throwError . htmlResponseStatus status400 . errorForm . Just) pure parsed
   aid <-
@@ -217,16 +223,16 @@ previewSteps env req conn accounts = do
   fileInfo <- maybe (throwError (htmlResponse (errorForm (Just "Choose a file to upload.")))) pure (lookup "statementFile" files)
   stmt <-
     either
-      (throwError . htmlResponse . wrapPage env req Nothing Nothing . uploadForm (appCsrfToken env) accounts . Just)
+      (throwError . htmlResponse . wrapPage env req stripItems Nothing Nothing . uploadForm (appCsrfToken env) accounts . Just)
       pure
       (parseStatement (fileContent fileInfo))
   case ibanConflict acc stmt of
     Just msg -> throwError (htmlResponse (errorForm (Just msg)))
     Nothing -> do
       (categories, classified) <- liftIO (preparePreview conn aid stmt.rows)
-      pure (htmlResponse (wrapPage env req Nothing Nothing (previewTable (appCsrfToken env) acc accounts categories classified)))
+      pure (htmlResponse (wrapPage env req stripItems Nothing Nothing (previewTable (appCsrfToken env) acc accounts categories classified)))
   where
-    errorForm msg = wrapPage env req msg Nothing (uploadForm (appCsrfToken env) accounts Nothing)
+    errorForm msg = wrapPage env req stripItems msg Nothing (uploadForm (appCsrfToken env) accounts Nothing)
 
 -- * POST /import/commit
 
@@ -242,7 +248,8 @@ handleCommit :: AppEnv -> Request -> DbConn -> IO Response
 handleCommit env req conn = do
   accounts <- loadImportContext conn
   categories <- Db.listCategories conn
-  either id id <$> runExceptT (commitSteps env req conn accounts categories)
+  stripItems <- Db.loadAccountsStripSnapshot conn
+  either id id <$> runExceptT (commitSteps env req conn accounts categories stripItems)
 
 -- | 'handleCommit''s body, as a flat early-exit chain — see the module
 -- header. @invalidSubmission@ (a malformed or unrecognizable
@@ -251,8 +258,13 @@ handleCommit env req conn = do
 -- this page's own long-standing convention of reserving @400@ for a
 -- submission that *did* parse but whose row-level contents fail
 -- re-validation (AUDIT-23) or whose batch write itself rolls back.
-commitSteps :: AppEnv -> Request -> DbConn -> [Account] -> [Category] -> ExceptT Response IO Response
-commitSteps env req conn accounts categories = do
+-- @stripItems@ is this request's *pre-commit* snapshot, accurate for
+-- every early-exit branch below (none of which have written anything
+-- yet) — the one success branch re-fetches a fresh one after
+-- 'commitImportBatch' actually runs, since that's the one path here
+-- that changes account balances.
+commitSteps :: AppEnv -> Request -> DbConn -> [Account] -> [Category] -> [AccountStripItem] -> ExceptT Response IO Response
+commitSteps env req conn accounts categories stripItems = do
   parsed <- liftIO (parseMultipartCached env req commitParseOptions)
   (params, files) <- either (throwError . htmlResponseStatus status400 . errorForm . Just) pure parsed
   -- AUDIT-24/AUDIT-12: 'parseMultipartCached' may return a parse the
@@ -289,9 +301,17 @@ commitSteps env req conn accounts categories = do
     -- on any DomainError (e.g. a concurrent archive mid-batch) instead
     -- of silently discarding just that one row's write.
     Left domainErr -> throwError (htmlResponseStatus status400 (errorForm (Just ("Could not import: " <> domainErrorText domainErr <> " Nothing was imported."))))
-    Right (imported, skipped) -> pure (htmlResponse (wrapPage env req Nothing (Just (summaryText imported skipped)) (uploadForm (appCsrfToken env) accounts Nothing)))
+    Right (imported, skipped) -> do
+      -- The one write in this whole handler: re-fetch the strip so its
+      -- balances/uncleared counts reflect what was just imported,
+      -- rather than the pre-commit snapshot every earlier branch used.
+      freshStripItems <- liftIO (Db.loadAccountsStripSnapshot conn)
+      pure
+        ( htmlResponse
+            (wrapPage env req freshStripItems Nothing (Just (summaryText imported skipped)) (uploadForm (appCsrfToken env) accounts Nothing))
+        )
   where
-    errorForm msg = wrapPage env req msg Nothing (uploadForm (appCsrfToken env) accounts Nothing)
+    errorForm msg = wrapPage env req stripItems msg Nothing (uploadForm (appCsrfToken env) accounts Nothing)
 
 summaryText :: Int -> Int -> Text
 summaryText imported 0 = Text.pack (show imported) <> " row(s) imported."

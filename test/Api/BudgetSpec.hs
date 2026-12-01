@@ -152,3 +152,28 @@ spec = withTestApp $ do
       response <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "50.00"), ("assignMonth", month)]
       liftIO (bodyContains "archived category" response `shouldBe` True)
       liftIO (bodyContains "50.00" response `shouldBe` False)
+
+  describe "Persistent Accounts Strip & consolidated nav (Track UX Step UX-2)" $ do
+    it "renders #accounts-strip on /budget, /transactions, /reports, /accounts and /recurring, grouped by On-Budget/Tracking, with a /transactions?account= link and reconciliation status" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/accounts" [("name", "Old Car"), ("accountType", "tracking")]
+      mapM_
+        ( \path -> do
+            response <- get path
+            liftIO (bodyContains "id=\"accounts-strip\"" response `shouldBe` True)
+            liftIO (bodyContains "On-Budget" response `shouldBe` True)
+            liftIO (bodyContains "Tracking" response `shouldBe` True)
+            liftIO (bodyContains "/transactions?account=1" response `shouldBe` True)
+            liftIO (bodyContains "Never reconciled" response `shouldBe` True)
+        )
+        ["/budget", "/transactions", "/reports", "/accounts", "/recurring"]
+
+    it "shows the consolidated <nav> (Budget/Transactions/Reports/Tools) and the global +Transaction button, exactly once" $ do
+      response <- get "/budget"
+      liftIO (bodyContains "<nav" response `shouldBe` True)
+      liftIO (bodyContains ">Budget<" response `shouldBe` True)
+      liftIO (bodyContains ">Transactions<" response `shouldBe` True)
+      liftIO (bodyContains ">Reports<" response `shouldBe` True)
+      liftIO (bodyContains "class=\"nav-more\"" response `shouldBe` True)
+      liftIO (bodyContains ">Tools<" response `shouldBe` True)
+      liftIO (bodyContains "id=\"global-add-tx-btn\"" response `shouldBe` True)

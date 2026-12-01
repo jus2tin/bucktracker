@@ -4,7 +4,8 @@ import Api.Setup (bodyContains, bodyContainsCI, postHtmlFormHx, withTestApp)
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
 import Data.Time (getCurrentTime, showGregorian, utctDay)
-import Network.Wai.Test (SResponse (simpleBody))
+import Network.HTTP.Types (status200)
+import Network.Wai.Test (SResponse (simpleBody, simpleStatus))
 import Test.Hspec
 import Test.Hspec.Wai
 
@@ -327,10 +328,12 @@ spec = withTestApp $ do
       _ <- postHtmlForm "/accounts" [("name", "Investments"), ("accountType", "tracking")]
       response <- get "/transactions"
       -- "Investments" is offered by the inflow picker and both transfer
-      -- pickers (3 selects) but deliberately not the spending one — a
+      -- pickers (3 selects), plus once more as its own chip in the
+      -- persistent Accounts Strip (Track UX Step UX-2) — 4 occurrences
+      -- total — but deliberately not the spending picker: a
       -- 'Domain.Transaction.Categorized' transaction can never legally
       -- land on a tracking account.
-      liftIO (countOccurrences "Investments" response `shouldBe` 3)
+      liftIO (countOccurrences "Investments" response `shouldBe` 4)
 
   describe "POST /transactions/transfer" $ do
     it "creates both legs of a transfer and shows them in the register" $ do
@@ -610,6 +613,27 @@ spec = withTestApp $ do
           "/transactions/inflow"
           [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary\tBonus"), ("inflowAmount", "100.00")]
       liftIO (bodyContains "Invalid payee" response `shouldBe` True)
+
+  describe "GET /transactions/quick-add (Track UX Step UX-2)" $
+    it "returns 200 with the three csrfForm_ entry forms and zero <nav>" $ do
+      response <- get "/transactions/quick-add"
+      liftIO (simpleStatus response `shouldBe` status200)
+      liftIO (bodyContains "<nav" response `shouldBe` False)
+      liftIO (bodyContains "id=\"quick-add-panel\"" response `shouldBe` True)
+      liftIO (bodyContains "name=\"_csrf\"" response `shouldBe` True)
+      liftIO (bodyContains "/transactions/inflow" response `shouldBe` True)
+      liftIO (bodyContains "/transactions/spending" response `shouldBe` True)
+      liftIO (bodyContains "/transactions/transfer" response `shouldBe` True)
+
+  describe "persistent Accounts Strip OOB updates (Track UX Step UX-2)" $
+    it "an HTMX POST /transactions/spending carries an out-of-band #accounts-strip update" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      day <- liftIO today
+      response <- postHtmlFormHx "/transactions/spending" (singleLineSpending day "1" "1" "12.34")
+      liftIO (bodyContains "id=\"accounts-strip\"" response `shouldBe` True)
+      liftIO (bodyContains "hx-swap-oob=\"outerHTML\"" response `shouldBe` True)
 
 -- | A spending form post with a single split line.
 singleLineSpending :: String -> String -> String -> String -> [(String, String)]

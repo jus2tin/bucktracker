@@ -91,6 +91,15 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
         resp <- get1 app "/accounts" [hostHeader "localhost:8080"]
         bodyContains ("name=\"_csrf\" value=\"" <> tokenString csrf <> "\"") resp `shouldBe` True
 
+  describe "global +Transaction dialog markup (Track UX Step UX-2)" $
+    it "carries no inline event handler or inline style, consistent with the strict CSP" $
+      withRawTestApp $ \(_, app) -> do
+        resp <- get1 app "/budget" [hostHeader "localhost:8080"]
+        bodyContains "global-tx-dialog" resp `shouldBe` True
+        bodyContains "global-add-tx-btn" resp `shouldBe` True
+        bodyContains "onclick=" resp `shouldBe` False
+        bodyContains "style=" resp `shouldBe` False
+
   describe "CSRF enforcement & non-mutation on POST /accounts" $ do
     it "rejects a POST with no Cookie, without creating the account" $
       withRawTestApp $ \(_, app) -> do

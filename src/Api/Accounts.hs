@@ -18,7 +18,7 @@ import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
 import Api.Form (ensure, hoistMaybe)
-import Api.Html (pageOrFragment)
+import Api.Html (errorBanner, successBanner)
 import Api.Monad
   ( AppM
   , ConnM
@@ -31,6 +31,7 @@ import Api.Monad
   )
 import Api.Money (centsToEuroText, parseSignedEuros)
 import Api.View.Accounts (accountsContent)
+import Api.View.Common (accountsStripAside, pageOrFragmentWithStrip)
 import qualified Db.Account as Db
 import qualified Db.Transaction as Db
 import Domain.Error (DomainError (EmptyName))
@@ -60,9 +61,15 @@ data NewAccountForm = NewAccountForm
   deriving stock (Generic)
   deriving anyclass (FromForm)
 
--- | Field name must match the @name@ attribute of 'reconcileForm' below.
-newtype ReconcileForm = ReconcileForm
+-- | Field names must match the @name@\/hidden-field attributes of
+-- 'Api.View.Common.reconcileForm'. @returnTo@ is absent (so parses to
+-- 'Nothing') for the ordinary Accounts-page submission, and
+-- @"accounts-strip"@ when submitted from the persistent strip's own
+-- reconcile drawer instead (Track UX Step UX-2) — see
+-- 'reconcileAccountHandler'\/'renderFragment'.
+data ReconcileForm = ReconcileForm
   { statementBalance :: Text
+  , returnTo         :: Maybe Text
   }
   deriving stock (Generic)
   deriving anyclass (FromForm)
@@ -93,15 +100,25 @@ accountsServer =
 -- ('Db.Transaction.loadAccountsSnapshot') on the single 'Db.Handle.DbConn'
 -- 'withConnEnv' borrows here.
 listAccountsHandler :: AppM (Html ())
-listAccountsHandler = withConnEnv (renderFragment Nothing Nothing Nothing)
+listAccountsHandler = withConnEnv (renderFragment Nothing Nothing Nothing Nothing)
 
 -- | Every mutating handler's single entry point (AUDIT-28): routes the
 -- mutation's 'Left'\/'Right' outcome into 'renderFragment''s error\/
 -- success message slot within one 'withConnEnv' checkout — same shape
--- as 'Api.Transactions.renderOutcome'.
+-- as 'Api.Transactions.renderOutcome'. Always renders back to
+-- @#accounts-content@ (@returnTo = Nothing@) — every non-reconcile
+-- mutation here (archive\/unarchive\/IBAN\/new account\/backup) only
+-- ever happens from the Accounts page itself, never from the strip.
 renderOutcome :: Maybe Text -> Either Text (Maybe Text) -> ConnM (Html ())
-renderOutcome hx (Left msg) = renderFragment hx (Just msg) Nothing
-renderOutcome hx (Right successMsg) = renderFragment hx Nothing successMsg
+renderOutcome hx (Left msg) = renderFragment hx Nothing (Just msg) Nothing
+renderOutcome hx (Right successMsg) = renderFragment hx Nothing Nothing successMsg
+
+-- | Like 'renderOutcome', but threading 'ReconcileForm''s own
+-- @returnTo@ through — the one mutation here the persistent strip's
+-- own inline reconcile drawer can also trigger (Track UX Step UX-2).
+renderReconcileOutcome :: Maybe Text -> Maybe Text -> Either Text (Maybe Text) -> ConnM (Html ())
+renderReconcileOutcome hx returnToSel (Left msg) = renderFragment hx returnToSel (Just msg) Nothing
+renderReconcileOutcome hx returnToSel (Right successMsg) = renderFragment hx returnToSel Nothing successMsg
 
 -- | "Name must not be empty." — this page's own, non-generic wording
 -- for 'Domain.Error.EmptyName' (every constructor's @kind@ argument,
@@ -147,7 +164,7 @@ unarchiveAccountHandler hx aid = runConnMutation (renderOutcome hx) $ do
 -- 'Db.reconcileAccountIfMatches', in one SQL transaction on one
 -- connection (AUDIT-05).
 reconcileAccountHandler :: Maybe Text -> AccountId -> ReconcileForm -> AppM (Html ())
-reconcileAccountHandler hx aid form = runConnMutation (renderOutcome hx) $ do
+reconcileAccountHandler hx aid form = runConnMutation (renderReconcileOutcome hx form.returnTo) $ do
   stmt <- hoistMaybe "Invalid statement balance." (parseSignedEuros (statementBalance form))
   accounts <- db Db.listAccounts
   ensure "Unknown account." (any ((== aid) . (.id)) accounts)
@@ -189,23 +206,35 @@ createBackupHandler hx = do
   maybeCreateBackup <- askCreateBackup
   result <- liftIO (sequence maybeCreateBackup)
   withConnEnv $ case result of
-    Nothing -> renderFragment hx Nothing Nothing
-    Just (Left _) -> renderFragment hx (Just "Could not create backup.") Nothing
+    Nothing -> renderFragment hx Nothing Nothing Nothing
+    Just (Left _) -> renderFragment hx Nothing (Just "Could not create backup.") Nothing
     Just (Right path) ->
-      renderFragment hx Nothing (Just ("Backup created and verified: " <> Text.pack (takeFileName path)))
+      renderFragment hx Nothing Nothing (Just ("Backup created and verified: " <> Text.pack (takeFileName path)))
 
 -- | Every handler renders back through this, on the one checked-out
 -- 'Db.Handle.DbConn'. A plain (non-HTMX) request gets a full page
 -- back — the progressive-enhancement fallback for when HTMX didn't
 -- load — an HTMX request gets just the @#accounts-content@ fragment
--- it's about to swap in (hx-swap="outerHTML"); see
--- 'Api.Html.pageOrFragment'. Both reads share one read snapshot
--- ('Db.Transaction.loadAccountsSnapshot', Track B §1.4/DECOUPLE-01), so
--- the balance/status figures and the full transaction list can never
--- be a mismatched pair from two different points in time.
-renderFragment :: Maybe Text -> Maybe Text -> Maybe Text -> ConnM (Html ())
-renderFragment hx err successMsg = do
+-- it's about to swap in (hx-swap="outerHTML"), plus an out-of-band
+-- @#accounts-strip@ update; see 'Api.View.Common.pageOrFragmentWithStrip'.
+-- When @returnTo@ is @Just "accounts-strip"@ instead (reconciling from
+-- the persistent strip's own inline drawer, on some other page
+-- entirely — Track UX Step UX-2), the request's own @hx-target@ is
+-- @#accounts-strip@ itself, not @#accounts-content@ (which may not
+-- even exist in that page's DOM), so the response has to *be* the
+-- strip — any banner riding alongside it, since 'accountsStripAside'\'s
+-- own signature deliberately has no banner slot of its own. Every read
+-- here shares one read snapshot per 'db' call
+-- ('Db.Transaction.loadAccountsSnapshot'\/'loadAccountsStripSnapshot',
+-- Track B §1.4/DECOUPLE-01), both against the one connection
+-- 'withConnEnv' already checked out for this request.
+renderFragment :: Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> ConnM (Html ())
+renderFragment hx returnToSel err successMsg = do
   csrf <- askCsrfToken
   canBackUp <- isJust <$> askCreateBackup
   (accounts, txs) <- db Db.loadAccountsSnapshot
-  pure (pageOrFragment csrf hx "Accounts" (accountsContent csrf err successMsg canBackUp accounts txs))
+  stripItems <- db Db.loadAccountsStripSnapshot
+  pure $ case (hx, returnToSel) of
+    (Just "true", Just "accounts-strip") ->
+      errorBanner err <> successBanner successMsg <> accountsStripAside False csrf stripItems
+    _ -> pageOrFragmentWithStrip csrf hx "Accounts" stripItems (accountsContent csrf err successMsg canBackUp accounts txs)

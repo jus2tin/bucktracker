@@ -98,12 +98,29 @@ accountSelect :: Text -> Bool -> Maybe AccountId -> [Account] -> Html ()
 accountSelect fieldName onBudgetOnly selected accounts =
   select_ [name_ fieldName] (mapM_ (accountOption selected) (accountChoices onBudgetOnly selected accounts))
 
+-- | @"#quick-add-panel"@ when @isQuickAdd@ (reused, unchanged
+-- otherwise, inside the global @+Transaction@ dialog's quick-add panel
+-- — 'Api.View.Transactions.quickAddPanel', Track UX Step UX-2),
+-- @"#transactions-content"@ on the @\/transactions@ toolbar itself.
+quickAddTarget :: Bool -> Text
+quickAddTarget True  = "#quick-add-panel"
+quickAddTarget False = "#transactions-content"
+
+-- | Marks a submission as having come from the global quick-add
+-- dialog rather than the @\/transactions@ toolbar — read back by
+-- 'Api.Transactions.withError'\/'Api.Transactions.renderDefault' to
+-- decide whether to re-render the full register or just
+-- @#quick-add-panel@.
+quickAddHiddenField :: Bool -> Html ()
+quickAddHiddenField True  = input_ [type_ "hidden", name_ "quickAddSource", value_ "quick-add"]
+quickAddHiddenField False = mempty
+
 -- | Wrapped in @\<details\>@ (id @new-inflow-details@, targeted by the
 -- @i@ keyboard shortcut in @static/app.js@) rather than a
 -- @\<dialog\>@: plain, native, no JS needed for open/close, no focus-
 -- trap to get wrong.
-newInflowForm :: CsrfToken -> Day -> [Account] -> Html ()
-newInflowForm csrf today accounts =
+newInflowForm :: CsrfToken -> Bool -> Day -> [Account] -> Html ()
+newInflowForm csrf isQuickAdd today accounts =
   details_ [id_ "new-inflow-details", class_ "entry-drawer", name_ "entry-drawer"] $ do
     summary_ [role_ "button", class_ "secondary outline"] ("+ New Inflow " <> kbd_ "i")
     csrfForm_
@@ -111,10 +128,11 @@ newInflowForm csrf today accounts =
       [ method_ "post"
       , action_ "/transactions/inflow"
       , hxPost_ "/transactions/inflow"
-      , hxTarget_ "#transactions-content"
+      , hxTarget_ (quickAddTarget isQuickAdd)
       , hxSwap_ "outerHTML"
       ]
       $ do
+        quickAddHiddenField isQuickAdd
         div_ [class_ "form-grid"] $ do
           accountSelect "inflowAccountId" False Nothing accounts
           input_ [type_ "date", name_ "inflowDate", value_ (dayText today)]
@@ -149,8 +167,8 @@ editInflowForm csrf accounts tx amt =
 -- only feeds the live client-side "Unallocated" calculation.
 -- Wrapped in @\<details\>@ (id @new-expense-details@, the @n@ keyboard
 -- shortcut) — see 'newInflowForm'.
-newSpendingForm :: CsrfToken -> Day -> [Account] -> [Category] -> Html ()
-newSpendingForm csrf today accounts categories =
+newSpendingForm :: CsrfToken -> Bool -> Day -> [Account] -> [Category] -> Html ()
+newSpendingForm csrf isQuickAdd today accounts categories =
   details_ [id_ "new-expense-details", class_ "entry-drawer", name_ "entry-drawer"] $ do
     summary_ [role_ "button", class_ "outline"] ("+ New Expense " <> kbd_ "n")
     csrfForm_
@@ -158,11 +176,12 @@ newSpendingForm csrf today accounts categories =
       [ method_ "post"
       , action_ "/transactions/spending"
       , hxPost_ "/transactions/spending"
-      , hxTarget_ "#transactions-content"
+      , hxTarget_ (quickAddTarget isQuickAdd)
       , hxSwap_ "outerHTML"
       , xData_ "splitEditor()"
       ]
       $ do
+        quickAddHiddenField isQuickAdd
         div_ [class_ "form-grid"] $ do
           accountSelect "spendingAccountId" True Nothing accounts
           input_ [type_ "date", name_ "spendingDate", value_ (dayText today)]
@@ -228,8 +247,8 @@ splitLineRow categories prefill =
 
 -- | Wrapped in @\<details\>@ (id @new-transfer-details@, the @t@
 -- keyboard shortcut) — see 'newInflowForm'.
-newTransferForm :: CsrfToken -> Day -> [Account] -> Html ()
-newTransferForm csrf today accounts =
+newTransferForm :: CsrfToken -> Bool -> Day -> [Account] -> Html ()
+newTransferForm csrf isQuickAdd today accounts =
   details_ [id_ "new-transfer-details", class_ "entry-drawer", name_ "entry-drawer"] $ do
     summary_ [role_ "button", class_ "secondary outline"] ("+ New Transfer " <> kbd_ "t")
     csrfForm_
@@ -237,10 +256,11 @@ newTransferForm csrf today accounts =
       [ method_ "post"
       , action_ "/transactions/transfer"
       , hxPost_ "/transactions/transfer"
-      , hxTarget_ "#transactions-content"
+      , hxTarget_ (quickAddTarget isQuickAdd)
       , hxSwap_ "outerHTML"
       ]
       $ do
+        quickAddHiddenField isQuickAdd
         div_ [class_ "form-grid"] $ do
           accountSelect "transferFromAccountId" False Nothing accounts
           accountSelect "transferToAccountId" False Nothing accounts
