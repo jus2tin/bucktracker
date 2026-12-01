@@ -26,7 +26,7 @@ This firewall eliminates duplicate token spend, prevents merge/working-tree coll
 - `DECISIONS.md` — Durable Architectural Decision Records (ADRs) and invariant rationale.
 - `CHANGELOG.md` — Keep-a-Changelog release history.
 - `README.md` — Repository quickstart, configuration table, and top-level navigation links.
-- `.github/workflows/*` — GitHub Actions CI/CD pipelines.
+- `.github/workflows/*`, `.hlint.yaml` — GitHub Actions CI/CD pipelines and HLint configuration.
 - `test/fixtures/**` — Synthetic, anonymized golden test data (e.g., `CAMT.053` XML, `.TAB` exports).
 
 *(Exception: `CLAUDE.md` is edited only when the Product Owner explicitly updates cross-model governance rules.)*
@@ -51,8 +51,8 @@ This firewall eliminates duplicate token spend, prevents merge/working-tree coll
 3. **Post-Step Documentation, Handoff Sync & Git Release Gate (`ARCHITECTURE.md`, `DECISIONS.md`, `CHANGELOG.md`, `docs/onboarding/README.md`, `docs/handoffs/*`):**
    - After Claude completes a step or track, update `ARCHITECTURE.md` (including *"Where do I change X?"*), `DECISIONS.md`, `CHANGELOG.md`, `docs/onboarding/README.md`, and `docs/handoffs/YYYY-MM-DD-*.md` so documentation never drifts while Claude spends zero tokens writing Markdown prose.
    - Upon Product Owner sign-off, Carbon owns merging completed feature/track branches cleanly into `main` (`git merge --no-ff` with descriptive milestone commit messages), deleting merged step branches, and pushing to `origin`.
-4. **CI & Operational Readiness (`.github/workflows/*`, `docs/RUNBOOK.md`):**
-   - Maintain reproducible CI pipelines and keep operator backup/restore/integrity procedures current with runtime behavior.
+4. **CI & Operational Readiness (`.github/workflows/*`, `.hlint.yaml`, `docs/RUNBOOK.md`):**
+   - Maintain reproducible CI pipelines, keep `.hlint.yaml`'s `arguments:` mirrored with `package.yaml`'s `default-extensions` whenever Claude flags an extension change, and keep operator backup/restore/integrity procedures current with runtime behavior.
 5. **Non-Interference Discipline:**
    - When inspecting the workspace while Claude has uncommitted edits, use read-only file inspection and `git --no-optional-locks` commands. Never stage, stash, reset, or commit unless explicitly instructed by the Product Owner.
 
@@ -77,5 +77,5 @@ This firewall eliminates duplicate token spend, prevents merge/working-tree coll
    - **HTTP Multipart & Cookies (`D-5A`):** Use `vault` (`Data.Vault.Lazy` on WAI `Request` `vault` so middleware and `Api.Import` parse multipart bodies once) and `cookie` (`Web.Cookie.parseCookies`, `lts-24.68`).
    - **Testing & Property-Based Harness (`D-6A`):** Keep `QuickCheck` plus test-only `async` and `temporary` (`lts-24.68`) for multi-threaded WAL contention tests and isolated per-test temp directories.
    - **SQL Persistence (`D-7A`):** Keep `sqlite-simple` + hand-written numbered `.sql` migrations + decomposed `Db.Transaction.{Row,Query,Write,Edit}` + `withImmediateTransactionE` (no SQL ORMs).
-   - **Module Hygiene & View Partials:** Keep `Api.*` handler modules thin (~150–200 LOC), extract Lucid HTML into `src/Api/View/*` + `src/Api/View/Common.hs`, and centralize `src/Api/Form.hs` (`FromHttpApiData`) and `src/Api/Error.hs` (`domainErrorText`).
+   - **Module Hygiene, View Partials & Comment Discipline:** Keep `Api.*` handler modules focused on thin HTTP translation (extracting Lucid HTML into `src/Api/View/*` + `src/Api/View/Common.hs`, and centralizing `src/Api/Form.hs` (`FromHttpApiData`) and `src/Api/Error.hs` (`domainErrorText`)). Any LOC numbers in specs/audits (~150–250 LOC) are soft structural heuristics only — **never** strip useful rationale, "why", or invariant comments/Haddocks to hit a line-count target (only drop genuinely redundant or stale prose). If a cohesive, well-commented module still grows large, keep the good comments and flag it for a future planned refactoring split.
 

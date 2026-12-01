@@ -16,6 +16,7 @@ revisit later.
 - **Compiler flags:** `-Wall -Wmissing-export-lists -Wunused-packages`
   (plus the other standard `stack new` warnings). `-Werror` is
   **CI-only**, not in `package.yaml` itself (see §6).
+  - **Implementation note (2026-12-01):** Track B activated `.github/workflows/ci.yml`, and `CLAUDE.md` now enforces `--ghc-options="-Werror"` + `hlint src/ app/ test/` locally before every commit as well as in CI (using `.hlint.yaml`, synced with `package.yaml`'s `default-extensions` and encoding Bucktracker's total-functions & `Domain.Parse` rules).
 
 ## 2. Technical choices
 
@@ -90,8 +91,10 @@ revisit later.
     assumption, and the property tests deliberately generate only "valid
     worlds" (see `Domain.Gen.genWorld`) to demonstrate this.
 - **Import dedup:** every `Transaction` has an optional
-  `txImportHash :: Maybe ImportHash` (still unused in v0.1, for a later
-  CSV/CAMT.053 import phase).
+  `txImportHash :: Maybe ImportHash` *(originally reserved in v0.1;
+  ABN AMRO `CAMT.053`/`.TAB` import (`/import`) shipped in Phase 2
+  Track C — see §12 and §14, accessed via `OverloadedRecordDot` as
+  `tx.importHash`)*.
 
 ### Status & payees
 - `TransactionStatus = Uncleared | Cleared | Reconciled`.
@@ -144,8 +147,7 @@ in place), reporting.
   `lucid`, …), the current `-Wunused-packages` warnings on the `library`
   component disappear. Only enable `-Werror` in CI after that happens (or
   add dependencies per phase instead of all at once), otherwise every CI
-  run on phase 1 would fail. (Moot for now anyway: CI itself is deferred
-  until after the MVP, see §7.)
+  run on phase 1 would fail. *(Resolved in Track B — see §1's 2026-12-01 note: `.github/workflows/ci.yml` and `hlint` are active, enforcing `--ghc-options="-Werror"` and `hlint src/ app/ test/` both locally and in CI.)*
 - **On-budget/tracking transfer validation** (see §3): decided in §7 —
   now, in phase 2.
 - **CI pipeline:** decided in §7 — deliberately *not* now, only after the
@@ -280,7 +282,7 @@ not individually re-derived.
   as "less than" a 4-digit one as plain text).
 - **M-6.** `nonEmptyName` validates against the *stripped* name but
   stores the *unstripped* one (so `"  Checking  "` is stored verbatim);
-  no max length anywhere.
+  no max length anywhere. *(Resolved in Track A `AUDIT-01`..`08`: trimmed/bounded names & payees via `Domain.Validation`; further hardened by §14 `D-4A` `NonEmptyName` wrapper.)*
 - **M-7.** Several `Api.Accounts` HTTP-semantics nitpicks: the form has
   no `method_ "post"`/`action_` fallback for when HTMX fails to load;
   validation errors return `200 OK` instead of a 4xx; archiving an
@@ -296,7 +298,7 @@ not individually re-derived.
   `BUCKTRACKER_DB_PATH` uses `str` instead of `nonempty`, so an
   explicitly-empty value passes config parsing. (The specific crash
   claimed for the empty-path case was checked and is wrong — see above —
-  but the missing validation itself is real.)
+  but the missing validation itself is real.) *(Resolved in Track B `Config.hs` `validatePort` / `validateDbPath`; further domain-type hardening tracked in §14 `D-4A`.)*
 - ~~**M-10.** `Account`/`CategoryGroup`/`Category` export their raw data
   constructors, so code outside `Domain` can build one bypassing
   `mkAccount`/`mkCategory` (unlike `YearMonth`, which hides its
@@ -310,7 +312,7 @@ not individually re-derived.
 - **L-3.** The schema could use a few more defense-in-depth `CHECK`
   constraints (same-account transfer legs, non-zero transfer amount,
   non-blank names, a sane year range on `assignments`, a partial unique
-  index on `import_hash`).
+  index on `import_hash`). *(Partial unique `import_hash` & `assignments` indexes shipped in `0002`; remaining trigger/check constraints queued in §14 via `AUDIT-32` / `0005_schema_check_constraints.sql`.)*
 - **L-6.** `README.md` is still just a title (no setup instructions/env
   vars documented); `stack.yaml`'s snapshot is a raw GitHub URL rather
   than the equivalent `snapshot: lts-24.68` shorthand (mitigated today
@@ -629,3 +631,32 @@ domain boundaries were preserved across intermediate tracks, and shipped in Trac
    - **Safe sync exceptions & HTTP (`D-3B`, `D-5A`):** Adopt `safe-exceptions` (`tryAny`/`catchAny`), `vault` (parse multipart uploads once on WAI `Request` `vault`), and `cookie` (`Web.Cookie.parseCookies`).
    - **Domain value wrappers & SQLite persistence (`D-4A`, `D-7A`):** Keep smart-constructed `newtype`s (`NonEmptyName`, `Iban`, `PositiveCents`, `DayOfMonth`, `MonthOfYear`, `RecurringSchedule`) + read-only `HasField`, keep `sqlite-simple` decomposed into `Db.Transaction.{Row,Query,Write,Edit}`, extract Lucid partials into `Api.View.*`, and ship trigger-based `0005_schema_check_constraints.sql` (`AUDIT-32`) ahead of Track F's `0006_forecast_scenarios.sql`.
    - **Test harness (`D-6A`):** Keep `QuickCheck` plus test-only `async` and `temporary` (`lts-24.68`) for multi-threaded WAL contention tests and race-free temporary directories.
+
+---
+
+## 15. Future Postgres, Multi-User Auth & Self-Hosted SaaS Deployment (2026-12-01)
+
+> **Status: Post-Track-F / Future Direction — Do NOT introduce multi-tenant `ledger_id`, user-auth, or `LedgerStore` abstractions during Wave 2–3 hardening or Track F (`/forecast`).**
+
+Captured as Product Owner architectural direction for the post-Track-F evolution toward an eventual public multi-user SaaS hosted without recurring PaaS subscriptions:
+
+1. **Storage Decoupling & Roadmap Execution Order:**
+   - Finish hardening Wave 2 & Wave 3 (`AUDIT-26`–`AUDIT-35`), execute **Storage Decoupling Level 1** (`docs/phases/storage-decoupling-level1-spec.md`: opaque `Db.Handle`, `Db.*` snapshot loaders, zero `Database.SQLite.*` imports in `Api.*`), ship **Track F** (`/forecast`) and **Track G** (`docs/phases/track-g-daily-driver-polish-spec.md`: search, `payee_rules`, quick-budget, CSV/JSON export).
+   - Then execute **Storage Decoupling Level 2** (`docs/phases/storage-decoupling-level2-spec.md`: pure `Store.Ledger.LedgerStore` Handle record + `MaintenanceOps`, `Db.Sqlite` / `Db.Postgres` split, and backend-agnostic `ledgerContractSpec`), followed by **Track H** (Playwright E2E, a11y, zero-PII logging, Stage 1 Docker/Caddy ops) and **Track I** (`hasql` PostgreSQL, multi-user Google OIDC + Argon2id auth, quotas, GDPR & Stage 3 SaaS Compose).
+
+2. **Explicit SQL & `hasql` for PostgreSQL (No Cross-DB ORMs):**
+   - Each backend owns its native SQL dialect and numbered DDL migrations (`migrations/sqlite/` and future `migrations/postgres/`), never squeezed through `persistent`/`beam`/`selda` or TemplateHaskell.
+   - PostgreSQL uses **`hasql`** (`hasql-pool`, `hasql-transaction`) rather than `postgresql-simple`: explicit raw PostgreSQL with strict binary-protocol encoders/decoders and compile-time column-nullability discipline. Complex queries may be stored in plain `.sql` files loaded via Cabal `data-files` (`Paths_bucktracker`) where that improves readability and reviewability.
+
+3. **Unified Multi-User Auth & Tenant Isolation:**
+   - Separate **`users`**, **`user_identities`**, **`ledgers`** (`+ ledger_members`, enabling shared household budgets without schema rewrites), and **`sessions`** (storing SHA-256 hashes of random 256-bit `HttpOnly; Secure; SameSite=Lax` tokens alongside per-session `csrf_secret`).
+   - Support both **Google OIDC** (Authorization Code + PKCE + `state` + `nonce`, keyed strictly on Google's immutable `sub` claim) and **email + Argon2id password** accounts, with strict verification rules preventing pre-hijacking via unverified email auto-linking.
+   - Back `LedgerStore`'s per-request tenant scoping with Postgres **composite foreign keys** `(ledger_id, ...)` (making cross-tenant links impossible at the schema level) and optional Row-Level Security (RLS).
+
+4. **Zero-Subscription Self-Hosted Deployment Stack (Ubuntu + Docker Compose):**
+   - **3-stage rollout:** (1) Containerize single-user SQLite (`SIGTERM` pool drain, `GET /healthz`, configurable `BUCKTRACKER_PUBLIC_ORIGIN` / `BUCKTRACKER_SECURE_COOKIES`, multi-stage `debian:bookworm-slim` behind Caddy auto-TLS + Basic Auth / Tailscale), (2) plug in Level 2 `LedgerStore` + `hasql` `postgres:17`, and (3) layer multi-user auth, Caddy/app rate limits (including `/import/*`), zero-PII logging, full ledger export, `ON DELETE CASCADE` GDPR deletion, and `age`-encrypted off-box `pg_dump` backups.
+
+5. **Structured Security & Operational Logging (Zero-PII JSON Handle):**
+   - Expose a thin `Logger` handle on `AppEnv` (`noopLogger` in test suites, zero TemplateHaskell) writing single-line JSON events via `aeson` to `stdout` for Docker log rotation, `jq`, `fail2ban`, or Loki.
+   - **Zero-PII invariant:** never log payees, euro amounts, IBANs, raw bank statement uploads, cookies/tokens/passwords, or raw SQL parameter values.
+   - Pair every HTTP request with a per-request `request_id` (UUID), wire Warp `setOnException` to log unexpected Haskell exceptions server-side while keeping HTTP `500` responses generic, and emit typed event codes (`WARN` for `host_rejected`/`csrf_rejected`/`origin_rejected`/`body_too_large`/`multipart_malformed`/`auth_failed`/`rate_limited`, `ERROR` for `corrupt_row`/`backup_failed`/`migration_failed`, and `INFO` for lifecycle/auth/export/delete audit events). Wire core request/security/bug logging in Deployment Stage 1 and multi-user auth/tenant events in Stage 3.
