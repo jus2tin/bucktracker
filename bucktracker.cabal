@@ -221,6 +221,7 @@ test-suite bucktracker-test
       hspec-discover:hspec-discover
   build-depends:
       QuickCheck
+    , async
     , base >=4.7 && <5
     , bucktracker
     , bytestring
@@ -232,6 +233,7 @@ test-suite bucktracker-test
     , http-types
     , mtl
     , sqlite-simple
+    , temporary
     , text
     , time
     , vault

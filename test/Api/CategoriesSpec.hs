@@ -86,6 +86,13 @@ spec = withTestApp $ do
       response <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
       liftIO (bodyContains "Groceries" response `shouldBe` True)
 
+    it "escapes a <script>/& payload in a category name instead of rendering it as live HTML (AUDIT-33 XSS regression)" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      response <- postHtmlForm "/categories" [("categoryName", "<script>alert(1)</script> & co"), ("groupId", "1")]
+      liftIO (bodyContains "<script>alert(1)</script>" response `shouldBe` False)
+      liftIO (bodyContains "&lt;script&gt;alert(1)&lt;/script&gt;" response `shouldBe` True)
+      liftIO (bodyContains "&amp; co" response `shouldBe` True)
+
     it "rejects an unknown group id with an error message, without adding a row" $ do
       response <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "999")]
       liftIO (bodyContains "Unknown category group" response `shouldBe` True)

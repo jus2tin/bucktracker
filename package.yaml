@@ -125,3 +125,5 @@ tests:
     - containers
     - mtl
     - vault
+    - async      # AUDIT-33: concurrently_ for multi-threaded WAL contention tests
+    - temporary  # AUDIT-33: withSystemTempDirectory, race-free vs. openTempFile+removeFile+createDirectory

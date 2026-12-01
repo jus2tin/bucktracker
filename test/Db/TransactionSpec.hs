@@ -1,11 +1,17 @@
 module Db.TransactionSpec (spec) where
 
-import Control.Exception (try)
+import Control.Concurrent.Async (concurrently_)
+import Control.Exception (bracket, try)
+import Control.Monad (forM_, replicateM_, void)
 import Data.List.NonEmpty (NonEmpty ((:|)))
+import qualified Data.Text as Text
 import Data.Time (fromGregorian)
 import Database.SQLite.Simple (execute_, open)
 import Db.Account (archiveAccount, insertAccount)
+import Db.Backup (checkIntegrity, createTimestampedBackup)
 import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
+import Db.Import (CommitAction (CommitCategory), CommitRowInput (..), commitImportBatch)
+import Db.Pool (closePool, createPool, withConnection)
 import Db.Setup (expectRight, withTestDb)
 import Db.Transaction
   ( CorruptRow
@@ -54,12 +60,15 @@ import Domain.Types
   , mkYearMonth
   , zeroCents
   )
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 spec :: Spec
 spec = do
   transactionCrudSpec
   corruptRowSpec
+  walConcurrencySpec
 
 transactionCrudSpec :: Spec
 transactionCrudSpec = around withTestDb $
@@ -560,3 +569,81 @@ isLeftCorruptRow (Right _) = False
 -- record-update syntax).
 withStatus :: TransactionStatus -> Transaction -> Transaction
 withStatus status tx = unsafeReconstructTransaction tx.id tx.accountId tx.date tx.payee status tx.categorization tx.importHash
+
+-- | AUDIT-33: a real, file-backed, WAL-mode pooled database (unlike
+-- every other test above, which uses a fresh @:memory:@ connection via
+-- 'withTestDb') with four independent writers running genuinely
+-- concurrently via 'concurrently_' — 'updateSpending' editing one
+-- transaction repeatedly, 'reconcileAccountIfMatches' probing a
+-- different account, 'commitImportBatch' writing a fresh batch into a
+-- third account, and 'createTimestampedBackup' snapshotting the whole
+-- database — none of which share a row with each other, so this
+-- exercises SQLite's single-writer serialization under
+-- @busy_timeout@/WAL contention (no deadlock, no corruption), not a
+-- logical conflict between two writers of the same data. A clean
+-- @PRAGMA integrity_check@ afterward is the actual assertion: a torn
+-- write or a missed @busy_timeout@ retry would show up there even if
+-- every individual call above happened to return successfully.
+walConcurrencySpec :: Spec
+walConcurrencySpec =
+  describe "WAL concurrency (AUDIT-33)" $
+    it "runs concurrent updateSpending/reconcileAccountIfMatches/commitImportBatch/createTimestampedBackup without corrupting or deadlocking" $
+      withSystemTempDirectory "bucktracker-wal-concurrency-test" $ \dir ->
+        bracket (createPool (dir </> "test.db")) closePool $ \pool -> do
+          (editAcc, reconcileAcc, importAcc, cat) <- withConnection pool $ \conn -> do
+            acc1 <- insertAccount conn "Edit Target" Checking "" >>= expectRight
+            acc2 <- insertAccount conn "Reconcile Target" Checking "" >>= expectRight
+            acc3 <- insertAccount conn "Import Target" Checking "" >>= expectRight
+            grp <- insertCategoryGroup conn "Everyday" >>= expectRight
+            category <- insertCategory conn grp.id "Groceries" >>= expectRight
+            pure (acc1, acc2, acc3, category)
+
+          seedTx <-
+            withConnection pool (\conn ->
+              insertSpending conn editAcc.id (fromGregorian 2026 1 1) "Seed"
+                Uncleared (TransactionLine cat.id (cents (-1000)) :| []) Nothing)
+              >>= expectRight
+
+          let editLoop tx 0 = pure tx
+              editLoop tx n = do
+                updated <-
+                  withConnection pool (\conn ->
+                    updateSpending conn tx.id editAcc.id (fromGregorian 2026 1 2) "Edited"
+                      (TransactionLine cat.id (cents (negate (1000 + fromIntegral n * 10))) :| []))
+                    >>= expectRight
+                case updated of
+                  Just tx' -> editLoop tx' (n - 1 :: Int)
+                  Nothing  -> pure tx
+
+              reconcileLoop :: Int -> IO ()
+              reconcileLoop n = replicateM_ n $
+                withConnection pool $ \conn ->
+                  void (reconcileAccountIfMatches conn reconcileAcc.id (cents (fromIntegral n * 777)))
+
+              backupLoop :: Int -> IO ()
+              backupLoop n = replicateM_ n $
+                withConnection pool $ \conn ->
+                  void (createTimestampedBackup conn (dir </> "test.db") "concurrency-test" 5)
+
+          let commitOneRow :: Int -> CommitRowInput
+              commitOneRow n =
+                CommitRowInput
+                  { criDay = fromGregorian 2026 1 (1 + (n `mod` 27))
+                  , criAmount = cents (negate (500 + fromIntegral n * 5))
+                  , criPayee = "Imported " <> Text.pack (show n)
+                  , criHash = ImportHash ("concurrency-" <> Text.pack (show n))
+                  , criAction = CommitCategory cat.id
+                  }
+              commitLoop :: Int -> IO ()
+              commitLoop n = forM_ [1 .. n] $ \i ->
+                withConnection pool (\conn -> commitImportBatch conn importAcc.id [commitOneRow i]) >>= expectRight
+
+          concurrently_
+            (concurrently_ (void (editLoop seedTx 10)) (reconcileLoop 10))
+            (concurrently_ (commitLoop 10) (backupLoop 5))
+
+          integrityResult <- withConnection pool checkIntegrity
+          integrityResult `shouldBe` Right ()
+
+          finalRows <- withConnection pool (`listTransactionsForAccount` importAcc.id)
+          length finalRows `shouldBe` 10
