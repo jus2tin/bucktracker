@@ -1,0 +1,98 @@
+-- | 'ExceptT' ergonomics and 'Web.HttpApiData' instances shared across
+-- 'Api.*' route handlers (AUDIT-26) — lets later handlers flatten
+-- nested 'Either'\/'Maybe' chains into a single linear 'ExceptT' do
+-- block, and lets route 'Servant.Capture's parse straight into a
+-- Domain id\/'Domain.Types.YearMonth' instead of a bare 'Data.Int.Int64'
+-- that every handler then has to re-wrap by hand.
+{-# OPTIONS_GHC -Wno-orphans #-}
+module Api.Form
+  ( -- * 'ExceptT' ergonomics
+    hoistMaybe
+  , hoistEither
+  , ensure
+  ) where
+
+import Control.Monad (unless)
+import Control.Monad.Except (ExceptT, throwError)
+import Data.Int (Int64)
+import Data.Text (Text)
+import Web.HttpApiData (FromHttpApiData (parseUrlPiece), ToHttpApiData (toUrlPiece))
+
+import Domain.Parse (parseStrictInt64)
+import Domain.Types
+  ( AccountId (AccountId)
+  , CategoryGroupId (CategoryGroupId)
+  , CategoryId (CategoryId)
+  , RecurringRuleId (RecurringRuleId)
+  , TransactionId (TransactionId)
+  , YearMonth
+  , parseYearMonth
+  , yearMonthToText
+  )
+
+-- | Lifts a 'Maybe', failing with @e@ on 'Nothing' — the 'ExceptT'
+-- equivalent of @maybe (throwError e) pure@, for "parse this form
+-- field, bail out with a specific message if it doesn't parse".
+hoistMaybe :: Monad m => e -> Maybe a -> ExceptT e m a
+hoistMaybe e = maybe (throwError e) pure
+
+-- | Lifts an already-computed 'Either' into 'ExceptT', keeping
+-- whichever error it already carries.
+hoistEither :: Monad m => Either e a -> ExceptT e m a
+hoistEither = either throwError pure
+
+-- | Fails with @e@ unless the condition holds — the 'ExceptT'
+-- equivalent of a guard clause, for checks that don't produce a value
+-- of their own (e.g. "this account must not be archived").
+ensure :: Monad m => e -> Bool -> ExceptT e m ()
+ensure e cond = unless cond (throwError e)
+
+-- * 'Web.HttpApiData' instances for Domain ids and 'YearMonth'.
+--
+-- Every id instance accepts the *full* 'Data.Int.Int64' range
+-- (AUDIT-20's bounded parser, instead of 'Data.Text.Read.decimal'
+-- silently wrapping an overlong digit string): these ids are opaque
+-- database keys with no further invariant of their own, so narrowing
+-- the range here would only reject values a @Capture \"id\" Int64@
+-- used to accept just fine — the handler's own lookup (not this parse)
+-- is what decides "not found".
+
+instance FromHttpApiData AccountId where
+  parseUrlPiece = fmap AccountId . parseInt64Piece
+
+instance ToHttpApiData AccountId where
+  toUrlPiece (AccountId i) = toUrlPiece i
+
+instance FromHttpApiData CategoryGroupId where
+  parseUrlPiece = fmap CategoryGroupId . parseInt64Piece
+
+instance ToHttpApiData CategoryGroupId where
+  toUrlPiece (CategoryGroupId i) = toUrlPiece i
+
+instance FromHttpApiData CategoryId where
+  parseUrlPiece = fmap CategoryId . parseInt64Piece
+
+instance ToHttpApiData CategoryId where
+  toUrlPiece (CategoryId i) = toUrlPiece i
+
+instance FromHttpApiData TransactionId where
+  parseUrlPiece = fmap TransactionId . parseInt64Piece
+
+instance ToHttpApiData TransactionId where
+  toUrlPiece (TransactionId i) = toUrlPiece i
+
+instance FromHttpApiData RecurringRuleId where
+  parseUrlPiece = fmap RecurringRuleId . parseInt64Piece
+
+instance ToHttpApiData RecurringRuleId where
+  toUrlPiece (RecurringRuleId i) = toUrlPiece i
+
+instance FromHttpApiData YearMonth where
+  parseUrlPiece t = maybe (Left "invalid YearMonth (expected YYYY-MM)") Right (parseYearMonth t)
+
+instance ToHttpApiData YearMonth where
+  toUrlPiece = yearMonthToText
+
+-- | Shared by every id instance above.
+parseInt64Piece :: Text -> Either Text Int64
+parseInt64Piece t = maybe (Left "invalid id") Right (parseStrictInt64 minBound maxBound t)

@@ -1,6 +1,7 @@
 module Db.BackupSpec (spec) where
 
 import Control.Exception (bracket)
+import Control.Monad (when)
 import Data.Char (isUpper, toLower, toUpper)
 import Data.List (isPrefixOf)
 import Database.SQLite.Simple (close, open)
@@ -81,7 +82,7 @@ spec = do
         let backupsDir = tmpDir </> "backups"
         removeDirIfExists backupsDir
         results <- mapM (const (createTimestampedBackup conn sourceDbPath "manual" 2)) [1 :: Int, 2, 3, 4]
-        _ <- mapM expectRight results
+        mapM_ expectRight results
         remaining <- listDirectory backupsDir
         length (filter ("manual-" `isPrefixOf`) remaining) `shouldBe` 2 -- pruned down to keepCount
         removeDirIfExists backupsDir
@@ -151,12 +152,12 @@ withTempFile action = do
 removeFileIfExists :: FilePath -> IO ()
 removeFileIfExists path = do
   exists <- doesFileExist path
-  if exists then removeFile path else pure ()
+  when exists $ removeFile path
 
 removeDirIfExists :: FilePath -> IO ()
 removeDirIfExists dir = do
   exists <- doesDirectoryExist dir
-  if exists then removeDirectoryRecursive dir else pure ()
+  when exists $ removeDirectoryRecursive dir
 
 unique :: Eq a => [a] -> [a]
 unique = foldr (\x acc -> if x `elem` acc then acc else x : acc) []

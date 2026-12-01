@@ -143,6 +143,26 @@ mainSpec = do
       budgetAfterSecond <- get "/budget?month=2026-11"
       liftIO (simpleBody budgetAfterSecond `shouldBe` simpleBody budgetAfterFirst)
 
+  describe "editing a rule whose target category is since archived (AUDIT-28)" $
+    it "keeps that category selected in the edit form, labelled (archived), instead of silently dropping it" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Housing")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Rent"), ("groupId", "1")]
+      _ <-
+        postHtmlForm
+          "/recurring"
+          [("rfName", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
+      -- The category carries no balance yet, so archiving it succeeds
+      -- even though the rule above still targets it.
+      _ <- postHtmlForm "/categories/1/archive" []
+      response <- get "/recurring"
+      liftIO (bodyContains "Rent (archived)" response `shouldBe` True)
+
+  describe "negative ?funded= (AUDIT-28)" $
+    it "ignores a negative funded count instead of showing a nonsensical banner" $ do
+      response <- get "/recurring?funded=-1"
+      liftIO (bodyContains "Funded" response `shouldBe` False)
+      liftIO (bodyContains "already funded" response `shouldBe` False)
+
   describe "CSP compliance" $
     it "never renders an inline style=\" attribute, even with rules and status badges present" $ do
       _ <- postHtmlForm "/category-groups" [("name", "Housing")]

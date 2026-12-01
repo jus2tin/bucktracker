@@ -190,4 +190,4 @@ fetchLinesGrouped conn = do
   pure (foldl' addLine Map.empty rows)
   where
     addLine acc (GroupedLineRow tid lineRow) =
-      Map.insertWith (\new old -> old <> new) tid (toTransactionLine lineRow :| []) acc
+      Map.insertWith (flip (<>)) tid (toTransactionLine lineRow :| []) acc

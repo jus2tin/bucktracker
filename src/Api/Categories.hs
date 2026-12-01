@@ -1,24 +1,30 @@
 -- | Routes and handlers for category groups and categories: keep thin,
 -- HTTP translation only (CLAUDE.md "Architecture") — the real logic
--- already lives in 'Db.Category'/'Domain.Category'.
+-- already lives in 'Db.Category'/'Domain.Category', and all Lucid
+-- rendering lives in 'Api.View.Categories' (AUDIT-28).
 module Api.Categories
   ( CategoriesApi
   , categoriesServer
   ) where
 
-import Data.Int (Int64)
+import Control.Monad (void)
+import Control.Monad.Except (ExceptT, runExceptT)
+import Control.Monad.IO.Class (liftIO)
+import Data.Bifunctor (first)
 import Data.List (find)
 import Data.Text (Text)
-import qualified Data.Text as Text
 import Database.SQLite.Simple (Connection)
 import GHC.Generics (Generic)
-import Lucid
+import Lucid (Html)
 import Servant
 import Servant.HTML.Lucid (HTML)
 
-import Api.Html (ariaLabel_, csrfForm_, errorBanner, hxConfirm_, hxPost_, hxSwap_, hxTarget_, pageOrFragment)
+import Api.Error (domainErrorText)
+import Api.Form (ensure, hoistEither, hoistMaybe)
+import Api.Html (pageOrFragment)
 import Api.Middleware (CsrfToken)
 import Api.Monad (AppM, askCsrfToken, localToday, withConn)
+import Api.View.Categories (categoriesContent)
 import qualified Db.Account as Db
 import qualified Db.Assignment as Db
 import qualified Db.Category as Db
@@ -31,25 +37,19 @@ import Domain.Budget
   , monthsThrough
   , rolloverMonths
   )
-import Domain.Category
-  ( Category
-  , CategoryGroup
-  , isArchivedCategory
-  , isArchivedGroup
-  )
-import Domain.Error (DomainError (..))
+import Domain.Error (DomainError (EmptyName))
 import Domain.Parse (parseStrictInt64)
-import Domain.Types (CategoryGroupId (CategoryGroupId), CategoryId (CategoryId), dayToYearMonth, zeroCents)
+import Domain.Types (CategoryGroupId (CategoryGroupId), CategoryId, dayToYearMonth, zeroCents)
 import Web.FormUrlEncoded (FromForm)
 
 type CategoriesApi =
   "categories" :> Get '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "category-groups" :> ReqBody '[FormUrlEncoded] NewCategoryGroupForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "category-groups" :> Capture "id" Int64 :> "archive" :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "category-groups" :> Capture "id" Int64 :> "unarchive" :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> "category-groups" :> Capture "id" CategoryGroupId :> "archive" :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> "category-groups" :> Capture "id" CategoryGroupId :> "unarchive" :> Post '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "categories" :> ReqBody '[FormUrlEncoded] NewCategoryForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "categories" :> Capture "id" Int64 :> "archive" :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "categories" :> Capture "id" Int64 :> "unarchive" :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> "categories" :> Capture "id" CategoryId :> "archive" :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> "categories" :> Capture "id" CategoryId :> "unarchive" :> Post '[HTML] (Html ())
 
 newtype NewCategoryGroupForm = NewCategoryGroupForm
   { name :: Text
@@ -82,57 +82,60 @@ listCategoriesHandler = do
   csrf <- askCsrfToken
   withConn $ \conn -> renderFragment conn csrf Nothing Nothing
 
-createCategoryGroupHandler :: Maybe Text -> NewCategoryGroupForm -> AppM (Html ())
-createCategoryGroupHandler hx form = do
+-- | Every mutating handler's single entry point (AUDIT-28) — same
+-- shape as 'Api.Accounts.runMutation'/'Api.Transactions.runTransactionMutation'.
+runMutation :: Maybe Text -> (Connection -> ExceptT Text IO ()) -> AppM (Html ())
+runMutation hx action = do
   csrf <- askCsrfToken
   withConn $ \conn -> do
-    result <- Db.insertCategoryGroup conn (name form)
+    result <- runExceptT (action conn)
     case result of
-      Left (EmptyName _) -> withError conn csrf hx "Name must not be empty."
-      Left _ -> withError conn csrf hx "Could not create category group."
-      Right _ -> renderFragment conn csrf hx Nothing
+      Left msg -> renderFragment conn csrf hx (Just msg)
+      Right () -> renderFragment conn csrf hx Nothing
+
+-- | Lifts a database mutation's 'Either' 'DomainError' into 'ExceptT',
+-- translating the error with @toText@ ('Api.Error.domainErrorText', or
+-- 'categoryErrorText' where this page's existing wording for a
+-- constructor differs from the generic one).
+hoistDb :: (DomainError -> Text) -> IO (Either DomainError a) -> ExceptT Text IO a
+hoistDb toText action = do
+  result <- liftIO action
+  hoistEither (first toText result)
+
+-- | "Name must not be empty." — see 'Api.Accounts.accountErrorText'
+-- (same reasoning: every constructor's @kind@ argument is lower-case
+-- and meant for mid-sentence use, not as this message's subject).
+-- Every other constructor, including 'Domain.Error.NameTooLong'\/
+-- 'Domain.Error.InvalidCharacters'\/'Domain.Error.ArchivedCategoryGroup',
+-- takes 'domainErrorText' as-is.
+categoryErrorText :: DomainError -> Text
+categoryErrorText (EmptyName _) = "Name must not be empty."
+categoryErrorText err = domainErrorText err
+
+createCategoryGroupHandler :: Maybe Text -> NewCategoryGroupForm -> AppM (Html ())
+createCategoryGroupHandler hx form = runMutation hx $ \conn ->
+  void (hoistDb categoryErrorText (Db.insertCategoryGroup conn (name form)))
 
 -- | Blocks archiving a group that still has active (non-archived)
 -- categories in it (DECISIONS.md §11): otherwise those categories would
 -- stay reachable from the budget/spending pages while their own parent
 -- group vanished from the "add category" picker, with no way back to
 -- it except archiving every category individually first anyway — this
--- just makes that ordering explicit instead of a confusing dead end. A
--- no-op (not an error) on an unknown id, consistent with the Db layer.
-archiveCategoryGroupHandler :: Maybe Text -> Int64 -> AppM (Html ())
-archiveCategoryGroupHandler hx rawId = do
-  csrf <- askCsrfToken
-  withConn $ \conn -> do
-    let gid = CategoryGroupId rawId
-    result <- Db.archiveCategoryGroupIfEmpty conn gid
-    case result of
-      Left CategoryGroupHasActiveCategories -> withError conn csrf hx "Cannot archive a group that still has active categories."
-      Left _ -> withError conn csrf hx "Could not archive category group."
-      Right () -> renderFragment conn csrf hx Nothing
+-- just makes that ordering explicit instead of a confusing dead end.
+archiveCategoryGroupHandler :: Maybe Text -> CategoryGroupId -> AppM (Html ())
+archiveCategoryGroupHandler hx gid = runMutation hx $ \conn ->
+  hoistDb categoryErrorText (Db.archiveCategoryGroupIfEmpty conn gid)
 
-unarchiveCategoryGroupHandler :: Maybe Text -> Int64 -> AppM (Html ())
-unarchiveCategoryGroupHandler hx rawId = do
-  csrf <- askCsrfToken
-  withConn $ \conn -> do
-    Db.unarchiveCategoryGroup conn (CategoryGroupId rawId)
-    renderFragment conn csrf hx Nothing
+unarchiveCategoryGroupHandler :: Maybe Text -> CategoryGroupId -> AppM (Html ())
+unarchiveCategoryGroupHandler hx gid = runMutation hx $ \conn ->
+  liftIO (Db.unarchiveCategoryGroup conn gid)
 
 createCategoryHandler :: Maybe Text -> NewCategoryForm -> AppM (Html ())
-createCategoryHandler hx form = do
-  csrf <- askCsrfToken
-  withConn $ \conn -> case parseCategoryGroupId (groupId form) of
-    Nothing -> withError conn csrf hx "Unknown category group."
-    Just gid -> do
-      groups <- Db.listCategoryGroups conn
-      if any ((== gid) . (.id)) groups
-        then do
-          result <- Db.insertCategory conn gid (categoryName form)
-          case result of
-            Left (EmptyName _) -> withError conn csrf hx "Name must not be empty."
-            Left ArchivedCategoryGroup -> withError conn csrf hx "Cannot add a category to an archived group."
-            Left _ -> withError conn csrf hx "Could not create category."
-            Right _ -> renderFragment conn csrf hx Nothing
-        else withError conn csrf hx "Unknown category group."
+createCategoryHandler hx form = runMutation hx $ \conn -> do
+  gid <- hoistMaybe "Unknown category group." (parseCategoryGroupId (groupId form))
+  groups <- liftIO (Db.listCategoryGroups conn)
+  ensure "Unknown category group." (any ((== gid) . (.id)) groups)
+  void (hoistDb categoryErrorText (Db.insertCategory conn gid (categoryName form)))
 
 -- | Blocks archiving a category that still carries a non-zero balance
 -- in today's local month *or any later one already on the books*
@@ -143,28 +146,19 @@ createCategoryHandler hx form = do
 -- 'Api.Budget.assignHandler' then refuses to touch an archived
 -- category at all. A no-op (not an error) on an unknown id, consistent
 -- with the Db layer.
-archiveCategoryHandler :: Maybe Text -> Int64 -> AppM (Html ())
-archiveCategoryHandler hx rawId = do
-  csrf <- askCsrfToken
-  withConn $ \conn -> do
-    let cid = CategoryId rawId
-    categories <- Db.listCategories conn
-    case find ((== cid) . (.id)) categories of
-      Nothing -> renderFragment conn csrf hx Nothing
-      Just _ -> do
-        nonZero <- hasNonZeroBalanceFromNowOn conn cid
-        if nonZero
-          then withError conn csrf hx "Cannot archive a category with a non-zero balance now or in a later month."
-          else do
-            Db.archiveCategory conn cid
-            renderFragment conn csrf hx Nothing
+archiveCategoryHandler :: Maybe Text -> CategoryId -> AppM (Html ())
+archiveCategoryHandler hx cid = runMutation hx $ \conn -> do
+  categories <- liftIO (Db.listCategories conn)
+  case find ((== cid) . (.id)) categories of
+    Nothing -> pure ()
+    Just _ -> do
+      nonZero <- liftIO (hasNonZeroBalanceFromNowOn conn cid)
+      ensure "Cannot archive a category with a non-zero balance now or in a later month." (not nonZero)
+      liftIO (Db.archiveCategory conn cid)
 
-unarchiveCategoryHandler :: Maybe Text -> Int64 -> AppM (Html ())
-unarchiveCategoryHandler hx rawId = do
-  csrf <- askCsrfToken
-  withConn $ \conn -> do
-    Db.unarchiveCategory conn (CategoryId rawId)
-    renderFragment conn csrf hx Nothing
+unarchiveCategoryHandler :: Maybe Text -> CategoryId -> AppM (Html ())
+unarchiveCategoryHandler hx cid = runMutation hx $ \conn ->
+  liftIO (Db.unarchiveCategory conn cid)
 
 -- | Whether a category's 'Domain.Budget.available' balance is non-zero
 -- in today's local month or in any later month already reachable via
@@ -191,9 +185,6 @@ hasNonZeroBalanceFromNowOn conn cid = withReadSnapshot conn $ do
       balanceIn mb = maybe zeroCents available (find ((== cid) . (.categoryId)) mb.categoryMonths)
   pure (any ((/= zeroCents) . balanceIn) fromNowOn)
 
-withError :: Connection -> CsrfToken -> Maybe Text -> Text -> IO (Html ())
-withError conn csrf hx msg = renderFragment conn csrf hx (Just msg)
-
 -- | Every handler renders back through this, on the one 'Connection'
 -- it was already given. A plain (non-HTMX) request gets a full page
 -- back — the progressive-enhancement fallback for when HTMX didn't
@@ -206,134 +197,6 @@ renderFragment conn csrf hx err = withReadSnapshot conn $ do
   groups <- Db.listCategoryGroups conn
   categories <- Db.listCategories conn
   pure (pageOrFragment csrf hx "Categories" (categoriesContent csrf err groups categories))
-
-categoriesContent :: CsrfToken -> Maybe Text -> [CategoryGroup] -> [Category] -> Html ()
-categoriesContent csrf err groups categories = div_ [id_ "categories-content"] $ do
-  errorBanner err
-  newCategoryGroupForm csrf
-  categoryGroupsTable csrf groups
-  newCategoryForm csrf groups
-  categoriesTable csrf groups categories
-  onboardingBanner groups categories
-
--- | Shown instead of a bare, empty table the very first time Bucktracker
--- is opened (Track A Step 6) — see 'Api.Accounts.onboardingBanner'.
-onboardingBanner :: [CategoryGroup] -> [Category] -> Html ()
-onboardingBanner [] _ = p_ "No category groups yet — add one above, then add categories to it below."
-onboardingBanner _ [] = p_ "No categories yet — add one below, in whichever group it belongs to."
-onboardingBanner _ _  = mempty
-
-newCategoryGroupForm :: CsrfToken -> Html ()
-newCategoryGroupForm csrf =
-  csrfForm_
-    csrf
-    [ method_ "post"
-    , action_ "/category-groups"
-    , hxPost_ "/category-groups"
-    , hxTarget_ "#categories-content"
-    , hxSwap_ "outerHTML"
-    ]
-    $ div_ [class_ "form-grid"] $ do
-      input_ [type_ "text", name_ "name", placeholder_ "Group name"]
-      button_ [type_ "submit"] "Add group"
-
-categoryGroupsTable :: CsrfToken -> [CategoryGroup] -> Html ()
-categoryGroupsTable csrf groups =
-  div_ [class_ "table-wrapper", tabindex_ "0", role_ "region", ariaLabel_ "Category groups table"] $
-    table_ $ do
-      thead_ (tr_ (mapM_ (th_ . toHtml) (["Group", "Status", ""] :: [Text])))
-      tbody_ (mapM_ (categoryGroupRow csrf) groups)
-
-categoryGroupRow :: CsrfToken -> CategoryGroup -> Html ()
-categoryGroupRow csrf cg = tr_ $ do
-  td_ (toHtml cg.name)
-  td_ (toHtml (statusText (isArchivedGroup cg)))
-  td_ (archiveGroupToggleButton csrf cg)
-
--- | Toggles between "Archive" and "Unarchive" — see
--- 'Api.Accounts.archiveToggleButton'.
-archiveGroupToggleButton :: CsrfToken -> CategoryGroup -> Html ()
-archiveGroupToggleButton csrf cg
-  | isArchivedGroup cg =
-      let routePath = "/category-groups/" <> categoryGroupIdText cg.id <> "/unarchive"
-      in csrfForm_ csrf [method_ "post", action_ routePath] $
-           button_
-             [type_ "submit", class_ "secondary outline btn-sm", hxPost_ routePath, hxTarget_ "#categories-content", hxSwap_ "outerHTML"]
-             "Unarchive"
-  | otherwise =
-      let routePath = "/category-groups/" <> categoryGroupIdText cg.id <> "/archive"
-      in csrfForm_ csrf [method_ "post", action_ routePath] $
-           button_
-             [ type_ "submit"
-             , class_ "secondary outline btn-sm"
-             , hxPost_ routePath
-             , hxTarget_ "#categories-content"
-             , hxSwap_ "outerHTML"
-             , hxConfirm_ "Archive this category group?"
-             ]
-             "Archive"
-
-newCategoryForm :: CsrfToken -> [CategoryGroup] -> Html ()
-newCategoryForm csrf groups =
-  csrfForm_ csrf [method_ "post", action_ "/categories", hxPost_ "/categories", hxTarget_ "#categories-content", hxSwap_ "outerHTML"] $
-    div_ [class_ "form-grid"] $ do
-      input_ [type_ "text", name_ "categoryName", placeholder_ "Category name"]
-      select_ [name_ "groupId"] (mapM_ groupOption (filter (not . isArchivedGroup) groups))
-      button_ [type_ "submit"] "Add category"
-
-groupOption :: CategoryGroup -> Html ()
-groupOption cg = option_ [value_ (categoryGroupIdText cg.id)] (toHtml cg.name)
-
-categoriesTable :: CsrfToken -> [CategoryGroup] -> [Category] -> Html ()
-categoriesTable csrf groups categories =
-  div_ [class_ "table-wrapper", tabindex_ "0", role_ "region", ariaLabel_ "Categories table"] $
-    table_ $ do
-      thead_ (tr_ (mapM_ (th_ . toHtml) (["Category", "Group", "Status", ""] :: [Text])))
-      tbody_ (mapM_ (categoryRow csrf groups) categories)
-
-categoryRow :: CsrfToken -> [CategoryGroup] -> Category -> Html ()
-categoryRow csrf groups cat = tr_ $ do
-  td_ (toHtml cat.name)
-  td_ (toHtml (groupNameFor groups cat.groupId))
-  td_ (toHtml (statusText (isArchivedCategory cat)))
-  td_ (archiveCategoryToggleButton csrf cat)
-
-groupNameFor :: [CategoryGroup] -> CategoryGroupId -> Text
-groupNameFor groups gid = case filter ((== gid) . (.id)) groups of
-  (cg : _) -> cg.name
-  []       -> "—"
-
--- | Toggles between "Archive" and "Unarchive" — see
--- 'Api.Accounts.archiveToggleButton'.
-archiveCategoryToggleButton :: CsrfToken -> Category -> Html ()
-archiveCategoryToggleButton csrf cat
-  | isArchivedCategory cat =
-      let routePath = "/categories/" <> categoryIdText cat.id <> "/unarchive"
-      in csrfForm_ csrf [method_ "post", action_ routePath] $
-           button_
-             [type_ "submit", class_ "secondary outline btn-sm", hxPost_ routePath, hxTarget_ "#categories-content", hxSwap_ "outerHTML"]
-             "Unarchive"
-  | otherwise =
-      let routePath = "/categories/" <> categoryIdText cat.id <> "/archive"
-      in csrfForm_ csrf [method_ "post", action_ routePath] $
-           button_
-             [ type_ "submit"
-             , class_ "secondary outline btn-sm"
-             , hxPost_ routePath
-             , hxTarget_ "#categories-content"
-             , hxSwap_ "outerHTML"
-             , hxConfirm_ "Archive this category?"
-             ]
-             "Archive"
-
-statusText :: Bool -> Text
-statusText archived = if archived then "Archived" else "Active"
-
-categoryGroupIdText :: CategoryGroupId -> Text
-categoryGroupIdText (CategoryGroupId i) = Text.pack (show i)
-
-categoryIdText :: CategoryId -> Text
-categoryIdText (CategoryId i) = Text.pack (show i)
 
 -- | Parses a decimal id out of an HTML @\<select\>@'s value, total and
 -- without 'Prelude.read' (CLAUDE.md "Total functions only").

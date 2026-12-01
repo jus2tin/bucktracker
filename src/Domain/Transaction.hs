@@ -128,8 +128,8 @@ mkInflowTransaction
   -> Cents
   -> Maybe ImportHash
   -> Transaction
-mkInflowTransaction tid acc day payee status amount importHash =
-  Transaction tid acc day payee status (Inflow amount) importHash
+mkInflowTransaction tid acc day payee status amount =
+  Transaction tid acc day payee status (Inflow amount)
 
 mkSpendingTransaction
   :: TransactionId
@@ -140,8 +140,8 @@ mkSpendingTransaction
   -> NonEmpty TransactionLine
   -> Maybe ImportHash
   -> Transaction
-mkSpendingTransaction tid acc day payee status lines' importHash =
-  Transaction tid acc day payee status (Categorized lines') importHash
+mkSpendingTransaction tid acc day payee status lines' =
+  Transaction tid acc day payee status (Categorized lines')
 
 -- | Build the two linked halves of a transfer. By construction they
 -- always sum to zero (invariant 2): one half is literally the negation

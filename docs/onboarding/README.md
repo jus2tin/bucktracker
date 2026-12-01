@@ -960,7 +960,7 @@ you're most likely to bump into early. That's the whole goal.
   monthly baselines, `StatusPaid`/`StatusFunded`/`StatusDue` evaluation,
   and an atomic, idempotent one-click "Fund Recurring" action writing
   standard `assignments` rows (`311b299`).
-- **Record Encapsulation (`AUDIT-16`..`AUDIT-19`) & Wave 1 Hardening (`AUDIT-20`..`AUDIT-25`):**
+- **Record Encapsulation (`AUDIT-16`..`AUDIT-19`), Wave 1 Hardening (`AUDIT-20`..`AUDIT-25`), & Wave 2 Decomposition (`AUDIT-26`..`AUDIT-28`):**
   sealed all invariant-guarded domain entities with read-only
   `GHC.Records.HasField` instances and `OverloadedRecordDot`
   (`NoFieldSelectors`), added `Domain.Parse`/`Domain.Money`
@@ -970,19 +970,29 @@ you're most likely to bump into early. That's the whole goal.
   `Row`/`Query`/`Write`/`Edit` with in-transaction entity checks,
   eliminated silent `/import/commit` row drops, added `Vault`-cached
   single-parse multipart handling + `Web.Cookie.parseCookies` + Warp
-  error sanitization, and isolated `--integrity-check`/`--backup` from
+  error sanitization, isolated `--integrity-check`/`--backup` from
   pool initialization via `openExistingForMaintenance` + `--init-db`
-  (`9e1b1da`, `10ce552`).
+  (`9e1b1da`, `10ce552`), and decomposed every `Api.*` page into pure
+  `Api.View.*` partials backed by `Api.Error`, `Api.Form`,
+  `Api.View.Common`, `Db.Budget.loadBudgetHistory`, flat `ExceptT`
+  validators, typed `Capture` IDs, and repository-wide `.hlint.yaml`
+  enforcement (`51ac37e`).
 
 **Planned next, in order:**
 
-- **Wave 2 & Wave 3 Hardening, Decomposition & Type Safety (`AUDIT-26`..`AUDIT-35`):**
-  execute Wave 2 (`Api.Error`/`Api.Form`/`Api.View.*` decomposition and
-  `ExceptT` flattening) and Wave 3 (smart value `newtype`s, CAMT/Report
-  hardening, $O(T)$ fold speedups, trigger-based `0005` schema checks,
-  and WAL concurrency/QuickCheck property tests) per
+- **Wave 3 Hardening, Type Safety & Performance (`AUDIT-29`..`AUDIT-35`):**
+  execute Wave 3 (smart value `newtype`s, CAMT/Report totality,
+  $O(T \log T)$ fold & query speedups, trigger-based `0005` schema
+  checks, WAL concurrency/QuickCheck property tests, and Track E
+  archived-category/test follow-ups) per
   [`2026-11-30-hardening-and-decomposition-queue.md`](../reviews/2026-11-30-hardening-and-decomposition-queue.md)
   and [`2026-11-30-post-track-e-audit.md`](../reviews/2026-11-30-post-track-e-audit.md).
+- **Storage Decoupling Level 1 (`DECOUPLE-01`..`DECOUPLE-03`):** hide
+  `Database.SQLite.Simple.Connection` behind opaque `Db.Handle`
+  wrappers, extract remaining `withReadSnapshot` loaders into `Db.*`,
+  move local backup wiring out of `AppEnv`, and enforce zero SQLite
+  imports in `Api.*` via `.hlint.yaml`. Spec:
+  [`storage-decoupling-level1-spec.md`](../phases/storage-decoupling-level1-spec.md).
 - **Track F — Future projections & saved scenarios (`/forecast`).** A
   *pure simulation* (`src/Domain/Projection.hs`) layered on top of the
   real ledger and Track E's recurring rules — never writing to
@@ -990,7 +1000,31 @@ you're most likely to bump into early. That's the whole goal.
   runways, `5y..20y` multi-year net-worth compounding in integer
   `BasisPoints`, saved named scenarios (e.g. "Baseline" vs. "Buy a Car"),
   emergency runway KPI, and a zero-JS SVG continuation chart. Spec:
-  `docs/phases/track-f-projections-spec.md`.
+  [`track-f-projections-spec.md`](../phases/track-f-projections-spec.md).
+- **Track G — Daily-driver polish (`/transactions`, `/import`, `/budget`, `/export`).**
+  Global multi-facet `/transactions` search + view-context preservation,
+  persistent `payee_rules` auto-categorization (`0007_payee_rules.sql`),
+  quick-budget helpers (*Copy Last Month*, *Cover Overspent*), generic
+  configurable CSV + YNAB CSV import, and formula-safe CSV/JSON ledger
+  export. Spec:
+  [`track-g-daily-driver-polish-spec.md`](../phases/track-g-daily-driver-polish-spec.md).
+- **Storage Decoupling Level 2 (`DECOUPLE-04`..`DECOUPLE-08` — Postgres
+  & Multi-User Seam):** replace direct `Db.*` calls in `Api.*` with a
+  request-scoped `Store.Ledger.LedgerStore` record-of-functions handle
+  and `MaintenanceOps`, isolating SQLite under `Db.Sqlite` after Track
+  G completes. Spec:
+  [`storage-decoupling-level2-spec.md`](../phases/storage-decoupling-level2-spec.md).
+- **Track H — Browser E2E, Accessibility, Observability & Container Ops.**
+  Headless Playwright E2E smoke tests in CI, HTMX focus/`aria-live`
+  polish, structured zero-PII JSON `Logger`, `SIGTERM`/`GET /healthz`,
+  and Stage 1 Ubuntu + Docker Compose + Caddy packaging. Spec:
+  [`track-h-e2e-a11y-ops-spec.md`](../phases/track-h-e2e-a11y-ops-spec.md).
+- **Track I — PostgreSQL (`hasql`), Multi-User Auth & Public SaaS.**
+  Explicit-SQL `hasql` backend with composite-FK tenant isolation,
+  Google OIDC + Argon2id accounts over unified sessions + per-session
+  CSRF, transactional email handle, rate limits, GDPR export/delete,
+  and Stage 3 SaaS Compose. Spec:
+  [`track-i-postgres-multiuser-saas-spec.md`](../phases/track-i-postgres-multiuser-saas-spec.md).
 
 **Deliberately out of scope for now** (and why): multi-currency (EUR
 only — a `Currency` field would be real work with zero current demand

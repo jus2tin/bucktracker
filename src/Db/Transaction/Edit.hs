@@ -26,7 +26,7 @@ module Db.Transaction.Edit
   , updateTransfer
   ) where
 
-import Control.Monad (unless)
+import Control.Monad (unless, void)
 import Control.Monad.Except (ExceptT, liftEither, throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.List (find)
@@ -122,7 +122,7 @@ deleteTransaction conn txId' = do
   -- invoking this callback — nothing left for 'deleteTransaction' to
   -- do here but accept the deletion that already happened.
   result <- withReplaceable conn txId' (pureCheck noKindCheck) (\_ _ _ -> pure ())
-  pure (() <$ result)
+  pure (void result)
 
 -- | A no-op 'precheck' for 'withReplaceable': 'deleteTransaction' is the
 -- one caller that doesn't care what kind of transaction it's deleting.

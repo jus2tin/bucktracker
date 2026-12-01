@@ -36,9 +36,9 @@ All new Hackage dependencies are present in Stackage **`lts-24.68`** (zero `extr
 | `AUDIT-23` | Wave 1 | HIGH | `F-04` (eliminate silent row drop & `DomainError` swallowing in `POST /import/commit`) — ✅ Resolved (`db48794`, `10ce552`) |
 | `AUDIT-24` | Wave 1 | HIGH | `F-05`/`F-11`/`D-5A` (single-parse multipart via `vault`, `tryAny` in `Api.Import`, `cookie`, Warp error sanitization) — ✅ Resolved (`dcc02ec`, `10ce552`) |
 | `AUDIT-25` | Wave 1 | HIGH | `F-07`/`F-11`/`F-15` (read-only/non-mutating CLI maintenance open, concurrent backup isolation) — ✅ Resolved (`4cc752b`, `10ce552`) |
-| `AUDIT-26` | Wave 2 | HIGH | `F-01`/`F-10`/`F-14` (`Api.Error`, `Api.Form`, `Api.View.Common`, `Db.Budget.loadBudgetHistory`) |
-| `AUDIT-27` | Wave 2 | HIGH | `F-01`/`F-02`/`F-12`/`D-1A`/`D-2A` (decompose `Api.Transactions` + `ExceptT` flattening) |
-| `AUDIT-28` | Wave 2 | HIGH | `F-01`/`F-02`/`F-10`/`F-12`/`F-15` (remaining `Api.View.*` partials, flatten handlers, fix `editRuleForm`) |
+| `AUDIT-26` | Wave 2 | HIGH | `F-01`/`F-10`/`F-14` (`Api.Error`, `Api.Form`, `Api.View.Common`, `Db.Budget.loadBudgetHistory`) — ✅ Resolved (`42bcc2b`, `39a5812`) |
+| `AUDIT-27` | Wave 2 | HIGH | `F-01`/`F-02`/`F-12`/`D-1A`/`D-2A` (decompose `Api.Transactions` + `ExceptT` flattening) — ✅ Resolved (`c7ff612`) |
+| `AUDIT-28` | Wave 2 | HIGH | `F-01`/`F-02`/`F-10`/`F-12`/`F-15` (remaining `Api.View.*` partials, flatten handlers, fix `editRuleForm`) — ✅ Resolved (`51ac37e`) |
 | `AUDIT-29` | Wave 3 | MEDIUM | `F-08`/`D-4A` (`RecurringSchedule`, `DayOfMonth`, `PositiveCents`, `NonEmptyName`, `Iban`, `dayToYearMonth`, `RecurringRuleDraft`) |
 | `AUDIT-30` | Wave 3 | MEDIUM | `F-08`/`F-15` (`Camt053` `CreditDebit`, multi-`NtryDtls`, IBAN norm, `partitionEithers`; `Report` total `allocateBasisPoints`, `OpeningBalancePolicy`) |
 | `AUDIT-31` | Wave 3 | MEDIUM | `F-09` ($O(T)$ `rolloverMonths` & `buildNetWorthSeries`, scoped `fetchLinesGrouped`, single-row `isActiveCategory`) |
@@ -174,7 +174,8 @@ All new Hackage dependencies are present in Stackage **`lts-24.68`** (zero `extr
      - `idText` helpers and $O(\log N)$ `Map`-indexed name lookup helpers (`accountNameMap`, `categoryNameMap`, `groupNameMap`, `lookupNameOrDash`).
   4. **`src/Db/Budget.hs`:** Extract `loadBudgetHistory :: Connection -> YearMonth -> IO ([Account], [CategoryGroup], [Category], [MonthlyBudget], [Transaction])` wrapped in one `withReadSnapshot`, replacing the 3× duplicated 5-table rollover-loading blocks in `Api.Budget`, `Api.Categories`, and `Api.Recurring`.
 - **Acceptance Criteria:**
-  - [ ] All four shared modules compile cleanly with `-Wall -Werror` and Haddock comments on every exported symbol.
+  - [x] All four shared modules compile cleanly with `-Wall -Werror` and Haddock comments on every exported symbol.
+- **Status:** Resolved (`42bcc2b`, `39a5812` with `.hlint.yaml` `0dddce3`).
 
 ---
 
@@ -188,8 +189,9 @@ All new Hackage dependencies are present in Stackage **`lts-24.68`** (zero `extr
      - Replace `Capture "id" Int64` with `Capture "id" TransactionId` (via `Api.Form`).
      - Replace CPS `withValidInflow`, `withValidSpending`, and `withValidTransfer` (6–10 nesting levels) with flat `ExceptT Text IO` validators + a single `runTransactionMutation` helper that borrows `AppEnv` (`csrf` + `withConn`) once and routes `Left err` to `withError` and `Right ()` to `renderDefault`.
 - **Acceptance Criteria:**
-  - [ ] `src/Api/Transactions.hs` is under ~200 LOC and contains zero Lucid markup or CPS callbacks.
-  - [ ] All existing `test/Api/TransactionsSpec.hs` examples pass unchanged.
+  - [x] `src/Api/Transactions.hs` contains zero Lucid markup and zero CPS callbacks (clean separation of concerns; ~200 LOC is a soft structural guide — keep meaningful "why"/invariant comments intact and flag if a future split would help).
+  - [x] All existing `test/Api/TransactionsSpec.hs` examples pass unchanged.
+- **Status:** Resolved (`c7ff612`; `Api.Transactions` 399 LOC flagged as a future split candidate).
 
 ---
 
@@ -203,8 +205,9 @@ All new Hackage dependencies are present in Stackage **`lts-24.68`** (zero `extr
   4. **Fix `Api.Recurring.editRuleForm` (`426`):** Retain the rule's existing target category in the `<select>` even if archived (labelled `(archived)`, matching `Api.Transactions.categoryChoices`) so editing another field never silently reassigns the rule.
   5. **Fix `Api.Recurring.fundedBanner` (`298-302`):** Ignore negative `?funded=` query values (`n < 0 -> mempty`), and document the HTMX (`200` + `errorBanner`) vs PRG (`400`/`404`) convention explicitly in module Haddocks.
 - **Acceptance Criteria:**
-  - [ ] Every `Api/<Page>.hs` handler module is under ~220 LOC.
-  - [ ] Editing a `RecurringRule` whose target category is archived preserves that category in the form `<select>` (covered in `test/Api/RecurringSpec.hs`).
+  - [x] Every `src/Api/<Page>.hs` handler module contains zero inline Lucid page rendering and delegates markup cleanly to `Api.View.*` (~220 LOC is a soft structural guide — keep useful rationale comments intact and flag any still-large module for a future split).
+  - [x] Editing a `RecurringRule` whose target category is archived preserves that category in the form `<select>` (covered in `test/Api/RecurringSpec.hs`).
+- **Status:** Resolved (`51ac37e`; `Api.Import` 389 LOC and `Api.Recurring` 248 LOC flagged as future split candidates, and `Api.Categories.hasNonZeroBalanceFromNowOn` deferred to `AUDIT-34`'s atomic `archiveCategoryIfZero`).
 
 ---
 

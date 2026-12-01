@@ -31,9 +31,8 @@ setAssignment :: Connection -> CategoryId -> YearMonth -> Cents -> IO ()
 setAssignment conn cid ym amount =
   execute
     conn
-    ( "INSERT INTO assignments (category_id, year, month, amount) VALUES (?, ?, ?, ?) \
+    "INSERT INTO assignments (category_id, year, month, amount) VALUES (?, ?, ?, ?) \
       \ON CONFLICT (category_id, year, month) DO UPDATE SET amount = excluded.amount"
-    )
     (cid, ym.year, ym.month, amount)
 
 -- | Like 'setAssignment', but atomically (AUDIT-22) rejects assigning

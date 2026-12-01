@@ -92,10 +92,9 @@ insertRecurringRule conn name payeeMatch cid amt cadence day mAnchor isFixed =
         else do
           execute
             conn
-            ( "INSERT INTO recurring_rules \
+            "INSERT INTO recurring_rules \
               \(name, payee_match, target_category_id, amount, cadence, expected_day, anchor_month, is_fixed_obligation, archived_at) \
               \VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)"
-            )
             (validName, validPayee, cid, amt, cadence, day, mAnchor, isFixed)
           rowId <- lastInsertRowId conn
           pure
@@ -120,11 +119,10 @@ updateRecurringRule conn rid name payeeMatch cid amt cadence day mAnchor isFixed
         else do
           execute
             conn
-            ( "UPDATE recurring_rules SET \
+            "UPDATE recurring_rules SET \
               \name = ?, payee_match = ?, target_category_id = ?, amount = ?, \
               \cadence = ?, expected_day = ?, anchor_month = ?, is_fixed_obligation = ? \
               \WHERE id = ?"
-            )
             (validName, validPayee, cid, amt, cadence, day, mAnchor, isFixed, rid)
           n <- changes conn
           if n == 0

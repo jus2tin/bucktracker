@@ -30,11 +30,11 @@ spec = around withTestDb $
       group.name `shouldBe` "Fixed Costs"
       isArchivedGroup group `shouldBe` False
 
-      cat1 <- insertCategory conn (group.id) "Rent" >>= expectRight
-      cat2 <- insertCategory conn (group.id) "Utilities" >>= expectRight
+      cat1 <- insertCategory conn group.id "Rent" >>= expectRight
+      cat2 <- insertCategory conn group.id "Utilities" >>= expectRight
       cat1.name `shouldBe` "Rent"
 
-      inGroup <- listCategoriesInGroup conn (group.id)
+      inGroup <- listCategoriesInGroup conn group.id
       inGroup `shouldBe` [cat1, cat2]
 
       allCats <- listCategories conn
@@ -45,10 +45,10 @@ spec = around withTestDb $
 
     it "archiveCategoryGroup/archiveCategory set archived_at" $ \conn -> do
       group <- insertCategoryGroup conn "Old Group" >>= expectRight
-      cat <- insertCategory conn (group.id) "Old Category" >>= expectRight
+      cat <- insertCategory conn group.id "Old Category" >>= expectRight
 
-      archiveCategoryGroup conn (group.id)
-      archiveCategory conn (cat.id)
+      archiveCategoryGroup conn group.id
+      archiveCategory conn cat.id
 
       groupsAfter <- listCategoryGroups conn
       catsAfter <- listCategories conn
@@ -57,12 +57,12 @@ spec = around withTestDb $
 
     it "unarchiveCategoryGroup/unarchiveCategory clear archived_at" $ \conn -> do
       group <- insertCategoryGroup conn "Old Group" >>= expectRight
-      cat <- insertCategory conn (group.id) "Old Category" >>= expectRight
-      archiveCategoryGroup conn (group.id)
-      archiveCategory conn (cat.id)
+      cat <- insertCategory conn group.id "Old Category" >>= expectRight
+      archiveCategoryGroup conn group.id
+      archiveCategory conn cat.id
 
-      unarchiveCategoryGroup conn (group.id)
-      unarchiveCategory conn (cat.id)
+      unarchiveCategoryGroup conn group.id
+      unarchiveCategory conn cat.id
 
       groupsAfter <- listCategoryGroups conn
       catsAfter <- listCategories conn
@@ -71,10 +71,10 @@ spec = around withTestDb $
 
     it "rejects a new category in an already-archived group" $ \conn -> do
       group <- insertCategoryGroup conn "Old Group" >>= expectRight
-      archiveCategoryGroup conn (group.id)
-      result <- insertCategory conn (group.id) "Rent"
+      archiveCategoryGroup conn group.id
+      result <- insertCategory conn group.id "Rent"
       result `shouldBe` Left ArchivedCategoryGroup
-      inGroup <- listCategoriesInGroup conn (group.id)
+      inGroup <- listCategoriesInGroup conn group.id
       inGroup `shouldBe` []
 
     it "rejects a new category in a group that doesn't exist at all (AUDIT-22)" $ \conn -> do
@@ -86,22 +86,22 @@ spec = around withTestDb $
     describe "archiveCategoryGroupIfEmpty (AUDIT-22)" $ do
       it "archives a group with no categories at all" $ \conn -> do
         group <- insertCategoryGroup conn "Empty Group" >>= expectRight
-        result <- archiveCategoryGroupIfEmpty conn (group.id)
+        result <- archiveCategoryGroupIfEmpty conn group.id
         result `shouldBe` Right ()
         groupsAfter <- listCategoryGroups conn
         map isArchivedGroup groupsAfter `shouldBe` [True]
 
       it "archives a group whose only categories are already archived" $ \conn -> do
         group <- insertCategoryGroup conn "Group" >>= expectRight
-        cat <- insertCategory conn (group.id) "Old Category" >>= expectRight
-        archiveCategory conn (cat.id)
-        result <- archiveCategoryGroupIfEmpty conn (group.id)
+        cat <- insertCategory conn group.id "Old Category" >>= expectRight
+        archiveCategory conn cat.id
+        result <- archiveCategoryGroupIfEmpty conn group.id
         result `shouldBe` Right ()
 
       it "rejects archiving a group that still has an active category, leaving it unarchived" $ \conn -> do
         group <- insertCategoryGroup conn "Group" >>= expectRight
-        _ <- insertCategory conn (group.id) "Rent" >>= expectRight
-        result <- archiveCategoryGroupIfEmpty conn (group.id)
+        _ <- insertCategory conn group.id "Rent" >>= expectRight
+        result <- archiveCategoryGroupIfEmpty conn group.id
         result `shouldBe` Left CategoryGroupHasActiveCategories
         groupsAfter <- listCategoryGroups conn
         map isArchivedGroup groupsAfter `shouldBe` [False]

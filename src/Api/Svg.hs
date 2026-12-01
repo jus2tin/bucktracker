@@ -42,14 +42,13 @@ module Api.Svg
   , scaleToRange
   ) where
 
-import Data.List (intercalate)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Lucid (Html)
 import Lucid.Base (Attribute, makeAttribute, makeElement, with)
 
 elementWith :: Text -> [Attribute] -> Html () -> Html ()
-elementWith name attrs = with (makeElement name) attrs
+elementWith name = with (makeElement name)
 
 leafElement :: Text -> [Attribute] -> Html ()
 leafElement name attrs = elementWith name attrs mempty
@@ -107,7 +106,7 @@ rx_ = intAttr "rx"
 -- instead of a hand-assembled string — there's no way to build a
 -- malformed @points@ attribute through this.
 points_ :: [(Integer, Integer)] -> Attribute
-points_ pts = makeAttribute "points" (Text.pack (intercalate " " [show px <> "," <> show py | (px, py) <- pts]))
+points_ pts = makeAttribute "points" (Text.pack (unwords [show px <> "," <> show py | (px, py) <- pts]))
 
 -- | @aria-labelledby@ — pairs an 'svg_' with the @id@s of its own
 -- @\<title\>@\/'desc_' children (not a built-in Lucid attribute helper).

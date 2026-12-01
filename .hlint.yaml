@@ -1,0 +1,53 @@
+# HLint configuration for Bucktracker
+#
+# Keeps HLint aligned with package.yaml's extensions, enforces CLAUDE.md's
+# total-functions rule in src/ and app/, bans TemplateHaskell and unsafe/debug
+# escapes repo-wide, and restricts raw decimal parsers to Domain.Parse.
+# All default stylistic hints (point-free, eta-reduce, duplication) remain ON.
+
+# Keep parser extensions 1:1 with package.yaml (language + default-extensions;
+# notably OverloadedRecordDot, which otherwise makes HLint misparse x.id as `x . id`).
+- arguments:
+    - -XGHC2021
+    - -XOverloadedStrings
+    - -XStrictData
+    - -XDeriveGeneric
+    - -XDataKinds
+    - -XTypeOperators
+    - -XDerivingStrategies
+    - -XDerivingVia
+    - -XDeriveAnyClass
+    - -XOverloadedRecordDot
+
+# Disallow TemplateHaskell repo-wide (GEMINI.md / CLAUDE.md policy).
+- extensions:
+    - default: true
+    - {name: [TemplateHaskell, TemplateHaskellQuotes], within: [], message: "TemplateHaskell is forbidden across Bucktracker (GEMINI.md / CLAUDE.md)."}
+
+# Disallow debug traces and unsafe top-level IO repo-wide.
+- modules:
+    - {name: Debug.Trace, within: [], message: "Debug.Trace is forbidden; remove debugging traces before committing."}
+    - {name: System.IO.Unsafe, within: [], message: "System.IO.Unsafe is forbidden; allocate state in app/Main.hs or pass via AppEnv."}
+
+# Enforce Domain.Parse boundary (AUDIT-20), unsafe bans, and total functions in src/ and app/.
+# Test specs and helpers remain exempt for concise assertions/fixtures.
+- functions:
+    - {name: Data.Text.Read.decimal, within: [Domain.Parse], message: "Use Domain.Parse (parseBoundedInteger / parseStrictInt / parseStrictInt64) instead of raw Data.Text.Read.decimal (AUDIT-20)."}
+    - {name: Data.Text.Read.signed, within: [Domain.Parse], message: "Use Domain.Parse / Domain.Money instead of raw Data.Text.Read.signed (AUDIT-20)."}
+    - {name: [System.IO.Unsafe.unsafePerformIO, System.IO.Unsafe.unsafeInterleaveIO], within: [], message: "Unsafe IO escapes are forbidden; allocate state in app/Main.hs or pass via AppEnv."}
+    - {name: [Prelude.undefined, GHC.Err.undefined], within: [], message: "Never leave undefined in code."}
+    - {name: [Prelude.head, Data.List.head], within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): pattern match or use NonEmpty / Data.Maybe.listToMaybe."}
+    - {name: [Prelude.tail, Data.List.tail], within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): pattern match or use NonEmpty."}
+    - {name: [Prelude.init, Data.List.init], within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): pattern match or use NonEmpty."}
+    - {name: [Prelude.last, Data.List.last], within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): pattern match or use NonEmpty."}
+    - {name: ["Prelude.!!", "Data.List.!!"], within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): avoid partial list indexing (!!)."}
+    - {name: [Prelude.read, Text.Read.read], within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): use Text.Read.readMaybe or Domain.Parse."}
+    - {name: [Prelude.error, GHC.Err.error], within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): return Either DomainError or Maybe instead of error."}
+    - {name: [Prelude.maximum, Data.List.maximum], within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): use NonEmpty or foldl' with explicit empty handling."}
+    - {name: [Prelude.minimum, Data.List.minimum], within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): use NonEmpty or foldl' with explicit empty handling."}
+    - {name: [Prelude.cycle, Data.List.cycle], within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): cycle throws on empty lists."}
+    - {name: Data.Maybe.fromJust, within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): pattern match or use maybe / fromMaybe."}
+    - {name: Data.List.NonEmpty.fromList, within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): use Data.List.NonEmpty.nonEmpty instead of fromList."}
+    # TODO(AUDIT-30): remove Domain.Report once allocateBasisPoints drops Map.!
+    - {name: ["Data.Map.!", "Data.Map.Strict.!"], within: [Domain.Report, Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): use Data.Map.Strict.lookup or findWithDefault instead of (!)."}
+    - {name: [Data.Text.head, Data.Text.tail, Data.Text.init, Data.Text.last], within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): use Data.Text.uncons or Data.Text.unsnoc instead of partial Text accessors."}

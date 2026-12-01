@@ -41,6 +41,8 @@ library
       Api.Accounts
       Api.Budget
       Api.Categories
+      Api.Error
+      Api.Form
       Api.Html
       Api.Import
       Api.Middleware
@@ -50,10 +52,20 @@ library
       Api.Reports
       Api.Svg
       Api.Transactions
+      Api.View.Accounts
+      Api.View.Budget
+      Api.View.Categories
+      Api.View.Common
+      Api.View.Import
+      Api.View.Recurring
+      Api.View.Reports
+      Api.View.Transactions
+      Api.View.Transactions.Forms
       Config
       Db.Account
       Db.Assignment
       Db.Backup
+      Db.Budget
       Db.Category
       Db.Field
       Db.Import

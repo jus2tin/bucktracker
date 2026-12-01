@@ -120,9 +120,8 @@ insertInflowRows
 insertInflowRows conn accId day payee status amount importHash = do
   execute
     conn
-    ( "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
+    "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
       \VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)"
-    )
     (accId, day, payee, status, "inflow" :: Text, amount, importHash)
   txId' <- TransactionId <$> lastInsertRowId conn
   pure (mkInflowTransaction txId' accId day payee status amount importHash)
@@ -202,9 +201,8 @@ insertSpendingRows
 insertSpendingRows conn accId day payee status lines' importHash = do
   execute
     conn
-    ( "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
+    "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
       \VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?)"
-    )
     (accId, day, payee, status, "categorized" :: Text, importHash)
   txId' <- TransactionId <$> lastInsertRowId conn
   forM_ (toList lines') $ \line ->
@@ -338,8 +336,8 @@ insertTransferRows
   -> (Maybe ImportHash, Maybe ImportHash) -- ^ (from leg's hash, to leg's hash)
   -> Cents
   -> IO (Transaction, Transaction)
-insertTransferRows conn (fromAccId, toAccId) day (fromStatus, toStatus) (fromHash, toHash) amount =
-  insertBothLegs conn fromAccId toAccId day fromStatus toStatus fromHash toHash amount
+insertTransferRows conn (fromAccId, toAccId) day (fromStatus, toStatus) (fromHash, toHash) =
+  insertBothLegs conn fromAccId toAccId day fromStatus toStatus fromHash toHash
 
 requireAccount :: Connection -> AccountId -> ExceptT DomainError IO Account
 requireAccount conn aid = do
@@ -426,8 +424,7 @@ insertTransferLeg
 insertTransferLeg conn transferId accId day status amount counterpartId importHash = do
   execute
     conn
-    ( "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
+    "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
       \VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
-    )
     (accId, day, "Transfer" :: Text, status, "transfer" :: Text, amount, transferId, counterpartId, importHash)
   TransactionId <$> lastInsertRowId conn

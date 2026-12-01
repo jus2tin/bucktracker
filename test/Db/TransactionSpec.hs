@@ -66,30 +66,30 @@ transactionCrudSpec = around withTestDb $
   describe "Db.Transaction" $ do
     it "insertInflow round-trips fully (Inflow, no category)" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
-      tx <- insertInflow conn (acc.id) (fromGregorian 2026 1 1) "Salary" Uncleared (cents 250000) Nothing >>= expectRight
+      tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 250000) Nothing >>= expectRight
       tx.categorization `shouldBe` Inflow (cents 250000)
-      found <- getTransaction conn (tx.id)
+      found <- getTransaction conn tx.id
       found `shouldBe` Just tx
 
     it "insertSpending with a split round-trips fully, including line order" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
       group <- insertCategoryGroup conn "Groceries" >>= expectRight
-      cat1 <- insertCategory conn (group.id) "Supermarket" >>= expectRight
-      cat2 <- insertCategory conn (group.id) "Drugstore" >>= expectRight
-      let lines' = TransactionLine (cat1.id) (cents (-3000)) :| [TransactionLine (cat2.id) (cents (-500))]
-      tx <- insertSpending conn (acc.id) (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' Nothing >>= expectRight
+      cat1 <- insertCategory conn group.id "Supermarket" >>= expectRight
+      cat2 <- insertCategory conn group.id "Drugstore" >>= expectRight
+      let lines' = TransactionLine cat1.id (cents (-3000)) :| [TransactionLine cat2.id (cents (-500))]
+      tx <- insertSpending conn acc.id (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' Nothing >>= expectRight
       tx.categorization `shouldBe` Categorized lines'
-      found <- getTransaction conn (tx.id)
+      found <- getTransaction conn tx.id
       found `shouldBe` Just tx
 
     it "insertSpending on a tracking account is rejected, without adding rows" $ \conn -> do
       tracking <- insertAccount conn "Investments" Tracking "" >>= expectRight
       group <- insertCategoryGroup conn "Groceries" >>= expectRight
-      cat <- insertCategory conn (group.id) "Supermarket" >>= expectRight
-      let lines' = TransactionLine (cat.id) (cents (-3000)) :| []
-      result <- insertSpending conn (tracking.id) (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' Nothing
+      cat <- insertCategory conn group.id "Supermarket" >>= expectRight
+      let lines' = TransactionLine cat.id (cents (-3000)) :| []
+      result <- insertSpending conn tracking.id (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' Nothing
       result `shouldBe` Left CategorizedTransactionRequiresOnBudgetAccount
-      existing <- listTransactionsForAccount conn (tracking.id)
+      existing <- listTransactionsForAccount conn tracking.id
       existing `shouldBe` []
 
     it "insertTransfer between two on-budget accounts round-trips fully and sums to 0" $ \conn -> do
@@ -99,8 +99,8 @@ transactionCrudSpec = around withTestDb $
         insertTransfer conn (from.id, to.id) (fromGregorian 2026 1 10) Uncleared (cents 10000)
           >>= expectRight
       transactionAmount legFrom <> transactionAmount legTo `shouldBe` zeroCents
-      foundFrom <- getTransaction conn (legFrom.id)
-      foundTo <- getTransaction conn (legTo.id)
+      foundFrom <- getTransaction conn legFrom.id
+      foundTo <- getTransaction conn legTo.id
       foundFrom `shouldBe` Just legFrom
       foundTo `shouldBe` Just legTo
 
@@ -108,7 +108,7 @@ transactionCrudSpec = around withTestDb $
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
       result <- insertTransfer conn (acc.id, acc.id) (fromGregorian 2026 1 10) Uncleared (cents 1000)
       result `shouldBe` Left TransferRequiresDistinctAccounts
-      existing <- listTransactionsForAccount conn (acc.id)
+      existing <- listTransactionsForAccount conn acc.id
       existing `shouldBe` []
 
     it "insertTransfer between on-budget and tracking is rejected (v0.1 limitation, DECISIONS.md §3/§7)" $ \conn -> do
@@ -117,67 +117,67 @@ transactionCrudSpec = around withTestDb $
       result <-
         insertTransfer conn (onBudget.id, tracking.id) (fromGregorian 2026 1 10) Uncleared (cents 1000)
       result `shouldBe` Left TransferRequiresMatchingBudgetStatus
-      existingOnBudget <- listTransactionsForAccount conn (onBudget.id)
-      existingTracking <- listTransactionsForAccount conn (tracking.id)
+      existingOnBudget <- listTransactionsForAccount conn onBudget.id
+      existingTracking <- listTransactionsForAccount conn tracking.id
       existingOnBudget `shouldBe` []
       existingTracking `shouldBe` []
 
     it "listTransactionsInMonth filters correctly at month boundaries" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
-      _ <- insertInflow conn (acc.id) (fromGregorian 2026 1 31) "Before" Uncleared (cents 100) Nothing >>= expectRight
-      inMonth1 <- insertInflow conn (acc.id) (fromGregorian 2026 2 1) "Start" Uncleared (cents 200) Nothing >>= expectRight
-      inMonth2 <- insertInflow conn (acc.id) (fromGregorian 2026 2 28) "End" Uncleared (cents 300) Nothing >>= expectRight
-      _ <- insertInflow conn (acc.id) (fromGregorian 2026 3 1) "After" Uncleared (cents 400) Nothing >>= expectRight
+      _ <- insertInflow conn acc.id (fromGregorian 2026 1 31) "Before" Uncleared (cents 100) Nothing >>= expectRight
+      inMonth1 <- insertInflow conn acc.id (fromGregorian 2026 2 1) "Start" Uncleared (cents 200) Nothing >>= expectRight
+      inMonth2 <- insertInflow conn acc.id (fromGregorian 2026 2 28) "End" Uncleared (cents 300) Nothing >>= expectRight
+      _ <- insertInflow conn acc.id (fromGregorian 2026 3 1) "After" Uncleared (cents 400) Nothing >>= expectRight
       february <- expectRight (mkYearMonth 2026 2)
       results <- listTransactionsInMonth conn february
       map (.id) results `shouldBe` [inMonth1.id, inMonth2.id]
 
     it "setTransactionCleared toggles Uncleared <-> Cleared, and is a no-op once Reconciled" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
-      tx <- insertInflow conn (acc.id) (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) Nothing >>= expectRight
-      setTransactionCleared conn (tx.id)
-      afterFirstToggle <- getTransaction conn (tx.id)
+      tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) Nothing >>= expectRight
+      setTransactionCleared conn tx.id
+      afterFirstToggle <- getTransaction conn tx.id
       fmap (.status) afterFirstToggle `shouldBe` Just Cleared
 
-      setTransactionCleared conn (tx.id)
-      afterSecondToggle <- getTransaction conn (tx.id)
+      setTransactionCleared conn tx.id
+      afterSecondToggle <- getTransaction conn tx.id
       fmap (.status) afterSecondToggle `shouldBe` Just Uncleared
 
-      setTransactionCleared conn (tx.id) -- back to Cleared ...
-      reconcileAccount conn (acc.id) -- ... and reconciled
-      afterReconcile <- getTransaction conn (tx.id)
+      setTransactionCleared conn tx.id -- back to Cleared ...
+      reconcileAccount conn acc.id -- ... and reconciled
+      afterReconcile <- getTransaction conn tx.id
       fmap (.status) afterReconcile `shouldBe` Just Reconciled
 
-      setTransactionCleared conn (tx.id) -- a Reconciled transaction can't be toggled
-      afterToggleAttempt <- getTransaction conn (tx.id)
+      setTransactionCleared conn tx.id -- a Reconciled transaction can't be toggled
+      afterToggleAttempt <- getTransaction conn tx.id
       fmap (.status) afterToggleAttempt `shouldBe` Just Reconciled
 
     it "reconcileAccount only touches Cleared transactions on that account" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
       otherAcc <- insertAccount conn "Savings Account" Checking "" >>= expectRight
-      cleared <- insertInflow conn (acc.id) (fromGregorian 2026 1 1) "Cleared" Uncleared (cents 100) Nothing >>= expectRight
-      stillUncleared <- insertInflow conn (acc.id) (fromGregorian 2026 1 2) "Still uncleared" Uncleared (cents 200) Nothing >>= expectRight
-      otherAccCleared <- insertInflow conn (otherAcc.id) (fromGregorian 2026 1 3) "Elsewhere" Uncleared (cents 300) Nothing >>= expectRight
-      setTransactionCleared conn (cleared.id)
-      setTransactionCleared conn (otherAccCleared.id)
+      cleared <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Cleared" Uncleared (cents 100) Nothing >>= expectRight
+      stillUncleared <- insertInflow conn acc.id (fromGregorian 2026 1 2) "Still uncleared" Uncleared (cents 200) Nothing >>= expectRight
+      otherAccCleared <- insertInflow conn otherAcc.id (fromGregorian 2026 1 3) "Elsewhere" Uncleared (cents 300) Nothing >>= expectRight
+      setTransactionCleared conn cleared.id
+      setTransactionCleared conn otherAccCleared.id
 
-      reconcileAccount conn (acc.id)
+      reconcileAccount conn acc.id
 
-      reconciledResult <- getTransaction conn (cleared.id)
-      stillUnclearedResult <- getTransaction conn (stillUncleared.id)
-      otherAccResult <- getTransaction conn (otherAccCleared.id)
+      reconciledResult <- getTransaction conn cleared.id
+      stillUnclearedResult <- getTransaction conn stillUncleared.id
+      otherAccResult <- getTransaction conn otherAccCleared.id
       fmap (.status) reconciledResult `shouldBe` Just Reconciled
       fmap (.status) stillUnclearedResult `shouldBe` Just Uncleared
       fmap (.status) otherAccResult `shouldBe` Just Cleared -- untouched: different account
 
     it "deleteTransaction removes a plain inflow, and is a no-op on an unknown id" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
-      tx <- insertInflow conn (acc.id) (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) Nothing >>= expectRight
-      result <- deleteTransaction conn (tx.id)
+      tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) Nothing >>= expectRight
+      result <- deleteTransaction conn tx.id
       result `shouldBe` Right ()
-      getTransaction conn (tx.id) >>= (`shouldBe` Nothing)
+      getTransaction conn tx.id >>= (`shouldBe` Nothing)
 
-      noopResult <- deleteTransaction conn (tx.id)
+      noopResult <- deleteTransaction conn tx.id
       noopResult `shouldBe` Right ()
 
     it "deleteTransaction removes both legs of a transfer" $ \conn -> do
@@ -186,28 +186,28 @@ transactionCrudSpec = around withTestDb $
       (legFrom, legTo) <-
         insertTransfer conn (from.id, to.id) (fromGregorian 2026 1 10) Uncleared (cents 10000)
           >>= expectRight
-      result <- deleteTransaction conn (legFrom.id)
+      result <- deleteTransaction conn legFrom.id
       result `shouldBe` Right ()
-      getTransaction conn (legFrom.id) >>= (`shouldBe` Nothing)
-      getTransaction conn (legTo.id) >>= (`shouldBe` Nothing)
+      getTransaction conn legFrom.id >>= (`shouldBe` Nothing)
+      getTransaction conn legTo.id >>= (`shouldBe` Nothing)
 
     it "deleteTransaction is blocked on an already-Reconciled transaction" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
-      tx <- insertInflow conn (acc.id) (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) Nothing >>= expectRight
-      setTransactionCleared conn (tx.id)
-      reconcileAccount conn (acc.id)
-      result <- deleteTransaction conn (tx.id)
+      tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) Nothing >>= expectRight
+      setTransactionCleared conn tx.id
+      reconcileAccount conn acc.id
+      result <- deleteTransaction conn tx.id
       result `shouldBe` Left CannotModifyReconciledTransaction
-      afterAttempt <- getTransaction conn (tx.id)
+      afterAttempt <- getTransaction conn tx.id
       fmap (.status) afterAttempt `shouldBe` Just Reconciled
 
     it "updateInflow replaces the fields in place, preserving status, and leaves nothing stale behind" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
       otherAcc <- insertAccount conn "Savings Account" Checking "" >>= expectRight
-      tx <- insertInflow conn (acc.id) (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) Nothing >>= expectRight
-      setTransactionCleared conn (tx.id)
+      tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) Nothing >>= expectRight
+      setTransactionCleared conn tx.id
       result <-
-        updateInflow conn (tx.id) (otherAcc.id) (fromGregorian 2026 1 5) "Corrected Salary" (cents 200)
+        updateInflow conn tx.id otherAcc.id (fromGregorian 2026 1 5) "Corrected Salary" (cents 200)
       case result of
         Right (Just edited) -> do
           edited.accountId `shouldBe` otherAcc.id
@@ -218,45 +218,45 @@ transactionCrudSpec = around withTestDb $
       -- the old account keeps no trace of it (not even under a reused id —
       -- SQLite's rowid allocator can reuse a deleted row's id, so "the old
       -- id resolves to Nothing" isn't a safe assertion here)
-      listTransactionsForAccount conn (acc.id) >>= (`shouldBe` [])
+      listTransactionsForAccount conn acc.id >>= (`shouldBe` [])
 
     it "updateInflow is blocked on an already-Reconciled transaction, without changing it" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
-      tx <- insertInflow conn (acc.id) (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) Nothing >>= expectRight
-      setTransactionCleared conn (tx.id)
-      reconcileAccount conn (acc.id)
-      result <- updateInflow conn (tx.id) (acc.id) (fromGregorian 2026 1 1) "Changed" (cents 999)
+      tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) Nothing >>= expectRight
+      setTransactionCleared conn tx.id
+      reconcileAccount conn acc.id
+      result <- updateInflow conn tx.id acc.id (fromGregorian 2026 1 1) "Changed" (cents 999)
       result `shouldBe` Left CannotModifyReconciledTransaction
-      afterAttempt <- getTransaction conn (tx.id)
+      afterAttempt <- getTransaction conn tx.id
       fmap (.payee) afterAttempt `shouldBe` Just "Salary"
 
     it "updateSpending replaces the split lines in place" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
       group <- insertCategoryGroup conn "Groceries" >>= expectRight
-      cat1 <- insertCategory conn (group.id) "Supermarket" >>= expectRight
-      cat2 <- insertCategory conn (group.id) "Drugstore" >>= expectRight
-      let original = TransactionLine (cat1.id) (cents (-3000)) :| []
-      tx <- insertSpending conn (acc.id) (fromGregorian 2026 1 5) "Supermarket" Uncleared original Nothing >>= expectRight
-      let edited' = TransactionLine (cat1.id) (cents (-1000)) :| [TransactionLine (cat2.id) (cents (-500))]
-      result <- updateSpending conn (tx.id) (acc.id) (fromGregorian 2026 1 6) "Corrected" edited'
+      cat1 <- insertCategory conn group.id "Supermarket" >>= expectRight
+      cat2 <- insertCategory conn group.id "Drugstore" >>= expectRight
+      let original = TransactionLine cat1.id (cents (-3000)) :| []
+      tx <- insertSpending conn acc.id (fromGregorian 2026 1 5) "Supermarket" Uncleared original Nothing >>= expectRight
+      let edited' = TransactionLine cat1.id (cents (-1000)) :| [TransactionLine cat2.id (cents (-500))]
+      result <- updateSpending conn tx.id acc.id (fromGregorian 2026 1 6) "Corrected" edited'
       case result of
         Right (Just edited) -> edited.categorization `shouldBe` Categorized edited'
         _ -> expectationFailure ("expected Right (Just _), got " <> show result)
       -- exactly one transaction on the account now, with the edited lines
       -- (not the original lines still sitting there alongside it)
-      remaining <- listTransactionsForAccount conn (acc.id)
+      remaining <- listTransactionsForAccount conn acc.id
       map (.categorization) remaining `shouldBe` [Categorized edited']
 
     it "updateSpending onto a tracking account is rejected, without changing the original" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
       tracking <- insertAccount conn "Investments" Tracking "" >>= expectRight
       group <- insertCategoryGroup conn "Groceries" >>= expectRight
-      cat <- insertCategory conn (group.id) "Supermarket" >>= expectRight
-      let lines' = TransactionLine (cat.id) (cents (-3000)) :| []
-      tx <- insertSpending conn (acc.id) (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' Nothing >>= expectRight
-      result <- updateSpending conn (tx.id) (tracking.id) (fromGregorian 2026 1 5) "Supermarket" lines'
+      cat <- insertCategory conn group.id "Supermarket" >>= expectRight
+      let lines' = TransactionLine cat.id (cents (-3000)) :| []
+      tx <- insertSpending conn acc.id (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' Nothing >>= expectRight
+      result <- updateSpending conn tx.id tracking.id (fromGregorian 2026 1 5) "Supermarket" lines'
       result `shouldBe` Left CategorizedTransactionRequiresOnBudgetAccount
-      afterAttempt <- getTransaction conn (tx.id)
+      afterAttempt <- getTransaction conn tx.id
       fmap (.categorization) afterAttempt `shouldBe` Just (Categorized lines')
 
     it "updateTransfer replaces both legs, accounts, and amount together" $ \conn -> do
@@ -266,7 +266,7 @@ transactionCrudSpec = around withTestDb $
       (legFrom, _legTo) <-
         insertTransfer conn (from.id, to.id) (fromGregorian 2026 1 10) Uncleared (cents 10000)
           >>= expectRight
-      result <- updateTransfer conn (legFrom.id) (from.id, other.id) (fromGregorian 2026 1 11) (cents 5000)
+      result <- updateTransfer conn legFrom.id (from.id, other.id) (fromGregorian 2026 1 11) (cents 5000)
       case result of
         Right (Just (editedFrom, editedTo)) -> do
           editedFrom.accountId `shouldBe` from.id
@@ -275,7 +275,7 @@ transactionCrudSpec = around withTestDb $
           transactionAmount editedFrom `shouldBe` cents (-5000)
         _ -> expectationFailure ("expected Right (Just _), got " <> show result)
       -- the original "to" account (Savings) keeps no trace of the old leg
-      listTransactionsForAccount conn (to.id) >>= (`shouldBe` [])
+      listTransactionsForAccount conn to.id >>= (`shouldBe` [])
 
     it "deleteTransaction/updateTransfer are blocked when the *other* leg is Reconciled, even though this leg isn't (AUDIT-02)" $ \conn -> do
       from <- insertAccount conn "Checking Account" Checking "" >>= expectRight
@@ -284,8 +284,8 @@ transactionCrudSpec = around withTestDb $
         insertTransfer conn (from.id, to.id) (fromGregorian 2026 1 10) Uncleared (cents 10000)
           >>= expectRight
       -- only the "from" leg's account gets reconciled
-      setTransactionCleared conn (legFrom.id)
-      reconcileAccount conn (from.id)
+      setTransactionCleared conn legFrom.id
+      reconcileAccount conn from.id
 
       deleteResult <- deleteTransaction conn legTo.id
       deleteResult `shouldBe` Left CannotModifyReconciledTransaction
@@ -303,9 +303,9 @@ transactionCrudSpec = around withTestDb $
       (legFrom, _legTo) <-
         insertTransfer conn (from.id, to.id) (fromGregorian 2026 1 10) Uncleared (cents 10000)
           >>= expectRight
-      setTransactionCleared conn (legFrom.id) -- "from" leg becomes Cleared; "to" leg stays Uncleared
+      setTransactionCleared conn legFrom.id -- "from" leg becomes Cleared; "to" leg stays Uncleared
 
-      result <- updateTransfer conn (legFrom.id) (from.id, to.id) (fromGregorian 2026 1 15) (cents 7500)
+      result <- updateTransfer conn legFrom.id (from.id, to.id) (fromGregorian 2026 1 15) (cents 7500)
       case result of
         Right (Just (editedFrom, editedTo)) -> do
           editedFrom.status `shouldBe` Cleared
@@ -315,15 +315,15 @@ transactionCrudSpec = around withTestDb $
     it "updateInflow preserves the import hash on a same-account edit, and drops it on a different-account one (AUDIT-03.1)" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
       otherAcc <- insertAccount conn "Savings Account" Checking "" >>= expectRight
-      tx <- insertInflow conn (acc.id) (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) (Just (ImportHash "bank-row-1")) >>= expectRight
+      tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) (Just (ImportHash "bank-row-1")) >>= expectRight
 
-      sameAccountResult <- updateInflow conn (tx.id) (acc.id) (fromGregorian 2026 1 2) "Corrected" (cents 150)
+      sameAccountResult <- updateInflow conn tx.id acc.id (fromGregorian 2026 1 2) "Corrected" (cents 150)
       case sameAccountResult of
         Right (Just edited) -> edited.importHash `shouldBe` Just (ImportHash "bank-row-1")
         _ -> expectationFailure ("expected Right (Just _), got " <> show sameAccountResult)
 
-      tx2 <- insertInflow conn (acc.id) (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) (Just (ImportHash "bank-row-2")) >>= expectRight
-      movedAccountResult <- updateInflow conn (tx2.id) (otherAcc.id) (fromGregorian 2026 1 1) "Salary" (cents 100)
+      tx2 <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) (Just (ImportHash "bank-row-2")) >>= expectRight
+      movedAccountResult <- updateInflow conn tx2.id otherAcc.id (fromGregorian 2026 1 1) "Salary" (cents 100)
       case movedAccountResult of
         Right (Just edited) -> edited.importHash `shouldBe` Nothing
         _ -> expectationFailure ("expected Right (Just _), got " <> show movedAccountResult)
@@ -331,12 +331,12 @@ transactionCrudSpec = around withTestDb $
     it "updateSpending preserves the import hash on a same-account edit (AUDIT-03.1)" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
       group <- insertCategoryGroup conn "Groceries" >>= expectRight
-      cat <- insertCategory conn (group.id) "Supermarket" >>= expectRight
-      let lines' = TransactionLine (cat.id) (cents (-3000)) :| []
+      cat <- insertCategory conn group.id "Supermarket" >>= expectRight
+      let lines' = TransactionLine cat.id (cents (-3000)) :| []
       tx <-
-        insertSpending conn (acc.id) (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' (Just (ImportHash "bank-row-3"))
+        insertSpending conn acc.id (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' (Just (ImportHash "bank-row-3"))
           >>= expectRight
-      result <- updateSpending conn (tx.id) (acc.id) (fromGregorian 2026 1 6) "Corrected" lines'
+      result <- updateSpending conn tx.id acc.id (fromGregorian 2026 1 6) "Corrected" lines'
       case result of
         Right (Just edited) -> edited.importHash `shouldBe` Just (ImportHash "bank-row-3")
         _ -> expectationFailure ("expected Right (Just _), got " <> show result)
@@ -344,32 +344,32 @@ transactionCrudSpec = around withTestDb $
     it "updateInflow rejects a target id that's actually a different kind of transaction, without changing it (AUDIT-03.2)" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
       group <- insertCategoryGroup conn "Groceries" >>= expectRight
-      cat <- insertCategory conn (group.id) "Supermarket" >>= expectRight
-      let lines' = TransactionLine (cat.id) (cents (-3000)) :| []
-      tx <- insertSpending conn (acc.id) (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' Nothing >>= expectRight
-      result <- updateInflow conn (tx.id) (acc.id) (fromGregorian 2026 1 5) "Hijacked" (cents 100)
+      cat <- insertCategory conn group.id "Supermarket" >>= expectRight
+      let lines' = TransactionLine cat.id (cents (-3000)) :| []
+      tx <- insertSpending conn acc.id (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' Nothing >>= expectRight
+      result <- updateInflow conn tx.id acc.id (fromGregorian 2026 1 5) "Hijacked" (cents 100)
       result `shouldBe` Left TransactionKindMismatch
-      afterAttempt <- getTransaction conn (tx.id)
+      afterAttempt <- getTransaction conn tx.id
       fmap (.categorization) afterAttempt `shouldBe` Just (Categorized lines')
 
     it "updateSpending rejects a target id that's actually an inflow, without changing it (AUDIT-03.2)" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
       group <- insertCategoryGroup conn "Groceries" >>= expectRight
-      cat <- insertCategory conn (group.id) "Supermarket" >>= expectRight
-      tx <- insertInflow conn (acc.id) (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) Nothing >>= expectRight
-      let lines' = TransactionLine (cat.id) (cents (-3000)) :| []
-      result <- updateSpending conn (tx.id) (acc.id) (fromGregorian 2026 1 5) "Hijacked" lines'
+      cat <- insertCategory conn group.id "Supermarket" >>= expectRight
+      tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) Nothing >>= expectRight
+      let lines' = TransactionLine cat.id (cents (-3000)) :| []
+      result <- updateSpending conn tx.id acc.id (fromGregorian 2026 1 5) "Hijacked" lines'
       result `shouldBe` Left TransactionKindMismatch
-      afterAttempt <- getTransaction conn (tx.id)
+      afterAttempt <- getTransaction conn tx.id
       fmap (.categorization) afterAttempt `shouldBe` Just (Inflow (cents 100))
 
     it "updateTransfer rejects a target id that's actually a plain inflow, without changing it (AUDIT-03.2)" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
       otherAcc <- insertAccount conn "Savings Account" Checking "" >>= expectRight
-      tx <- insertInflow conn (acc.id) (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) Nothing >>= expectRight
-      result <- updateTransfer conn (tx.id) (acc.id, otherAcc.id) (fromGregorian 2026 1 1) (cents 100)
+      tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) Nothing >>= expectRight
+      result <- updateTransfer conn tx.id (acc.id, otherAcc.id) (fromGregorian 2026 1 1) (cents 100)
       result `shouldBe` Left TransactionKindMismatch
-      afterAttempt <- getTransaction conn (tx.id)
+      afterAttempt <- getTransaction conn tx.id
       fmap (.categorization) afterAttempt `shouldBe` Just (Inflow (cents 100))
 
     it "insertTransfer rejects a zero or negative amount, without adding rows (AUDIT-08)" $ \conn -> do
@@ -379,7 +379,7 @@ transactionCrudSpec = around withTestDb $
       zeroResult `shouldBe` Left TransferAmountMustBePositive
       negativeResult <- insertTransfer conn (from.id, to.id) (fromGregorian 2026 1 10) Uncleared (cents (-500))
       negativeResult `shouldBe` Left TransferAmountMustBePositive
-      listTransactionsForAccount conn (from.id) >>= (`shouldBe` [])
+      listTransactionsForAccount conn from.id >>= (`shouldBe` [])
 
     it "updateTransfer rejects a zero or negative amount, without changing the original (AUDIT-08)" $ \conn -> do
       from <- insertAccount conn "Checking Account" Checking "" >>= expectRight
@@ -387,14 +387,14 @@ transactionCrudSpec = around withTestDb $
       (legFrom, _legTo) <-
         insertTransfer conn (from.id, to.id) (fromGregorian 2026 1 10) Uncleared (cents 10000)
           >>= expectRight
-      result <- updateTransfer conn (legFrom.id) (from.id, to.id) (fromGregorian 2026 1 11) zeroCents
+      result <- updateTransfer conn legFrom.id (from.id, to.id) (fromGregorian 2026 1 11) zeroCents
       result `shouldBe` Left TransferAmountMustBePositive
-      getTransaction conn (legFrom.id) >>= (`shouldBe` Just legFrom)
+      getTransaction conn legFrom.id >>= (`shouldBe` Just legFrom)
 
     it "insertSpending on an unknown account id returns Left (UnknownAccountId _) instead of throwing a 500 (AUDIT-22)" $ \conn -> do
       group <- insertCategoryGroup conn "Groceries" >>= expectRight
-      cat <- insertCategory conn (group.id) "Supermarket" >>= expectRight
-      let lines' = TransactionLine (cat.id) (cents (-3000)) :| []
+      cat <- insertCategory conn group.id "Supermarket" >>= expectRight
+      let lines' = TransactionLine cat.id (cents (-3000)) :| []
           ghostAccount = AccountId 999999
       result <- insertSpending conn ghostAccount (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' Nothing
       result `shouldBe` Left (UnknownAccountId 999999)
@@ -406,16 +406,16 @@ transactionCrudSpec = around withTestDb $
       let ghostAccount = AccountId 999999
       result <- insertTransfer conn (from.id, ghostAccount) (fromGregorian 2026 1 10) Uncleared (cents 1000)
       result `shouldBe` Left (UnknownAccountId 999999)
-      existing <- listTransactionsForAccount conn (from.id)
+      existing <- listTransactionsForAccount conn from.id
       existing `shouldBe` []
 
     it "insertTransfer onto an already-archived account is rejected, without adding rows (AUDIT-22)" $ \conn -> do
       from <- insertAccount conn "Checking Account" Checking "" >>= expectRight
       to <- insertAccount conn "Savings Account" Checking "" >>= expectRight
-      archiveAccount conn (to.id)
+      archiveAccount conn to.id
       result <- insertTransfer conn (from.id, to.id) (fromGregorian 2026 1 10) Uncleared (cents 1000)
       result `shouldBe` Left ArchivedAccount
-      existing <- listTransactionsForAccount conn (from.id)
+      existing <- listTransactionsForAccount conn from.id
       existing `shouldBe` []
 
     it "insertInflow on an unknown account id returns Left (UnknownAccountId _) instead of throwing, without adding rows (AUDIT-22)" $ \conn -> do
@@ -427,55 +427,55 @@ transactionCrudSpec = around withTestDb $
 
     it "insertInflow onto an already-archived account is rejected, without adding rows (AUDIT-22)" $ \conn -> do
       acc <- insertAccount conn "Old Account" Checking "" >>= expectRight
-      archiveAccount conn (acc.id)
-      result <- insertInflow conn (acc.id) (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) Nothing
+      archiveAccount conn acc.id
+      result <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) Nothing
       result `shouldBe` Left ArchivedAccount
-      existing <- listTransactionsForAccount conn (acc.id)
+      existing <- listTransactionsForAccount conn acc.id
       existing `shouldBe` []
 
     it "updateInflow rejects moving onto a different, newly-archived account, leaving the original row intact (AUDIT-22)" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
       archived <- insertAccount conn "Old Account" Checking "" >>= expectRight
-      archiveAccount conn (archived.id)
-      tx <- insertInflow conn (acc.id) (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) Nothing >>= expectRight
-      result <- updateInflow conn (tx.id) (archived.id) (fromGregorian 2026 1 2) "Moved" (cents 100)
+      archiveAccount conn archived.id
+      tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) Nothing >>= expectRight
+      result <- updateInflow conn tx.id archived.id (fromGregorian 2026 1 2) "Moved" (cents 100)
       result `shouldBe` Left ArchivedAccount
-      afterAttempt <- getTransaction conn (tx.id)
+      afterAttempt <- getTransaction conn tx.id
       afterAttempt `shouldBe` Just tx
-      onArchived <- listTransactionsForAccount conn (archived.id)
+      onArchived <- listTransactionsForAccount conn archived.id
       onArchived `shouldBe` []
 
     it "insertSpending rejects a line naming an already-archived category, without adding rows (AUDIT-22)" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
       group <- insertCategoryGroup conn "Groceries" >>= expectRight
-      cat <- insertCategory conn (group.id) "Supermarket" >>= expectRight
-      archiveCategory conn (cat.id)
-      let lines' = TransactionLine (cat.id) (cents (-3000)) :| []
-      result <- insertSpending conn (acc.id) (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' Nothing
+      cat <- insertCategory conn group.id "Supermarket" >>= expectRight
+      archiveCategory conn cat.id
+      let lines' = TransactionLine cat.id (cents (-3000)) :| []
+      result <- insertSpending conn acc.id (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' Nothing
       result `shouldBe` Left ArchivedCategory
-      existing <- listTransactionsForAccount conn (acc.id)
+      existing <- listTransactionsForAccount conn acc.id
       existing `shouldBe` []
 
     it "updateSpending rejects moving a line onto a different, newly-archived category, but may keep an existing archived one (AUDIT-22/AUDIT-03.3)" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
       group <- insertCategoryGroup conn "Groceries" >>= expectRight
-      kept <- insertCategory conn (group.id) "Supermarket" >>= expectRight
-      freshlyArchived <- insertCategory conn (group.id) "Drugstore" >>= expectRight
-      let originalLines = TransactionLine (kept.id) (cents (-3000)) :| []
-      tx <- insertSpending conn (acc.id) (fromGregorian 2026 1 5) "Supermarket" Uncleared originalLines Nothing >>= expectRight
-      archiveCategory conn (kept.id)
-      archiveCategory conn (freshlyArchived.id)
+      kept <- insertCategory conn group.id "Supermarket" >>= expectRight
+      freshlyArchived <- insertCategory conn group.id "Drugstore" >>= expectRight
+      let originalLines = TransactionLine kept.id (cents (-3000)) :| []
+      tx <- insertSpending conn acc.id (fromGregorian 2026 1 5) "Supermarket" Uncleared originalLines Nothing >>= expectRight
+      archiveCategory conn kept.id
+      archiveCategory conn freshlyArchived.id
       -- keeping the already-archived "kept" category in place still
       -- succeeds (AUDIT-03.3) ...
-      keptResult <- updateSpending conn (tx.id) (acc.id) (fromGregorian 2026 1 6) "Still here" originalLines
+      keptResult <- updateSpending conn tx.id acc.id (fromGregorian 2026 1 6) "Still here" originalLines
       newTx <- case keptResult of
         Right (Just tx') -> pure tx'
         other -> expectationFailure ("expected a successful edit keeping the archived category, got " <> show other) >> error "unreachable"
-      getTransaction conn (newTx.id) >>= (`shouldBe` Just newTx)
+      getTransaction conn newTx.id >>= (`shouldBe` Just newTx)
       -- ... but moving onto "freshlyArchived" instead, a *different*
       -- archived category never on this transaction before, is rejected.
-      let movedLines = TransactionLine (freshlyArchived.id) (cents (-3000)) :| []
-      movedResult <- updateSpending conn (newTx.id) (acc.id) (fromGregorian 2026 1 7) "Moved" movedLines
+      let movedLines = TransactionLine freshlyArchived.id (cents (-3000)) :| []
+      movedResult <- updateSpending conn newTx.id acc.id (fromGregorian 2026 1 7) "Moved" movedLines
       movedResult `shouldBe` Left ArchivedCategory
 
     it "insertTransferWithHashesInTx (bypassing the public wrapper's own guards) still rejects a same-account or non-positive-amount transfer (AUDIT-22)" $ \conn -> do
@@ -485,44 +485,44 @@ transactionCrudSpec = around withTestDb $
       sameAccountResult `shouldBe` Left TransferRequiresDistinctAccounts
       nonPositiveResult <- insertTransferWithHashesInTx conn (acc.id, other.id) (fromGregorian 2026 1 10) Uncleared zeroCents (Nothing, Nothing)
       nonPositiveResult `shouldBe` Left TransferAmountMustBePositive
-      existing <- listTransactionsForAccount conn (acc.id)
+      existing <- listTransactionsForAccount conn acc.id
       existing `shouldBe` []
 
     it "updateSpending rejects moving onto a different, newly-archived account, leaving the original row intact (AUDIT-22: a Left from the precheck rolls back withReplaceable's delete)" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
       archived <- insertAccount conn "Old Account" Checking "" >>= expectRight
-      archiveAccount conn (archived.id)
+      archiveAccount conn archived.id
       group <- insertCategoryGroup conn "Groceries" >>= expectRight
-      cat <- insertCategory conn (group.id) "Supermarket" >>= expectRight
-      let lines' = TransactionLine (cat.id) (cents (-3000)) :| []
-      tx <- insertSpending conn (acc.id) (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' Nothing >>= expectRight
-      result <- updateSpending conn (tx.id) (archived.id) (fromGregorian 2026 1 6) "Moved" lines'
+      cat <- insertCategory conn group.id "Supermarket" >>= expectRight
+      let lines' = TransactionLine cat.id (cents (-3000)) :| []
+      tx <- insertSpending conn acc.id (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' Nothing >>= expectRight
+      result <- updateSpending conn tx.id archived.id (fromGregorian 2026 1 6) "Moved" lines'
       result `shouldBe` Left ArchivedAccount
       -- the original row is still exactly there, not deleted out from
       -- under a rolled-back replacement (the bug AUDIT-22 fixes:
       -- withReplaceable used to commit deleteRowsFor even when
       -- replaceWith/precheck returned a Left).
-      afterAttempt <- getTransaction conn (tx.id)
+      afterAttempt <- getTransaction conn tx.id
       afterAttempt `shouldBe` Just tx
-      onArchived <- listTransactionsForAccount conn (archived.id)
+      onArchived <- listTransactionsForAccount conn archived.id
       onArchived `shouldBe` []
 
     it "reconcileAccountIfMatches reconciles atomically when the cleared balance matches (AUDIT-05)" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
-      tx <- insertInflow conn (acc.id) (fromGregorian 2026 1 1) "Salary" Uncleared (cents 10000) Nothing >>= expectRight
-      setTransactionCleared conn (tx.id)
-      result <- reconcileAccountIfMatches conn (acc.id) (cents 10000)
+      tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 10000) Nothing >>= expectRight
+      setTransactionCleared conn tx.id
+      result <- reconcileAccountIfMatches conn acc.id (cents 10000)
       result `shouldBe` Right ()
-      afterAttempt <- getTransaction conn (tx.id)
+      afterAttempt <- getTransaction conn tx.id
       fmap (.status) afterAttempt `shouldBe` Just Reconciled
 
     it "reconcileAccountIfMatches changes nothing and reports the actual balance on a mismatch (AUDIT-05)" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
-      tx <- insertInflow conn (acc.id) (fromGregorian 2026 1 1) "Salary" Uncleared (cents 10000) Nothing >>= expectRight
-      setTransactionCleared conn (tx.id)
-      result <- reconcileAccountIfMatches conn (acc.id) (cents 9999)
+      tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 10000) Nothing >>= expectRight
+      setTransactionCleared conn tx.id
+      result <- reconcileAccountIfMatches conn acc.id (cents 9999)
       result `shouldBe` Left (cents 10000)
-      afterAttempt <- getTransaction conn (tx.id)
+      afterAttempt <- getTransaction conn tx.id
       fmap (.status) afterAttempt `shouldBe` Just Cleared
 
 -- | Db.Transaction.CorruptRow (Track B §4.1.3): the migrations' own

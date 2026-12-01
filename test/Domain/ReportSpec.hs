@@ -66,7 +66,7 @@ spec = do
             balanceThrough aid month =
               mconcat [ transactionAmount tx | tx <- mmwTransactions w, tx.accountId == aid, dayToYearMonth tx.date <= month ]
         in conjoin
-             [ pt.netWorth === mconcat [ balanceThrough a.id (pt.month) | a <- mmwAccounts w ]
+             [ pt.netWorth === mconcat [ balanceThrough a.id pt.month | a <- mmwAccounts w ]
              | pt <- points
              ]
 
@@ -92,7 +92,7 @@ spec = do
              []         -> counterexample "mmwMonths is never empty (genMultiMonthWorld generates >= 2)" False
              (p0 : rest) ->
                (p0.monthlyChange === Nothing)
-                 .&&. conjoin (zipWith (\prev pt -> pt.monthlyChange === Just (pt.netWorth <> negateCents (prev.netWorth))) points rest)
+                 .&&. conjoin (zipWith (\prev pt -> pt.monthlyChange === Just (pt.netWorth <> negateCents prev.netWorth)) points rest)
 
     it "never filters out an archived account: its historical balance still counts toward every earlier month's net worth" $
       case mkAccount (AccountId 1) "Old Bank" Checking "" of

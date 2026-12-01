@@ -1,0 +1,48 @@
+-- | Single, exhaustive translation of every 'DomainError' constructor
+-- into the message shown to the user (AUDIT-26) — centralizes what
+-- used to be duplicated ad-hoc across 'Api.Accounts'\/'Api.Budget'\/
+-- 'Api.Categories'\/'Api.Recurring'\/'Api.Transactions'. Deliberately
+-- has no wildcard @_ ->@ case: adding a 'DomainError' constructor
+-- without also adding its wording here is a compile error under
+-- @-Werror@ ('-Wincomplete-patterns'), not a silently generic message
+-- at runtime.
+module Api.Error
+  ( domainErrorText
+  ) where
+
+import Data.Text (Text)
+import qualified Data.Text as Text
+
+import Domain.Error (DomainError (..))
+
+-- | See the module header.
+domainErrorText :: DomainError -> Text
+domainErrorText (EmptyName kind) = kind <> " must not be empty."
+domainErrorText (InvalidMonth _) = "Month must be between 1 and 12."
+domainErrorText (InvalidYear _) = "Year must be between 1900 and 2200."
+domainErrorText TransferRequiresDistinctAccounts = "A transfer needs two different accounts."
+domainErrorText TransferRequiresMatchingBudgetStatus =
+  "Cannot transfer between an on-budget and a tracking account."
+domainErrorText CategorizedTransactionRequiresOnBudgetAccount =
+  "Categorized transactions are not allowed on tracking accounts."
+domainErrorText CannotModifyReconciledTransaction = "Cannot modify a reconciled transaction."
+domainErrorText ArchivedCategoryGroup = "Cannot add a category to an archived group."
+domainErrorText TransactionKindMismatch =
+  "This is no longer that kind of transaction; refresh and try again."
+domainErrorText (InvalidCharacters kind) = kind <> " contains invalid characters."
+domainErrorText (NameTooLong kind maxLen) =
+  kind <> " is longer than " <> Text.pack (show maxLen) <> " characters."
+domainErrorText TransferAmountMustBePositive = "Transfer amount must be a positive euro value."
+domainErrorText RecurringAmountMustBePositive = "Amount must be a positive euro value."
+domainErrorText (InvalidExpectedDay _) = "Expected day must be between 1 and 31."
+domainErrorText (InvalidAnchorMonth _) =
+  "Anchor month must be between 1 and 12 for a quarterly or annual rule, and absent for a monthly one."
+domainErrorText ArchivedTargetCategory = "Cannot target an archived category."
+domainErrorText (UnknownAccountId _) = "Unknown account."
+domainErrorText ArchivedAccount = "This account is archived."
+domainErrorText ArchivedCategory = "This category is archived."
+domainErrorText AccountHasNonZeroBalance = "Cannot archive an account with a non-zero balance."
+domainErrorText AccountHasUnreconciledTransactions =
+  "Cannot archive an account with unreconciled transactions."
+domainErrorText CategoryGroupHasActiveCategories =
+  "Cannot archive a group that still has active categories."

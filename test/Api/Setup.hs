@@ -105,7 +105,7 @@ withTestApp =
 -- deliberately sets one of these itself (none do today; "Api.SecuritySpec"
 -- uses 'withRawTestApp' directly instead) is never silently overridden.
 defaultLocalBrowserHeaders :: CsrfToken -> Middleware
-defaultLocalBrowserHeaders csrf app req respond = app (addDefaults req) respond
+defaultLocalBrowserHeaders csrf app req = app (addDefaults req)
   where
     addDefaults r =
       r

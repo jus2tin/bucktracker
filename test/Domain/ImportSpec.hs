@@ -33,7 +33,7 @@ spec = do
           stmt.accountRef `shouldBe` "NL91ABNA0417164300"
           stmt.openingBalance `shouldBe` Just (cents 106000)
           stmt.closingBalance `shouldBe` Just (cents 362744)
-          length (stmt.rows) `shouldBe` 7
+          length stmt.rows `shouldBe` 7
 
     it "case 1: incoming salary SEPA Credit Transfer (+3250.00), payee from Dbtr/Nm" $ do
       rows <- parsedRows camt053Path
@@ -80,7 +80,7 @@ spec = do
           stmt.accountRef `shouldBe` "417164300"
           stmt.openingBalance `shouldBe` Just (cents 106000)
           stmt.closingBalance `shouldBe` Just (cents 362744)
-          length (stmt.rows) `shouldBe` 7
+          length stmt.rows `shouldBe` 7
 
     it "extracts /TRTP/.../NAME/.../REMI/... fields from the slash-tagged description" $ do
       rows <- parsedRows sampleTabPath
@@ -210,7 +210,7 @@ parsedRows path = do
   let parsed = if ".xml" `isSuffix` path then parseCamt053 bytes else parseAbnTab bytes
   case parsed of
     Left err -> fail ("expected a successful parse of " <> path <> ", got " <> show err)
-    Right stmt -> pure (stmt.rows)
+    Right stmt -> pure stmt.rows
   where
     isSuffix suf s = suf == drop (length s - length suf) s
 

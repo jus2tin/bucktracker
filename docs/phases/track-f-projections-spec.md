@@ -5,6 +5,7 @@
 - **Prerequisites:**
   - Track D (`/reports` — [`track-d-reporting-spec.md`](track-d-reporting-spec.md)): `Domain.Report.BasisPoints`, `NetWorthPoint`, `Api.Svg` zero-JS inline `<svg>` helpers.
   - Track E (`/recurring` — [`track-e-recurring-spec.md`](track-e-recurring-spec.md)): `Domain.Recurring.RecurringRule`, `is_fixed_obligation`, monthly fixed-obligation baseline & sinking-fund accruals.
+  - Wave 3 (`AUDIT-29`–`AUDIT-35`, notably trigger-based `0005_schema_check_constraints.sql` ahead of Track F's `0006_forecast_scenarios.sql`) & **Storage Decoupling Level 1** ([`storage-decoupling-level1-spec.md`](storage-decoupling-level1-spec.md)) so `Api.Forecast` is built directly against the opaque `Db.Handle` boundary with zero `Database.SQLite.*` imports.
 - **Related Decisions:** [`DECISIONS.md` §§3–5, §10, §12–13](../../DECISIONS.md), [`docs/phases/phase-02-hardening-and-forecasting.md`](phase-02-hardening-and-forecasting.md)
 
 ---

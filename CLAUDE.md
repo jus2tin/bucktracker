@@ -14,10 +14,10 @@ Bucktracker uses an explicit two-model workflow: **Claude (Developer)** writes a
 - `migrations/*.sql` — Numbered SQLite schema migrations.
 - `test/**/*.hs` — All `hspec` / `QuickCheck` specs (`*Spec.hs`), test harnesses (`Setup.hs`), and generators (`Gen.hs`).
 - `static/**` — Vendored and local `.css` / `.js` assets (`app.js`, `app.css`, `pico.min.css`, `htmx.min.js`, `alpine-csp.min.js`).
-- `package.yaml` (plus hpack-generated `bucktracker.cabal`) and `stack.yaml`.
+- `package.yaml` (plus hpack-generated `bucktracker.cabal`) and `stack.yaml`. *(Whenever you add or remove a language extension in `package.yaml`, flag `.hlint.yaml`'s `arguments:` list in your status update so Carbon keeps HLint's parser extensions in sync.)*
 
 ### Forbidden Paths (Hands Off Unless Explicitly Prompted)
-- **Do NOT create or edit Markdown documentation:** `docs/**`, `CHANGELOG.md`, `DECISIONS.md`, `ARCHITECTURE.md`, `README.md`, `GEMINI.md`, or `.github/workflows/*` unless a prompt explicitly asks you to.
+- **Do NOT create or edit Markdown documentation or Architect CI/lint config:** `docs/**`, `CHANGELOG.md`, `DECISIONS.md`, `ARCHITECTURE.md`, `README.md`, `GEMINI.md`, `.github/workflows/*`, or `.hlint.yaml` unless a prompt explicitly asks you to.
 - Carbon updates `ARCHITECTURE.md`, `DECISIONS.md`, `CHANGELOG.md`, and `docs/handoffs/*` after your commits. Read `docs/phases/*` (specs), `docs/reviews/*` (audit tickets), `ARCHITECTURE.md`, and `DECISIONS.md` as read-only inputs.
 
 ## Tech Stack & Libraries
@@ -43,10 +43,11 @@ Bucktracker uses an explicit two-model workflow: **Claude (Developer)** writes a
 - **Total functions only:** NEVER use `head`, `tail`, `fromJust`, `read`, or `error` in production code. Use pattern matching, `Maybe`, `Either`, or `NonEmpty`.
 - **Type safety:** Use `newtype` wrappers for IDs (`AccountId`, `CategoryId`, `CategoryGroupId`, `TransactionId`, `TransferId`) and money amounts (`Cents` as `Int64`, NEVER `Double` or `Float` for currency). Make illegal states unrepresentable wherever possible (e.g. `NonEmpty` for split lines) instead of validating them.
 - **Invariant Encapsulation & Record Dot Access:** On smart-constructor-guarded domain types (`mk*`, `validate*`, `unsafeReconstruct*`), NEVER export raw constructors `(..)` or raw record field selectors (exporting field labels leaks unvalidated record-update syntax `r { field = ... }`). Keep internal fields `_`-prefixed and unexported with `NoFieldSelectors`, expose explicit read-only `GHC.Records.HasField` instances (`rule.amount`, `acc.name`, `tx.id`) for invariant-bearing types, and use `DuplicateRecordFields` + `NoFieldSelectors` with unprefixed fields on pure non-invariant DTO, budget-view, report, and import records instead of prefix-soup accessors (`rr*`, `acc*`, `cat*`, `tx*`, etc.).
-- **Language extensions:** `language: GHC2021` + `default-extensions`: `OverloadedStrings`, `StrictData`, `DeriveGeneric`, `DataKinds`, `TypeOperators`, `DerivingStrategies`, `DerivingVia`, `DeriveAnyClass` (in `package.yaml`).
+- **Language extensions:** `language: GHC2021` + `default-extensions`: `OverloadedStrings`, `StrictData`, `DeriveGeneric`, `DataKinds`, `TypeOperators`, `DerivingStrategies`, `DerivingVia`, `DeriveAnyClass`, `OverloadedRecordDot` (in `package.yaml`).
 - **Compiler flags:** `-Wall -Wmissing-export-lists -Wunused-packages -Werror` both locally and in CI (zero warnings permitted).
-- **Error handling:** Use `ExceptT` / `ServantError` only in the API layer; in the domain, pure `Either DomainError a` (see `src/Domain/Error.hs`), or, where a value can never be invalid, a plain total function.
+- **Error handling:** Keep `ServantError` strictly in the API layer (`Api.*`, alongside `ExceptT Text IO` for flat form/handler pipelines); in `Domain.*`, return pure `Either DomainError a` (see `src/Domain/Error.hs`) or use pure `ExceptT DomainError Identity` / `MaybeT` (`hoistEither`, `hoistMaybe`) to flatten validation pipelines (and plain total functions where invalid inputs are impossible); in `Db.*`, use `ExceptT DomainError IO` (`withImmediateTransactionE` / `withWriteTxE`) for transactional writes (`D-1A` / `D-2A`).
 - **In-code Haddock comments:** Every exported function in `src/Domain/` and `src/Db/` gets a Haddock comment (`-- |`) explaining *why* it exists and any invariant it upholds — not what it does (the type signature + name already say that).
+- **Module Size & Comment Discipline:** Keep concepts simple, cohesive, and contained (e.g., views in `Api.View.*`, thin HTTP handlers, flat `ExceptT` validation). Any LOC targets mentioned in tickets (~150–250 LOC) are soft structural guidelines only — **never** trim meaningful "why" comments, invariant rationale, or Haddocks to shorten a file (only drop genuinely redundant or stale prose). Prefer a larger well-commented file over a stripped-down short one; if a well-structured module still runs large, keep the good comments and flag it in your status update as a candidate for a future planned refactor.
 
 ## Execution, Build & Token Hygiene
 - **Direct spec/ticket execution:** Execute assigned `docs/phases/*` steps and `docs/reviews/*` `AUDIT-NN` tickets directly into atomic commits.

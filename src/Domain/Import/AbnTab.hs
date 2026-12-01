@@ -148,8 +148,8 @@ parseSlashTagged desc =
     trtp = look "TRTP"
     remittancePieces =
       [r | Just r <- [remi], not (Text.null r)]
-        ++ [("Ref: " <> e) | Just e <- [eref], not (Text.null e), e /= "NOTPROVIDED"]
-        ++ [("Mandate: " <> m) | Just m <- [marf], not (Text.null m)]
+        ++ ["Ref: " <> e | Just e <- [eref], not (Text.null e), e /= "NOTPROVIDED"]
+        ++ ["Mandate: " <> m | Just m <- [marf], not (Text.null m)]
     remittance
       | not (null remittancePieces) = Text.intercalate " — " remittancePieces
       | otherwise = fromMaybe "" trtp

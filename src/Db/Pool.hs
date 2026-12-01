@@ -116,7 +116,7 @@ withConnection = withResource
 -- otherwise that blocks on Windows on a still-open handle.
 closePool :: Pool Connection -> IO ()
 closePool pool = do
-  _ <- tryAny (withResource pool (\conn -> execute_ conn "PRAGMA wal_checkpoint(TRUNCATE)"))
+  _ <- tryAny (withResource pool (`execute_` "PRAGMA wal_checkpoint(TRUNCATE)"))
   destroyAllResources pool
 
 -- | Why 'openExistingForMaintenance' refused to open @dbPath@.
