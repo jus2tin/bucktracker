@@ -294,3 +294,43 @@ spec = around withTestDbConn $
         reorderCategory conn (CategoryId 999999) MoveUp
         catsAfter <- listCategoriesInGroup conn group.id
         map (.name) catsAfter `shouldBe` ["First"]
+
+      it "UX1-01: MoveUp skips an archived middle sibling group, swapping directly with the next active one" $ \conn -> do
+        _ <- insertCategoryGroup conn "A" >>= expectRight
+        gB <- insertCategoryGroup conn "B" >>= expectRight
+        gC <- insertCategoryGroup conn "C" >>= expectRight
+        archiveCategoryGroup conn gB.id
+        reorderCategoryGroup conn gC.id MoveUp
+        groupsAfter <- listCategoryGroups conn
+        map (.name) groupsAfter `shouldBe` ["C", "B", "A"]
+
+      it "UX1-01: reordering an already-archived group is a no-op" $ \conn -> do
+        _ <- insertCategoryGroup conn "A" >>= expectRight
+        gB <- insertCategoryGroup conn "B" >>= expectRight
+        _ <- insertCategoryGroup conn "C" >>= expectRight
+        archiveCategoryGroup conn gB.id
+        reorderCategoryGroup conn gB.id MoveUp
+        reorderCategoryGroup conn gB.id MoveDown
+        groupsAfter <- listCategoryGroups conn
+        map (.name) groupsAfter `shouldBe` ["A", "B", "C"]
+
+      it "UX1-01: MoveUp skips an archived middle sibling category, swapping directly with the next active one" $ \conn -> do
+        group <- insertCategoryGroup conn "Group" >>= expectRight
+        _ <- insertCategory conn group.id "A" >>= expectRight
+        catB <- insertCategory conn group.id "B" >>= expectRight
+        catC <- insertCategory conn group.id "C" >>= expectRight
+        archiveCategory conn catB.id
+        reorderCategory conn catC.id MoveUp
+        catsAfter <- listCategoriesInGroup conn group.id
+        map (.name) catsAfter `shouldBe` ["C", "B", "A"]
+
+      it "UX1-01: reordering an already-archived category is a no-op" $ \conn -> do
+        group <- insertCategoryGroup conn "Group" >>= expectRight
+        _ <- insertCategory conn group.id "A" >>= expectRight
+        catB <- insertCategory conn group.id "B" >>= expectRight
+        _ <- insertCategory conn group.id "C" >>= expectRight
+        archiveCategory conn catB.id
+        reorderCategory conn catB.id MoveUp
+        reorderCategory conn catB.id MoveDown
+        catsAfter <- listCategoriesInGroup conn group.id
+        map (.name) catsAfter `shouldBe` ["A", "B", "C"]

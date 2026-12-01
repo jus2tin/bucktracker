@@ -114,14 +114,23 @@ renameCategoryGroup dbConn gid name = case nonEmptyName "category group" name of
     execute (unwrapDbConn dbConn) "UPDATE category_groups SET name = ? WHERE id = ?" (validName, gid)
     pure (Right ())
 
--- | Swaps @sort_order@ between @gid@ and its nearest sibling in @dir@'s
--- direction (Track UX Step UX-1), atomically so a concurrent reorder
--- can never see the two groups momentarily sharing the same
--- @sort_order@. A no-op — not an error — on an unknown id, or one
--- already first ('MoveUp') \/ last ('MoveDown').
+-- | Swaps @sort_order@ between @gid@ and its nearest *active* sibling in
+-- @dir@'s direction (Track UX Step UX-1\/UX1-01), atomically so a
+-- concurrent reorder can never see the two groups momentarily sharing
+-- the same @sort_order@. Archived rows are excluded from the sibling
+-- search (@\/budget@ hides them from Step UX-3 onward, so a one-click
+-- move should jump straight to the next *visible* sibling instead of
+-- silently swapping with an invisible archived one in between) — this
+-- also makes reordering an already-archived @gid@ a clean no-op
+-- ('findIndex' simply never finds it), and @sort_order@ stays strictly
+-- unique throughout. A no-op — not an error — otherwise unknown id, or
+-- one already first ('MoveUp') \/ last ('MoveDown') among the active
+-- rows.
 reorderCategoryGroup :: DbConn -> CategoryGroupId -> ReorderDirection -> IO ()
 reorderCategoryGroup dbConn gid dir = withImmediateTransaction conn $ do
-  rows <- query_ conn "SELECT id, sort_order FROM category_groups ORDER BY sort_order, id" :: IO [(CategoryGroupId, Int)]
+  rows <-
+    query_ conn "SELECT id, sort_order FROM category_groups WHERE archived_at IS NULL ORDER BY sort_order, id"
+      :: IO [(CategoryGroupId, Int)]
   swapSortOrder conn "UPDATE category_groups SET sort_order = ? WHERE id = ?" dir gid rows
   where
     conn = unwrapDbConn dbConn
@@ -208,12 +217,14 @@ renameCategory dbConn cid name = case nonEmptyName "category" name of
     execute (unwrapDbConn dbConn) "UPDATE categories SET name = ? WHERE id = ?" (validName, cid)
     pure (Right ())
 
--- | Swaps @sort_order@ between @cid@ and its nearest sibling *within the
--- same group* in @dir@'s direction — see 'reorderCategoryGroup'. A
--- no-op on an unknown id (including one with no group, which can't
--- actually occur given 'insertCategory''s own 'ArchivedCategoryGroup'
--- guard, but 'findIndex' below already handles it as "not found" rather
--- than needing a separate case).
+-- | Swaps @sort_order@ between @cid@ and its nearest *active* sibling
+-- *within the same group* in @dir@'s direction — see
+-- 'reorderCategoryGroup' for why archived siblings (and an archived
+-- @cid@ itself) are excluded from the search. A no-op on an unknown id
+-- (including one with no group, which can't actually occur given
+-- 'insertCategory''s own 'ArchivedCategoryGroup' guard, but 'findIndex'
+-- below already handles it as "not found" rather than needing a
+-- separate case).
 reorderCategory :: DbConn -> CategoryId -> ReorderDirection -> IO ()
 reorderCategory dbConn cid dir = withImmediateTransaction conn $ do
   maybeGroupId <- categoryGroupIdOf conn cid
@@ -221,7 +232,10 @@ reorderCategory dbConn cid dir = withImmediateTransaction conn $ do
     Nothing -> pure ()
     Just gid -> do
       rows <-
-        query conn "SELECT id, sort_order FROM categories WHERE group_id = ? ORDER BY sort_order, id" (Only gid)
+        query
+          conn
+          "SELECT id, sort_order FROM categories WHERE group_id = ? AND archived_at IS NULL ORDER BY sort_order, id"
+          (Only gid)
           :: IO [(CategoryId, Int)]
       swapSortOrder conn "UPDATE categories SET sort_order = ? WHERE id = ?" dir cid rows
   where
