@@ -18,7 +18,6 @@ import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
 import Api.Form (ensure, hoistMaybe)
-import Api.Html (errorBanner, successBanner)
 import Api.Monad
   ( AppM
   , ConnM
@@ -31,7 +30,7 @@ import Api.Monad
   )
 import Api.Money (centsToEuroText, parseSignedEuros)
 import Api.View.Accounts (accountsContent)
-import Api.View.Common (accountsStripAside, pageOrFragmentWithStrip)
+import Api.View.Common (accountsStripAsideWithBanner, pageOrFragmentWithStrip)
 import qualified Db.Account as Db
 import qualified Db.Transaction as Db
 import Domain.Error (DomainError (EmptyName))
@@ -222,9 +221,11 @@ createBackupHandler hx = do
 -- entirely — Track UX Step UX-2), the request's own @hx-target@ is
 -- @#accounts-strip@ itself, not @#accounts-content@ (which may not
 -- even exist in that page's DOM), so the response has to *be* the
--- strip — any banner riding alongside it, since 'accountsStripAside'\'s
--- own signature deliberately has no banner slot of its own. Every read
--- here shares one read snapshot per 'db' call
+-- strip, with any banner rendered *inside* it via
+-- 'Api.View.Common.accountsStripAsideWithBanner' (UX2-01) rather than
+-- as a sibling the one @\<aside\>@ swap would otherwise leave stacked
+-- above it on every subsequent reconcile. Every read here shares one
+-- read snapshot per 'db' call
 -- ('Db.Transaction.loadAccountsSnapshot'\/'loadAccountsStripSnapshot',
 -- Track B §1.4/DECOUPLE-01), both against the one connection
 -- 'withConnEnv' already checked out for this request.
@@ -236,5 +237,5 @@ renderFragment hx returnToSel err successMsg = do
   stripItems <- db Db.loadAccountsStripSnapshot
   pure $ case (hx, returnToSel) of
     (Just "true", Just "accounts-strip") ->
-      errorBanner err <> successBanner successMsg <> accountsStripAside False csrf stripItems
+      accountsStripAsideWithBanner False csrf err successMsg stripItems
     _ -> pageOrFragmentWithStrip csrf hx "Accounts" stripItems (accountsContent csrf err successMsg canBackUp accounts txs)

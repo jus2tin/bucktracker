@@ -15,6 +15,7 @@ module Api.View.Common
 
     -- * Persistent Accounts Strip (Track UX Step UX-2)
   , accountsStripAside
+  , accountsStripAsideWithBanner
   , pageWithStrip
   , pageOrFragmentWithStrip
   , reconcileForm
@@ -49,12 +50,14 @@ import Lucid.Base (makeAttribute)
 import Api.Html
   ( ariaLabel_
   , csrfForm_
+  , errorBanner
   , hxConfirm_
   , hxPost_
   , hxSwap_
   , hxSwapOob_
   , hxTarget_
   , pageShell
+  , successBanner
   , xData_
   , xModel_
   , xOn_
@@ -168,10 +171,25 @@ pageOrFragmentWithStrip csrf _             title items content = pageWithStrip c
 -- second @\<nav\>@: fragment-vs-page tests tell the two apart by that
 -- element's absence). @isOob@ attaches @hx-swap-oob="outerHTML"@ so
 -- this same markup can also ride along, out-of-band, inside an
--- unrelated HTMX response (see 'pageOrFragmentWithStrip').
+-- unrelated HTMX response (see 'pageOrFragmentWithStrip'). No banner
+-- slot of its own — see 'accountsStripAsideWithBanner'.
 accountsStripAside :: Bool -> CsrfToken -> [AccountStripItem] -> Html ()
-accountsStripAside isOob csrf items =
+accountsStripAside isOob csrf = accountsStripAsideWithBanner isOob csrf Nothing Nothing
+
+-- | Like 'accountsStripAside', but with @errorBanner err <> successBanner
+-- successMsg@ rendered *inside* @\<aside id="accounts-strip"\>@, before
+-- the @.strip-group@s (UX2-01) — so a response whose own @hx-target@ is
+-- @#accounts-strip@ itself (reconciling from the strip's own drawer,
+-- 'Api.Accounts.reconcileAccountHandler') carries exactly one root
+-- element to swap via @hx-swap="outerHTML"@, instead of a banner
+-- sibling that would otherwise stack up above the strip on every
+-- subsequent swap (each one only ever replacing the @\<aside\>@ it
+-- lands inside of, never the stray banner left outside it).
+accountsStripAsideWithBanner :: Bool -> CsrfToken -> Maybe Text -> Maybe Text -> [AccountStripItem] -> Html ()
+accountsStripAsideWithBanner isOob csrf err successMsg items =
   aside_ (id_ "accounts-strip" : [hxSwapOob_ "outerHTML" | isOob]) $ do
+    errorBanner err
+    successBanner successMsg
     stripGroup "On-Budget" csrf (filter (\i -> Account.isOnBudget i.account && not (Account.isArchived i.account)) items)
     stripGroup "Tracking" csrf (filter (\i -> not (Account.isOnBudget i.account) && not (Account.isArchived i.account)) items)
     stripGroup "Archived" csrf (filter (Account.isArchived . (.account)) items)

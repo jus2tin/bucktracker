@@ -1,9 +1,12 @@
 module Api.AccountsSpec (spec) where
 
 import Api.Setup (bodyContains, bodyContainsCI, postHtmlFormHx, withTestApp)
+import qualified Data.Text.Lazy as TL
+import qualified Data.Text.Lazy.Encoding as TLE
+import qualified Data.Text.Encoding.Error as TextEncodingError
 import Data.Time (getCurrentTime, showGregorian, utctDay)
 import Network.HTTP.Types (hLocation)
-import Network.Wai.Test (simpleHeaders)
+import Network.Wai.Test (SResponse (simpleBody), simpleHeaders)
 import Test.Hspec
 import Test.Hspec.Wai
 
@@ -217,3 +220,23 @@ spec = withTestApp $ do
       liftIO (bodyContains "id=\"accounts-strip\"" response `shouldBe` True)
       liftIO (bodyContains "<nav" response `shouldBe` False)
       liftIO (bodyContains "id=\"accounts-content\"" response `shouldBe` False)
+
+    it "reconciling from the strip with a mismatched statement balance wraps its error banner *inside* <aside id=\"accounts-strip\">, as a single-root response (UX2-01)" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      today <- liftIO (showGregorian . utctDay <$> getCurrentTime)
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("inflowAccountId", "1"), ("inflowDate", today), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+      _ <- postHtmlForm "/transactions/1/clear" []
+      response <-
+        postHtmlFormHx "/accounts/1/reconcile" [("statementBalance", "999.00"), ("returnTo", "accounts-strip")]
+      liftIO (bodyStartsWith "<aside id=\"accounts-strip\"" response `shouldBe` True)
+      liftIO (bodyContains "Nothing was changed" response `shouldBe` True)
+
+-- | Whether the response body starts with @needle@ (UX2-01: a single
+-- root element, never a banner rendered as a stray sibling *before*
+-- @\<aside id="accounts-strip"\>@) — same lenient-UTF-8 decoding as
+-- 'Api.Setup.bodyContains'.
+bodyStartsWith :: String -> SResponse -> Bool
+bodyStartsWith needle = (TL.pack needle `TL.isPrefixOf`) . TLE.decodeUtf8With TextEncodingError.lenientDecode . simpleBody

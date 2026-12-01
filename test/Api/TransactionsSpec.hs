@@ -614,7 +614,7 @@ spec = withTestApp $ do
           [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary\tBonus"), ("inflowAmount", "100.00")]
       liftIO (bodyContains "Invalid payee" response `shouldBe` True)
 
-  describe "GET /transactions/quick-add (Track UX Step UX-2)" $
+  describe "GET /transactions/quick-add (Track UX Step UX-2)" $ do
     it "returns 200 with the three csrfForm_ entry forms and zero <nav>" $ do
       response <- get "/transactions/quick-add"
       liftIO (simpleStatus response `shouldBe` status200)
@@ -624,6 +624,14 @@ spec = withTestApp $ do
       liftIO (bodyContains "/transactions/inflow" response `shouldBe` True)
       liftIO (bodyContains "/transactions/spending" response `shouldBe` True)
       liftIO (bodyContains "/transactions/transfer" response `shouldBe` True)
+
+    it "uses quick-add-expense-details (not new-expense-details), already open (UX2-02)" $ do
+      response <- get "/transactions/quick-add"
+      liftIO (bodyContains "id=\"quick-add-expense-details\"" response `shouldBe` True)
+      liftIO (bodyContains "id=\"new-expense-details\"" response `shouldBe` False)
+      liftIO (bodyContains "id=\"quick-add-expense-details\" class=\"entry-drawer\" name=\"quick-add-drawer\" open" response `shouldBe` True)
+      liftIO (bodyContains "id=\"quick-add-inflow-details\"" response `shouldBe` True)
+      liftIO (bodyContains "id=\"quick-add-transfer-details\"" response `shouldBe` True)
 
   describe "persistent Accounts Strip OOB updates (Track UX Step UX-2)" $
     it "an HTMX POST /transactions/spending carries an out-of-band #accounts-strip update" $ do

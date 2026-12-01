@@ -115,13 +115,35 @@ quickAddHiddenField :: Bool -> Html ()
 quickAddHiddenField True  = input_ [type_ "hidden", name_ "quickAddSource", value_ "quick-add"]
 quickAddHiddenField False = mempty
 
+-- | A distinct @id@ for the quick-add dialog's own copy of a drawer
+-- (UX2-02): opened from a page other than @\/transactions@, or from
+-- @\/transactions@ itself via the global @+Transaction@ button, this
+-- is a *second* copy of the same drawer the toolbar already renders as
+-- @new-\<suffix\>-details@ — giving it @quick-add-\<suffix\>-details@
+-- instead keeps the DOM free of duplicate ids when both are present at
+-- once.
+drawerId :: Bool -> Text -> Attribute
+drawerId True  suffix = id_ ("quick-add-" <> suffix <> "-details")
+drawerId False suffix = id_ ("new-" <> suffix <> "-details")
+
+-- | The native exclusive-@\<details\>@ grouping ('openEntryDrawer' in
+-- @static\/app.js@, and any browser with
+-- @HTMLDetailsElement.prototype.name@ support) — the quick-add
+-- dialog's own three drawers group only amongst themselves
+-- (@"quick-add-drawer"@), never alongside the toolbar's @"entry-drawer"@
+-- group on @\/transactions@ (UX2-02): opening one must not silently
+-- close the other copy sitting in the dialog, or vice versa.
+drawerGroupName :: Bool -> Attribute
+drawerGroupName True  = name_ "quick-add-drawer"
+drawerGroupName False = name_ "entry-drawer"
+
 -- | Wrapped in @\<details\>@ (id @new-inflow-details@, targeted by the
 -- @i@ keyboard shortcut in @static/app.js@) rather than a
 -- @\<dialog\>@: plain, native, no JS needed for open/close, no focus-
 -- trap to get wrong.
 newInflowForm :: CsrfToken -> Bool -> Day -> [Account] -> Html ()
 newInflowForm csrf isQuickAdd today accounts =
-  details_ [id_ "new-inflow-details", class_ "entry-drawer", name_ "entry-drawer"] $ do
+  details_ [drawerId isQuickAdd "inflow", class_ "entry-drawer", drawerGroupName isQuickAdd] $ do
     summary_ [role_ "button", class_ "secondary outline"] ("+ New Inflow " <> kbd_ "i")
     csrfForm_
       csrf
@@ -166,10 +188,14 @@ editInflowForm csrf accounts tx amt =
 -- "Receipt total" field is never submitted (no @name@ attribute): it
 -- only feeds the live client-side "Unallocated" calculation.
 -- Wrapped in @\<details\>@ (id @new-expense-details@, the @n@ keyboard
--- shortcut) — see 'newInflowForm'.
+-- shortcut) — see 'newInflowForm'. Rendered already @open_@ when
+-- @isQuickAdd@ (UX2-02): the quick-add dialog has no other content to
+-- show first, so starting collapsed would leave @static\/app.js@'s
+-- @htmx:afterSwap@ focus call landing on a hidden field inside a
+-- closed @\<details\>@ instead of a visible one.
 newSpendingForm :: CsrfToken -> Bool -> Day -> [Account] -> [Category] -> Html ()
 newSpendingForm csrf isQuickAdd today accounts categories =
-  details_ [id_ "new-expense-details", class_ "entry-drawer", name_ "entry-drawer"] $ do
+  details_ (expenseDrawerAttrs ++ [open_ "" | isQuickAdd]) $ do
     summary_ [role_ "button", class_ "outline"] ("+ New Expense " <> kbd_ "n")
     csrfForm_
       csrf
@@ -196,6 +222,8 @@ newSpendingForm csrf isQuickAdd today accounts categories =
         button_ [type_ "button", class_ "secondary outline btn-sm", xOn_ "click" "addLine()"] "+ Add split line"
         p_ [xText_ "remainingLabel"] ""
         button_ [type_ "submit"] "Add expense"
+  where
+    expenseDrawerAttrs = [drawerId isQuickAdd "expense", class_ "entry-drawer", drawerGroupName isQuickAdd]
 
 -- | The same shape as 'newSpendingForm', pre-filled (one row per
 -- existing split line) and pointed at @edit-spending@ instead of
@@ -249,7 +277,7 @@ splitLineRow categories prefill =
 -- keyboard shortcut) — see 'newInflowForm'.
 newTransferForm :: CsrfToken -> Bool -> Day -> [Account] -> Html ()
 newTransferForm csrf isQuickAdd today accounts =
-  details_ [id_ "new-transfer-details", class_ "entry-drawer", name_ "entry-drawer"] $ do
+  details_ [drawerId isQuickAdd "transfer", class_ "entry-drawer", drawerGroupName isQuickAdd] $ do
     summary_ [role_ "button", class_ "secondary outline"] ("+ New Transfer " <> kbd_ "t")
     csrfForm_
       csrf
