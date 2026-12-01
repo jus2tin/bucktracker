@@ -12,12 +12,16 @@ import Db.Category
   , listCategories
   , listCategoriesInGroup
   , listCategoryGroups
+  , renameCategory
+  , renameCategoryGroup
+  , reorderCategory
+  , reorderCategoryGroup
   , unarchiveCategory
   , unarchiveCategoryGroup
   )
 import Db.Recurring (archiveRecurringRule, insertRecurringRule)
 import Db.Setup (expectRight, withTestDbConn)
-import Domain.Category (isArchivedCategory, isArchivedGroup)
+import Domain.Category (ReorderDirection (MoveDown, MoveUp), isArchivedCategory, isArchivedGroup)
 import Domain.Error
   ( DomainError
       ( ArchivedCategoryGroup
@@ -30,7 +34,7 @@ import Domain.Error
 import Domain.Recurring (RecurringRuleDraft (..), mkRecurringSchedule)
 import Domain.Types
   ( CategoryGroupId (CategoryGroupId)
-  , CategoryId
+  , CategoryId (CategoryId)
   , RecurringCadence (CadenceMonthly)
   , YearMonth
   , cents
@@ -193,3 +197,100 @@ spec = around withTestDbConn $
         result `shouldBe` Right ()
         catsAfter <- listCategories conn
         map isArchivedCategory catsAfter `shouldBe` [True]
+
+    describe "renameCategoryGroup/renameCategory (Track UX Step UX-1)" $ do
+      it "renames a category group to a valid name" $ \conn -> do
+        group <- insertCategoryGroup conn "Old Name" >>= expectRight
+        result <- renameCategoryGroup conn group.id "New Name"
+        result `shouldBe` Right ()
+        groupsAfter <- listCategoryGroups conn
+        map (.name) groupsAfter `shouldBe` ["New Name"]
+
+      it "rejects renaming a category group to an empty name, leaving it unchanged" $ \conn -> do
+        group <- insertCategoryGroup conn "Old Name" >>= expectRight
+        result <- renameCategoryGroup conn group.id ""
+        result `shouldBe` Left (EmptyName "category group")
+        groupsAfter <- listCategoryGroups conn
+        map (.name) groupsAfter `shouldBe` ["Old Name"]
+
+      it "renames a category to a valid name" $ \conn -> do
+        group <- insertCategoryGroup conn "Group" >>= expectRight
+        cat <- insertCategory conn group.id "Old Name" >>= expectRight
+        result <- renameCategory conn cat.id "New Name"
+        result `shouldBe` Right ()
+        catsAfter <- listCategories conn
+        map (.name) catsAfter `shouldBe` ["New Name"]
+
+      it "rejects renaming a category to a whitespace-only name, leaving it unchanged" $ \conn -> do
+        group <- insertCategoryGroup conn "Group" >>= expectRight
+        cat <- insertCategory conn group.id "Old Name" >>= expectRight
+        result <- renameCategory conn cat.id "   "
+        result `shouldBe` Left (EmptyName "category")
+        catsAfter <- listCategories conn
+        map (.name) catsAfter `shouldBe` ["Old Name"]
+
+    describe "reorderCategoryGroup/reorderCategory (Track UX Step UX-1)" $ do
+      it "swaps sort_order with the previous sibling on MoveUp" $ \conn -> do
+        _ <- insertCategoryGroup conn "First" >>= expectRight
+        g2 <- insertCategoryGroup conn "Second" >>= expectRight
+        reorderCategoryGroup conn g2.id MoveUp
+        groupsAfter <- listCategoryGroups conn
+        map (.name) groupsAfter `shouldBe` ["Second", "First"]
+
+      it "swaps sort_order with the next sibling on MoveDown" $ \conn -> do
+        g1 <- insertCategoryGroup conn "First" >>= expectRight
+        _ <- insertCategoryGroup conn "Second" >>= expectRight
+        reorderCategoryGroup conn g1.id MoveDown
+        groupsAfter <- listCategoryGroups conn
+        map (.name) groupsAfter `shouldBe` ["Second", "First"]
+
+      it "is a no-op moving the first group up" $ \conn -> do
+        g1 <- insertCategoryGroup conn "First" >>= expectRight
+        _ <- insertCategoryGroup conn "Second" >>= expectRight
+        reorderCategoryGroup conn g1.id MoveUp
+        groupsAfter <- listCategoryGroups conn
+        map (.name) groupsAfter `shouldBe` ["First", "Second"]
+
+      it "is a no-op moving the last group down" $ \conn -> do
+        _ <- insertCategoryGroup conn "First" >>= expectRight
+        g2 <- insertCategoryGroup conn "Second" >>= expectRight
+        reorderCategoryGroup conn g2.id MoveDown
+        groupsAfter <- listCategoryGroups conn
+        map (.name) groupsAfter `shouldBe` ["First", "Second"]
+
+      it "is a no-op for an unknown group id" $ \conn -> do
+        _ <- insertCategoryGroup conn "First" >>= expectRight
+        reorderCategoryGroup conn (CategoryGroupId 999999) MoveUp
+        groupsAfter <- listCategoryGroups conn
+        map (.name) groupsAfter `shouldBe` ["First"]
+
+      it "swaps a category's sort_order with its sibling in the same group" $ \conn -> do
+        group <- insertCategoryGroup conn "Group" >>= expectRight
+        _ <- insertCategory conn group.id "First" >>= expectRight
+        cat2 <- insertCategory conn group.id "Second" >>= expectRight
+        reorderCategory conn cat2.id MoveUp
+        catsAfter <- listCategoriesInGroup conn group.id
+        map (.name) catsAfter `shouldBe` ["Second", "First"]
+
+      it "is a no-op moving the first category in a group up" $ \conn -> do
+        group <- insertCategoryGroup conn "Group" >>= expectRight
+        cat1 <- insertCategory conn group.id "First" >>= expectRight
+        _ <- insertCategory conn group.id "Second" >>= expectRight
+        reorderCategory conn cat1.id MoveUp
+        catsAfter <- listCategoriesInGroup conn group.id
+        map (.name) catsAfter `shouldBe` ["First", "Second"]
+
+      it "is a no-op moving the last category in a group down" $ \conn -> do
+        group <- insertCategoryGroup conn "Group" >>= expectRight
+        _ <- insertCategory conn group.id "First" >>= expectRight
+        cat2 <- insertCategory conn group.id "Second" >>= expectRight
+        reorderCategory conn cat2.id MoveDown
+        catsAfter <- listCategoriesInGroup conn group.id
+        map (.name) catsAfter `shouldBe` ["First", "Second"]
+
+      it "is a no-op for an unknown category id" $ \conn -> do
+        group <- insertCategoryGroup conn "Group" >>= expectRight
+        _ <- insertCategory conn group.id "First" >>= expectRight
+        reorderCategory conn (CategoryId 999999) MoveUp
+        catsAfter <- listCategoriesInGroup conn group.id
+        map (.name) catsAfter `shouldBe` ["First"]

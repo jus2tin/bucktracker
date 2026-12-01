@@ -9,35 +9,44 @@ module Db.Category
   , archiveCategoryGroup
   , archiveCategoryGroupIfEmpty
   , unarchiveCategoryGroup
+  , renameCategoryGroup
+  , reorderCategoryGroup
   , insertCategory
   , listCategories
   , listCategoriesInGroup
   , archiveCategory
   , hasActiveRecurringRules
   , unarchiveCategory
+  , renameCategory
+  , reorderCategory
   , loadCategoriesSnapshot
   ) where
 
 import Control.Monad.Except (throwError)
 import Control.Monad.IO.Class (liftIO)
+import Data.List (findIndex)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import Data.Time (getCurrentTime)
 import Database.SQLite.Simple
-  ( FromRow (..)
+  ( Connection
+  , FromRow (..)
   , Only (Only)
+  , Query
   , execute
   , field
   , lastInsertRowId
   , query
   , query_
   )
+import Database.SQLite.Simple.ToField (ToField)
 import Db.Field ()
 import Db.Handle (DbConn, unwrapDbConn)
-import Db.Tx (withImmediateTransactionE, withReadSnapshot)
+import Db.Tx (withImmediateTransaction, withImmediateTransactionE, withReadSnapshot)
 import Domain.Category
   ( Category
   , CategoryGroup
+  , ReorderDirection (MoveDown, MoveUp)
   , isArchivedCategory
   , isArchivedGroup
   , unsafeReconstructCategory
@@ -48,28 +57,74 @@ import Domain.Types (CategoryGroupId (..), CategoryId (..))
 import Domain.Validation (nonEmptyName)
 
 instance FromRow CategoryGroup where
-  fromRow = unsafeReconstructCategoryGroup <$> field <*> field <*> field
+  fromRow = unsafeReconstructCategoryGroup <$> field <*> field <*> field <*> field
 
 instance FromRow Category where
-  fromRow = unsafeReconstructCategory <$> field <*> field <*> field <*> field
+  fromRow = unsafeReconstructCategory <$> field <*> field <*> field <*> field <*> field
+
+-- | The 'sortOrder' a freshly-inserted 'CategoryGroup' gets: one more
+-- than the current max among every group (archived or not — an
+-- archived group's old slot in the ordering isn't recycled), so a new
+-- group always appends at the bottom instead of colliding with the
+-- backfilled default of @0@ (migrations/0006_ux_ordering_and_reconciled_at.sql).
+nextCategoryGroupSortOrder :: Connection -> IO Int
+nextCategoryGroupSortOrder conn = do
+  rows <- query_ conn "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM category_groups"
+  pure (case rows of
+    [Only n] -> n
+    _        -> 1)
+
+-- | Like 'nextCategoryGroupSortOrder', but scoped to one group — a
+-- category's display order only has to make sense among its own
+-- siblings.
+nextCategorySortOrder :: Connection -> CategoryGroupId -> IO Int
+nextCategorySortOrder conn gid = do
+  rows <- query conn "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM categories WHERE group_id = ?" (Only gid)
+  pure (case rows of
+    [Only n] -> n
+    _        -> 1)
 
 insertCategoryGroup :: DbConn -> Text -> IO (Either DomainError CategoryGroup)
 insertCategoryGroup dbConn name = case nonEmptyName "category group" name of
   Left err -> pure (Left err)
-  Right validName -> do
-    let conn = unwrapDbConn dbConn
-    execute conn "INSERT INTO category_groups (name, archived_at) VALUES (?, NULL)" (Only validName)
+  Right validName -> withImmediateTransaction conn $ do
+    sortOrder <- nextCategoryGroupSortOrder conn
+    execute conn "INSERT INTO category_groups (name, archived_at, sort_order) VALUES (?, NULL, ?)" (validName, sortOrder)
     rowId <- lastInsertRowId conn
-    pure (Right (unsafeReconstructCategoryGroup (CategoryGroupId rowId) validName Nothing))
+    pure (Right (unsafeReconstructCategoryGroup (CategoryGroupId rowId) validName Nothing sortOrder))
+  where
+    conn = unwrapDbConn dbConn
 
 listCategoryGroups :: DbConn -> IO [CategoryGroup]
 listCategoryGroups dbConn =
-  query_ (unwrapDbConn dbConn) "SELECT id, name, archived_at FROM category_groups ORDER BY id"
+  query_ (unwrapDbConn dbConn) "SELECT id, name, archived_at, sort_order FROM category_groups ORDER BY sort_order, id"
 
 getCategoryGroup :: DbConn -> CategoryGroupId -> IO (Maybe CategoryGroup)
 getCategoryGroup dbConn gid = do
-  rows <- query (unwrapDbConn dbConn) "SELECT id, name, archived_at FROM category_groups WHERE id = ?" (Only gid)
+  rows <- query (unwrapDbConn dbConn) "SELECT id, name, archived_at, sort_order FROM category_groups WHERE id = ?" (Only gid)
   pure (listToMaybe rows)
+
+-- | Renames a category group in place, validated the same way
+-- 'insertCategoryGroup' validates a new one — a no-op (not an error) on
+-- an unknown id, consistent with 'archiveCategoryGroup'.
+renameCategoryGroup :: DbConn -> CategoryGroupId -> Text -> IO (Either DomainError ())
+renameCategoryGroup dbConn gid name = case nonEmptyName "category group" name of
+  Left err -> pure (Left err)
+  Right validName -> do
+    execute (unwrapDbConn dbConn) "UPDATE category_groups SET name = ? WHERE id = ?" (validName, gid)
+    pure (Right ())
+
+-- | Swaps @sort_order@ between @gid@ and its nearest sibling in @dir@'s
+-- direction (Track UX Step UX-1), atomically so a concurrent reorder
+-- can never see the two groups momentarily sharing the same
+-- @sort_order@. A no-op — not an error — on an unknown id, or one
+-- already first ('MoveUp') \/ last ('MoveDown').
+reorderCategoryGroup :: DbConn -> CategoryGroupId -> ReorderDirection -> IO ()
+reorderCategoryGroup dbConn gid dir = withImmediateTransaction conn $ do
+  rows <- query_ conn "SELECT id, sort_order FROM category_groups ORDER BY sort_order, id" :: IO [(CategoryGroupId, Int)]
+  swapSortOrder conn "UPDATE category_groups SET sort_order = ? WHERE id = ?" dir gid rows
+  where
+    conn = unwrapDbConn dbConn
 
 -- | Idempotent (@AND archived_at IS NULL@) — see 'Db.Account.archiveAccount'.
 archiveCategoryGroup :: DbConn -> CategoryGroupId -> IO ()
@@ -120,22 +175,23 @@ insertCategory dbConn gid name = case nonEmptyName "category" name of
       Just grp | isArchivedGroup grp -> throwError ArchivedCategoryGroup
       Just _ -> liftIO $ do
         let conn = unwrapDbConn dbConn
+        sortOrder <- nextCategorySortOrder conn gid
         execute
           conn
-          "INSERT INTO categories (group_id, name, archived_at) VALUES (?, ?, NULL)"
-          (gid, validName)
+          "INSERT INTO categories (group_id, name, archived_at, sort_order) VALUES (?, ?, NULL, ?)"
+          (gid, validName, sortOrder)
         rowId <- lastInsertRowId conn
-        pure (unsafeReconstructCategory (CategoryId rowId) gid validName Nothing)
+        pure (unsafeReconstructCategory (CategoryId rowId) gid validName Nothing sortOrder)
 
 listCategories :: DbConn -> IO [Category]
 listCategories dbConn =
-  query_ (unwrapDbConn dbConn) "SELECT id, group_id, name, archived_at FROM categories ORDER BY id"
+  query_ (unwrapDbConn dbConn) "SELECT id, group_id, name, archived_at, sort_order FROM categories ORDER BY sort_order, id"
 
 listCategoriesInGroup :: DbConn -> CategoryGroupId -> IO [Category]
 listCategoriesInGroup dbConn gid =
   query
     (unwrapDbConn dbConn)
-    "SELECT id, group_id, name, archived_at FROM categories WHERE group_id = ? ORDER BY id"
+    "SELECT id, group_id, name, archived_at, sort_order FROM categories WHERE group_id = ? ORDER BY sort_order, id"
     (Only gid)
 
 -- | Idempotent (@AND archived_at IS NULL@) — see 'Db.Account.archiveAccount'.
@@ -143,6 +199,38 @@ archiveCategory :: DbConn -> CategoryId -> IO ()
 archiveCategory dbConn cid = do
   now <- getCurrentTime
   execute (unwrapDbConn dbConn) "UPDATE categories SET archived_at = ? WHERE id = ? AND archived_at IS NULL" (now, cid)
+
+-- | Renames a category in place — see 'renameCategoryGroup'.
+renameCategory :: DbConn -> CategoryId -> Text -> IO (Either DomainError ())
+renameCategory dbConn cid name = case nonEmptyName "category" name of
+  Left err -> pure (Left err)
+  Right validName -> do
+    execute (unwrapDbConn dbConn) "UPDATE categories SET name = ? WHERE id = ?" (validName, cid)
+    pure (Right ())
+
+-- | Swaps @sort_order@ between @cid@ and its nearest sibling *within the
+-- same group* in @dir@'s direction — see 'reorderCategoryGroup'. A
+-- no-op on an unknown id (including one with no group, which can't
+-- actually occur given 'insertCategory''s own 'ArchivedCategoryGroup'
+-- guard, but 'findIndex' below already handles it as "not found" rather
+-- than needing a separate case).
+reorderCategory :: DbConn -> CategoryId -> ReorderDirection -> IO ()
+reorderCategory dbConn cid dir = withImmediateTransaction conn $ do
+  maybeGroupId <- categoryGroupIdOf conn cid
+  case maybeGroupId of
+    Nothing -> pure ()
+    Just gid -> do
+      rows <-
+        query conn "SELECT id, sort_order FROM categories WHERE group_id = ? ORDER BY sort_order, id" (Only gid)
+          :: IO [(CategoryId, Int)]
+      swapSortOrder conn "UPDATE categories SET sort_order = ? WHERE id = ?" dir cid rows
+  where
+    conn = unwrapDbConn dbConn
+
+categoryGroupIdOf :: Connection -> CategoryId -> IO (Maybe CategoryGroupId)
+categoryGroupIdOf conn cid = do
+  rows <- query conn "SELECT group_id FROM categories WHERE id = ?" (Only cid)
+  pure (listToMaybe [gid | Only gid <- rows])
 
 -- | 'True' iff any active (unarchived) 'Domain.Recurring.RecurringRule'
 -- targets @cid@ — a raw query against @recurring_rules@ rather than a
@@ -168,3 +256,30 @@ loadCategoriesSnapshot dbConn = withReadSnapshot (unwrapDbConn dbConn) $ do
   groups <- listCategoryGroups dbConn
   categories <- listCategories dbConn
   pure (groups, categories)
+
+-- | Shared by 'reorderCategoryGroup'\/'reorderCategory': finds @targetId@
+-- in the already-@sort_order, id@-ordered @rows@ and, if it has a
+-- neighbor in @dir@'s direction, swaps their @sort_order@ values via
+-- @updateSql@ (an @UPDATE ... SET sort_order = ? WHERE id = ?@ for
+-- whichever table the caller is reordering). A no-op — not an error —
+-- when @targetId@ isn't in @rows@ at all, or is already first
+-- ('MoveUp') \/ last ('MoveDown').
+swapSortOrder :: (Eq idType, ToField idType) => Connection -> Query -> ReorderDirection -> idType -> [(idType, Int)] -> IO ()
+swapSortOrder conn updateSql dir targetId rows = case siblingToSwap dir targetId rows of
+  Nothing -> pure ()
+  Just ((tid, tOrder), (nid, nOrder)) -> do
+    execute conn updateSql (nOrder, tid)
+    execute conn updateSql (tOrder, nid)
+  where
+    siblingToSwap d t rs = do
+      idx <- findIndex ((== t) . fst) rs
+      target <- rowAt idx rs
+      sibling <- rowAt (neighborIndex d idx) rs
+      pure (target, sibling)
+    neighborIndex MoveUp idx = idx - 1
+    neighborIndex MoveDown idx = idx + 1
+    rowAt idx xs
+      | idx < 0 = Nothing
+      | otherwise = case drop idx xs of
+          (x : _) -> Just x
+          []      -> Nothing

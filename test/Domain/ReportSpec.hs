@@ -21,7 +21,7 @@ import Test.QuickCheck
 -- | The one category group every 'World'/'MultiMonthWorld' category
 -- lives in ('Domain.Gen' hard-codes 'CategoryGroupId' 1).
 testGroup :: CategoryGroup
-testGroup = unsafeReconstructCategoryGroup (CategoryGroupId 1) "Group" Nothing
+testGroup = unsafeReconstructCategoryGroup (CategoryGroupId 1) "Group" Nothing 0
 
 -- | Both legs of a valid same-status transfer between the two given
 -- (already distinct, same-budget-status) accounts, somewhere in @w@'s

@@ -44,11 +44,12 @@ import GHC.Records (HasField (getField))
 -- (@acc.name@); the only ways to *build* one are 'mkAccount' and
 -- 'unsafeReconstructAccount'.
 data Account = Account
-  { _accId         :: AccountId
-  , _accName       :: Text
-  , _accType       :: AccountType
-  , _accArchivedAt :: Maybe UTCTime
-  , _accIban       :: Maybe Iban
+  { _accId               :: AccountId
+  , _accName             :: Text
+  , _accType             :: AccountType
+  , _accArchivedAt       :: Maybe UTCTime
+  , _accIban             :: Maybe Iban
+  , _accLastReconciledAt :: Maybe UTCTime
   } deriving stock (Eq, Show)
 
 instance HasField "id" Account AccountId where
@@ -66,6 +67,12 @@ instance HasField "archivedAt" Account (Maybe UTCTime) where
 instance HasField "iban" Account (Maybe Iban) where
   getField Account {_accIban = x} = x
 
+-- | When this account's balance was last confirmed against a bank
+-- statement via 'Db.Transaction.Edit.reconcileAccountIfMatches'.
+-- 'Nothing' means never reconciled yet.
+instance HasField "lastReconciledAt" Account (Maybe UTCTime) where
+  getField Account {_accLastReconciledAt = x} = x
+
 -- | A newly created account is, by definition, not archived yet. The
 -- IBAN is taken raw (as it arrived from an HTML form field, "" when
 -- left blank) and sealed via 'Domain.Types.mkIban' rather than
@@ -74,7 +81,7 @@ instance HasField "iban" Account (Maybe Iban) where
 -- account is still created, just without a linked IBAN.
 mkAccount :: AccountId -> Text -> AccountType -> Text -> Either DomainError Account
 mkAccount aid name ty rawIban =
-  (\n -> Account aid n ty Nothing (mkIban rawIban)) <$> nonEmptyName "account" name
+  (\n -> Account aid n ty Nothing (mkIban rawIban) Nothing) <$> nonEmptyName "account" name
 
 -- | Rebuilds an 'Account' from data that's already valid — a row read
 -- back from storage, which only exists because 'mkAccount'/'nonEmptyName'
@@ -84,7 +91,7 @@ mkAccount aid name ty rawIban =
 -- into an 'Account' without re-running validation on every read; it is
 -- not a second smart constructor, and any other caller is responsible
 -- for the invariant itself.
-unsafeReconstructAccount :: AccountId -> Text -> AccountType -> Maybe UTCTime -> Maybe Iban -> Account
+unsafeReconstructAccount :: AccountId -> Text -> AccountType -> Maybe UTCTime -> Maybe Iban -> Maybe UTCTime -> Account
 unsafeReconstructAccount = Account
 
 -- | Uppercase, alphanumeric-only, every whitespace character stripped
