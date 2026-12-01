@@ -1,0 +1,14 @@
+# Keep HLint in sync with package.yaml's language & default-extensions
+# (notably OverloadedRecordDot, which otherwise makes HLint misparse
+# x.id as `x . id` and emit false-positive `Redundant id` warnings).
+- arguments:
+  - -XGHC2021
+  - -XOverloadedStrings
+  - -XStrictData
+  - -XDeriveGeneric
+  - -XDataKinds
+  - -XTypeOperators
+  - -XDerivingStrategies
+  - -XDerivingVia
+  - -XDeriveAnyClass
+  - -XOverloadedRecordDot
