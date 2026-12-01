@@ -9,6 +9,10 @@ and this project adheres to the
 ## [Unreleased]
 
 ### Added
+- **Track UX Step UX-1 — Ordering, Rename & Reconciliation Metadata (`migrations/0006_ux_ordering_and_reconciled_at.sql`, `Domain.{Account,Category}`, `Db.{Account,Category,Transaction,Transaction.Edit}`, 554 tests):**
+  - Added `sort_order` columns to `category_groups` and `categories` (backfilled to `id`) and nullable `accounts.last_reconciled_at` (`0006`), exposed via read-only `HasField` instances (`sortOrder`, `lastReconciledAt`) and `ReorderDirection (MoveUp | MoveDown)`.
+  - Updated `Db.Category` listings to `ORDER BY sort_order, id`, appended new inserts at `COALESCE(MAX(sort_order), 0) + 1`, and added `renameCategoryGroup`/`renameCategory` (`nonEmptyName`) plus atomic active-sibling `reorderCategoryGroup`/`reorderCategory` swaps (`UX1-01`).
+  - Updated `Db.Transaction.Edit.reconcileAccountIfMatches` to stamp `accounts.last_reconciled_at` atomically on balance match, and added `Db.Transaction.loadAccountsStripSnapshot` returning `AccountStripItem` (`account`, `balance`, `clearedBalance`, `unclearedCount`, ordered active on-budget → active tracking → non-zero archived).
 - **Recurring Obligations & Sinking Funds (`Track E`, `Domain.Recurring`, `Db.Recurring`, `Api.Recurring`, `migrations/0004_recurring_rules.sql`):**
   - Added `recurring_rules` schema migration (`0004`) with `ON DELETE RESTRICT` category references and SQLite `CHECK` constraints for cadence, `expected_day`, cadence-coupled `anchor_month`, and positive integer `amount`.
   - Pure `Domain.Recurring` engine with smart-constructor validation (`mkRecurringRule`), calendar-month day clamping (`clampDayInMonth`), cycle-exact integer sinking-fund accruals via `splitEvenly` (`monthlyAccrualForMonth`), pooled `Integer` ceiling baselines (`fixedObligationMonthlyBaseline` / `discretionaryMonthlyBaseline`), outflow-only `StatusPaid` / `StatusFunded` / `StatusDue` evaluation (`evaluateRecurringMonth`), and idempotent, non-reducing funding plans (`computeFundingPlan`), verified by QuickCheck properties `E-1`..`E-5`.

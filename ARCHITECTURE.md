@@ -69,12 +69,15 @@ through `Db.Tx.withImmediateTransaction` / `withImmediateTransactionE`
 automatically rolling back `Left`, and enforcing `ReadTx`/`WriteTx`
 separation inside `Db.*`) and multi-table page renders through cohesive
 `Db.*` snapshot loaders (`Db.Budget.loadBudgetHistory`/`loadReportsSnapshot`,
-`Db.Transaction.loadAccountsSnapshot`/`loadTransactionsPage`,
-`Db.Category.loadCategoriesSnapshot`, `Db.Recurring.loadRecurringSnapshot`,
+`Db.Transaction.loadAccountsSnapshot`/`loadAccountsStripSnapshot`/
+`loadTransactionsPage`, `Db.Category.loadCategoriesSnapshot`,
+`Db.Recurring.loadRecurringSnapshot`,
 `Db.Import.loadImportContext`/`preparePreview`) backed by
 `Db.Tx.withReadSnapshot` (`BEGIN DEFERRED` consistent WAL snapshots).
 `Db.Transaction` acts as a thin `DbConn` facade over
-`Db.Transaction.{Row,Query,Write,Edit}`, and local backups enter `AppEnv`
+`Db.Transaction.{Row,Query,Write,Edit}` (and exposes the plain
+`AccountStripItem` DTO with module-local `DuplicateRecordFields`/
+`NoFieldSelectors`), and local backups enter `AppEnv`
 strictly as `appCreateBackup :: Maybe (IO (Either Text FilePath))` wired
 via `Db.Backup.mkSerializedBackupAction` (hiding `"Create Backup"` when
 `Nothing`).
@@ -660,7 +663,7 @@ The ABN AMRO bank-statement importer (`Track C`) is structured around pure parsi
 |---|---|
 | Change `/reports` math, SVG charts, KPI cards, or spending breakdown | `src/Domain/Report.hs` (`BasisPoints`, `buildAccountSnapshots`, `buildNetWorthSeries`, `buildSpendingBreakdown`, `OpeningBalancePolicy`, `buildCashFlowSeries`); `src/Api/Svg.hs` (pure-`Integer` SVG combinators); `src/Api/Reports.hs` (`GET /reports` handler via `Db.Budget.loadReportsSnapshot`) & `src/Api/View/Reports.hs` (Lucid views, using `Api.View.Common.kpiCard`); `src/Api/Money.hs` (`basisPointsToPercentText`); `static/app.css` (`.kpi-*`, `.chart-*`); `test/{Domain/ReportSpec,Api/ReportsSpec}.hs` |
 | Parse a new bank statement format, change `ImportHash` rules, or edit `/import` preview/commit | `src/Domain/Import.hs` and `src/Domain/Import/{Camt053,AbnTab}.hs` (pure parsers & hashes); `src/Db/Import.hs` (`loadImportContext`, `preparePreview`, `classifyDuplicates`, `commitImportBatch`); `src/Api/Import.hs` (`parseMultipartCached`, upload/preview/commit, `resolveCommitRow`, `ibanConflict`) & `src/Api/View/Import.hs` (Lucid views, `matchingAccount`); `src/Api/Middleware.hs` (multipart CSRF, `Vault` cache, body caps); `static/app.js` (`importPreview`); `test/{Domain,Db,Api}/ImportSpec.hs` |
-| Add a field to `Account` (or `Category`/`CategoryGroup`) | New numbered file in `migrations/` (the column); `src/Domain/Account.hs` (the `_acc*` field, read-only `HasField` instance, `mkAccount`, `unsafeReconstructAccount`); `src/Db/Field.hs` if it's a new scalar type; `src/Db/Account.hs` (the `FromRow` instance and every `SELECT`/`INSERT`); `src/Api/Accounts.hs` (form decoding/handler) & `src/Api/View/Accounts.hs` (the HTML form field and table column) |
+| Add a field to `Account` (or `Category`/`CategoryGroup`) | New numbered file in `migrations/` (the column); `src/Domain/Account.hs` / `src/Domain/Category.hs` (the `_acc*`/`_cg*`/`_cat*` field, read-only `HasField` instance, `mk*`, `unsafeReconstruct*` — e.g. `lastReconciledAt` & `sortOrder` from `0006`); `src/Db/Field.hs` if it's a new scalar type; `src/Db/{Account,Category}.hs` (the `FromRow` instance and every `SELECT`/`INSERT`, plus `rename*`/`reorder*` active-sibling helpers in `Db.Category` and atomic `reconcileAccountIfMatches` timestamping in `Db.Transaction.Edit`); `src/Db/Transaction.hs` (`AccountStripItem` / `loadAccountsStripSnapshot`); `src/Api/Accounts.hs` (form decoding/handler) & `src/Api/View/Accounts.hs` (the HTML form field and table column) |
 | Change what happens at month rollover (e.g. partial carry, a cap) | `src/Domain/Budget.hs` (`rolloverCategoryMonth`, `rolloverMonths`); `Db.Budget.loadBudgetHistory`; `test/Domain/BudgetSpec.hs` (the QuickCheck properties — change the law, change the test); `DECISIONS.md` §3/§5 (the invariant is written down there — keep it honest) |
 | Add a brand-new page/route (e.g. a Reports page) | New thin `src/Api/<Name>.hs` (routes, `ConnM`/`ActionM` handlers via `Api.Monad` (`withConnEnv`, `runConnMutation`, `db`/`dbE`, `askCsrfToken`) and `Api.Form` (`hoistMaybe`/`hoistEither`/`ensure`/`hoistDb`) + a single `Db.*` snapshot loader — zero SQLite imports in `Api.*`, typed `Capture` IDs) + `src/Api/View/<Name>.hs` (Lucid markup reusing `src/Api/View/Common.hs` and `Api.Html.csrfForm_`); wire it into `RootApi`/`server` in `src/Api.hs`; add the nav link in `src/Api/Html.hs`; new `test/Api/<Name>Spec.hs` |
 | Change CSP, `Host`/`Origin` allowlists, CSRF rules, or HTTP body size limits | `src/Api/Middleware.hs` (`securityHeaders`, `hostAllowlistMiddleware`, `csrfAndBodyLimitMiddleware`, `maxBodyBytesForPath`); `src/Api/Html.hs` (`page`'s `<meta name="csrf-token">`, `csrfForm_`); `static/app.js` (`htmx:configRequest` listener); `test/Api/SecuritySpec.hs` |

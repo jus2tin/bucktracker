@@ -221,7 +221,7 @@ Transform Bucktracker from a collection of standalone CRUD tables into a cohesiv
 
 ---
 
-### Step UX-1 — Schema (`0006`), Category Ordering/Rename & `last_reconciled_at` Persistence
+### Step UX-1 — Schema (`0006`), Category Ordering/Rename & `last_reconciled_at` Persistence — ✅ COMPLETE (`36d15c6`, `a36d862`)
 
 **Locations:** `migrations/0006_ux_ordering_and_reconciled_at.sql`, `src/Domain/Account.hs`, `src/Domain/Category.hs`, `src/Db/Account.hs`, `src/Db/Category.hs`, `src/Db/Transaction/Edit.hs`, `test/Db/{Migrations,Category,Transaction}Spec.hs`
 
@@ -245,10 +245,10 @@ Transform Bucktracker from a collection of standalone CRUD tables into a cohesiv
      - Order queries by `ORDER BY sort_order, id` (`listCategoryGroups`, `listCategories`, `listCategoriesInGroup`).
      - In `insertCategoryGroup` / `insertCategory`, compute `COALESCE(MAX(sort_order), 0) + 1` inside `withImmediateTransactionE` (scoped to `group_id = ?` for categories) so newly added items append cleanly at the bottom.
      - Add `renameCategoryGroup :: DbConn -> CategoryGroupId -> Text -> IO (Either DomainError ())` and `renameCategory :: DbConn -> CategoryId -> Text -> IO (Either DomainError ())` validated via `nonEmptyName`.
-     - Add `reorderCategoryGroup :: DbConn -> CategoryGroupId -> ReorderDirection -> IO ()` and `reorderCategory :: DbConn -> CategoryId -> ReorderDirection -> IO ()` inside `withImmediateTransactionE`: look up the target row and its nearest active/all sibling in `MoveUp`/`MoveDown` order (`sort_order, id`), and atomically swap their `sort_order` values (idempotent no-op if already first/last or unknown id).
+     - Add `reorderCategoryGroup :: DbConn -> CategoryGroupId -> ReorderDirection -> IO ()` and `reorderCategory :: DbConn -> CategoryId -> ReorderDirection -> IO ()` inside `withImmediateTransaction`: look up the target row and its nearest *active* (`archived_at IS NULL`) sibling in `MoveUp`/`MoveDown` order (`sort_order, id`), and atomically swap their `sort_order` values (`UX1-01` — skipping archived siblings in one click, and leaving reorders on archived/unknown/boundary rows as idempotent no-ops).
    - **`Db.Transaction.Edit.reconcileAccountIfMatches`:**
      - Inside its existing `BEGIN IMMEDIATE` transaction (`Right` match path), update `UPDATE accounts SET last_reconciled_at = ? WHERE id = ?` with `getCurrentTime` atomically alongside marking `Cleared -> Reconciled`. Leave `last_reconciled_at` untouched on balance mismatch.
-   - **`Db.Account.loadAccountsStripSnapshot :: DbConn -> IO [AccountStripItem]`:**
+   - **`Db.Transaction.loadAccountsStripSnapshot :: DbConn -> IO [AccountStripItem]`** *(placed in `Db.Transaction` rather than `Db.Account` to avoid a `Db.Account` ↔ `Db.Transaction.Write` import cycle, using module-local `DuplicateRecordFields`/`NoFieldSelectors` for the plain `AccountStripItem` DTO)*:
      - Runs inside one `withReadSnapshot` returning non-archived (and active-relevant) account summaries:
        ```haskell
        data AccountStripItem = AccountStripItem
