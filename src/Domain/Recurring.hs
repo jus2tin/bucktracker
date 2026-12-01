@@ -379,20 +379,34 @@ isPaidInMonth ym txs r = any txMatches txs
 -- then compared against that category's actual assigned amount from
 -- @mb@. Archived rules never appear in @fixedRules@\/@discretionaryRules@
 -- — the Api layer lists those separately, from the raw rule list it
--- already has.
-evaluateRecurringMonth :: YearMonth -> [RecurringRule] -> MonthlyBudget -> [Transaction] -> RecurringMonthSummary
-evaluateRecurringMonth ym rules mb txs = RecurringMonthSummary
+-- already has. Also excludes any rule whose target category is itself
+-- archived (AUDIT-34 defense-in-depth), the same exclusion
+-- 'computeFundingPlan' already applies — the two should normally never
+-- have anything to agree on here at all, since
+-- 'Db.Category.archiveCategoryIfNoActiveRecurringRules' and
+-- 'Db.Recurring.unarchiveRecurringRule' both now block that state from
+-- arising, but a stale row (e.g. written before AUDIT-34) must never
+-- show as 'StatusDue' here while 'computeFundingPlan' silently skips it
+-- for "Fund All Recurring".
+evaluateRecurringMonth :: YearMonth -> [RecurringRule] -> [Category] -> MonthlyBudget -> [Transaction] -> RecurringMonthSummary
+evaluateRecurringMonth ym rules cats mb txs = RecurringMonthSummary
   { month                 = ym
-  , fixedBaseline         = fixedObligationMonthlyBaseline rules
-  , discretionaryBaseline = discretionaryMonthlyBaseline rules
-  , combinedBaseline      = fixedObligationMonthlyBaseline rules <> discretionaryMonthlyBaseline rules
+  , fixedBaseline         = fixedObligationMonthlyBaseline activeRules
+  , discretionaryBaseline = discretionaryMonthlyBaseline activeRules
+  , combinedBaseline      = fixedObligationMonthlyBaseline activeRules <> discretionaryMonthlyBaseline activeRules
   , totalAccrualThisMonth = mconcat [monthlyAccrualForMonth r ym | r <- activeRules]
   , remainingUnfunded     = remainingUnfunded
   , fixedRules            = map toView (filter (.isFixedObligation) activeRules)
   , discretionaryRules    = map toView (filter (not . (.isFixedObligation)) activeRules)
   }
   where
-    activeRules = filter (not . isArchivedRecurringRule) rules
+    activeCatIds = Set.fromList [c.id | c <- cats, not (isArchivedCategory c)]
+    activeRules =
+      [ r
+      | r <- rules
+      , not (isArchivedRecurringRule r)
+      , Set.member r.categoryId activeCatIds
+      ]
 
     categoryRequiredMap :: Map.Map CategoryId Cents
     categoryRequiredMap = Map.fromListWith (<>) [(r.categoryId, monthlyAccrualForMonth r ym) | r <- activeRules]

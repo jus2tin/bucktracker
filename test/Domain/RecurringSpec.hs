@@ -198,7 +198,7 @@ spec = do
               line = TransactionLine cat.id (cents (-1500)) :| []
               tx = mkSpendingTransaction (TransactionId 1) acc.id (fromGregorian 2026 11 10) "NETFLIX.COM" Cleared line Nothing
               mb = MonthlyBudget november [] zeroCents
-              rms = evaluateRecurringMonth november [rule] mb [tx]
+              rms = evaluateRecurringMonth november [rule] [cat] mb [tx]
           in map (.status) rms.discretionaryRules `shouldBe` [StatusPaid]
         _ -> expectationFailure "mkCategory/mkAccount/mkYearMonth should succeed for valid input"
 
@@ -209,7 +209,7 @@ spec = do
               line = TransactionLine cat.id (cents 1500) :| []
               tx = mkSpendingTransaction (TransactionId 1) acc.id (fromGregorian 2026 11 10) "Netflix refund" Cleared line Nothing
               mb = MonthlyBudget november [] zeroCents
-              rms = evaluateRecurringMonth november [rule] mb [tx]
+              rms = evaluateRecurringMonth november [rule] [cat] mb [tx]
           in map (.status) rms.discretionaryRules `shouldBe` [StatusDue]
         _ -> expectationFailure "mkCategory/mkAccount/mkYearMonth should succeed for valid input"
 
@@ -221,11 +221,24 @@ spec = do
               cm1 = CategoryMonth cat1.id november (cents 1500) zeroCents zeroCents
               cm2 = CategoryMonth cat2.id november (cents 1000) zeroCents zeroCents
               mb = MonthlyBudget november [cm1, cm2] zeroCents
-              rms = evaluateRecurringMonth november [rule1, rule2] mb []
+              rms = evaluateRecurringMonth november [rule1, rule2] [cat1, cat2] mb []
               statusFor rid = lookup rid [(v.rule.id, v.status) | v <- rms.discretionaryRules]
           in do
                statusFor (RecurringRuleId 1) `shouldBe` Just StatusFunded
                statusFor (RecurringRuleId 2) `shouldBe` Just StatusDue
+        _ -> expectationFailure "mkCategory/mkYearMonth should succeed for valid input"
+
+  describe "evaluateRecurringMonth (AUDIT-34: archived target category defense-in-depth)" $
+    it "excludes a rule whose target category is archived, consistent with computeFundingPlan" $
+      case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Old Category", mkYearMonth 2026 11) of
+        (Right cat0, Right november) ->
+          let cat = archivedCat cat0
+              rule = testRule (RecurringRuleId 1) "Rule" "Rule" cat0.id (cents 1500) CadenceMonthly 1 Nothing False Nothing
+              mb = MonthlyBudget november [] zeroCents
+              rms = evaluateRecurringMonth november [rule] [cat] mb []
+          in do
+               rms.fixedRules `shouldBe` []
+               rms.discretionaryRules `shouldBe` []
         _ -> expectationFailure "mkCategory/mkYearMonth should succeed for valid input"
 
 -- | An archived copy of a 'Category' — 'Domain.Category' hides its own

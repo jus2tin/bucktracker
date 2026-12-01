@@ -154,7 +154,7 @@ archiveCategoryHandler hx cid = runMutation hx $ \conn -> do
     Just _ -> do
       nonZero <- liftIO (hasNonZeroBalanceFromNowOn conn cid)
       ensure "Cannot archive a category with a non-zero balance now or in a later month." (not nonZero)
-      liftIO (Db.archiveCategory conn cid)
+      hoistDb categoryErrorText (Db.archiveCategoryIfNoActiveRecurringRules conn cid)
 
 unarchiveCategoryHandler :: Maybe Text -> CategoryId -> AppM (Html ())
 unarchiveCategoryHandler hx cid = runMutation hx $ \conn ->

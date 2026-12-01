@@ -13,6 +13,7 @@ module Db.Category
   , listCategories
   , listCategoriesInGroup
   , archiveCategory
+  , archiveCategoryIfNoActiveRecurringRules
   , unarchiveCategory
   ) where
 
@@ -139,6 +140,35 @@ archiveCategory :: Connection -> CategoryId -> IO ()
 archiveCategory conn cid = do
   now <- getCurrentTime
   execute conn "UPDATE categories SET archived_at = ? WHERE id = ? AND archived_at IS NULL" (now, cid)
+
+-- | 'True' iff any active (unarchived) 'Domain.Recurring.RecurringRule'
+-- targets @cid@ — a raw query against @recurring_rules@ rather than a
+-- call into 'Db.Recurring' (which already imports this module for
+-- 'listCategories', so the reverse import would be a cycle); mirrors
+-- 'Db.Recurring.isActiveCategory''s own choice to query the other
+-- module's table directly instead of importing it.
+hasActiveRecurringRules :: Connection -> CategoryId -> IO Bool
+hasActiveRecurringRules conn cid = do
+  rows <- query conn "SELECT 1 FROM recurring_rules WHERE target_category_id = ? AND archived_at IS NULL LIMIT 1" (Only cid)
+  pure (not (null (rows :: [Only Int])))
+
+-- | Atomic form (AUDIT-34) of 'Api.Categories.archiveCategoryHandler''s
+-- active-recurring-rule guard — mirrors 'archiveCategoryGroupIfEmpty':
+-- the check and the write share one 'withImmediateTransactionE', so a
+-- rule inserted\/unarchived onto @cid@ in between can't land in an
+-- unlocked gap. Without this, 'Domain.Recurring.computeFundingPlan'
+-- already excludes a rule targeting an archived category from "Fund
+-- All Recurring", so archiving @cid@ out from under a still-active rule
+-- would leave @\/recurring@ counting that rule as
+-- 'Domain.Recurring.StatusDue' forever, with no button that clears it.
+-- A no-op ('Right ()') on an unknown id, consistent with
+-- 'archiveCategory' itself.
+archiveCategoryIfNoActiveRecurringRules :: Connection -> CategoryId -> IO (Either DomainError ())
+archiveCategoryIfNoActiveRecurringRules conn cid = withImmediateTransactionE conn $ do
+  active <- liftIO (hasActiveRecurringRules conn cid)
+  if active
+    then throwError CategoryHasActiveRecurringRules
+    else liftIO (archiveCategory conn cid)
 
 -- | The undo for 'archiveCategory' — see 'Db.Account.unarchiveAccount'.
 unarchiveCategory :: Connection -> CategoryId -> IO ()

@@ -12,6 +12,8 @@ module Db.Recurring
 
 import Control.Exception (Exception, throwIO)
 import Control.Monad (forM_)
+import Control.Monad.Except (throwError)
+import Control.Monad.IO.Class (liftIO)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
@@ -30,7 +32,7 @@ import Database.SQLite.Simple
 import Db.Assignment (listAssignmentsForMonth, setAssignment)
 import Db.Category (listCategories)
 import Db.Field ()
-import Db.Tx (withImmediateTransaction)
+import Db.Tx (withImmediateTransaction, withImmediateTransactionE)
 import Domain.Error (DomainError (ArchivedTargetCategory))
 import Domain.Recurring
   ( FundMode
@@ -212,10 +214,26 @@ archiveRecurringRule conn rid = do
   now <- getCurrentTime
   execute conn "UPDATE recurring_rules SET archived_at = ? WHERE id = ? AND archived_at IS NULL" (now, rid)
 
--- | The undo for 'archiveRecurringRule' — see 'Db.Account.unarchiveAccount'.
-unarchiveRecurringRule :: Connection -> RecurringRuleId -> IO ()
-unarchiveRecurringRule conn rid =
-  execute conn "UPDATE recurring_rules SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL" (Only rid)
+-- | The undo for 'archiveRecurringRule', guarded (AUDIT-34): the target
+-- category's status and the write share one 'withImmediateTransactionE'
+-- (AUDIT-21), so a concurrent archive of that category can't land
+-- between the check and the unarchive. Returns 'Left ArchivedTargetCategory'
+-- if @rid@'s target category is itself archived or missing — unarchiving
+-- onto a dead-end category would recreate exactly the
+-- 'Domain.Recurring.evaluateRecurringMonth'\/'Domain.Recurring.computeFundingPlan'
+-- divergence 'Db.Category.archiveCategoryIfNoActiveRecurringRules' exists
+-- to prevent from the other direction. A no-op ('Right ()') on an
+-- unknown rule id, consistent with 'archiveRecurringRule'.
+unarchiveRecurringRule :: Connection -> RecurringRuleId -> IO (Either DomainError ())
+unarchiveRecurringRule conn rid = withImmediateTransactionE conn $ do
+  maybeRule <- liftIO (getRecurringRule conn rid)
+  case maybeRule of
+    Nothing -> pure ()
+    Just rule -> do
+      targetOk <- liftIO (isActiveCategory conn rule.categoryId)
+      if not targetOk
+        then throwError ArchivedTargetCategory
+        else liftIO (execute conn "UPDATE recurring_rules SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL" (Only rid))
 
 -- | The one-click "Fund Fixed Obligations" \/ "Fund All Recurring"
 -- write: the whole read-compute-write cycle runs inside one

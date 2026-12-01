@@ -143,19 +143,41 @@ mainSpec = do
       budgetAfterSecond <- get "/budget?month=2026-11"
       liftIO (simpleBody budgetAfterSecond `shouldBe` simpleBody budgetAfterFirst)
 
-  describe "editing a rule whose target category is since archived (AUDIT-28)" $
-    it "keeps that category selected in the edit form, labelled (archived), instead of silently dropping it" $ do
+  describe "archiving a category an active recurring rule still targets (AUDIT-34)" $
+    it "is blocked, so /recurring never has to render an active rule against an archived category" $ do
       _ <- postHtmlForm "/category-groups" [("name", "Housing")]
       _ <- postHtmlForm "/categories" [("categoryName", "Rent"), ("groupId", "1")]
       _ <-
         postHtmlForm
           "/recurring"
           [("rfName", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
-      -- The category carries no balance yet, so archiving it succeeds
-      -- even though the rule above still targets it.
+      -- Before AUDIT-34, the category carried no balance yet so this
+      -- archive used to succeed even with the rule above still
+      -- targeting it (the scenario the old "(archived)" editRuleForm
+      -- label test here exercised) — leaving /recurring counting the
+      -- rule as StatusDue forever while "Fund All Recurring" silently
+      -- skipped it. Now it's rejected outright; see
+      -- test/Api/CategoriesSpec.hs for the error-banner assertion.
       _ <- postHtmlForm "/categories/1/archive" []
       response <- get "/recurring"
-      liftIO (bodyContains "Rent (archived)" response `shouldBe` True)
+      liftIO (bodyContains "Rent" response `shouldBe` True)
+      liftIO (bodyContains "Rent (archived)" response `shouldBe` False)
+
+  describe "unarchiving a rule onto an archived target category (AUDIT-34)" $
+    it "rejects with a 400 and an error banner, leaving the rule archived" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Housing")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Rent"), ("groupId", "1")]
+      _ <-
+        postHtmlForm
+          "/recurring"
+          [("rfName", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
+      _ <- postHtmlForm "/recurring/1/archive" []
+      _ <- postHtmlForm "/categories/1/archive" []
+      response <- postHtmlForm "/recurring/1/unarchive" []
+      liftIO (simpleStatus response `shouldBe` status400)
+      liftIO (bodyContains "archived category" response `shouldBe` True)
+      afterRejectedUnarchive <- get "/recurring"
+      liftIO (bodyContains "Archived Rules" afterRejectedUnarchive `shouldBe` True)
 
   describe "negative ?funded= (AUDIT-28)" $
     it "ignores a negative funded count instead of showing a nonsensical banner" $ do

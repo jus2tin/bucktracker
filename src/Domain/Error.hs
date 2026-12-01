@@ -124,4 +124,14 @@ data DomainError
     -- 'Api.Categories.archiveCategoryGroupHandler' used to run as two
     -- separate, unlocked pool checkouts — DECISIONS.md §11).
     CategoryGroupHasActiveCategories
+  | -- | 'Db.Category.archiveCategoryIfNoActiveRecurringRules' rejected
+    -- archiving a category that an active (unarchived)
+    -- 'Domain.Recurring.RecurringRule' still targets (AUDIT-34) — same
+    -- reasoning as 'CategoryGroupHasActiveCategories': without this,
+    -- 'Domain.Recurring.computeFundingPlan' already excludes such a
+    -- rule from "Fund All Recurring" (it only ever pools active
+    -- categories), so letting the category archive anyway would leave
+    -- @\/recurring@ still counting the rule as 'Domain.Recurring.StatusDue'
+    -- while the one-click funding button silently skips it.
+    CategoryHasActiveRecurringRules
   deriving stock (Eq, Show)

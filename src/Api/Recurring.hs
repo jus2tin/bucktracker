@@ -132,7 +132,7 @@ renderPage conn csrf ym fundedParam err = do
   (_accounts, _groups, categories, budgets, txs) <- loadBudgetHistory conn ym
   rules <- Db.listRecurringRules conn
   let mb = budgetFor ym budgets
-      rms = evaluateRecurringMonth ym rules mb txs
+      rms = evaluateRecurringMonth ym rules categories mb txs
       archivedRules = filter isArchivedRecurringRule rules
   pure (page csrf "Recurring" (recurringContent csrf ym fundedParam err categories rms archivedRules))
 
@@ -190,10 +190,21 @@ archiveRecurringHandler rid = do
   withConn $ \conn -> Db.archiveRecurringRule conn rid
   throwError (redirectTo "/recurring")
 
+-- | Unlike 'archiveRecurringHandler', this has a real failure case
+-- (AUDIT-34): 'Db.Recurring.unarchiveRecurringRule' rejects unarchiving
+-- onto a target category that's itself archived or missing, so a
+-- 'Left' re-renders the full page with an 'errorBanner' under a @400@ —
+-- same Post\/Redirect\/Get shape as 'createRecurringHandler'\/'editRecurringHandler'.
 unarchiveRecurringHandler :: RecurringRuleId -> AppM (Html ())
 unarchiveRecurringHandler rid = do
-  withConn $ \conn -> Db.unarchiveRecurringRule conn rid
-  throwError (redirectTo "/recurring")
+  csrf <- askCsrfToken
+  outcome <- withConn $ \conn -> do
+    ym <- resolveViewedMonth Nothing
+    result <- Db.unarchiveRecurringRule conn rid
+    case result of
+      Left domainErr -> Left . htmlError err400 <$> renderPage conn csrf ym Nothing (Just (domainErrorText domainErr))
+      Right ()       -> pure (Right "/recurring")
+  throwError (either id redirectTo outcome)
 
 fundRecurringHandler :: FundRecurringForm -> AppM (Html ())
 fundRecurringHandler form = do

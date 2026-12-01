@@ -176,7 +176,7 @@ spec = around withTestDb $
         cid <- withCategory conn
         rule <- insertRecurringRule conn (draft "Netflix" "Netflix" cid (cents 1500) CadenceMonthly 15 Nothing False) >>= expectRight
         archiveRecurringRule conn rule.id
-        unarchiveRecurringRule conn rule.id
+        _ <- unarchiveRecurringRule conn rule.id
         maybeActive <- getRecurringRule conn rule.id
         case maybeActive of
           Just active -> isArchivedRecurringRule active `shouldBe` False
@@ -184,9 +184,25 @@ spec = around withTestDb $
 
       it "archiveRecurringRule / unarchiveRecurringRule are no-ops on an unknown id" $ \conn -> do
         archiveRecurringRule conn (RecurringRuleId 999)
-        unarchiveRecurringRule conn (RecurringRuleId 999)
+        result <- unarchiveRecurringRule conn (RecurringRuleId 999)
+        result `shouldBe` Right ()
         rules <- listRecurringRules conn
         rules `shouldBe` []
+
+      -- AUDIT-34: guards the undo against a target category that's
+      -- itself archived or missing — see the module-wide note on
+      -- 'unarchiveRecurringRule' for why this must hold.
+      it "unarchiveRecurringRule rejects unarchiving onto an archived target category" $ \conn -> do
+        cid <- withCategory conn
+        rule <- insertRecurringRule conn (draft "Netflix" "Netflix" cid (cents 1500) CadenceMonthly 15 Nothing False) >>= expectRight
+        archiveRecurringRule conn rule.id
+        archiveCategory conn cid
+        result <- unarchiveRecurringRule conn rule.id
+        result `shouldBe` Left ArchivedTargetCategory
+        maybeStillArchived <- getRecurringRule conn rule.id
+        case maybeStillArchived of
+          Just rule' -> isArchivedRecurringRule rule' `shouldBe` True
+          Nothing    -> expectationFailure "rule disappeared after a rejected unarchiveRecurringRule"
 
     describe "applyFundingPlan" $ do
       it "writes the required accrual into every underfunded category's assignment this month" $ \conn -> do
