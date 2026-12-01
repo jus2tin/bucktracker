@@ -53,6 +53,8 @@ library
       Api.Svg
       Api.Transactions
       Api.View.Common
+      Api.View.Transactions
+      Api.View.Transactions.Forms
       Config
       Db.Account
       Db.Assignment
