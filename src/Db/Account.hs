@@ -40,7 +40,7 @@ import Domain.Types (AccountId (..), AccountType, Cents, Iban, mkIban, zeroCents
 import Domain.Validation (nonEmptyName)
 
 instance FromRow Account where
-  fromRow = unsafeReconstructAccount <$> field <*> field <*> field <*> field <*> field
+  fromRow = unsafeReconstructAccount <$> field <*> field <*> field <*> field <*> field <*> field
 
 -- | Validates the name and, if it's valid, inserts a new account (with
 -- an optional, 'Domain.Types.mkIban'-sealed IBAN — "" or an
@@ -60,15 +60,17 @@ insertAccount dbConn name ty rawIban = case nonEmptyName "account" name of
       "INSERT INTO accounts (name, type, archived_at, iban) VALUES (?, ?, NULL, ?)"
       (validName, ty, iban)
     rowId <- lastInsertRowId conn
-    pure (Right (unsafeReconstructAccount (AccountId rowId) validName ty Nothing iban))
+    pure (Right (unsafeReconstructAccount (AccountId rowId) validName ty Nothing iban Nothing))
 
 getAccount :: DbConn -> AccountId -> IO (Maybe Account)
 getAccount dbConn aid = do
-  rows <- query (unwrapDbConn dbConn) "SELECT id, name, type, archived_at, iban FROM accounts WHERE id = ?" (Only aid)
+  rows <-
+    query (unwrapDbConn dbConn) "SELECT id, name, type, archived_at, iban, last_reconciled_at FROM accounts WHERE id = ?" (Only aid)
   pure (listToMaybe rows)
 
 listAccounts :: DbConn -> IO [Account]
-listAccounts dbConn = query_ (unwrapDbConn dbConn) "SELECT id, name, type, archived_at, iban FROM accounts ORDER BY id"
+listAccounts dbConn =
+  query_ (unwrapDbConn dbConn) "SELECT id, name, type, archived_at, iban, last_reconciled_at FROM accounts ORDER BY id"
 
 -- | Sets (or clears, via 'Nothing') an account's linked IBAN —
 -- sealing the raw form field into a 'Domain.Types.Iban' is the

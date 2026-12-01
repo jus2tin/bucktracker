@@ -26,6 +26,7 @@ data-files:
     migrations/0003_account_iban.sql
     migrations/0004_recurring_rules.sql
     migrations/0005_schema_check_constraints.sql
+    migrations/0006_ux_ordering_and_reconciled_at.sql
     static/app.css
     static/pico.min.css
     static/alpine-csp.min.js

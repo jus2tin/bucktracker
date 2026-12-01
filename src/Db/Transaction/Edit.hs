@@ -32,7 +32,7 @@ import Control.Monad.IO.Class (liftIO)
 import Data.List (find)
 import Data.List.NonEmpty (NonEmpty, toList)
 import Data.Text (Text)
-import Data.Time (Day)
+import Data.Time (Day, getCurrentTime)
 import Database.SQLite.Simple (Connection, Only (Only), execute, query)
 import Db.Transaction.Query (getTransaction, listTransactionsForAccount, transferSiblingsOf)
 import Db.Transaction.Write
@@ -97,7 +97,10 @@ reconcileAccount conn aid =
 -- separate pool checkouts, as in the original
 -- 'Api.Accounts.reconcileAccountHandler'. 'Left' carries the actual
 -- cleared balance back, for the "doesn't match" message; 'Right ()'
--- means the write happened.
+-- means the write happened — which, from Track UX Step UX-1 onward,
+-- also stamps 'Domain.Account.Account''s @lastReconciledAt@
+-- (@accounts.last_reconciled_at@) in the same transaction, so the two
+-- never drift apart. Left untouched on a mismatch.
 reconcileAccountIfMatches :: Connection -> AccountId -> Cents -> IO (Either Cents ())
 reconcileAccountIfMatches conn aid statementBalance = withImmediateTransaction conn $ do
   txs <- listTransactionsForAccount conn aid
@@ -105,6 +108,8 @@ reconcileAccountIfMatches conn aid statementBalance = withImmediateTransaction c
   if cleared == statementBalance
     then do
       reconcileAccount conn aid
+      now <- getCurrentTime
+      execute conn "UPDATE accounts SET last_reconciled_at = ? WHERE id = ?" (now, aid)
       pure (Right ())
     else pure (Left cleared)
 

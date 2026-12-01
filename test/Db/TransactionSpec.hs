@@ -5,9 +5,10 @@ import Control.Exception (bracket, try)
 import Control.Monad (forM_, replicateM_, void)
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import qualified Data.Text as Text
+import Data.Maybe (isJust)
 import Data.Time (fromGregorian)
 import Database.SQLite.Simple (execute_, open)
-import Db.Account (archiveAccount, insertAccount)
+import Db.Account (archiveAccount, getAccount, insertAccount)
 import Db.Backup (checkIntegrity, createTimestampedBackup)
 import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
 import Db.Handle (wrapDbConn)
@@ -15,7 +16,8 @@ import Db.Import (CommitAction (CommitCategory), CommitRowInput (..), commitImpo
 import Db.Pool (closePool, createPool, withConnection)
 import Db.Setup (expectRight, withTestDbConn)
 import Db.Transaction
-  ( CorruptRow
+  ( AccountStripItem (..)
+  , CorruptRow
   , deleteTransaction
   , getTransaction
   , insertInflow
@@ -24,6 +26,7 @@ import Db.Transaction
   , insertTransferWithHashesInTx
   , listTransactionsForAccount
   , listTransactionsInMonth
+  , loadAccountsStripSnapshot
   , reconcileAccount
   , reconcileAccountIfMatches
   , setTransactionCleared
@@ -534,6 +537,51 @@ transactionCrudSpec = around withTestDbConn $
       result `shouldBe` Left (cents 10000)
       afterAttempt <- getTransaction conn tx.id
       fmap (.status) afterAttempt `shouldBe` Just Cleared
+
+    it "reconcileAccountIfMatches stamps accounts.last_reconciled_at on a match (Track UX Step UX-1)" $ \conn -> do
+      acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
+      tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 10000) Nothing >>= expectRight
+      setTransactionCleared conn tx.id
+      beforeReconcile <- getAccount conn acc.id
+      fmap (.lastReconciledAt) beforeReconcile `shouldBe` Just Nothing
+      result <- reconcileAccountIfMatches conn acc.id (cents 10000)
+      result `shouldBe` Right ()
+      afterReconcile <- getAccount conn acc.id
+      fmap (isJust . (.lastReconciledAt)) afterReconcile `shouldBe` Just True
+
+    it "reconcileAccountIfMatches leaves accounts.last_reconciled_at untouched on a mismatch (Track UX Step UX-1)" $ \conn -> do
+      acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
+      tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 10000) Nothing >>= expectRight
+      setTransactionCleared conn tx.id
+      result <- reconcileAccountIfMatches conn acc.id (cents 9999)
+      result `shouldBe` Left (cents 10000)
+      afterAttempt <- getAccount conn acc.id
+      fmap (.lastReconciledAt) afterAttempt `shouldBe` Just Nothing
+
+    describe "loadAccountsStripSnapshot (Track UX Step UX-1)" $ do
+      it "reports balance, clearedBalance and unclearedCount for one account" $ \conn -> do
+        acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
+        _ <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 10000) Nothing >>= expectRight
+        tx2 <- insertInflow conn acc.id (fromGregorian 2026 1 2) "Bonus" Uncleared (cents 5000) Nothing >>= expectRight
+        setTransactionCleared conn tx2.id
+        items <- loadAccountsStripSnapshot conn
+        case items of
+          [item] -> do
+            item.balance `shouldBe` cents 15000
+            item.clearedBalance `shouldBe` cents 5000
+            item.unclearedCount `shouldBe` 1
+          _ -> expectationFailure "expected exactly one account in the strip"
+
+      it "orders active on-budget before active tracking before non-zero archived, excluding zero-balance archived" $ \conn -> do
+        checkingAcc <- insertAccount conn "Checking" Checking "" >>= expectRight
+        trackingAcc <- insertAccount conn "Brokerage" Tracking "" >>= expectRight
+        archivedEmpty <- insertAccount conn "Old Empty" Checking "" >>= expectRight
+        archivedNonZero <- insertAccount conn "Old With Balance" Checking "" >>= expectRight
+        _ <- insertInflow conn archivedNonZero.id (fromGregorian 2026 1 1) "Leftover" Uncleared (cents 500) Nothing >>= expectRight
+        archiveAccount conn archivedEmpty.id
+        archiveAccount conn archivedNonZero.id
+        items <- loadAccountsStripSnapshot conn
+        map ((.id) . (.account)) items `shouldBe` [checkingAcc.id, trackingAcc.id, archivedNonZero.id]
 
 -- | Db.Transaction.CorruptRow (Track B §4.1.3): the migrations' own
 -- CHECK constraint on transactions.kind makes an unknown kind value

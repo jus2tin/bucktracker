@@ -1,7 +1,9 @@
 module Db.MigrationsSpec (spec) where
 
 import Control.Exception (SomeException, try)
+import Control.Monad (forM_)
 import qualified Data.ByteString as BS
+import Data.List (sort)
 import qualified Data.Text as Text
 import Data.Text.Encoding (encodeUtf8)
 import Data.Time (getCurrentTime)
@@ -137,6 +139,28 @@ spec = do
           insertTransfer conn 1
           insertTransferLeg conn 1 1 2 `shouldReturn` ()
 
+  describe "0006_ux_ordering_and_reconciled_at.sql (Track UX Step UX-1)" $ do
+    it "backfills sort_order = id for pre-existing category_groups/categories rows, and defaults accounts.last_reconciled_at to NULL" $ do
+      conn <- open ":memory:"
+      execute_ conn "CREATE TABLE schema_migrations (filename TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
+      migrationsDir <- (</> "migrations") <$> getDataDir
+      earlierFiles <- priorMigrationFiles migrationsDir
+      forM_ earlierFiles (applyMigration conn migrationsDir)
+      -- Rows inserted *before* 0006 ever runs, so this exercises the
+      -- migration's own backfill UPDATE, not just the new column's
+      -- DEFAULT (which a freshly-inserted row after 0006 would hit
+      -- instead).
+      insertAccount conn "Checking"
+      insertCategoryGroup conn "Bills"
+      insertCategory conn 1 "Rent"
+      applyMigration conn migrationsDir "0006_ux_ordering_and_reconciled_at.sql"
+      groupRows <- query_ conn "SELECT id, sort_order FROM category_groups" :: IO [(Int, Int)]
+      groupRows `shouldBe` [(1, 1)]
+      catRows <- query_ conn "SELECT id, sort_order FROM categories" :: IO [(Int, Int)]
+      catRows `shouldBe` [(1, 1)]
+      reconciledAt <- query_ conn "SELECT last_reconciled_at FROM accounts WHERE id = 1" :: IO [Only (Maybe Text.Text)]
+      reconciledAt `shouldBe` [Only Nothing]
+
 -- | A bare connection with just the @schema_migrations@ table that
 -- 'applyMigration' writes to — everything 'runMigrations' itself would
 -- normally create first, without going through the real migrations
@@ -223,6 +247,16 @@ updateTransactionCounterpart conn transactionId counterpartAccountId =
     conn
     "UPDATE transactions SET counterpart_account_id = ? WHERE id = ?"
     (counterpartAccountId, transactionId)
+
+-- | Every @.sql@ file under @migrations/@ that sorts before 0006, in
+-- filename order — discovered the same way 'Db.Migrations.runMigrations'
+-- does (never a hardcoded list that would silently go stale the next
+-- time an earlier migration is added, same convention as
+-- 'expectedMigrationCount').
+priorMigrationFiles :: FilePath -> IO [FilePath]
+priorMigrationFiles migrationsDir =
+  sort . filter (\f -> takeExtension f == ".sql" && f < "0006_ux_ordering_and_reconciled_at.sql")
+    <$> listDirectory migrationsDir
 
 tempMigrationFile :: BS.ByteString -> IO (FilePath, FilePath)
 tempMigrationFile contents = do

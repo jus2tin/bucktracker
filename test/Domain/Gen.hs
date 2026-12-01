@@ -167,12 +167,12 @@ genCategory n gid =
 genArchivedAccount :: Int -> AccountType -> Gen Account
 genArchivedAccount n ty =
   pure (unsafeReconstructAccount (AccountId (fromIntegral n)) (Text.pack ("Archived Account " ++ show n)) ty
-          (Just fixedArchivedAt) Nothing)
+          (Just fixedArchivedAt) Nothing Nothing)
 
 -- | An archived 'Category' (AUDIT-33) — see 'genArchivedAccount'.
 genArchivedCategory :: Int -> CategoryGroupId -> Gen Category
 genArchivedCategory n gid =
-  pure (unsafeReconstructCategory (CategoryId (fromIntegral n)) gid (Text.pack ("Archived Category " ++ show n)) (Just fixedArchivedAt))
+  pure (unsafeReconstructCategory (CategoryId (fromIntegral n)) gid (Text.pack ("Archived Category " ++ show n)) (Just fixedArchivedAt) n)
 
 fixedArchivedAt :: UTCTime
 fixedArchivedAt = UTCTime (fromGregorian 2026 1 1) 0

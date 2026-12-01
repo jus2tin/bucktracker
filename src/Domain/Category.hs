@@ -12,6 +12,7 @@ module Domain.Category
   , unsafeReconstructCategory
   , isArchivedGroup
   , isArchivedCategory
+  , ReorderDirection (..)
   ) where
 
 import Data.Text (Text)
@@ -29,6 +30,7 @@ data CategoryGroup = CategoryGroup
   { _cgId         :: CategoryGroupId
   , _cgName       :: Text
   , _cgArchivedAt :: Maybe UTCTime
+  , _cgSortOrder  :: Int
   } deriving stock (Eq, Show)
 
 instance HasField "id" CategoryGroup CategoryGroupId where
@@ -40,14 +42,21 @@ instance HasField "name" CategoryGroup Text where
 instance HasField "archivedAt" CategoryGroup (Maybe UTCTime) where
   getField CategoryGroup {_cgArchivedAt = x} = x
 
+-- | Display order among sibling groups (Track UX Step UX-1) — lower
+-- sorts first. Backfilled to the group's own id on creation
+-- (migrations/0006_ux_ordering_and_reconciled_at.sql), then only ever
+-- changed in place by 'Db.Category.reorderCategoryGroup'.
+instance HasField "sortOrder" CategoryGroup Int where
+  getField CategoryGroup {_cgSortOrder = x} = x
+
 mkCategoryGroup :: CategoryGroupId -> Text -> Either DomainError CategoryGroup
 mkCategoryGroup gid name =
-  (\n -> CategoryGroup gid n Nothing) <$> nonEmptyName "category group" name
+  (\n -> CategoryGroup gid n Nothing 0) <$> nonEmptyName "category group" name
 
 -- | Rebuilds a 'CategoryGroup' from data that's already valid — see
 -- 'Domain.Account.unsafeReconstructAccount' for why this exists instead
 -- of exporting the raw constructor (DECISIONS.md §8, M-10).
-unsafeReconstructCategoryGroup :: CategoryGroupId -> Text -> Maybe UTCTime -> CategoryGroup
+unsafeReconstructCategoryGroup :: CategoryGroupId -> Text -> Maybe UTCTime -> Int -> CategoryGroup
 unsafeReconstructCategoryGroup = CategoryGroup
 
 isArchivedGroup :: CategoryGroup -> Bool
@@ -64,6 +73,7 @@ data Category = Category
   , _catGroupId    :: CategoryGroupId
   , _catName       :: Text
   , _catArchivedAt :: Maybe UTCTime
+  , _catSortOrder  :: Int
   } deriving stock (Eq, Show)
 
 instance HasField "id" Category CategoryId where
@@ -78,17 +88,28 @@ instance HasField "name" Category Text where
 instance HasField "archivedAt" Category (Maybe UTCTime) where
   getField Category {_catArchivedAt = x} = x
 
+-- | Display order among sibling categories *within the same group*
+-- (Track UX Step UX-1) — see 'Domain.Category.CategoryGroup''s own
+-- @sortOrder@ field for the same reasoning.
+instance HasField "sortOrder" Category Int where
+  getField Category {_catSortOrder = x} = x
+
 mkCategory :: CategoryId -> CategoryGroupId -> Text -> Either DomainError Category
 mkCategory cid gid name =
-  (\n -> Category cid gid n Nothing) <$> nonEmptyName "category" name
+  (\n -> Category cid gid n Nothing 0) <$> nonEmptyName "category" name
 
 -- | Rebuilds a 'Category' from data that's already valid — see
 -- 'Domain.Account.unsafeReconstructAccount' for why this exists instead
 -- of exporting the raw constructor (DECISIONS.md §8, M-10).
-unsafeReconstructCategory :: CategoryId -> CategoryGroupId -> Text -> Maybe UTCTime -> Category
+unsafeReconstructCategory :: CategoryId -> CategoryGroupId -> Text -> Maybe UTCTime -> Int -> Category
 unsafeReconstructCategory = Category
 
 isArchivedCategory :: Category -> Bool
 isArchivedCategory cat = case cat.archivedAt of
   Just _  -> True
   Nothing -> False
+
+-- | Which neighbor 'Db.Category.reorderCategoryGroup'\/'reorderCategory'
+-- swaps @sortOrder@ with (Track UX Step UX-1) — a no-op, not an error,
+-- when the target is already first ('MoveUp') or last ('MoveDown').
+data ReorderDirection = MoveUp | MoveDown deriving stock (Eq, Show)
