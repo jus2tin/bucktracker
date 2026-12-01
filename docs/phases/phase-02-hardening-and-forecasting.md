@@ -266,7 +266,7 @@ Transform Bucktracker from a collection of standalone CRUD tables into a cohesiv
 
 ---
 
-### Step UX-2 — Consolidated Navigation, Persistent Accounts Strip & Global `+ Transaction` Modal
+### Step UX-2 — Consolidated Navigation, Persistent Accounts Strip & Global `+ Transaction` Modal — ✅ COMPLETE (`e8f4b0e`, `6006caa`)
 
 **Locations:** `src/Api/Html.hs`, `src/Api/View/Common.hs`, `src/Api/Transactions.hs`, `src/Api/View/Transactions/Forms.hs`, `src/Api/Accounts.hs`, `src/Api/Budget.hs`, `src/Api/Reports.hs`, `src/Api/Recurring.hs`, `src/Api/Import.hs`, `static/app.js`, `test/Api/{Accounts,Transactions,Budget,Security}Spec.hs`
 
@@ -301,7 +301,7 @@ Transform Bucktracker from a collection of standalone CRUD tables into a cohesiv
      ```
    - *(Test note: keep **only one `<nav>`** in `page` so existing fragment-vs-page `Api.*Spec` checks asserting absence of `<nav>` on HTMX fragments remain valid!)*
 2. **Persistent Accounts Summary Strip (`Api.Html`, `Api.View.Common`):**
-   - Introduce `accountsStripAside :: Bool -> CsrfToken -> [AccountStripItem] -> Html ()` (when `isOob = True`, attach `hxSwapOob_ "outerHTML"` on `<aside id="accounts-strip" ...>`).
+   - Introduce `accountsStripAside :: Bool -> CsrfToken -> [AccountStripItem] -> Html ()` and `accountsStripAsideWithBanner :: Bool -> CsrfToken -> Maybe Text -> Maybe Text -> [AccountStripItem] -> Html ()` (`UX2-01` — renders strip reconcile banners *inside* `<aside id="accounts-strip">` for a single-root HTMX swap, plus shared `reconcileForm` moved from `Api.View.Accounts` into `Api.View.Common`; when `isOob = True`, attach `hxSwapOob_ "outerHTML"` on `<aside id="accounts-strip" ...>`).
    - Provide `pageWithStrip :: CsrfToken -> Text -> [AccountStripItem] -> Html () -> Html ()` and `pageOrFragmentWithStrip :: CsrfToken -> Maybe Text -> Text -> [AccountStripItem] -> Html () -> Html ()` (emitting `<aside id="accounts-strip" ...>` inside `pageWithStrip` on full page loads, and appending the OOB `accountsStripAside True` sibling fragment on HTMX balance-mutating responses from `/accounts/*`, `/transactions/*`, `/import/commit`).
    - Each non-archived account chip in `#accounts-strip`:
      - Groups visually under `On-Budget` (`Checking`/`Savings`/`Cash`) and `Tracking` (`Tracking`).
@@ -316,7 +316,7 @@ Transform Bucktracker from a collection of standalone CRUD tables into a cohesiv
        ```
        Note: `POST /accounts/:id/reconcile` accepts an optional hidden `returnTo` or uses `HX-Target` / OOB strip update so reconciling from the strip updates `#accounts-strip` cleanly.
 3. **Global `+ Transaction` Quick-Add Route & `<dialog>` (`Api.Transactions`, `Api.Html`, `static/app.js`):**
-   - Mount `"transactions" :> "quick-add" :> Get '[HTML] (Html ())` in `Api.Transactions`: renders a compact `#quick-add-panel` fragment containing the Expense (`newSpendingForm`), Inflow (`newInflowForm`), and Transfer (`newTransferForm`) forms with `hx-target` set cleanly (if opened while on `/transactions`, swaps `#transactions-content` + OOB `#accounts-strip`; if opened from `/budget` or `/reports`, either redirects or returns a confirmation + OOB `#accounts-strip` banner via hidden `quickAddSource` field — never breaking `#transactions-content` swaps when that element doesn't exist in the DOM!).
+   - Mount `"transactions" :> "quick-add" :> Get '[HTML] (Html ())` in `Api.Transactions`: renders a compact `#quick-add-panel` fragment containing the Expense (`newSpendingForm`, pre-opened with `open_ ""`), Inflow (`newInflowForm`), and Transfer (`newTransferForm`) forms using distinct `quick-add-{expense,inflow,transfer}-details` IDs and `name="quick-add-drawer"` (`UX2-02` — avoiding duplicate DOM IDs when opened on `/transactions`, and ensuring `htmx:afterSwap` focus lands on a visible field) with `hx-target` set cleanly (submitting from `#quick-add-panel` re-renders `#quick-add-panel` + OOB `#accounts-strip` via hidden `quickAddSource="quick-add"` without breaking `#transactions-content` swaps when that element isn't in the DOM).
    - Render empty `<dialog id="global-tx-dialog" class="quick-tx-dialog" aria-labelledby="quick-tx-title">` inside `Api.Html.page`:
      - Header `<header>` with `<strong id="quick-tx-title">New Transaction</strong>` and `<button type="button" class="close-dialog" data-close-dialog="global-tx-dialog" aria-label="Close">✕</button>`.
      - `<div id="global-tx-body"></div>`.
