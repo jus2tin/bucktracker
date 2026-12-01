@@ -4,12 +4,12 @@ import Api (application)
 import Api.Middleware (generateCsrfToken)
 import Api.Monad (AppEnv (AppEnv))
 import Config (Config (configDbPath, configPort), loadConfig)
-import Control.Concurrent.MVar (newMVar)
 import Control.Exception (SomeException, bracket)
 import qualified Data.Vault.Lazy as Vault
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Db.Backup (BackupError, checkIntegrity, createTimestampedBackup, backupTo)
+import Db.Backup (BackupError, checkIntegrity, createTimestampedBackup, backupTo, mkSerializedBackupAction)
+import Db.Handle (wrapDbPool)
 import Db.Pool (MaintenanceOpenError (MissingDatabaseFile), closePool, createPool, openExistingForMaintenance)
 import Network.HTTP.Types (hContentType, status500)
 import Network.Wai (Response, responseLBS)
@@ -58,16 +58,17 @@ runServer config = do
   -- Also generated once per process (AUDIT-24) — see
   -- 'Api.Monad.appMultipartVaultKey'.
   multipartVaultKey <- Vault.newKey
-  -- Also created once per process (AUDIT-25) — see
-  -- 'Api.Monad.appBackupLock'.
-  backupLock <- newMVar ()
   -- 'bracket' (not a bare 'createPool'/let-it-leak): on a graceful
   -- shutdown (Ctrl-C/SIGTERM) or a Warp startup failure (e.g. the port
   -- is already in use), 'closePool' still runs and checkpoints the WAL
   -- back into the main database file (Track B §1.2) instead of leaving
   -- a @.db-wal@ for the next start to deal with.
   bracket (createPool (configDbPath config)) closePool $ \pool -> do
-    let env = AppEnv pool staticDir (configPort config) csrfToken (configDbPath config) multipartVaultKey backupLock
+    let dbPool = wrapDbPool pool
+    -- Storage Decoupling Level 1 (DECOUPLE-02): the one, already-
+    -- serialized backup action — see 'Api.Monad.appCreateBackup'.
+    createBackup <- mkSerializedBackupAction dbPool (configDbPath config)
+    let env = AppEnv dbPool staticDir (configPort config) csrfToken multipartVaultKey (Just createBackup)
     putStrLn ("bucktracker: database ready at " <> configDbPath config <> " (migrations applied).")
     putStrLn ("bucktracker: listening on http://localhost:" <> show (configPort config))
     -- Warp's plain 'run' binds to every network interface (defaultSettings'

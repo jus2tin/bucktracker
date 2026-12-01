@@ -7,14 +7,12 @@ module Api.Accounts
   , accountsServer
   ) where
 
-import Control.Concurrent.MVar (withMVar)
 import Control.Monad.Except (ExceptT, runExceptT)
 import Control.Monad.IO.Class (liftIO)
 import Data.Bifunctor (first)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Database.SQLite.Simple (Connection)
 import GHC.Generics (Generic)
 import Lucid (Html)
 import Servant
@@ -24,13 +22,12 @@ import Api.Error (domainErrorText)
 import Api.Form (ensure, hoistEither, hoistMaybe)
 import Api.Html (pageOrFragment)
 import Api.Middleware (CsrfToken)
-import Api.Monad (AppM, askBackupLock, askCsrfToken, askDbPath, withConn)
+import Api.Monad (AppM, askCreateBackup, askCsrfToken, withConn)
 import Api.Money (centsToEuroText, parseSignedEuros)
 import Api.View.Accounts (accountsContent)
 import qualified Db.Account as Db
-import Db.Backup (createTimestampedBackup)
 import qualified Db.Transaction as Db
-import Db.Tx (withReadSnapshot)
+import Db.Handle (DbConn)
 import Domain.Error (DomainError (EmptyName))
 import Domain.Types (AccountId, accountTypeFromText, mkIban)
 import System.FilePath (takeFileName)
@@ -87,26 +84,29 @@ accountsServer =
     :<|> createBackupHandler
 
 -- | Exactly one pool checkout per request (Track B §1.4): 'renderFragment'
--- folds its own several reads into one 'withReadSnapshot' on the single
--- 'Connection' 'withConn' borrows here.
+-- folds its own several reads into one read snapshot
+-- ('Db.Transaction.loadAccountsSnapshot') on the single 'Db.Handle.DbConn'
+-- 'withConn' borrows here.
 listAccountsHandler :: AppM (Html ())
 listAccountsHandler = do
   csrf <- askCsrfToken
-  withConn $ \conn -> renderFragment conn csrf Nothing Nothing Nothing
+  canBackUp <- isJust <$> askCreateBackup
+  withConn $ \conn -> renderFragment conn csrf Nothing canBackUp Nothing Nothing
 
 -- | Every mutating handler's single entry point (AUDIT-28): borrows the
 -- CSRF token and pool connection exactly once, runs @action@ as one flat
 -- 'ExceptT' instead of a nested @case@ pyramid, and routes
 -- 'Left'\/'Right' into 'renderFragment''s error\/success message slot —
 -- same shape as 'Api.Transactions.runTransactionMutation'.
-runMutation :: Maybe Text -> (Connection -> ExceptT Text IO (Maybe Text)) -> AppM (Html ())
+runMutation :: Maybe Text -> (DbConn -> ExceptT Text IO (Maybe Text)) -> AppM (Html ())
 runMutation hx action = do
   csrf <- askCsrfToken
+  canBackUp <- isJust <$> askCreateBackup
   withConn $ \conn -> do
     result <- runExceptT (action conn)
     case result of
-      Left msg -> renderFragment conn csrf hx (Just msg) Nothing
-      Right successMsg -> renderFragment conn csrf hx Nothing successMsg
+      Left msg -> renderFragment conn csrf hx canBackUp (Just msg) Nothing
+      Right successMsg -> renderFragment conn csrf hx canBackUp Nothing successMsg
 
 -- | Lifts a database mutation's 'Either' 'DomainError' into 'ExceptT',
 -- translating the error with @toText@ ('Api.Error.domainErrorText', or
@@ -190,33 +190,36 @@ setAccountIbanHandler hx aid form = runMutation hx $ \conn -> do
 -- §3.2): a verified, timestamped snapshot alongside the database
 -- (@\<dbDir\>\/backups\/bucktracker-*.db@, keeping the newest 20). Takes
 -- no path from the request at all — eliminating path traversal by
--- construction, not by validating one.
+-- construction, not by validating one. A no-op (DECOUPLE-02) when
+-- 'Api.Monad.appCreateBackup' is 'Nothing' — the view itself already
+-- hides the "Create Backup" control then, so this is defense in depth
+-- against a direct POST. Runs @createBackup@ (which, via
+-- 'Db.Backup.mkSerializedBackupAction', borrows its own pool
+-- connection internally) *before* 'withConn' borrows this handler's
+-- own — Carbon's Level 1 audit flagged the previous ordering, which
+-- held two pool connections at once and could starve the 4-connection
+-- pool under concurrent requests.
 createBackupHandler :: Maybe Text -> AppM (Html ())
 createBackupHandler hx = do
   csrf <- askCsrfToken
-  dbPath <- askDbPath
-  backupLock <- askBackupLock
-  withConn $ \conn -> do
-    -- AUDIT-25: serialized via appBackupLock, so two concurrent clicks
-    -- on "Create Backup" never race Db.Backup.uniqueBackupPath's own
-    -- existence check against each other.
-    result <- withMVar backupLock (\() -> createTimestampedBackup conn dbPath "bucktracker" 20)
-    case result of
-      Left _ -> renderFragment conn csrf hx (Just "Could not create backup.") Nothing
-      Right path ->
-        renderFragment conn csrf hx Nothing (Just ("Backup created and verified: " <> Text.pack (takeFileName path)))
+  maybeCreateBackup <- askCreateBackup
+  result <- liftIO (sequence maybeCreateBackup)
+  withConn $ \conn -> case result of
+    Nothing -> renderFragment conn csrf hx False Nothing Nothing
+    Just (Left _) -> renderFragment conn csrf hx True (Just "Could not create backup.") Nothing
+    Just (Right path) ->
+      renderFragment conn csrf hx True Nothing (Just ("Backup created and verified: " <> Text.pack (takeFileName path)))
 
--- | Every handler renders back through this, on the one 'Connection'
+-- | Every handler renders back through this, on the one 'Db.Handle.DbConn'
 -- it was already given. A plain (non-HTMX) request gets a full page
 -- back — the progressive-enhancement fallback for when HTMX didn't
 -- load — an HTMX request gets just the @#accounts-content@ fragment
 -- it's about to swap in (hx-swap="outerHTML"); see
--- 'Api.Html.pageOrFragment'. Both reads share one 'withReadSnapshot'
--- (Track B §1.4), so the balance/status figures and the full
--- transaction list can never be a mismatched pair from two different
--- points in time.
-renderFragment :: Connection -> CsrfToken -> Maybe Text -> Maybe Text -> Maybe Text -> IO (Html ())
-renderFragment conn csrf hx err successMsg = withReadSnapshot conn $ do
-  accounts <- Db.listAccounts conn
-  txs <- Db.listAllTransactions conn
-  pure (pageOrFragment csrf hx "Accounts" (accountsContent csrf err successMsg accounts txs))
+-- 'Api.Html.pageOrFragment'. Both reads share one read snapshot
+-- ('Db.Transaction.loadAccountsSnapshot', Track B §1.4/DECOUPLE-01), so
+-- the balance/status figures and the full transaction list can never
+-- be a mismatched pair from two different points in time.
+renderFragment :: DbConn -> CsrfToken -> Maybe Text -> Bool -> Maybe Text -> Maybe Text -> IO (Html ())
+renderFragment conn csrf hx canBackUp err successMsg = do
+  (accounts, txs) <- Db.loadAccountsSnapshot conn
+  pure (pageOrFragment csrf hx "Accounts" (accountsContent csrf err successMsg canBackUp accounts txs))

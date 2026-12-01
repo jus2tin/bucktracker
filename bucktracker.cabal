@@ -69,6 +69,7 @@ library
       Db.Budget
       Db.Category
       Db.Field
+      Db.Handle
       Db.Import
       Db.Migrations
       Db.Pool

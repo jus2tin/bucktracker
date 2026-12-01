@@ -6,21 +6,26 @@
 -- follow-up) lives here rather than in 'Db.Category' for the same
 -- reason: checking "zero balance from now on" needs this same
 -- five-table rollover fold, which 'Db.Category' has no business
--- importing just for one write path.
+-- importing just for one write path. 'loadReportsSnapshot'
+-- (DECOUPLE-01) is the @\/reports@ page's own, differently-shaped
+-- snapshot (every account\/category\/transaction, no rollover fold) —
+-- it lives here too rather than in 'Db.Account' since it already needs
+-- every one of this module's own imports.
 module Db.Budget
   ( loadBudgetHistory
   , archiveCategoryIfClean
+  , loadReportsSnapshot
   ) where
 
 import Control.Monad (when)
 import Control.Monad.Except (throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.List (find)
-import Database.SQLite.Simple (Connection)
 
 import Db.Account (listAccounts)
 import Db.Assignment (listAllAssignments)
 import Db.Category (archiveCategory, hasActiveRecurringRules, listCategories, listCategoryGroups)
+import Db.Handle (DbConn, unwrapDbConn)
 import Db.Transaction (listAllTransactions)
 import Db.Tx (withImmediateTransactionE, withReadSnapshot)
 import Domain.Account (Account)
@@ -38,8 +43,8 @@ import Domain.Types (CategoryId, YearMonth, zeroCents)
 -- five reads and the fold they feed see one consistent point-in-time
 -- view of the ledger.
 loadBudgetHistory
-  :: Connection -> YearMonth -> IO ([Account], [CategoryGroup], [Category], [MonthlyBudget], [Transaction])
-loadBudgetHistory conn ym = withReadSnapshot conn $ do
+  :: DbConn -> YearMonth -> IO ([Account], [CategoryGroup], [Category], [MonthlyBudget], [Transaction])
+loadBudgetHistory conn ym = withReadSnapshot (unwrapDbConn conn) $ do
   accounts <- listAccounts conn
   groups <- listCategoryGroups conn
   categories <- listCategories conn
@@ -68,8 +73,8 @@ loadBudgetHistory conn ym = withReadSnapshot conn $ do
 -- on an id that doesn't match any row — exactly how
 -- 'Db.Account.archiveAccountIfClean' falls through to a no-op on an
 -- unknown 'Domain.Types.AccountId' too, without a separate check.
-archiveCategoryIfClean :: Connection -> YearMonth -> CategoryId -> IO (Either DomainError ())
-archiveCategoryIfClean conn ym cid = withImmediateTransactionE conn $ do
+archiveCategoryIfClean :: DbConn -> YearMonth -> CategoryId -> IO (Either DomainError ())
+archiveCategoryIfClean conn ym cid = withImmediateTransactionE (unwrapDbConn conn) $ do
   accounts <- liftIO (listAccounts conn)
   categories <- liftIO (listCategories conn)
   assignments <- liftIO (listAllAssignments conn)
@@ -83,3 +88,15 @@ archiveCategoryIfClean conn ym cid = withImmediateTransactionE conn $ do
   active <- liftIO (hasActiveRecurringRules conn cid)
   when active (throwError CategoryHasActiveRecurringRules)
   liftIO (archiveCategory conn cid)
+
+-- | 'Api.Reports''s one read-snapshot (DECOUPLE-01): every account,
+-- category group, category and transaction ever recorded, all on one
+-- 'Db.Tx.withReadSnapshot' — 'Domain.Report''s builders then fold these
+-- four lists however each chart needs, entirely in pure code.
+loadReportsSnapshot :: DbConn -> IO ([Account], [CategoryGroup], [Category], [Transaction])
+loadReportsSnapshot conn = withReadSnapshot (unwrapDbConn conn) $ do
+  accounts <- listAccounts conn
+  groups <- listCategoryGroups conn
+  categories <- listCategories conn
+  txs <- listAllTransactions conn
+  pure (accounts, groups, categories, txs)

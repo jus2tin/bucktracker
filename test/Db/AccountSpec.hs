@@ -4,7 +4,7 @@ import Data.List.NonEmpty (NonEmpty ((:|)))
 import Data.Time (fromGregorian)
 import Db.Account (archiveAccount, archiveAccountIfClean, getAccount, insertAccount, listAccounts, unarchiveAccount)
 import Db.Category (insertCategory, insertCategoryGroup)
-import Db.Setup (expectRight, withTestDb)
+import Db.Setup (expectRight, withTestDbConn)
 import Db.Transaction (insertInflow, insertSpending, reconcileAccount, setTransactionCleared)
 import Domain.Account (isArchived)
 import Domain.Error (DomainError (AccountHasNonZeroBalance, AccountHasUnreconciledTransactions, EmptyName))
@@ -13,7 +13,7 @@ import Domain.Types (AccountType (Cash, Checking, Tracking), TransactionStatus (
 import Test.Hspec
 
 spec :: Spec
-spec = around withTestDb $
+spec = around withTestDbConn $
   describe "Db.Account" $ do
     it "rejects an empty name without adding a row" $ \conn -> do
       result <- insertAccount conn "   " Checking ""

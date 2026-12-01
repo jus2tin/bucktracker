@@ -7,6 +7,8 @@ module Db.Import
   , CommitAction (..)
   , CommitRowInput (..)
   , commitImportBatch
+  , loadImportContext
+  , preparePreview
   ) where
 
 import Control.Monad.Except (ExceptT (ExceptT), throwError)
@@ -16,8 +18,10 @@ import Data.List.NonEmpty (NonEmpty ((:|)))
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import Data.Time (Day, diffDays)
-import Database.SQLite.Simple (Connection, Only, query)
+import Database.SQLite.Simple (Only, query)
+import qualified Db.Account as Account
 import Db.Category (listCategories)
+import Db.Handle (DbConn, unwrapDbConn)
 import Db.Transaction
   ( attachImportHash
   , insertInflowInTx
@@ -25,7 +29,8 @@ import Db.Transaction
   , insertTransferWithHashesInTx
   , listTransactionsForAccount
   )
-import Db.Tx (withImmediateTransactionE)
+import Db.Tx (withImmediateTransactionE, withReadSnapshot)
+import Domain.Account (Account)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (ArchivedCategory))
 import Domain.Import (DuplicateStatus (..), ImportedRow (..))
@@ -54,7 +59,7 @@ import Domain.Types
 --   manual-entry soft match) — the UI defaults this to unchecked
 --   (skip) rather than silently importing a probable re-entry.
 -- * 'NewEntry' — neither of the above.
-classifyDuplicates :: Connection -> AccountId -> [ImportedRow] -> IO [(ImportedRow, DuplicateStatus)]
+classifyDuplicates :: DbConn -> AccountId -> [ImportedRow] -> IO [(ImportedRow, DuplicateStatus)]
 classifyDuplicates conn aid rows = do
   existing <- listTransactionsForAccount conn aid
   pure (map (classifyOne existing) rows)
@@ -88,6 +93,23 @@ possibleMatch txs row =
     , transactionAmount tx == row.amount
     , abs (diffDays tx.date row.bookingDate) <= 2
     ]
+
+-- | @GET \/import@'s own read: just the account list, for the "target
+-- account" picker (DECOUPLE-01).
+loadImportContext :: DbConn -> IO [Account]
+loadImportContext = Account.listAccounts
+
+-- | @POST \/import\/preview@'s own read, once the uploaded statement has
+-- already been parsed (DECOUPLE-01): classifies every row against the
+-- target account's existing transactions, and fetches the active
+-- category list the preview table's per-row picker offers — both on
+-- one 'Db.Tx.withReadSnapshot' (Carbon's Level 1 audit), so neither can
+-- see a write (e.g. a category archived) land in between them.
+preparePreview :: DbConn -> AccountId -> [ImportedRow] -> IO ([Category], [(ImportedRow, DuplicateStatus)])
+preparePreview conn aid rows = withReadSnapshot (unwrapDbConn conn) $ do
+  classified <- classifyDuplicates conn aid rows
+  categories <- filter (not . isArchivedCategory) <$> listCategories conn
+  pure (categories, classified)
 
 -- * Committing a batch (AUDIT-10)
 
@@ -132,8 +154,8 @@ data CommitRowInput = CommitRowInput
 -- surfaces the failure as a @400@, with nothing imported, rather than
 -- a cheerful "N row(s) imported" that quietly undercounts. Returns
 -- @(importedCount, skippedCount)@ on success.
-commitImportBatch :: Connection -> AccountId -> [CommitRowInput] -> IO (Either DomainError (Int, Int))
-commitImportBatch conn targetAccountId rows = withImmediateTransactionE conn $ do
+commitImportBatch :: DbConn -> AccountId -> [CommitRowInput] -> IO (Either DomainError (Int, Int))
+commitImportBatch conn targetAccountId rows = withImmediateTransactionE (unwrapDbConn conn) $ do
   categories <- liftIO (listCategories conn)
   written <- traverse (commitOneRow conn targetAccountId categories) rows
   let imported = length (filter id written)
@@ -145,7 +167,7 @@ commitImportBatch conn targetAccountId rows = withImmediateTransactionE conn $ d
 -- snapshot of @categories@, which a concurrent archive landing between
 -- that check and this commit (or between two rows of the same large
 -- batch) could since have invalidated.
-commitOneRow :: Connection -> AccountId -> [Category] -> CommitRowInput -> ExceptT DomainError IO Bool
+commitOneRow :: DbConn -> AccountId -> [Category] -> CommitRowInput -> ExceptT DomainError IO Bool
 commitOneRow conn targetAccountId categories row = do
   alreadyImported <- liftIO (transactionExistsWithHash conn targetAccountId (criHash row))
   if alreadyImported
@@ -181,7 +203,7 @@ commitOneRow conn targetAccountId categories row = do
               | otherwise = (otherAccountId, targetAccountId, criAmount row, (Nothing, Just (criHash row)))
         in True <$ ExceptT (insertTransferWithHashesInTx conn (fromAccountId, toAccountId) (criDay row) Cleared transferAmount hashes)
 
-transactionExistsWithHash :: Connection -> AccountId -> ImportHash -> IO Bool
+transactionExistsWithHash :: DbConn -> AccountId -> ImportHash -> IO Bool
 transactionExistsWithHash conn aid hash = do
-  rows <- query conn "SELECT 1 FROM transactions WHERE account_id = ? AND import_hash = ? LIMIT 1" (aid, hash) :: IO [Only Int]
+  rows <- query (unwrapDbConn conn) "SELECT 1 FROM transactions WHERE account_id = ? AND import_hash = ? LIMIT 1" (aid, hash) :: IO [Only Int]
   pure (not (null rows))

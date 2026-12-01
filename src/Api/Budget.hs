@@ -19,7 +19,6 @@ import Control.Monad.IO.Class (liftIO)
 import Data.Bifunctor (first)
 import Data.List (find)
 import Data.Text (Text)
-import Database.SQLite.Simple (Connection)
 import GHC.Generics (Generic)
 import Lucid (Html)
 import Servant
@@ -33,8 +32,9 @@ import Api.Monad (AppM, askCsrfToken, resolveViewedMonth, withConn)
 import Api.Money (parseSignedEuros)
 import Api.View.Budget (budgetContent)
 import qualified Db.Assignment as Db
+import qualified Db.Budget as Db
 import qualified Db.Category as Db
-import Db.Budget (loadBudgetHistory)
+import Db.Handle (DbConn)
 import Domain.Budget (MonthlyBudget (..), budgetFor)
 import Domain.Category (isArchivedCategory)
 import Domain.Types (CategoryId (CategoryId), YearMonth)
@@ -64,7 +64,7 @@ budgetServer = listBudgetHandler :<|> assignHandler
 -- | Exactly one pool checkout per request (Track B §1.4): every read
 -- this handler needs — resolving @?month=@ touches no database at all,
 -- and 'renderFragment' folds its own several reads into one
--- 'Db.Budget.loadBudgetHistory' — happens on the single 'Connection'
+-- 'Db.Budget.loadBudgetHistory' — happens on the single 'Db.Handle.DbConn'
 -- 'withConn' borrows here, never a second checkout partway through.
 listBudgetHandler :: Maybe Text -> AppM (Html ())
 listBudgetHandler monthParam = do
@@ -76,7 +76,7 @@ listBudgetHandler monthParam = do
 -- shape as 'Api.Accounts.runMutation', parameterized over the already-
 -- resolved @ym@ so an error re-render still shows whichever month the
 -- form was actually submitted against.
-runMutation :: Maybe Text -> YearMonth -> (Connection -> ExceptT Text IO ()) -> AppM (Html ())
+runMutation :: Maybe Text -> YearMonth -> (DbConn -> ExceptT Text IO ()) -> AppM (Html ())
 runMutation hx ym action = do
   csrf <- askCsrfToken
   withConn $ \conn -> do
@@ -104,19 +104,19 @@ assignHandler hx form = do
     result <- liftIO (Db.setAssignmentIfActive conn cid ym amt)
     hoistEither (first domainErrorText result)
 
--- | Every handler renders back through this, on the one 'Connection'
+-- | Every handler renders back through this, on the one 'Db.Handle.DbConn'
 -- it was already given. A plain (non-HTMX) request gets a full page
 -- back — the progressive-enhancement fallback for when HTMX didn't
 -- load — an HTMX request gets just the @#budget-content@ fragment
 -- it's about to swap in (hx-swap="outerHTML"); see
 -- 'Api.Html.pageOrFragment'. 'Db.Budget.loadBudgetHistory' wraps its
--- several reads in one 'Db.Tx.withReadSnapshot' (Track B §1.4) so they
--- all see the same point-in-time view of the ledger, instead of each
+-- several reads in one read snapshot (Track B §1.4) so they all see
+-- the same point-in-time view of the ledger, instead of each
 -- potentially racing a write landing on a different connection in
 -- between.
-renderFragment :: Connection -> CsrfToken -> Maybe Text -> YearMonth -> Maybe Text -> IO (Html ())
+renderFragment :: DbConn -> CsrfToken -> Maybe Text -> YearMonth -> Maybe Text -> IO (Html ())
 renderFragment conn csrf hx ym err = do
-  (_accounts, groups, categories, budgets, _txs) <- loadBudgetHistory conn ym
+  (_accounts, groups, categories, budgets, _txs) <- Db.loadBudgetHistory conn ym
   let viewedBudget = budgetFor ym budgets
   pure
     ( pageOrFragment

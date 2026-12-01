@@ -3,11 +3,12 @@ module Db.RecurringSpec (spec) where
 import Control.Exception (SomeException, try)
 import Data.Either (fromRight)
 import Data.Text (Text)
-import Database.SQLite.Simple (Connection, Only (Only), execute)
+import Database.SQLite.Simple (Only (Only), execute)
 import Db.Assignment (listAllAssignments, setAssignment)
 import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
+import Db.Handle (DbConn, wrapDbConn)
 import Db.Recurring
-import Db.Setup (expectRight, withTestDb)
+import Db.Setup (expectRight, withTestDb, withTestDbConn)
 import Domain.Budget (Assignment (..))
 import Domain.Error (DomainError (ArchivedTargetCategory))
 import Domain.Recurring
@@ -40,7 +41,7 @@ expectSqlRejection action = do
     Right _ -> expectationFailure "expected the migration's CHECK constraint to reject this row, but the insert succeeded"
 
 -- | A valid category to hang raw CHECK-constraint rows off of.
-withCategory :: Connection -> IO CategoryId
+withCategory :: DbConn -> IO CategoryId
 withCategory conn = do
   group <- insertCategoryGroup conn "Fixed Costs" >>= expectRight
   cat <- insertCategory conn group.id "Rent" >>= expectRight
@@ -53,11 +54,22 @@ november = case mkYearMonth 2026 11 of
   Left _   -> november -- unreachable: 2026/11 is always a valid YearMonth
 
 spec :: Spec
-spec = around withTestDb $
-  describe "Db.Recurring" $ do
+spec = do
+  checkConstraintSpec
+  recurringRuleSpec
+
+-- | A raw, 'Connection'-level @conn@ (unlike every other @describe@
+-- block below): these rows are crafted to violate migration 0004's own
+-- @CHECK@ constraints, which 'Db.Recurring''s own smart constructors
+-- would simply refuse to let through — 'execute' bypasses that layer
+-- entirely to prove the constraint itself still rejects them at the
+-- schema level.
+checkConstraintSpec :: Spec
+checkConstraintSpec = around withTestDb $
+  describe "Db.Recurring" $
     describe "migration 0004 CHECK constraints" $ do
       it "rejects amount <= 0" $ \conn -> do
-        cid <- withCategory conn
+        cid <- withCategory (wrapDbConn conn)
         expectSqlRejection $
           execute
             conn
@@ -66,7 +78,7 @@ spec = around withTestDb $
             (Only cid)
 
       it "rejects an expected_day outside [1,31]" $ \conn -> do
-        cid <- withCategory conn
+        cid <- withCategory (wrapDbConn conn)
         expectSqlRejection $
           execute
             conn
@@ -75,7 +87,7 @@ spec = around withTestDb $
             (Only cid)
 
       it "rejects an invalid cadence" $ \conn -> do
-        cid <- withCategory conn
+        cid <- withCategory (wrapDbConn conn)
         expectSqlRejection $
           execute
             conn
@@ -84,7 +96,7 @@ spec = around withTestDb $
             (Only cid)
 
       it "rejects a monthly rule with a non-null anchor_month" $ \conn -> do
-        cid <- withCategory conn
+        cid <- withCategory (wrapDbConn conn)
         expectSqlRejection $
           execute
             conn
@@ -93,7 +105,7 @@ spec = around withTestDb $
             (Only cid)
 
       it "rejects a quarterly rule with anchor_month outside [1,12]" $ \conn -> do
-        cid <- withCategory conn
+        cid <- withCategory (wrapDbConn conn)
         expectSqlRejection $
           execute
             conn
@@ -101,6 +113,9 @@ spec = around withTestDb $
             \VALUES ('Test', 'Test', ?, 1000, 'quarterly', 1, 13, 0)"
             (Only cid)
 
+recurringRuleSpec :: Spec
+recurringRuleSpec = around withTestDbConn $
+  describe "Db.Recurring" $ do
     describe "insertRecurringRule / updateRecurringRule" $ do
       it "round-trips a valid rule" $ \conn -> do
         cid <- withCategory conn

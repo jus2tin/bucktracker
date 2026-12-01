@@ -8,6 +8,7 @@ import qualified Data.Text as Text
 import Database.SQLite.Simple (Only (Only), SQLError, close, execute_, open, query_)
 import Db.Account (insertAccount, listAccounts)
 import Db.Backup (checkIntegrity, createTimestampedBackup)
+import Db.Handle (wrapDbConn)
 import Db.Migrations (applyMigration)
 import Db.Pool (MaintenanceOpenError (MissingDatabaseFile), closePool, createPool, openExistingForMaintenance, withConnection)
 import Db.Setup (expectRight)
@@ -26,7 +27,7 @@ spec =
         let dbPath = tmpDir </> "nested" </> "test.db"
 
         bracket (createPool dbPath) closePool $ \pool -> do
-          accounts <- withConnection pool listAccounts
+          accounts <- withConnection pool (listAccounts . wrapDbConn)
           accounts `shouldBe` []
 
     -- | Track B §1.2: every pooled connection gets the same four
@@ -153,7 +154,7 @@ spec =
         withSystemTempDirectory "bucktracker-pool-test" $ \tmpDir -> do
           let dbPath = tmpDir </> "bucktracker-maintenance-readonly-test.db"
           bracket (createPool dbPath) closePool $ \pool -> do
-            _ <- withConnection pool (\conn -> insertAccount conn "Checking" Checking "") >>= expectRight
+            _ <- withConnection pool (\conn -> insertAccount (wrapDbConn conn) "Checking" Checking "") >>= expectRight
             pure ()
 
           result <-

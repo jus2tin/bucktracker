@@ -5,7 +5,7 @@
 - **Prerequisites:**
   - Track D (`/reports` — [`track-d-reporting-spec.md`](track-d-reporting-spec.md)): `Domain.Report.BasisPoints`, `NetWorthPoint`, `Api.Svg` zero-JS inline `<svg>` helpers.
   - Track E (`/recurring` — [`track-e-recurring-spec.md`](track-e-recurring-spec.md)): `Domain.Recurring.RecurringRule`, `is_fixed_obligation`, monthly fixed-obligation baseline & sinking-fund accruals.
-  - Wave 3 (`AUDIT-29`–`AUDIT-35`, notably trigger-based `0005_schema_check_constraints.sql` ahead of Track F's `0006_forecast_scenarios.sql`) & **Storage Decoupling Level 1** ([`storage-decoupling-level1-spec.md`](storage-decoupling-level1-spec.md)) so `Api.Forecast` is built directly against the opaque `Db.Handle` boundary with zero `Database.SQLite.*` imports.
+  - Wave 3 (`AUDIT-29`–`AUDIT-35`, notably trigger-based `0005_schema_check_constraints.sql`), **Storage Decoupling Level 1** ([`storage-decoupling-level1-spec.md`](storage-decoupling-level1-spec.md)), Option B `Has*` `ReaderT`/`ExceptT` cleanup, and **Track UX** (`0006_ux_ordering_and_reconciled_at.sql`, [`phase-02-hardening-and-forecasting.md`](phase-02-hardening-and-forecasting.md)) so `Api.Forecast` is built directly against the opaque `Db.Handle` boundary, consolidated `<nav>`, and persistent Accounts Strip with zero `Database.SQLite.*` imports.
 - **Related Decisions:** [`DECISIONS.md` §§3–5, §10, §12–13](../../DECISIONS.md), [`docs/phases/phase-02-hardening-and-forecasting.md`](phase-02-hardening-and-forecasting.md)
 
 ---
@@ -162,9 +162,9 @@ data ScenarioDiff = ScenarioDiff
 
 ---
 
-## 4. Database Schema (`migrations/0006_forecast_scenarios.sql`)
+## 4. Database Schema (`migrations/0007_forecast_scenarios.sql`)
 
-*(Numbered after Track E's `0004_recurring_rules.sql` and `AUDIT-32`'s `0005_schema_check_constraints.sql`; `Db.Pool.openConfigured` already sets `PRAGMA foreign_keys = ON` per connection, so avoid a no-op `PRAGMA` inside transactional `.sql` files.)*
+*(Numbered after Track E's `0004_recurring_rules.sql`, `AUDIT-32`'s `0005_schema_check_constraints.sql`, and Track UX's `0006_ux_ordering_and_reconciled_at.sql`; `Db.Pool.openConfigured` already sets `PRAGMA foreign_keys = ON` per connection, so avoid a no-op `PRAGMA` inside transactional `.sql` files.)*
 
 ```sql
 CREATE TABLE forecast_scenarios (
@@ -262,6 +262,6 @@ CREATE TABLE forecast_account_rates (
 ## 7. Implementation Checklist
 
 - [ ] **Step F-1 — Pure `src/Domain/Projection.hs` + `test/Domain/ProjectionSpec.hs`:** Implement scenario/event/rate/diff types, integer compounding, day-31 clamping, runway metric, `projectScenario`, `compareScenarios`, and QuickCheck invariants `F-1`..`F-6`. Zero `IO`, zero `Double`/`Float`.
-- [ ] **Step F-2 — Migration & Persistence (`migrations/0006_forecast_scenarios.sql`, `src/Db/Forecast.hs`, `test/Db/ForecastSpec.hs`):** Schema constraints, `ensureBaselineScenario`, scenario cloning inside `withImmediateTransaction`, CRUD for events/overrides/rates, and cascade/constraint tests.
+- [ ] **Step F-2 — Migration & Persistence (`migrations/0007_forecast_scenarios.sql`, `src/Db/Forecast.hs`, `test/Db/ForecastSpec.hs`):** Schema constraints, `ensureBaselineScenario`, scenario cloning inside `withImmediateTransaction`, CRUD for events/overrides/rates, and cascade/constraint tests.
 - [ ] **Step F-3 — Routes, SVG Continuation Chart & UI (`src/Api/Forecast.hs`, `src/Api.hs`, `src/Api/Html.hs`, `static/app.css`, `test/Api/ForecastSpec.hs`):** Dual-mode `/forecast` (`3m..24m` + `5y..20y`), comparison mode, Track E discretionary toggle, strict CSP SVG chart, and full `hspec-wai` + CSRF tests.
 - [ ] **Step F-4 — Audit & Docs Sync:** Run `stack test --fast --ghc-options="-Werror"` and `hlint src app test`; Carbon audits and syncs `ARCHITECTURE.md`, `DECISIONS.md`, `CHANGELOG.md`, `docs/onboarding/README.md`, and `docs/handoffs/YYYY-MM-DD-phase-02-track-f.md`.

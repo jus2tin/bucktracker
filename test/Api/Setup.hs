@@ -43,7 +43,6 @@ import Api (application)
 import Api.Middleware (CsrfToken (unCsrfToken), generateCsrfToken)
 import Api.Monad (AppEnv (AppEnv))
 import Control.Applicative ((<|>))
-import Control.Concurrent.MVar (newMVar)
 import Control.Exception (bracket)
 import qualified Data.Vault.Lazy as Vault
 import Data.Bifunctor (bimap)
@@ -53,6 +52,8 @@ import qualified Data.Text.Encoding as TextEncoding
 import qualified Data.Text.Encoding.Error as TextEncodingError
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
+import Db.Backup (mkSerializedBackupAction)
+import Db.Handle (wrapDbPool)
 import Db.Pool (closePool, createPool)
 import Network.HTTP.Types (hContentType, hCookie, methodPost)
 import Network.HTTP.Types.URI (renderSimpleQuery)
@@ -79,8 +80,9 @@ withRawTestApp action =
       staticDir <- (</> "static") <$> getDataDir
       csrfToken <- generateCsrfToken
       multipartVaultKey <- Vault.newKey
-      backupLock <- newMVar ()
-      let env = AppEnv pool staticDir testPort csrfToken (dir </> "test.db") multipartVaultKey backupLock
+      let dbPool = wrapDbPool pool
+      createBackup <- mkSerializedBackupAction dbPool (dir </> "test.db")
+      let env = AppEnv dbPool staticDir testPort csrfToken multipartVaultKey (Just createBackup)
       action (csrfToken, application env)
 
 -- | See the module header.

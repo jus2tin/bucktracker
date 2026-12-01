@@ -47,7 +47,6 @@ import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
 import qualified Data.Text.Encoding.Error as TextEncodingError
 import qualified Data.Vault.Lazy as Vault
-import Database.SQLite.Simple (Connection)
 import Lucid (Html, renderBS)
 import Network.HTTP.Types (Status, status200, status400, status404)
 import Network.Wai
@@ -73,10 +72,9 @@ import Servant hiding (Param)
 
 import Api.Error (domainErrorText)
 import Api.Monad (AppEnv (appCsrfToken, appMultipartVaultKey, appPool), AppM)
-import qualified Db.Account as Db
 import qualified Db.Category as Db
-import Db.Import (CommitAction (..), CommitRowInput (..), classifyDuplicates, commitImportBatch)
-import qualified Db.Pool as Pool
+import Db.Import (CommitAction (..), CommitRowInput (..), loadImportContext, preparePreview, commitImportBatch)
+import Db.Handle (DbConn, withDbConn)
 import Api.View.Import (previewTable, uploadForm, wrapPage)
 import Domain.Account (Account, isArchived, sameBudgetStatus)
 import Domain.Category (Category, isArchivedCategory)
@@ -108,10 +106,9 @@ importServer env = Tagged (importApplication env)
 
 -- | A plain WAI 'Application', not 'AppM': this branch is a Servant
 -- 'Raw' endpoint, so there's no per-request 'Api.Monad.withConn'
--- plumbing to reuse — every handler below borrows its own
--- 'Connection' straight off 'appPool' instead (mirroring what
--- 'Api.Monad.withConn' does under the hood, just without the 'AppM'
--- wrapper around it).
+-- plumbing to reuse — every handler below borrows its own 'DbConn'
+-- straight off 'appPool' instead (mirroring what 'Api.Monad.withConn'
+-- does under the hood, just without the 'AppM' wrapper around it).
 importApplication :: AppEnv -> Application
 importApplication env req reply = case (requestMethod req, pathInfo req) of
   (m, []) | m == "GET" -> withConn' (handleShowForm env req) >>= reply
@@ -119,7 +116,7 @@ importApplication env req reply = case (requestMethod req, pathInfo req) of
   (m, ["commit"]) | m == "POST" -> withConn' (handleCommit env req) >>= reply
   _ -> reply notFound
   where
-    withConn' = Pool.withConnection (appPool env)
+    withConn' = withDbConn (appPool env)
 
 notFound :: Response
 notFound = responseLBS status404 [("Content-Type", "text/plain; charset=utf-8")] "Not Found"
@@ -166,9 +163,9 @@ parseMultipartCached env req opts = case Vault.lookup (appMultipartVaultKey env)
 
 -- * GET /import
 
-handleShowForm :: AppEnv -> Request -> Connection -> IO Response
+handleShowForm :: AppEnv -> Request -> DbConn -> IO Response
 handleShowForm env req conn = do
-  accounts <- Db.listAccounts conn
+  accounts <- loadImportContext conn
   pure (htmlResponse (wrapPage env req Nothing Nothing (uploadForm (appCsrfToken env) accounts Nothing)))
 
 parseStatement :: LBS.ByteString -> Either ImportParseError ParsedStatement
@@ -199,14 +196,14 @@ ibanConflict acc stmt = do
 
 -- * POST /import/preview
 
-handlePreview :: AppEnv -> Request -> Connection -> IO Response
+handlePreview :: AppEnv -> Request -> DbConn -> IO Response
 handlePreview env req conn = do
-  accounts <- Db.listAccounts conn
+  accounts <- loadImportContext conn
   either id id <$> runExceptT (previewSteps env req conn accounts)
 
 -- | 'handlePreview''s body, as a flat early-exit chain — see the
 -- module header.
-previewSteps :: AppEnv -> Request -> Connection -> [Account] -> ExceptT Response IO Response
+previewSteps :: AppEnv -> Request -> DbConn -> [Account] -> ExceptT Response IO Response
 previewSteps env req conn accounts = do
   parsed <- liftIO (parseMultipartCached env req previewParseOptions)
   (params, files) <- either (throwError . htmlResponseStatus status400 . errorForm . Just) pure parsed
@@ -226,8 +223,7 @@ previewSteps env req conn accounts = do
   case ibanConflict acc stmt of
     Just msg -> throwError (htmlResponse (errorForm (Just msg)))
     Nothing -> do
-      classified <- liftIO (classifyDuplicates conn aid stmt.rows)
-      categories <- liftIO (filter (not . isArchivedCategory) <$> Db.listCategories conn)
+      (categories, classified) <- liftIO (preparePreview conn aid stmt.rows)
       pure (htmlResponse (wrapPage env req Nothing Nothing (previewTable (appCsrfToken env) acc accounts categories classified)))
   where
     errorForm msg = wrapPage env req msg Nothing (uploadForm (appCsrfToken env) accounts Nothing)
@@ -242,9 +238,9 @@ previewSteps env req conn accounts = do
 maxCommitRows :: Int
 maxCommitRows = 5000
 
-handleCommit :: AppEnv -> Request -> Connection -> IO Response
+handleCommit :: AppEnv -> Request -> DbConn -> IO Response
 handleCommit env req conn = do
-  accounts <- Db.listAccounts conn
+  accounts <- loadImportContext conn
   categories <- Db.listCategories conn
   either id id <$> runExceptT (commitSteps env req conn accounts categories)
 
@@ -255,7 +251,7 @@ handleCommit env req conn = do
 -- this page's own long-standing convention of reserving @400@ for a
 -- submission that *did* parse but whose row-level contents fail
 -- re-validation (AUDIT-23) or whose batch write itself rolls back.
-commitSteps :: AppEnv -> Request -> Connection -> [Account] -> [Category] -> ExceptT Response IO Response
+commitSteps :: AppEnv -> Request -> DbConn -> [Account] -> [Category] -> ExceptT Response IO Response
 commitSteps env req conn accounts categories = do
   parsed <- liftIO (parseMultipartCached env req commitParseOptions)
   (params, files) <- either (throwError . htmlResponseStatus status400 . errorForm . Just) pure parsed

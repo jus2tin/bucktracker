@@ -37,7 +37,6 @@ import Data.List.NonEmpty (NonEmpty ((:|)), toList)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (Day)
-import Database.SQLite.Simple (Connection)
 import GHC.Generics (Generic)
 import Lucid (Html)
 import Servant
@@ -52,7 +51,7 @@ import Api.Money (parseNonZeroSignedEuros, parsePositiveEuros)
 import qualified Db.Account as Db
 import qualified Db.Category as Db
 import qualified Db.Transaction as Db
-import Db.Tx (withReadSnapshot)
+import Db.Handle (DbConn)
 import Api.View.Transactions (transactionsContent)
 import Domain.Account (Account, isArchived)
 import Domain.Category (Category, isArchivedCategory)
@@ -163,7 +162,7 @@ parseAccountFilterText t
 -- the CSRF token and pool connection exactly once, runs @action@ as
 -- one flat 'ExceptT' instead of the nested CPS pyramid this used to
 -- be, and routes 'Left'/'Right' to 'withError'/'renderDefault'.
-runTransactionMutation :: Maybe Text -> (Connection -> ExceptT Text IO ()) -> AppM (Html ())
+runTransactionMutation :: Maybe Text -> (DbConn -> ExceptT Text IO ()) -> AppM (Html ())
 runTransactionMutation hx action = do
   csrf <- askCsrfToken
   withConn $ \conn -> do
@@ -193,7 +192,7 @@ reconciledErrorText _ err = domainErrorText err
 -- 'validateSpendingForm'\/'validateTransferForm' otherwise each
 -- repeated with a slightly different shape (one id, or a transfer's
 -- two).
-knownAccounts :: Connection -> [AccountId] -> ExceptT Text IO [Account]
+knownAccounts :: DbConn -> [AccountId] -> ExceptT Text IO [Account]
 knownAccounts conn aids = do
   accounts <- liftIO (Db.listAccounts conn)
   ensure "Unknown account." (all (\aid -> any ((== aid) . (.id)) accounts) aids)
@@ -203,7 +202,7 @@ knownAccounts conn aids = do
 -- accounts alongside the parsed values so 'createInflowHandler'\/
 -- 'editInflowHandler' can run their own further archived-account
 -- check on top without a second query.
-validateInflowForm :: Connection -> NewInflowForm -> ExceptT Text IO ([Account], AccountId, Day, Text, Cents)
+validateInflowForm :: DbConn -> NewInflowForm -> ExceptT Text IO ([Account], AccountId, Day, Text, Cents)
 validateInflowForm conn form = do
   aid <- hoistMaybe "Unknown account." (parseAccountId (inflowAccountId form))
   day <- hoistMaybe "Invalid date." (parseIsoDashedDate (inflowDate form))
@@ -235,7 +234,7 @@ movesOntoArchivedAccount accounts aid existing =
 -- the fetched accounts\/categories alongside the parsed values — same
 -- reasoning as 'validateInflowForm'.
 validateSpendingForm
-  :: Connection -> NewSpendingForm -> ExceptT Text IO ([Account], [Category], AccountId, Day, Text, NonEmpty TransactionLine)
+  :: DbConn -> NewSpendingForm -> ExceptT Text IO ([Account], [Category], AccountId, Day, Text, NonEmpty TransactionLine)
 validateSpendingForm conn form = do
   aid <- hoistMaybe "Unknown account." (parseAccountId (spendingAccountId form))
   day <- hoistMaybe "Invalid date." (parseIsoDashedDate (spendingDate form))
@@ -292,7 +291,7 @@ isArchivedLine categories l = maybe False isArchivedCategory (find ((== l.catego
 -- | Parses and validates a transfer form's fields; returns the
 -- fetched accounts alongside the parsed values — same reasoning as
 -- 'validateInflowForm'.
-validateTransferForm :: Connection -> NewTransferForm -> ExceptT Text IO ([Account], AccountId, AccountId, Day, Cents)
+validateTransferForm :: DbConn -> NewTransferForm -> ExceptT Text IO ([Account], AccountId, AccountId, Day, Cents)
 validateTransferForm conn form = do
   fromAid <- hoistMaybe "Unknown account." (parseAccountId (transferFromAccountId form))
   toAid <- hoistMaybe "Unknown account." (parseAccountId (transferToAccountId form))
@@ -347,30 +346,29 @@ defaultStatus = Uncleared
 
 -- | Every mutating handler's error path — always re-renders the
 -- default view (today's month, no account filter).
-withError :: Connection -> CsrfToken -> Maybe Text -> Text -> IO (Html ())
+withError :: DbConn -> CsrfToken -> Maybe Text -> Text -> IO (Html ())
 withError conn csrf hx msg = do
   today <- localToday
   renderFragment conn csrf hx (dayToYearMonth today) Nothing (Just msg)
 
 -- | Every mutating handler's success path — see 'withError'.
-renderDefault :: Connection -> CsrfToken -> Maybe Text -> IO (Html ())
+renderDefault :: DbConn -> CsrfToken -> Maybe Text -> IO (Html ())
 renderDefault conn csrf hx = do
   today <- localToday
   renderFragment conn csrf hx (dayToYearMonth today) Nothing Nothing
 
 -- | Renders the register, for both a freshly-viewed @?month=@/
 -- @?account=@ and a mutation's default-view re-render, always on the
--- one borrowed 'Connection' — a plain request gets a full page back,
--- an HTMX request gets just the @#transactions-content@ fragment (see
--- 'Api.Html.pageOrFragment'). The reads share one 'withReadSnapshot'
--- (Track B §1.4) so the register and its pickers never disagree.
-renderFragment :: Connection -> CsrfToken -> Maybe Text -> YearMonth -> Maybe AccountId -> Maybe Text -> IO (Html ())
-renderFragment conn csrf hx ym accountFilter err = withReadSnapshot conn $ do
+-- one borrowed 'Db.Handle.DbConn' — a plain request gets a full page
+-- back, an HTMX request gets just the @#transactions-content@ fragment
+-- (see 'Api.Html.pageOrFragment'). The reads share one read snapshot
+-- ('Db.Transaction.loadTransactionsPage', Track B §1.4/DECOUPLE-01) so
+-- the register and its pickers never disagree.
+renderFragment :: DbConn -> CsrfToken -> Maybe Text -> YearMonth -> Maybe AccountId -> Maybe Text -> IO (Html ())
+renderFragment conn csrf hx ym accountFilter err = do
   today <- localToday
-  transactionsInMonth <- Db.listTransactionsInMonth conn ym
+  (transactionsInMonth, accounts, categories) <- Db.loadTransactionsPage conn ym
   let transactions = maybe transactionsInMonth (\aid -> filter ((== aid) . (.accountId)) transactionsInMonth) accountFilter
-  accounts <- Db.listAccounts conn
-  categories <- Db.listCategories conn
   pure
     ( pageOrFragment
         csrf

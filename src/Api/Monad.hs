@@ -8,31 +8,27 @@ module Api.Monad
   , runAppM
   , withConn
   , askCsrfToken
-  , askDbPath
-  , askBackupLock
+  , askCreateBackup
   , localToday
   , resolveViewedMonth
   ) where
 
 import Api.Middleware (CsrfToken)
-import Control.Concurrent.MVar (MVar)
 import Control.Monad.Except (MonadError)
 import Control.Monad.IO.Class (MonadIO, liftIO)
 import Control.Monad.Reader (MonadReader, ReaderT, asks, runReaderT)
 import qualified Data.ByteString.Lazy as LBS
-import Data.Pool (Pool)
 import Data.Text (Text)
 import Data.Time (Day)
 import Data.Time.LocalTime (getZonedTime, localDay, zonedTimeToLocalTime)
 import qualified Data.Vault.Lazy as Vault
-import Database.SQLite.Simple (Connection)
-import qualified Db.Pool as Pool
+import Db.Handle (DbConn, DbPool, withDbConn)
 import Domain.Types (YearMonth, dayToYearMonth, parseYearMonth)
 import qualified Network.Wai.Parse as WaiParse
 import Servant (Handler, ServerError)
 
 data AppEnv = AppEnv
-  { appPool      :: Pool Connection
+  { appPool      :: DbPool
   , appStaticDir :: FilePath
     -- ^ Where the vendored, pinned static assets (Pico CSS, HTMX,
     -- Alpine.js, @app.js@) live on disk — resolved once at startup via
@@ -45,23 +41,19 @@ data AppEnv = AppEnv
   , appCsrfToken :: CsrfToken
     -- ^ The one per-boot CSRF secret, generated once in @app\/Main.hs@
     -- (Track B §2.2).
-  , appDbPath :: FilePath
-    -- ^ The SQLite file 'appPool' is connected to — needed by the
-    -- @POST \/accounts\/backup@ handler (Track B §3.2), which calls
-    -- 'Db.Backup.createTimestampedBackup' directly on it rather than
-    -- taking any path from the request (there is no path parameter to
-    -- validate: path traversal is eliminated by construction).
   , appMultipartVaultKey :: Vault.Key ([WaiParse.Param], [WaiParse.File LBS.ByteString])
     -- ^ The 'Vault.Key' "Api.Middleware" caches its own one-shot
     -- multipart parse under, and "Api.Import" reads back (AUDIT-24) —
     -- generated once in @app\/Main.hs@ via 'Vault.newKey', so it stays
     -- ordinary 'IO' rather than an @unsafePerformIO@ top-level constant.
-  , appBackupLock :: MVar ()
-    -- ^ Serializes @POST \/accounts\/backup@ (AUDIT-25, 'withBackupLock')
-    -- — without it, two concurrent clicks could both pass
-    -- 'Db.Backup.uniqueBackupPath''s own existence check for the same
-    -- timestamped name before either has created it, then both start
-    -- writing a backup under that one @destPath@.
+  , appCreateBackup :: Maybe (IO (Either Text FilePath))
+    -- ^ Storage Decoupling Level 1 (DECOUPLE-02): the one, already-
+    -- serialized backup action 'app\/Main.hs' wires up once at startup
+    -- via 'Db.Backup.mkSerializedBackupAction', replacing the SQLite
+    -- file path\/lock this used to leak onto 'AppEnv' directly.
+    -- 'Nothing' for a backend with no file-level local backup of its
+    -- own — 'Api.View.Accounts' hides the "Create Backup" control
+    -- then, and 'Api.Accounts.createBackupHandler' no-ops on it.
   }
 
 newtype AppM a = AppM (ReaderT AppEnv Handler a)
@@ -70,30 +62,22 @@ newtype AppM a = AppM (ReaderT AppEnv Handler a)
 runAppM :: AppEnv -> AppM a -> Handler a
 runAppM env (AppM action) = runReaderT action env
 
--- | Borrow a connection from the pool for the duration of @action@ (see
--- Db.Pool: repository functions always work with a plain 'Connection',
--- never with the 'Pool' itself).
-withConn :: (Connection -> IO a) -> AppM a
+-- | Borrow a connection from the pool for the duration of @action@ —
+-- 'Api.*' never sees a raw 'Database.SQLite.Simple.Connection' at all,
+-- only the opaque 'DbConn' (Storage Decoupling Level 1, DECOUPLE-02).
+withConn :: (DbConn -> IO a) -> AppM a
 withConn action = do
   pool <- asks appPool
-  liftIO (Pool.withConnection pool action)
+  liftIO (withDbConn pool action)
 
 -- | The current boot's CSRF secret — see 'appCsrfToken'.
 askCsrfToken :: AppM CsrfToken
 askCsrfToken = asks appCsrfToken
 
--- | The SQLite file in use — see 'appDbPath'.
-askDbPath :: AppM FilePath
-askDbPath = asks appDbPath
-
--- | The per-process backup lock — see 'appBackupLock'. Fetched in
--- 'AppM' (like 'askCsrfToken'\/'askDbPath') and then held with
--- 'Control.Concurrent.MVar.withMVar' around the actual backup call
--- inside the handler's own 'withConn' block (AUDIT-25), so two
--- concurrent @POST \/accounts\/backup@ requests can never run
--- 'Db.Backup.createTimestampedBackup' at the same time.
-askBackupLock :: AppM (MVar ())
-askBackupLock = asks appBackupLock
+-- | The one backup action, if this backend has one — see
+-- 'appCreateBackup'.
+askCreateBackup :: AppM (Maybe (IO (Either Text FilePath)))
+askCreateBackup = asks appCreateBackup
 
 -- | Today's date in the system's *local* timezone, not UTC
 -- ('getCurrentTime'/'utctDay' alone) — a user west of UTC (anywhere in

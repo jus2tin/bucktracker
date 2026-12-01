@@ -983,29 +983,49 @@ you're most likely to bump into early. That's the whole goal.
   trigger-based schema check constraints, added `async` WAL concurrency/
   importer PBT/XSS tests, and united category archiving atomically in
   `Db.Budget.archiveCategoryIfClean` (`520` tests, `e9dc06a`).
+- **Storage Decoupling Level 1 (`DECOUPLE-01`..`DECOUPLE-03`):** hid
+  `Database.SQLite.Simple.Connection` behind opaque `Db.Handle`
+  (`DbPool`/`DbConn`), moved every handler-level `withReadSnapshot` block
+  into `Db.*` snapshot loaders, replaced `appDbPath`/`appBackupLock` on
+  `AppEnv` with `appCreateBackup :: Maybe (IO (Either Text FilePath))`
+  via `Db.Backup.mkSerializedBackupAction` (running strictly outside
+  `withConn`), and locked down `.hlint.yaml` against SQLite/`Db.Tx`/
+  `unwrapDbConn` imports outside `Db.*` (`80f6bff`, `6ee49f4`).
 
 **Planned next, in order:**
 
-- **Storage Decoupling Level 1 (`DECOUPLE-01`..`DECOUPLE-03`):** hide
-  `Database.SQLite.Simple.Connection` behind opaque `Db.Handle`
-  wrappers, extract remaining `withReadSnapshot` loaders into `Db.*`,
-  move local backup wiring out of `AppEnv`, and enforce zero SQLite
-  imports in `Api.*` via `.hlint.yaml`. Spec:
-  [`storage-decoupling-level1-spec.md`](../phases/storage-decoupling-level1-spec.md).
+- **Option B (`Has*` `ReaderT`/`ExceptT` over Handle records, `MTL-01`..`MTL-03`):**
+  add `HasCsrfToken`, `HasCreateBackup`, `HasDbConn`, `ConnEnv`/`ConnM`/
+  `ActionM`, `withConnEnv`, `runConnMutation`, and shared `Api.Form.hoistDb`
+  to eliminate duplicated `runMutation`/`hoistDb` helpers and manual
+  `conn`/`csrf` threading across `Api.*` ahead of Track UX and Track F.
+  Spec: [`mtl-has-reader-pattern-spec.md`](../phases/mtl-has-reader-pattern-spec.md).
+- **Track UX — UX Cohesion, Ergonomics & Happy-Flow Polish (`Steps UX-1`..`UX-5`).**
+  Consolidated navigation + `Tools` disclosure, persistent Accounts
+  Summary Strip (`#accounts-strip`) with inline Reconcile, global
+  `+ Transaction` `<dialog>`/`n`, `/budget` inline group/category CRUD
+  (`0006_ux_ordering_and_reconciled_at.sql`), Payday Allocation loop
+  (Inflow CTA + `Copy Last Month` + `Fund Recurring` + calm `RTA = €0`
+  bar), Daily Check-In triage pills (`uncleared`/`overspent`/`RTA`),
+  clickable `/budget` Activity links, contextual overspending nudge +
+  atomic `POST /budget/move`, and ergonomic CSS tokens + client-side
+  `payeeCategoryMemory`. Spec:
+  [`phase-02-hardening-and-forecasting.md`](../phases/phase-02-hardening-and-forecasting.md).
 - **Track F — Future projections & saved scenarios (`/forecast`).** A
   *pure simulation* (`src/Domain/Projection.hs`) layered on top of the
   real ledger and Track E's recurring rules — never writing to
   `transactions` — supporting `3m..24m` monthly cash-flow/envelope
   runways, `5y..20y` multi-year net-worth compounding in integer
-  `BasisPoints`, saved named scenarios (e.g. "Baseline" vs. "Buy a Car"),
-  emergency runway KPI, and a zero-JS SVG continuation chart. Spec:
+  `BasisPoints`, saved named scenarios (`0007_forecast_scenarios.sql`,
+  e.g. "Baseline" vs. "Buy a Car"), emergency runway KPI, and a zero-JS
+  SVG continuation chart. Spec:
   [`track-f-projections-spec.md`](../phases/track-f-projections-spec.md).
 - **Track G — Daily-driver polish (`/transactions`, `/import`, `/budget`, `/export`).**
   Global multi-facet `/transactions` search + view-context preservation,
-  persistent `payee_rules` auto-categorization (`0007_payee_rules.sql`),
-  quick-budget helpers (*Copy Last Month*, *Cover Overspent*), generic
-  configurable CSV + YNAB CSV import, and formula-safe CSV/JSON ledger
-  export. Spec:
+  persistent `payee_rules` auto-categorization (`0008_payee_rules.sql`),
+  bulk quick-budget helpers (*Cover All Overspent*, *Overwrite* mode),
+  generic configurable CSV + YNAB CSV import, and formula-safe CSV/JSON
+  ledger export. Spec:
   [`track-g-daily-driver-polish-spec.md`](../phases/track-g-daily-driver-polish-spec.md).
 - **Storage Decoupling Level 2 (`DECOUPLE-04`..`DECOUPLE-08` — Postgres
   & Multi-User Seam):** replace direct `Db.*` calls in `Api.*` with a

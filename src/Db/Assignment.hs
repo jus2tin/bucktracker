@@ -14,8 +14,9 @@ import Control.Monad.Except (throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.Maybe (isJust)
 import Data.Text (Text)
-import Database.SQLite.Simple (Connection, FromRow (..), Only (Only), execute, field, query, query_)
+import Database.SQLite.Simple (FromRow (..), Only (Only), execute, field, query, query_)
 import Db.Field (yearMonthField)
+import Db.Handle (DbConn, unwrapDbConn)
 import Db.Tx (withImmediateTransactionE)
 import Domain.Budget (Assignment (Assignment))
 import Domain.Error (DomainError (ArchivedCategory))
@@ -27,10 +28,10 @@ instance FromRow Assignment where
 -- | "Upsert": sets (or overwrites) how much has been assigned to this
 -- category this month — one row per (category, month), see the
 -- UNIQUE constraint in the migration.
-setAssignment :: Connection -> CategoryId -> YearMonth -> Cents -> IO ()
-setAssignment conn cid ym amount =
+setAssignment :: DbConn -> CategoryId -> YearMonth -> Cents -> IO ()
+setAssignment dbConn cid ym amount =
   execute
-    conn
+    (unwrapDbConn dbConn)
     "INSERT INTO assignments (category_id, year, month, amount) VALUES (?, ?, ?, ?) \
       \ON CONFLICT (category_id, year, month) DO UPDATE SET amount = excluded.amount"
     (cid, ym.year, ym.month, amount)
@@ -49,19 +50,19 @@ setAssignment conn cid ym amount =
 -- "Db.Category": that would need "Db.Category" to re-export
 -- 'Db.Category.listCategoriesInGroup'-style helpers for no benefit
 -- over one scoped column lookup.
-setAssignmentIfActive :: Connection -> CategoryId -> YearMonth -> Cents -> IO (Either DomainError ())
-setAssignmentIfActive conn cid ym amount = withImmediateTransactionE conn $ do
-  rows <- liftIO (query conn "SELECT archived_at FROM categories WHERE id = ?" (Only cid) :: IO [Only (Maybe Text)])
+setAssignmentIfActive :: DbConn -> CategoryId -> YearMonth -> Cents -> IO (Either DomainError ())
+setAssignmentIfActive dbConn cid ym amount = withImmediateTransactionE (unwrapDbConn dbConn) $ do
+  rows <- liftIO (query (unwrapDbConn dbConn) "SELECT archived_at FROM categories WHERE id = ?" (Only cid) :: IO [Only (Maybe Text)])
   case rows of
     [] -> throwError ArchivedCategory
     (Only archivedAt : _) -> do
       when (isJust archivedAt) (throwError ArchivedCategory)
-      liftIO (setAssignment conn cid ym amount)
+      liftIO (setAssignment dbConn cid ym amount)
 
-listAssignmentsForMonth :: Connection -> YearMonth -> IO [Assignment]
-listAssignmentsForMonth conn ym =
+listAssignmentsForMonth :: DbConn -> YearMonth -> IO [Assignment]
+listAssignmentsForMonth dbConn ym =
   query
-    conn
+    (unwrapDbConn dbConn)
     "SELECT category_id, year, month, amount FROM assignments WHERE year = ? AND month = ?"
     (ym.year, ym.month)
 
@@ -69,6 +70,6 @@ listAssignmentsForMonth conn ym =
 -- 'listAssignmentsForMonth', deliberately not restricted to one month.
 -- Needed to fold the multi-month rollover
 -- ('Domain.Budget.rolloverMonths', DECISIONS.md §8 H-5).
-listAllAssignments :: Connection -> IO [Assignment]
-listAllAssignments conn =
-  query_ conn "SELECT category_id, year, month, amount FROM assignments"
+listAllAssignments :: DbConn -> IO [Assignment]
+listAllAssignments dbConn =
+  query_ (unwrapDbConn dbConn) "SELECT category_id, year, month, amount FROM assignments"

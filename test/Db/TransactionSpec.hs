@@ -10,9 +10,10 @@ import Database.SQLite.Simple (execute_, open)
 import Db.Account (archiveAccount, insertAccount)
 import Db.Backup (checkIntegrity, createTimestampedBackup)
 import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
+import Db.Handle (wrapDbConn)
 import Db.Import (CommitAction (CommitCategory), CommitRowInput (..), commitImportBatch)
 import Db.Pool (closePool, createPool, withConnection)
-import Db.Setup (expectRight, withTestDb)
+import Db.Setup (expectRight, withTestDbConn)
 import Db.Transaction
   ( CorruptRow
   , deleteTransaction
@@ -71,7 +72,7 @@ spec = do
   walConcurrencySpec
 
 transactionCrudSpec :: Spec
-transactionCrudSpec = around withTestDb $
+transactionCrudSpec = around withTestDbConn $
   describe "Db.Transaction" $ do
     it "insertInflow round-trips fully (Inflow, no category)" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
@@ -555,7 +556,7 @@ corruptRowSpec =
         conn
         "INSERT INTO transactions (id, account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
         \VALUES (1, 1, '2026-01-01', 'Bogus', 'uncleared', 'bogus-kind', NULL, NULL, NULL, NULL)"
-      result <- try (getTransaction conn (TransactionId 1)) :: IO (Either CorruptRow (Maybe Transaction))
+      result <- try (getTransaction (wrapDbConn conn) (TransactionId 1)) :: IO (Either CorruptRow (Maybe Transaction))
       result `shouldSatisfy` isLeftCorruptRow
 
 isLeftCorruptRow :: Either CorruptRow (Maybe Transaction) -> Bool
@@ -591,16 +592,17 @@ walConcurrencySpec =
       withSystemTempDirectory "bucktracker-wal-concurrency-test" $ \dir ->
         bracket (createPool (dir </> "test.db")) closePool $ \pool -> do
           (editAcc, reconcileAcc, importAcc, cat) <- withConnection pool $ \conn -> do
-            acc1 <- insertAccount conn "Edit Target" Checking "" >>= expectRight
-            acc2 <- insertAccount conn "Reconcile Target" Checking "" >>= expectRight
-            acc3 <- insertAccount conn "Import Target" Checking "" >>= expectRight
-            grp <- insertCategoryGroup conn "Everyday" >>= expectRight
-            category <- insertCategory conn grp.id "Groceries" >>= expectRight
+            let dc = wrapDbConn conn
+            acc1 <- insertAccount dc "Edit Target" Checking "" >>= expectRight
+            acc2 <- insertAccount dc "Reconcile Target" Checking "" >>= expectRight
+            acc3 <- insertAccount dc "Import Target" Checking "" >>= expectRight
+            grp <- insertCategoryGroup dc "Everyday" >>= expectRight
+            category <- insertCategory dc grp.id "Groceries" >>= expectRight
             pure (acc1, acc2, acc3, category)
 
           seedTx <-
             withConnection pool (\conn ->
-              insertSpending conn editAcc.id (fromGregorian 2026 1 1) "Seed"
+              insertSpending (wrapDbConn conn) editAcc.id (fromGregorian 2026 1 1) "Seed"
                 Uncleared (TransactionLine cat.id (cents (-1000)) :| []) Nothing)
               >>= expectRight
 
@@ -608,7 +610,7 @@ walConcurrencySpec =
               editLoop tx n = do
                 updated <-
                   withConnection pool (\conn ->
-                    updateSpending conn tx.id editAcc.id (fromGregorian 2026 1 2) "Edited"
+                    updateSpending (wrapDbConn conn) tx.id editAcc.id (fromGregorian 2026 1 2) "Edited"
                       (TransactionLine cat.id (cents (negate (1000 + fromIntegral n * 10))) :| []))
                     >>= expectRight
                 case updated of
@@ -618,7 +620,7 @@ walConcurrencySpec =
               reconcileLoop :: Int -> IO ()
               reconcileLoop n = replicateM_ n $
                 withConnection pool $ \conn ->
-                  void (reconcileAccountIfMatches conn reconcileAcc.id (cents (fromIntegral n * 777)))
+                  void (reconcileAccountIfMatches (wrapDbConn conn) reconcileAcc.id (cents (fromIntegral n * 777)))
 
               backupLoop :: Int -> IO ()
               backupLoop n = replicateM_ n $
@@ -636,7 +638,7 @@ walConcurrencySpec =
                   }
               commitLoop :: Int -> IO ()
               commitLoop n = forM_ [1 .. n] $ \i ->
-                withConnection pool (\conn -> commitImportBatch conn importAcc.id [commitOneRow i]) >>= expectRight
+                withConnection pool (\conn -> commitImportBatch (wrapDbConn conn) importAcc.id [commitOneRow i]) >>= expectRight
 
           concurrently_
             (concurrently_ (void (editLoop seedTx 10)) (reconcileLoop 10))
@@ -645,5 +647,5 @@ walConcurrencySpec =
           integrityResult <- withConnection pool checkIntegrity
           integrityResult `shouldBe` Right ()
 
-          finalRows <- withConnection pool (`listTransactionsForAccount` importAcc.id)
+          finalRows <- withConnection pool (\conn -> listTransactionsForAccount (wrapDbConn conn) importAcc.id)
           length finalRows `shouldBe` 10

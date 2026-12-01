@@ -5,7 +5,7 @@ import Data.Time (Day, fromGregorian)
 import Db.Account (insertAccount)
 import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
 import Db.Import (CommitAction (..), CommitRowInput (..), classifyDuplicates, commitImportBatch)
-import Db.Setup (expectRight, withTestDb)
+import Db.Setup (expectRight, withTestDbConn)
 import qualified Db.Transaction as Db
 import Domain.Error (DomainError (ArchivedCategory))
 import Domain.Import (DuplicateStatus (..), ImportedRow (..))
@@ -13,7 +13,7 @@ import Domain.Types (AccountType (Checking), Cents, ImportHash (ImportHash), Tra
 import Test.Hspec
 
 spec :: Spec
-spec = around withTestDb $ do
+spec = around withTestDbConn $ do
   describe "classifyDuplicates" $ do
     it "classifies a row with no matching transaction as NewEntry" $ \conn -> do
       acc <- insertAccount conn "Checking" Checking "" >>= expectRight

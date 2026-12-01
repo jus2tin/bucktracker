@@ -26,7 +26,6 @@ import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
-import Database.SQLite.Simple (Connection)
 import GHC.Generics (Generic)
 import Lucid
 import Servant
@@ -40,7 +39,7 @@ import Api.Money (parsePositiveEuros)
 import Api.View.Recurring (recurringContent)
 import qualified Db.Category as Db
 import qualified Db.Recurring as Db
-import Db.Budget (loadBudgetHistory)
+import Db.Handle (DbConn)
 import Domain.Budget (budgetFor)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Recurring
@@ -114,8 +113,8 @@ recurringServer =
     :<|> fundRecurringHandler
 
 -- | Exactly one pool checkout per request (Track B §1.4): 'renderPage'
--- folds its own several reads into one 'Db.Budget.loadBudgetHistory' on
--- the single 'Connection' 'withConn' borrows here.
+-- folds its own several reads into one 'Db.Recurring.loadRecurringSnapshot'
+-- on the single 'Db.Handle.DbConn' 'withConn' borrows here.
 listRecurringHandler :: Maybe Text -> Maybe Int -> AppM (Html ())
 listRecurringHandler monthParam fundedParam = do
   csrf <- askCsrfToken
@@ -124,13 +123,12 @@ listRecurringHandler monthParam fundedParam = do
     renderPage conn csrf ym fundedParam Nothing
 
 -- | Every GET (and every error re-render) goes through this, on the one
--- 'Connection' it was already given — same shape as
+-- 'Db.Handle.DbConn' it was already given — same shape as
 -- 'Api.Budget.renderFragment', just always a full 'page' (no HTMX
 -- fragment branch here, see the module header).
-renderPage :: Connection -> CsrfToken -> YearMonth -> Maybe Int -> Maybe Text -> IO (Html ())
+renderPage :: DbConn -> CsrfToken -> YearMonth -> Maybe Int -> Maybe Text -> IO (Html ())
 renderPage conn csrf ym fundedParam err = do
-  (_accounts, _groups, categories, budgets, txs) <- loadBudgetHistory conn ym
-  rules <- Db.listRecurringRules conn
+  (_accounts, _groups, categories, budgets, txs, rules) <- Db.loadRecurringSnapshot conn ym
   let mb = budgetFor ym budgets
       rms = evaluateRecurringMonth ym rules categories mb txs
       archivedRules = filter isArchivedRecurringRule rules

@@ -2,14 +2,14 @@ module Db.AssignmentSpec (spec) where
 
 import Db.Assignment (listAssignmentsForMonth, setAssignment, setAssignmentIfActive)
 import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
-import Db.Setup (expectRight, withTestDb)
+import Db.Setup (expectRight, withTestDbConn)
 import Domain.Budget (Assignment (..))
 import Domain.Error (DomainError (ArchivedCategory))
 import Domain.Types (CategoryId (CategoryId), cents, mkYearMonth)
 import Test.Hspec
 
 spec :: Spec
-spec = around withTestDb $
+spec = around withTestDbConn $
   describe "Db.Assignment" $ do
     it "round-trips an assignment" $ \conn -> do
       group <- insertCategoryGroup conn "Fixed Costs" >>= expectRight

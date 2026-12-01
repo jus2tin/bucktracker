@@ -3,11 +3,13 @@
 -- Db.*Spec modules.
 module Db.Setup
   ( withTestDb
+  , withTestDbConn
   , expectRight
   ) where
 
 import Control.Exception (bracket)
 import Database.SQLite.Simple (Connection, close, execute_, open)
+import Db.Handle (DbConn, wrapDbConn)
 import Db.Migrations (runMigrations)
 import Test.Hspec (expectationFailure)
 
@@ -16,6 +18,13 @@ import Test.Hspec (expectationFailure)
 -- with hspec's 'Test.Hspec.around'.
 withTestDb :: (Connection -> IO a) -> IO a
 withTestDb = bracket openTestConnection close
+
+-- | Like 'withTestDb', but wraps the connection as an opaque 'DbConn'
+-- (Storage Decoupling Level 1) for specs that only ever call @Db.*@
+-- through its public, 'DbConn'-typed interface, with no raw SQL of
+-- their own.
+withTestDbConn :: (DbConn -> IO a) -> IO a
+withTestDbConn action = withTestDb (action . wrapDbConn)
 
 openTestConnection :: IO Connection
 openTestConnection = do

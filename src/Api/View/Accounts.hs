@@ -19,15 +19,17 @@ import Domain.Transaction (Transaction)
 import Domain.Types (AccountType, accountTypeToText, centsValue, ibanToText)
 
 -- | The page\/fragment body for @\/accounts@ — see
--- 'Api.Accounts.renderFragment'.
-accountsContent :: CsrfToken -> Maybe Text -> Maybe Text -> [Account] -> [Transaction] -> Html ()
-accountsContent csrf err successMsg accounts txs = div_ [id_ "accounts-content"] $ do
+-- 'Api.Accounts.renderFragment'. @canBackUp@ (DECOUPLE-02) hides
+-- 'backupButton' entirely when 'Api.Monad.appCreateBackup' is
+-- 'Nothing' — this backend has no file-level local backup of its own.
+accountsContent :: CsrfToken -> Maybe Text -> Maybe Text -> Bool -> [Account] -> [Transaction] -> Html ()
+accountsContent csrf err successMsg canBackUp accounts txs = div_ [id_ "accounts-content"] $ do
   errorBanner err
   successBanner successMsg
   newAccountForm csrf
   onboardingBanner accounts
   accountsTable csrf accounts txs
-  backupButton csrf
+  if canBackUp then backupButton csrf else mempty
 
 -- | Shown instead of a bare, empty table the very first time Bucktracker
 -- is opened (Track A Step 6) — a blank table with no accounts and no

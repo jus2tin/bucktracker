@@ -3,7 +3,7 @@
 - **Date:** 2026-12-01
 - **Author:** Carbon / Gemini (Architect), for Justin (Product Owner) & Claude (Developer)
 - **Sequencing Gate:** Execute **immediately after Track F (`/forecast`)** completes, and **before Storage Decoupling Level 2 (`DECOUPLE-04`–`08`)**, so `LedgerStore` captures the complete daily-driver feature surface (`PayeeRule`, search filters, quick-budget actions, exports) in a single pass.
-- **Migration:** `migrations/0007_payee_rules.sql` (follows Track F's `0006_forecast_scenarios.sql`).
+- **Migration:** `migrations/0008_payee_rules.sql` (follows Track UX's `0006_ux_ordering_and_reconciled_at.sql` and Track F's `0007_forecast_scenarios.sql`).
 - **Related Decisions:** [`DECISIONS.md` §§3–5, §12, §14](../../DECISIONS.md), [`ARCHITECTURE.md`](../../ARCHITECTURE.md)
 
 ---
@@ -47,6 +47,7 @@ data TransactionFilter = TransactionFilter
   }
 ```
 
+- Track UX (`Step UX-4`) already adds single-month `?category=` and `?status=` query parameters on `/transactions`; Step G-1 generalizes filtering across full history (`queryText`, date bounds, amount ranges, pagination) and preserves filter context across all create/edit/clear/delete mutations.
 - Keep `matchesFilter :: TransactionFilter -> Transaction -> Bool` pure in `Domain` so unit/QuickCheck tests verify filtering semantics independently of SQLite, while `Db.Transaction.Query.searchTransactionsPage` pushes indexed SQL predicates (`account_id`, `date`, `status`, `LIMIT`/`OFFSET`) down cleanly inside `withReadSnapshot`.
 - Preserve `Transfer` pairing invariants: filtering never mutates rows, and paginated responses still show total match count (`totalMatches`).
 
@@ -60,9 +61,9 @@ data TransactionFilter = TransactionFilter
 
 ---
 
-## 3. Step G-2 — Payee Auto-Categorization Rules (`migrations/0007_payee_rules.sql`, `/import`)
+## 3. Step G-2 — Payee Auto-Categorization Rules (`migrations/0008_payee_rules.sql`, `/import`)
 
-### 3.1 Schema (`migrations/0007_payee_rules.sql`)
+### 3.1 Schema (`migrations/0008_payee_rules.sql`)
 
 ```sql
 CREATE TABLE payee_rules (
@@ -98,9 +99,8 @@ CREATE TABLE payee_rules (
 
 ### 4.1 Pure Planning Helpers (`src/Domain/Budget.hs`)
 
-1. **`copyAssignmentsFromPreviousMonth :: YearMonth -> [Category] -> [Assignment] -> Map CategoryId Cents`:**
-   - Computes target assignments for `ym` from `prevYearMonth ym` across **active, unarchived categories only**.
-   - Safe default (`FillEmptyOnly`): sets categories currently at `zeroCents` in `ym` to their previous month's `assigned` (strictly `>= zeroCents`, skipping negative returns so past returns aren't blindly repeated). Explicit mode option (`OverwriteAllActive`) optional if confirmed via `hx-confirm`.
+1. **`copyAssignmentsFromPreviousMonth` (`OverwriteAllActive` extension):**
+   - `FillEmptyOnly` mode (`copyAssignmentsFromPreviousMonth` + `POST /budget/copy-previous` + `setAssignmentsBatchIfActive`) already ships in **Track UX (`Step UX-3`)**. Step G-3 adds explicit `OverwriteAllActive` confirmation mode (`hx-confirm`) if needed, without duplicating `FillEmptyOnly`.
 2. **`coverOverspentPlan :: MonthlyBudget -> Map CategoryId Cents`:**
    - Finds active categories in `ym` with `available cm < zeroCents` whose shortfall can be covered cleanly; computes updated `assigned = cm.assigned <> negateCents (available cm)` (bounded by positive/available RTA or applied explicitly with RTA warning banner — never silently inventing money).
    - Preserves **Invariant 1** (`budgetBalancesAccounts`) by construction because both actions write standard `assignments` rows only.
@@ -135,7 +135,7 @@ CREATE TABLE payee_rules (
 ## 6. Acceptance Criteria
 
 - [ ] `/transactions` supports global payee/category/account/status/date/amount filtering + pagination and preserves filter context across every mutation.
-- [ ] `migrations/0007_payee_rules.sql` applies cleanly; `/import/preview` applies deterministic active payee rules without overriding archived/IBAN safety checks.
+- [ ] `migrations/0008_payee_rules.sql` applies cleanly; `/import/preview` applies deterministic active payee rules without overriding archived/IBAN safety checks.
 - [ ] `/budget` one-click Copy Previous & Cover Overspent run inside `withImmediateTransactionE` and uphold Invariant 1 under QuickCheck.
 - [ ] Configurable CSV & YNAB CSV imports produce `ParsedStatement` cleanly; `/export/ledger.csv` neutralizes formula-injection cells (`=CMD|...`); `/export/ledger.json` validates against round-trip structure tests.
 - [ ] Zero SQLite imports in `Api.*` / `Domain.*`, zero `-Werror` warnings, and zero HLint warnings.
