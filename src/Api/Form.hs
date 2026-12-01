@@ -6,18 +6,22 @@
 -- that every handler then has to re-wrap by hand.
 {-# OPTIONS_GHC -Wno-orphans #-}
 module Api.Form
-  ( -- * 'ExceptT' ergonomics
+  ( -- * 'MonadError' ergonomics
     hoistMaybe
   , hoistEither
   , ensure
+  , hoistDb
   ) where
 
 import Control.Monad (unless)
-import Control.Monad.Except (ExceptT, throwError)
+import Control.Monad.Except (MonadError, throwError)
+import Control.Monad.IO.Class (MonadIO, liftIO)
+import Data.Bifunctor (first)
 import Data.Int (Int64)
 import Data.Text (Text)
 import Web.HttpApiData (FromHttpApiData (parseUrlPiece), ToHttpApiData (toUrlPiece))
 
+import Domain.Error (DomainError)
 import Domain.Parse (parseStrictInt64)
 import Domain.Types
   ( AccountId (AccountId)
@@ -30,22 +34,36 @@ import Domain.Types
   , yearMonthToText
   )
 
--- | Lifts a 'Maybe', failing with @e@ on 'Nothing' — the 'ExceptT'
+-- | Lifts a 'Maybe', failing with @e@ on 'Nothing' — the generic
 -- equivalent of @maybe (throwError e) pure@, for "parse this form
 -- field, bail out with a specific message if it doesn't parse".
-hoistMaybe :: Monad m => e -> Maybe a -> ExceptT e m a
+-- Generalized from concrete 'Control.Monad.Except.ExceptT' to any
+-- @MonadError e m@ (MTL-01) — 100% source-compatible with existing
+-- 'Control.Monad.Except.ExceptT' callers, including "Api.Import" and
+-- tests, since @ExceptT e m@ already has @MonadError e@.
+hoistMaybe :: MonadError e m => e -> Maybe a -> m a
 hoistMaybe e = maybe (throwError e) pure
 
--- | Lifts an already-computed 'Either' into 'ExceptT', keeping
--- whichever error it already carries.
-hoistEither :: Monad m => Either e a -> ExceptT e m a
+-- | Lifts an already-computed 'Either', keeping whichever error it
+-- already carries — see 'hoistMaybe'.
+hoistEither :: MonadError e m => Either e a -> m a
 hoistEither = either throwError pure
 
--- | Fails with @e@ unless the condition holds — the 'ExceptT'
+-- | Fails with @e@ unless the condition holds — the generic
 -- equivalent of a guard clause, for checks that don't produce a value
--- of their own (e.g. "this account must not be archived").
-ensure :: Monad m => e -> Bool -> ExceptT e m ()
+-- of their own (e.g. "this account must not be archived") — see
+-- 'hoistMaybe'.
+ensure :: MonadError e m => e -> Bool -> m ()
 ensure e cond = unless cond (throwError e)
+
+-- | Lifts a 'Db.*' mutation/query returning @IO (Either DomainError a)@
+-- into any @MonadError Text@ stack (e.g. 'Api.Monad.ActionM' or
+-- @ExceptT Text IO@), mapping 'DomainError' via @toText@
+-- ('Api.Error.domainErrorText', or a route-specific override) —
+-- shared by every 'Api.*' handler module in place of its own local
+-- @hoistDb@ duplicate (MTL-01).
+hoistDb :: (MonadIO m, MonadError Text m) => (DomainError -> Text) -> IO (Either DomainError a) -> m a
+hoistDb toText action = liftIO action >>= hoistEither . first toText
 
 -- * 'Web.HttpApiData' instances for Domain ids and 'YearMonth'.
 --

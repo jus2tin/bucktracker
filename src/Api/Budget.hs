@@ -14,9 +14,6 @@ module Api.Budget
   , budgetServer
   ) where
 
-import Control.Monad.Except (ExceptT, runExceptT)
-import Control.Monad.IO.Class (liftIO)
-import Data.Bifunctor (first)
 import Data.List (find)
 import Data.Text (Text)
 import GHC.Generics (Generic)
@@ -25,16 +22,14 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
-import Api.Form (ensure, hoistEither, hoistMaybe)
+import Api.Form (ensure, hoistMaybe)
 import Api.Html (pageOrFragment)
-import Api.Middleware (CsrfToken)
-import Api.Monad (AppM, askCsrfToken, resolveViewedMonth, withConn)
+import Api.Monad (AppM, ConnM, askCsrfToken, db, dbE, resolveViewedMonth, runConnMutation, withConnEnv)
 import Api.Money (parseSignedEuros)
 import Api.View.Budget (budgetContent)
 import qualified Db.Assignment as Db
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
-import Db.Handle (DbConn)
 import Domain.Budget (MonthlyBudget (..), budgetFor)
 import Domain.Category (isArchivedCategory)
 import Domain.Types (CategoryId (CategoryId), YearMonth)
@@ -65,25 +60,19 @@ budgetServer = listBudgetHandler :<|> assignHandler
 -- this handler needs — resolving @?month=@ touches no database at all,
 -- and 'renderFragment' folds its own several reads into one
 -- 'Db.Budget.loadBudgetHistory' — happens on the single 'Db.Handle.DbConn'
--- 'withConn' borrows here, never a second checkout partway through.
+-- 'withConnEnv' borrows here, never a second checkout partway through.
 listBudgetHandler :: Maybe Text -> AppM (Html ())
 listBudgetHandler monthParam = do
-  csrf <- askCsrfToken
-  ym <- liftIO (resolveViewedMonth monthParam)
-  withConn $ \conn -> renderFragment conn csrf Nothing ym Nothing
+  ym <- resolveViewedMonth monthParam
+  withConnEnv (renderFragment Nothing ym Nothing)
 
 -- | Every mutating handler's single entry point (AUDIT-28) — same
--- shape as 'Api.Accounts.runMutation', parameterized over the already-
--- resolved @ym@ so an error re-render still shows whichever month the
--- form was actually submitted against.
-runMutation :: Maybe Text -> YearMonth -> (DbConn -> ExceptT Text IO ()) -> AppM (Html ())
-runMutation hx ym action = do
-  csrf <- askCsrfToken
-  withConn $ \conn -> do
-    result <- runExceptT (action conn)
-    case result of
-      Left msg -> renderFragment conn csrf hx ym (Just msg)
-      Right () -> renderFragment conn csrf hx ym Nothing
+-- shape as 'Api.Accounts.renderOutcome', parameterized over the
+-- already-resolved @ym@ so an error re-render still shows whichever
+-- month the form was actually submitted against.
+renderOutcome :: Maybe Text -> YearMonth -> Either Text () -> ConnM (Html ())
+renderOutcome hx ym (Left msg) = renderFragment hx ym (Just msg)
+renderOutcome hx ym (Right ()) = renderFragment hx ym Nothing
 
 -- | Assigning is signed on purpose (DECISIONS.md §12, Architect review
 -- S-2): once money has rolled over into a category from a previous
@@ -94,18 +83,17 @@ runMutation hx ym action = do
 -- thing stopping it from ever being reachable.
 assignHandler :: Maybe Text -> NewAssignmentForm -> AppM (Html ())
 assignHandler hx form = do
-  ym <- liftIO (resolveViewedMonth (Just (assignMonth form)))
-  runMutation hx ym $ \conn -> do
+  ym <- resolveViewedMonth (Just (assignMonth form))
+  runConnMutation (renderOutcome hx ym) $ do
     cid <- hoistMaybe "Unknown category." (parseCategoryId (assignCategoryId form))
     amt <- hoistMaybe "Invalid amount." (parseSignedEuros (assignAmount form))
-    categories <- liftIO (Db.listCategories conn)
+    categories <- db Db.listCategories
     cat <- hoistMaybe "Unknown category." (find ((== cid) . (.id)) categories)
     ensure "Cannot assign money to an archived category." (not (isArchivedCategory cat))
-    result <- liftIO (Db.setAssignmentIfActive conn cid ym amt)
-    hoistEither (first domainErrorText result)
+    dbE domainErrorText (\conn -> Db.setAssignmentIfActive conn cid ym amt)
 
--- | Every handler renders back through this, on the one 'Db.Handle.DbConn'
--- it was already given. A plain (non-HTMX) request gets a full page
+-- | Every handler renders back through this, on the one checked-out
+-- 'Db.Handle.DbConn'. A plain (non-HTMX) request gets a full page
 -- back — the progressive-enhancement fallback for when HTMX didn't
 -- load — an HTMX request gets just the @#budget-content@ fragment
 -- it's about to swap in (hx-swap="outerHTML"); see
@@ -114,9 +102,10 @@ assignHandler hx form = do
 -- the same point-in-time view of the ledger, instead of each
 -- potentially racing a write landing on a different connection in
 -- between.
-renderFragment :: DbConn -> CsrfToken -> Maybe Text -> YearMonth -> Maybe Text -> IO (Html ())
-renderFragment conn csrf hx ym err = do
-  (_accounts, groups, categories, budgets, _txs) <- Db.loadBudgetHistory conn ym
+renderFragment :: Maybe Text -> YearMonth -> Maybe Text -> ConnM (Html ())
+renderFragment hx ym err = do
+  csrf <- askCsrfToken
+  (_accounts, groups, categories, budgets, _txs) <- db (`Db.loadBudgetHistory` ym)
   let viewedBudget = budgetFor ym budgets
   pure
     ( pageOrFragment

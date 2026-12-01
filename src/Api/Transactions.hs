@@ -29,9 +29,6 @@ module Api.Transactions
   ) where
 
 import Control.Monad (void)
-import Control.Monad.Except (ExceptT, runExceptT)
-import Control.Monad.IO.Class (liftIO)
-import Data.Bifunctor (first)
 import Data.List (find)
 import Data.List.NonEmpty (NonEmpty ((:|)), toList)
 import Data.Text (Text)
@@ -45,13 +42,11 @@ import Servant.HTML.Lucid (HTML)
 import Api.Error (domainErrorText)
 import Api.Form (ensure, hoistEither, hoistMaybe)
 import Api.Html (pageOrFragment)
-import Api.Middleware (CsrfToken)
-import Api.Monad (AppM, askCsrfToken, localToday, resolveViewedMonth, withConn)
+import Api.Monad (ActionM, AppM, ConnM, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
 import Api.Money (parseNonZeroSignedEuros, parsePositiveEuros)
 import qualified Db.Account as Db
 import qualified Db.Category as Db
 import qualified Db.Transaction as Db
-import Db.Handle (DbConn)
 import Api.View.Transactions (transactionsContent)
 import Domain.Account (Account, isArchived)
 import Domain.Category (Category, isArchivedCategory)
@@ -144,11 +139,9 @@ transactionsServer =
 -- folds its several reads into one 'withReadSnapshot'.
 listTransactionsHandler :: Maybe Text -> Maybe Text -> AppM (Html ())
 listTransactionsHandler monthParam accountParam = do
-  csrf <- askCsrfToken
-  withConn $ \conn -> do
-    ym <- resolveViewedMonth monthParam
-    let accountFilter = accountParam >>= parseAccountFilterText
-    renderFragment conn csrf Nothing ym accountFilter Nothing
+  ym <- resolveViewedMonth monthParam
+  let accountFilter = accountParam >>= parseAccountFilterText
+  withConnEnv (renderFragment Nothing ym accountFilter Nothing)
 
 -- | @""@ (no @?account=@, or the "clear filter" link) means "no
 -- filter" — a bad id is treated the same way, since this only ever
@@ -158,27 +151,13 @@ parseAccountFilterText t
   | Text.null (Text.strip t) = Nothing
   | otherwise = parseAccountId t
 
--- | Every mutating handler's single entry point (AUDIT-27): borrows
--- the CSRF token and pool connection exactly once, runs @action@ as
--- one flat 'ExceptT' instead of the nested CPS pyramid this used to
--- be, and routes 'Left'/'Right' to 'withError'/'renderDefault'.
-runTransactionMutation :: Maybe Text -> (DbConn -> ExceptT Text IO ()) -> AppM (Html ())
-runTransactionMutation hx action = do
-  csrf <- askCsrfToken
-  withConn $ \conn -> do
-    result <- runExceptT (action conn)
-    case result of
-      Left msg -> withError conn csrf hx msg
-      Right () -> renderDefault conn csrf hx
-
--- | Lifts a database mutation's 'Either' 'DomainError' into 'ExceptT',
--- translating the error with @toText@ ('Api.Error.domainErrorText',
--- or a handler-local override where this page's existing wording for
--- a constructor differs from the generic one).
-hoistDb :: (DomainError -> Text) -> IO (Either DomainError a) -> ExceptT Text IO a
-hoistDb toText action = do
-  result <- liftIO action
-  hoistEither (first toText result)
+-- | Every mutating handler's single entry point (AUDIT-27) — same
+-- shape as 'Api.Accounts.renderOutcome'/'Api.Categories.renderOutcome':
+-- routes 'Left'\/'Right' to 'withError'\/'renderDefault', within the one
+-- 'Api.Monad.withConnEnv' checkout 'Api.Monad.runConnMutation' borrows.
+renderOutcome :: Maybe Text -> Either Text () -> ConnM (Html ())
+renderOutcome hx (Left msg) = withError hx msg
+renderOutcome hx (Right ()) = renderDefault hx
 
 -- | "Cannot <verb> a reconciled transaction." — the one
 -- 'DomainError' constructor whose wording differs per call site
@@ -192,9 +171,9 @@ reconciledErrorText _ err = domainErrorText err
 -- 'validateSpendingForm'\/'validateTransferForm' otherwise each
 -- repeated with a slightly different shape (one id, or a transfer's
 -- two).
-knownAccounts :: DbConn -> [AccountId] -> ExceptT Text IO [Account]
-knownAccounts conn aids = do
-  accounts <- liftIO (Db.listAccounts conn)
+knownAccounts :: [AccountId] -> ActionM [Account]
+knownAccounts aids = do
+  accounts <- db Db.listAccounts
   ensure "Unknown account." (all (\aid -> any ((== aid) . (.id)) accounts) aids)
   pure accounts
 
@@ -202,27 +181,27 @@ knownAccounts conn aids = do
 -- accounts alongside the parsed values so 'createInflowHandler'\/
 -- 'editInflowHandler' can run their own further archived-account
 -- check on top without a second query.
-validateInflowForm :: DbConn -> NewInflowForm -> ExceptT Text IO ([Account], AccountId, Day, Text, Cents)
-validateInflowForm conn form = do
+validateInflowForm :: NewInflowForm -> ActionM ([Account], AccountId, Day, Text, Cents)
+validateInflowForm form = do
   aid <- hoistMaybe "Unknown account." (parseAccountId (inflowAccountId form))
   day <- hoistMaybe "Invalid date." (parseIsoDashedDate (inflowDate form))
   amt <- hoistMaybe "Invalid amount." (parseNonZeroSignedEuros (inflowAmount form))
   payee <- either (const (throwError "Invalid payee.")) pure (validatePayee (inflowPayee form))
-  accounts <- knownAccounts conn [aid]
+  accounts <- knownAccounts [aid]
   pure (accounts, aid, day, payee, amt)
 
 createInflowHandler :: Maybe Text -> NewInflowForm -> AppM (Html ())
-createInflowHandler hx form = runTransactionMutation hx $ \conn -> do
-  (accounts, aid, day, payee, amt) <- validateInflowForm conn form
+createInflowHandler hx form = runConnMutation (renderOutcome hx) $ do
+  (accounts, aid, day, payee, amt) <- validateInflowForm form
   ensure "Cannot add a transaction to an archived account." (not (maybe False isArchived (find ((== aid) . (.id)) accounts)))
-  void (hoistDb domainErrorText (Db.insertInflow conn aid day payee defaultStatus amt Nothing))
+  void (dbE domainErrorText (\conn -> Db.insertInflow conn aid day payee defaultStatus amt Nothing))
 
 editInflowHandler :: Maybe Text -> TransactionId -> NewInflowForm -> AppM (Html ())
-editInflowHandler hx txId' form = runTransactionMutation hx $ \conn -> do
-  (accounts, aid, day, payee, amt) <- validateInflowForm conn form
-  existing <- liftIO (Db.getTransaction conn txId')
+editInflowHandler hx txId' form = runConnMutation (renderOutcome hx) $ do
+  (accounts, aid, day, payee, amt) <- validateInflowForm form
+  existing <- db (`Db.getTransaction` txId')
   ensure "Cannot move a transaction onto an archived account." (not (maybe False (movesOntoArchivedAccount accounts aid) existing))
-  void (hoistDb (reconciledErrorText "edit") (Db.updateInflow conn txId' aid day payee amt))
+  void (dbE (reconciledErrorText "edit") (\conn -> Db.updateInflow conn txId' aid day payee amt))
 
 -- | True when @aid@ differs from @existing@'s current account and is
 -- itself archived (AUDIT-03.3) — see the module header.
@@ -234,8 +213,8 @@ movesOntoArchivedAccount accounts aid existing =
 -- the fetched accounts\/categories alongside the parsed values — same
 -- reasoning as 'validateInflowForm'.
 validateSpendingForm
-  :: DbConn -> NewSpendingForm -> ExceptT Text IO ([Account], [Category], AccountId, Day, Text, NonEmpty TransactionLine)
-validateSpendingForm conn form = do
+  :: NewSpendingForm -> ActionM ([Account], [Category], AccountId, Day, Text, NonEmpty TransactionLine)
+validateSpendingForm form = do
   aid <- hoistMaybe "Unknown account." (parseAccountId (spendingAccountId form))
   day <- hoistMaybe "Invalid date." (parseIsoDashedDate (spendingDate form))
   -- AUDIT-03.4: a crafted POST submitting unequal numbers of
@@ -248,27 +227,27 @@ validateSpendingForm conn form = do
     [] -> throwError "A split needs at least one line."
     (line1 : restLines) -> pure (line1 :| restLines)
   payee <- either (const (throwError "Invalid payee.")) pure (validatePayee (spendingPayee form))
-  accounts <- knownAccounts conn [aid]
-  categories <- liftIO (Db.listCategories conn)
+  accounts <- knownAccounts [aid]
+  categories <- db Db.listCategories
   ensure "Unknown category." (all (\l -> any ((== l.categoryId) . (.id)) categories) (toList lines'))
   pure (accounts, categories, aid, day, payee, lines')
 
 createSpendingHandler :: Maybe Text -> NewSpendingForm -> AppM (Html ())
-createSpendingHandler hx form = runTransactionMutation hx $ \conn -> do
-  (accounts, categories, aid, day, payee, lines') <- validateSpendingForm conn form
+createSpendingHandler hx form = runConnMutation (renderOutcome hx) $ do
+  (accounts, categories, aid, day, payee, lines') <- validateSpendingForm form
   ensure "Cannot add a transaction to an archived account." (not (maybe False isArchived (find ((== aid) . (.id)) accounts)))
   ensure "Cannot categorize a transaction against an archived category." (not (any (isArchivedLine categories) (toList lines')))
-  void (hoistDb domainErrorText (Db.insertSpending conn aid day payee defaultStatus lines' Nothing))
+  void (dbE domainErrorText (\conn -> Db.insertSpending conn aid day payee defaultStatus lines' Nothing))
 
 editSpendingHandler :: Maybe Text -> TransactionId -> NewSpendingForm -> AppM (Html ())
-editSpendingHandler hx txId' form = runTransactionMutation hx $ \conn -> do
-  (accounts, categories, aid, day, payee, lines') <- validateSpendingForm conn form
-  existing <- liftIO (Db.getTransaction conn txId')
+editSpendingHandler hx txId' form = runConnMutation (renderOutcome hx) $ do
+  (accounts, categories, aid, day, payee, lines') <- validateSpendingForm form
+  existing <- db (`Db.getTransaction` txId')
   ensure "Cannot move a transaction onto an archived account." (not (maybe False (movesOntoArchivedAccount accounts aid) existing))
   ensure
     "Cannot categorize a transaction against a newly chosen archived category."
     (not (maybe False (movesOntoArchivedCategory categories lines') existing))
-  void (hoistDb (reconciledErrorText "edit") (Db.updateSpending conn txId' aid day payee lines'))
+  void (dbE (reconciledErrorText "edit") (\conn -> Db.updateSpending conn txId' aid day payee lines'))
 
 -- | Same reasoning as 'movesOntoArchivedAccount', but per split line's
 -- category.
@@ -291,31 +270,31 @@ isArchivedLine categories l = maybe False isArchivedCategory (find ((== l.catego
 -- | Parses and validates a transfer form's fields; returns the
 -- fetched accounts alongside the parsed values — same reasoning as
 -- 'validateInflowForm'.
-validateTransferForm :: DbConn -> NewTransferForm -> ExceptT Text IO ([Account], AccountId, AccountId, Day, Cents)
-validateTransferForm conn form = do
+validateTransferForm :: NewTransferForm -> ActionM ([Account], AccountId, AccountId, Day, Cents)
+validateTransferForm form = do
   fromAid <- hoistMaybe "Unknown account." (parseAccountId (transferFromAccountId form))
   toAid <- hoistMaybe "Unknown account." (parseAccountId (transferToAccountId form))
   day <- hoistMaybe "Invalid date." (parseIsoDashedDate (transferDate form))
   amt <- hoistMaybe "Invalid amount." (parsePositiveEuros (transferAmount form))
-  accounts <- knownAccounts conn [fromAid, toAid]
+  accounts <- knownAccounts [fromAid, toAid]
   pure (accounts, fromAid, toAid, day, amt)
 
 createTransferHandler :: Maybe Text -> NewTransferForm -> AppM (Html ())
-createTransferHandler hx form = runTransactionMutation hx $ \conn -> do
-  (accounts, fromAid, toAid, day, amt) <- validateTransferForm conn form
+createTransferHandler hx form = runConnMutation (renderOutcome hx) $ do
+  (accounts, fromAid, toAid, day, amt) <- validateTransferForm form
   ensure
     "Cannot add a transaction to an archived account."
     (not (any (\acc -> acc.id `elem` [fromAid, toAid] && isArchived acc) accounts))
-  void (hoistDb domainErrorText (Db.insertTransfer conn (fromAid, toAid) day defaultStatus amt))
+  void (dbE domainErrorText (\conn -> Db.insertTransfer conn (fromAid, toAid) day defaultStatus amt))
 
 editTransferHandler :: Maybe Text -> TransactionId -> NewTransferForm -> AppM (Html ())
-editTransferHandler hx txId' form = runTransactionMutation hx $ \conn -> do
-  (accounts, fromAid, toAid, day, amt) <- validateTransferForm conn form
-  existing <- liftIO (Db.getTransaction conn txId')
+editTransferHandler hx txId' form = runConnMutation (renderOutcome hx) $ do
+  (accounts, fromAid, toAid, day, amt) <- validateTransferForm form
+  existing <- db (`Db.getTransaction` txId')
   ensure
     "Cannot move a transfer onto an archived account."
     (not (maybe False (movesOntoArchivedTransferAccount accounts fromAid toAid) existing))
-  void (hoistDb (reconciledErrorText "edit") (Db.updateTransfer conn txId' (fromAid, toAid) day amt))
+  void (dbE (reconciledErrorText "edit") (\conn -> Db.updateTransfer conn txId' (fromAid, toAid) day amt))
 
 -- | Same reasoning as 'movesOntoArchivedAccount', but either side of a
 -- transfer's two accounts.
@@ -332,42 +311,43 @@ movesOntoArchivedTransferAccount accounts fromAid toAid existing = case existing
 -- account-wide second step lives on Api.Accounts). A no-op on an
 -- unknown id or an already-Reconciled transaction.
 toggleClearedHandler :: Maybe Text -> TransactionId -> AppM (Html ())
-toggleClearedHandler hx txId' = runTransactionMutation hx $ \conn -> liftIO (Db.setTransactionCleared conn txId')
+toggleClearedHandler hx txId' = runConnMutation (renderOutcome hx) $ db (`Db.setTransactionCleared` txId')
 
 -- | Deletes a transaction (both legs, for a transfer). Blocked
 -- server-side on an already-'Reconciled' transaction; the page itself
 -- never renders a Delete button for one, so this is defense in depth.
 deleteTransactionHandler :: Maybe Text -> TransactionId -> AppM (Html ())
-deleteTransactionHandler hx txId' = runTransactionMutation hx $ \conn ->
-  void (hoistDb (reconciledErrorText "delete") (Db.deleteTransaction conn txId'))
+deleteTransactionHandler hx txId' = runConnMutation (renderOutcome hx) $
+  void (dbE (reconciledErrorText "delete") (`Db.deleteTransaction` txId'))
 
 defaultStatus :: TransactionStatus
 defaultStatus = Uncleared
 
 -- | Every mutating handler's error path — always re-renders the
 -- default view (today's month, no account filter).
-withError :: DbConn -> CsrfToken -> Maybe Text -> Text -> IO (Html ())
-withError conn csrf hx msg = do
+withError :: Maybe Text -> Text -> ConnM (Html ())
+withError hx msg = do
   today <- localToday
-  renderFragment conn csrf hx (dayToYearMonth today) Nothing (Just msg)
+  renderFragment hx (dayToYearMonth today) Nothing (Just msg)
 
 -- | Every mutating handler's success path — see 'withError'.
-renderDefault :: DbConn -> CsrfToken -> Maybe Text -> IO (Html ())
-renderDefault conn csrf hx = do
+renderDefault :: Maybe Text -> ConnM (Html ())
+renderDefault hx = do
   today <- localToday
-  renderFragment conn csrf hx (dayToYearMonth today) Nothing Nothing
+  renderFragment hx (dayToYearMonth today) Nothing Nothing
 
 -- | Renders the register, for both a freshly-viewed @?month=@/
 -- @?account=@ and a mutation's default-view re-render, always on the
--- one borrowed 'Db.Handle.DbConn' — a plain request gets a full page
+-- one checked-out 'Db.Handle.DbConn' — a plain request gets a full page
 -- back, an HTMX request gets just the @#transactions-content@ fragment
 -- (see 'Api.Html.pageOrFragment'). The reads share one read snapshot
 -- ('Db.Transaction.loadTransactionsPage', Track B §1.4/DECOUPLE-01) so
 -- the register and its pickers never disagree.
-renderFragment :: DbConn -> CsrfToken -> Maybe Text -> YearMonth -> Maybe AccountId -> Maybe Text -> IO (Html ())
-renderFragment conn csrf hx ym accountFilter err = do
+renderFragment :: Maybe Text -> YearMonth -> Maybe AccountId -> Maybe Text -> ConnM (Html ())
+renderFragment hx ym accountFilter err = do
+  csrf <- askCsrfToken
   today <- localToday
-  (transactionsInMonth, accounts, categories) <- Db.loadTransactionsPage conn ym
+  (transactionsInMonth, accounts, categories) <- db (`Db.loadTransactionsPage` ym)
   let transactions = maybe transactionsInMonth (\aid -> filter ((== aid) . (.accountId)) transactionsInMonth) accountFilter
   pure
     ( pageOrFragment

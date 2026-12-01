@@ -8,9 +8,6 @@ module Api.Categories
   ) where
 
 import Control.Monad (void)
-import Control.Monad.Except (ExceptT, runExceptT)
-import Control.Monad.IO.Class (liftIO)
-import Data.Bifunctor (first)
 import Data.Text (Text)
 import GHC.Generics (Generic)
 import Lucid (Html)
@@ -18,14 +15,12 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
-import Api.Form (ensure, hoistEither, hoistMaybe)
+import Api.Form (ensure, hoistMaybe)
 import Api.Html (pageOrFragment)
-import Api.Middleware (CsrfToken)
-import Api.Monad (AppM, askCsrfToken, localToday, withConn)
+import Api.Monad (AppM, ConnM, askCsrfToken, db, dbE, localToday, runConnMutation, withConnEnv)
 import Api.View.Categories (categoriesContent)
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
-import Db.Handle (DbConn)
 import Domain.Error (DomainError (EmptyName))
 import Domain.Parse (parseStrictInt64)
 import Domain.Types (CategoryGroupId (CategoryGroupId), CategoryId, dayToYearMonth)
@@ -67,29 +62,13 @@ categoriesServer =
     :<|> unarchiveCategoryHandler
 
 listCategoriesHandler :: AppM (Html ())
-listCategoriesHandler = do
-  csrf <- askCsrfToken
-  withConn $ \conn -> renderFragment conn csrf Nothing Nothing
+listCategoriesHandler = withConnEnv (renderFragment Nothing Nothing)
 
 -- | Every mutating handler's single entry point (AUDIT-28) — same
--- shape as 'Api.Accounts.runMutation'/'Api.Transactions.runTransactionMutation'.
-runMutation :: Maybe Text -> (DbConn -> ExceptT Text IO ()) -> AppM (Html ())
-runMutation hx action = do
-  csrf <- askCsrfToken
-  withConn $ \conn -> do
-    result <- runExceptT (action conn)
-    case result of
-      Left msg -> renderFragment conn csrf hx (Just msg)
-      Right () -> renderFragment conn csrf hx Nothing
-
--- | Lifts a database mutation's 'Either' 'DomainError' into 'ExceptT',
--- translating the error with @toText@ ('Api.Error.domainErrorText', or
--- 'categoryErrorText' where this page's existing wording for a
--- constructor differs from the generic one).
-hoistDb :: (DomainError -> Text) -> IO (Either DomainError a) -> ExceptT Text IO a
-hoistDb toText action = do
-  result <- liftIO action
-  hoistEither (first toText result)
+-- shape as 'Api.Accounts.renderOutcome'/'Api.Transactions.renderOutcome'.
+renderOutcome :: Maybe Text -> Either Text () -> ConnM (Html ())
+renderOutcome hx (Left msg) = renderFragment hx (Just msg)
+renderOutcome hx (Right ()) = renderFragment hx Nothing
 
 -- | "Name must not be empty." — see 'Api.Accounts.accountErrorText'
 -- (same reasoning: every constructor's @kind@ argument is lower-case
@@ -102,8 +81,8 @@ categoryErrorText (EmptyName _) = "Name must not be empty."
 categoryErrorText err = domainErrorText err
 
 createCategoryGroupHandler :: Maybe Text -> NewCategoryGroupForm -> AppM (Html ())
-createCategoryGroupHandler hx form = runMutation hx $ \conn ->
-  void (hoistDb categoryErrorText (Db.insertCategoryGroup conn (name form)))
+createCategoryGroupHandler hx form = runConnMutation (renderOutcome hx) $
+  void (dbE categoryErrorText (\conn -> Db.insertCategoryGroup conn (name form)))
 
 -- | Blocks archiving a group that still has active (non-archived)
 -- categories in it (DECISIONS.md §11): otherwise those categories would
@@ -112,19 +91,19 @@ createCategoryGroupHandler hx form = runMutation hx $ \conn ->
 -- it except archiving every category individually first anyway — this
 -- just makes that ordering explicit instead of a confusing dead end.
 archiveCategoryGroupHandler :: Maybe Text -> CategoryGroupId -> AppM (Html ())
-archiveCategoryGroupHandler hx gid = runMutation hx $ \conn ->
-  hoistDb categoryErrorText (Db.archiveCategoryGroupIfEmpty conn gid)
+archiveCategoryGroupHandler hx gid = runConnMutation (renderOutcome hx) $
+  dbE categoryErrorText (`Db.archiveCategoryGroupIfEmpty` gid)
 
 unarchiveCategoryGroupHandler :: Maybe Text -> CategoryGroupId -> AppM (Html ())
-unarchiveCategoryGroupHandler hx gid = runMutation hx $ \conn ->
-  liftIO (Db.unarchiveCategoryGroup conn gid)
+unarchiveCategoryGroupHandler hx gid = runConnMutation (renderOutcome hx) $
+  db (`Db.unarchiveCategoryGroup` gid)
 
 createCategoryHandler :: Maybe Text -> NewCategoryForm -> AppM (Html ())
-createCategoryHandler hx form = runMutation hx $ \conn -> do
+createCategoryHandler hx form = runConnMutation (renderOutcome hx) $ do
   gid <- hoistMaybe "Unknown category group." (parseCategoryGroupId (groupId form))
-  groups <- liftIO (Db.listCategoryGroups conn)
+  groups <- db Db.listCategoryGroups
   ensure "Unknown category group." (any ((== gid) . (.id)) groups)
-  void (hoistDb categoryErrorText (Db.insertCategory conn gid (categoryName form)))
+  void (dbE categoryErrorText (\conn -> Db.insertCategory conn gid (categoryName form)))
 
 -- | Blocks archiving a category that still carries a non-zero balance
 -- in today's local month *or any later one already on the books*
@@ -141,24 +120,25 @@ createCategoryHandler hx form = runMutation hx $ \conn -> do
 -- write. A no-op (not an error) on an unknown id, consistent with the
 -- Db layer.
 archiveCategoryHandler :: Maybe Text -> CategoryId -> AppM (Html ())
-archiveCategoryHandler hx cid = runMutation hx $ \conn -> do
-  today <- liftIO localToday
-  void (hoistDb categoryErrorText (Db.archiveCategoryIfClean conn (dayToYearMonth today) cid))
+archiveCategoryHandler hx cid = runConnMutation (renderOutcome hx) $ do
+  today <- localToday
+  void (dbE categoryErrorText (\conn -> Db.archiveCategoryIfClean conn (dayToYearMonth today) cid))
 
 unarchiveCategoryHandler :: Maybe Text -> CategoryId -> AppM (Html ())
-unarchiveCategoryHandler hx cid = runMutation hx $ \conn ->
-  liftIO (Db.unarchiveCategory conn cid)
+unarchiveCategoryHandler hx cid = runConnMutation (renderOutcome hx) $
+  db (`Db.unarchiveCategory` cid)
 
--- | Every handler renders back through this, on the one 'Db.Handle.DbConn'
--- it was already given. A plain (non-HTMX) request gets a full page
+-- | Every handler renders back through this, on the one checked-out
+-- 'Db.Handle.DbConn'. A plain (non-HTMX) request gets a full page
 -- back — the progressive-enhancement fallback for when HTMX didn't
 -- load — an HTMX request gets just the @#categories-content@ fragment
 -- it's about to swap in (hx-swap="outerHTML"); see
 -- 'Api.Html.pageOrFragment'. Both reads share one read snapshot
 -- ('Db.Category.loadCategoriesSnapshot', Track B §1.4).
-renderFragment :: DbConn -> CsrfToken -> Maybe Text -> Maybe Text -> IO (Html ())
-renderFragment conn csrf hx err = do
-  (groups, categories) <- Db.loadCategoriesSnapshot conn
+renderFragment :: Maybe Text -> Maybe Text -> ConnM (Html ())
+renderFragment hx err = do
+  csrf <- askCsrfToken
+  (groups, categories) <- db Db.loadCategoriesSnapshot
   pure (pageOrFragment csrf hx "Categories" (categoriesContent csrf err groups categories))
 
 -- | Parses a decimal id out of an HTML @\<select\>@'s value, total and
