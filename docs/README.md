@@ -62,7 +62,7 @@ To keep root documentation crisp while preserving a full historical audit trail,
   - [`phases/track-d-reporting-spec.md`](phases/track-d-reporting-spec.md) — Track D Reporting Spec (Zero-JS inline SVG Net-Worth & Monthly Spending `/reports`)
   - [`phases/track-e-recurring-spec.md`](phases/track-e-recurring-spec.md) — Track E Recurring Obligations & Sinking Funds Spec (`/recurring`, `0004_recurring_rules.sql`, cycle-exact accruals, `is_fixed_obligation` baselines, and one-click *"Fund Recurring"*; ✅ complete)
   - [`phases/storage-decoupling-level1-spec.md`](phases/storage-decoupling-level1-spec.md) — Storage Decoupling Level 1 Spec (opaque `Db.Handle`, `Db.*` snapshot loaders, zero SQLite imports in `Api.*`, `.hlint.yaml` lockdown; ✅ complete in `80f6bff` & `6ee49f4`)
-  - [`phases/mtl-has-reader-pattern-spec.md`](phases/mtl-has-reader-pattern-spec.md) — MTL `Has*` `ReaderT` / `ExceptT` Spec (Option B: `HasCsrfToken`/`HasCreateBackup`/`HasDbConn`, `ConnEnv`/`ConnM`/`ActionM`, `runConnMutation`, shared `Api.Form.hoistDb`; queued immediately before Track UX & Track F)
+  - [`phases/mtl-has-reader-pattern-spec.md`](phases/mtl-has-reader-pattern-spec.md) — MTL `Has*` `ReaderT` / `ExceptT` Spec (Option B: `HasCsrfToken`/`HasCreateBackup`/`HasDbConn`, `ConnEnv`/`ConnM`/`ActionM`, `db`/`dbE`, `runConnMutation`, shared `Api.Form.hoistDb`; ✅ complete in `46ba92f`)
   - [`phases/track-f-projections-spec.md`](phases/track-f-projections-spec.md) — Track F Future Projections, Cash-Flow Runway & Saved Scenarios Spec (`/forecast`, `3m..24m` + `5y..20y`, integer compounding, saved scenarios & SVG continuation chart)
   - [`phases/track-g-daily-driver-polish-spec.md`](phases/track-g-daily-driver-polish-spec.md) — Track G Daily-Driver Product & UX Polish Spec (global `/transactions` search + context preservation, `0008_payee_rules.sql` auto-categorization, cover-overspent bulk actions, generic/YNAB CSV + `/export`)
   - [`phases/storage-decoupling-level2-spec.md`](phases/storage-decoupling-level2-spec.md) — Storage Decoupling Level 2 Spec (`Store.Ledger.LedgerStore` Handle pattern, SQLite backend isolation & contract tests preparing Postgres + multi-user; queued after Track G)
@@ -78,6 +78,7 @@ To keep root documentation crisp while preserving a full historical audit trail,
   - [`handoffs/2026-12-01-wave2-decomposition.md`](handoffs/2026-12-01-wave2-decomposition.md) — Wave 2 decomposition & HLint gate exit-gate handoff (`AUDIT-26`..`AUDIT-28`, `Api.View.*` partials, `ExceptT` flattening, `.hlint.yaml`)
   - [`handoffs/2026-12-01-wave3-types-perf-tests.md`](handoffs/2026-12-01-wave3-types-perf-tests.md) — Wave 3 type safety, performance, schema triggers & test hardening exit-gate handoff (`AUDIT-29`..`AUDIT-35`, `0005_schema_check_constraints.sql`)
   - [`handoffs/2026-12-01-storage-decoupling-level1.md`](handoffs/2026-12-01-storage-decoupling-level1.md) — Storage Decoupling Level 1 exit-gate handoff (`DECOUPLE-01`..`03`, opaque `Db.Handle`, snapshot loaders, `.hlint.yaml` boundary lockdown)
+  - [`handoffs/2026-12-01-mtl-has-reader-pattern.md`](handoffs/2026-12-01-mtl-has-reader-pattern.md) — MTL `Has*` `ReaderT` / `ExceptT` exit-gate handoff (Option B, `MTL-01`..`03`, `ConnEnv`/`ConnM`/`ActionM`, `db`/`dbE`, `runConnMutation`, `532` tests)
 
 ---
 

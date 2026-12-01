@@ -991,15 +991,18 @@ you're most likely to bump into early. That's the whole goal.
   via `Db.Backup.mkSerializedBackupAction` (running strictly outside
   `withConn`), and locked down `.hlint.yaml` against SQLite/`Db.Tx`/
   `unwrapDbConn` imports outside `Db.*` (`80f6bff`, `6ee49f4`).
+- **MTL `Has*` `ReaderT` / `ExceptT` Pattern (Option B, `MTL-01`..`03`):**
+  added `HasCsrfToken`, `HasCreateBackup`, `HasDbConn`, `ConnEnv` / `ConnM`
+  / `ActionM`, `db` / `dbE`, `withConnEnv`, `runConnMutation`,
+  `MonadIO`-polymorphic `localToday` / `resolveViewedMonth`, and shared
+  `Api.Form.hoistDb` (`MonadError`-generalized `hoistMaybe` /
+  `hoistEither` / `ensure`), eliminating all duplicated `runMutation` /
+  `hoistDb` helpers and avoidable `liftIO` / `conn` / `csrf` threading
+  across `Api.*` while keeping `src/Db/*` concrete `IO` (`532` tests,
+  `46ba92f`).
 
 **Planned next, in order:**
 
-- **Option B (`Has*` `ReaderT`/`ExceptT` over Handle records, `MTL-01`..`MTL-03`):**
-  add `HasCsrfToken`, `HasCreateBackup`, `HasDbConn`, `ConnEnv`/`ConnM`/
-  `ActionM`, `withConnEnv`, `runConnMutation`, and shared `Api.Form.hoistDb`
-  to eliminate duplicated `runMutation`/`hoistDb` helpers and manual
-  `conn`/`csrf` threading across `Api.*` ahead of Track UX and Track F.
-  Spec: [`mtl-has-reader-pattern-spec.md`](../phases/mtl-has-reader-pattern-spec.md).
 - **Track UX — UX Cohesion, Ergonomics & Happy-Flow Polish (`Steps UX-1`..`UX-5`).**
   Consolidated navigation + `Tools` disclosure, persistent Accounts
   Summary Strip (`#accounts-strip`) with inline Reconcile, global
