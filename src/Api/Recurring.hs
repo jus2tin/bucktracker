@@ -1,6 +1,7 @@
 -- | Routes and page for @\/recurring@: keep thin, HTTP translation
 -- only (CLAUDE.md "Architecture") — the real logic already lives in
--- 'Db.Recurring'\/'Domain.Recurring'.
+-- 'Db.Recurring'\/'Domain.Recurring', and all Lucid rendering lives in
+-- 'Api.View.Recurring' (AUDIT-28).
 --
 -- Unlike every other @Api.*@ page, mutations here use a real
 -- Post\/Redirect\/Get flow (@303@ to @GET \/recurring@) instead of
@@ -10,14 +11,15 @@
 -- plain redirect back to the full page is simpler to reason about than
 -- an HTMX fragment target. A validation\/'Domain.Error.DomainError'
 -- failure instead re-renders the full page with an 'errorBanner',
--- under a real @400@\/@404@ status — never a bare @500@.
+-- under a real @400@\/@404@ status — never a bare @500@. See
+-- 'Api.View.Recurring'\'s module header for the exact convention this
+-- implies for 'Api.View.Recurring.fundedBanner'.
 module Api.Recurring
   ( RecurringApi
   , recurringServer
   ) where
 
-import Control.Monad (unless, when)
-import Data.Int (Int64)
+import Control.Monad (when)
 import Data.List (find)
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
@@ -29,41 +31,32 @@ import Lucid
 import Servant
 import Servant.HTML.Lucid (HTML)
 
-import Api.Html (ariaLabel_, csrfForm_, errorBanner, page, successBanner)
+import Api.Error (domainErrorText)
+import Api.Html (page)
 import Api.Middleware (CsrfToken)
 import Api.Monad (AppM, askCsrfToken, resolveViewedMonth, withConn)
-import Api.Money (centsToEuroText, parsePositiveEuros)
-import qualified Db.Account as Db
-import qualified Db.Assignment as Db
+import Api.Money (parsePositiveEuros)
+import Api.View.Recurring (recurringContent)
 import qualified Db.Category as Db
 import qualified Db.Recurring as Db
-import qualified Db.Transaction as Db
-import Db.Tx (withReadSnapshot)
-import Domain.Budget (budgetFor, monthsThrough, rolloverMonths)
+import Db.Budget (loadBudgetHistory)
+import Domain.Budget (budgetFor)
 import Domain.Category (Category, isArchivedCategory)
-import Domain.Error (DomainError (..))
-import Domain.Parse (parseStrictInt, parseStrictInt64)
 import Domain.Recurring
   ( FundMode (FundAll, FundFixedOnly)
-  , RecurringMonthSummary (..)
-  , RecurringRule
-  , RecurringRuleView (..)
-  , RecurringStatus (StatusDue, StatusFunded, StatusPaid)
   , evaluateRecurringMonth
   , isArchivedRecurringRule
   , validateRecurringInputs
   )
+import Domain.Parse (parseStrictInt, parseStrictInt64)
 import Domain.Types
   ( CategoryId (CategoryId)
   , Cents
-  , RecurringCadence (CadenceAnnual, CadenceMonthly, CadenceQuarterly)
-  , RecurringRuleId (RecurringRuleId)
+  , RecurringCadence (CadenceMonthly)
+  , RecurringRuleId
   , YearMonth
   , cadenceFromText
-  , cadenceToText
-  , nextYearMonth
   , parseYearMonth
-  , prevYearMonth
   , yearMonthToText
   )
 import Web.FormUrlEncoded (FromForm)
@@ -74,18 +67,18 @@ type RecurringApi =
     :> QueryParam "funded" Int
     :> Get '[HTML] (Html ())
     :<|> "recurring" :> ReqBody '[FormUrlEncoded] RecurringRuleForm :> Post '[HTML] (Html ())
-    :<|> "recurring" :> Capture "id" Int64 :> "edit" :> ReqBody '[FormUrlEncoded] RecurringRuleForm :> Post '[HTML] (Html ())
-    :<|> "recurring" :> Capture "id" Int64 :> "archive" :> Post '[HTML] (Html ())
-    :<|> "recurring" :> Capture "id" Int64 :> "unarchive" :> Post '[HTML] (Html ())
+    :<|> "recurring" :> Capture "id" RecurringRuleId :> "edit" :> ReqBody '[FormUrlEncoded] RecurringRuleForm :> Post '[HTML] (Html ())
+    :<|> "recurring" :> Capture "id" RecurringRuleId :> "archive" :> Post '[HTML] (Html ())
+    :<|> "recurring" :> Capture "id" RecurringRuleId :> "unarchive" :> Post '[HTML] (Html ())
     :<|> "recurring" :> "fund" :> ReqBody '[FormUrlEncoded] FundRecurringForm :> Post '[HTML] (Html ())
 
--- | Field names must match the @name@ attributes of 'newRuleForm'\/
--- 'editRuleForm' below. @rfPayeeMatch@ defaults to @rfName@ when absent
--- or blank, so adding a simple rule like "Netflix" doesn't require
--- retyping the payee. @rfIsFixed@ is a checkbox: present (any value,
--- even "") means checked, absent means unchecked — 'Maybe' 'Text'
--- avoids a @400@ on the common case of an unchecked box submitting no
--- key at all.
+-- | Field names must match the @name@ attributes of
+-- 'Api.View.Recurring.newRuleForm'\/'Api.View.Recurring.editRuleForm'.
+-- @rfPayeeMatch@ defaults to @rfName@ when absent or blank, so adding a
+-- simple rule like "Netflix" doesn't require retyping the payee.
+-- @rfIsFixed@ is a checkbox: present (any value, even "") means
+-- checked, absent means unchecked — 'Maybe' 'Text' avoids a @400@ on
+-- the common case of an unchecked box submitting no key at all.
 data RecurringRuleForm = RecurringRuleForm
   { rfName        :: Text
   , rfPayeeMatch  :: Maybe Text
@@ -99,7 +92,8 @@ data RecurringRuleForm = RecurringRuleForm
   deriving stock (Generic)
   deriving anyclass (FromForm)
 
--- | Field names must match the @name@ attributes of 'fundForm' below.
+-- | Field names must match the @name@ attributes of
+-- 'Api.View.Recurring.fundingToolbar'.
 data FundRecurringForm = FundRecurringForm
   { frfMonth :: Text
   , frfMode  :: Text
@@ -117,8 +111,8 @@ recurringServer =
     :<|> fundRecurringHandler
 
 -- | Exactly one pool checkout per request (Track B §1.4): 'renderPage'
--- folds its own several reads into one 'withReadSnapshot' on the single
--- 'Connection' 'withConn' borrows here.
+-- folds its own several reads into one 'Db.Budget.loadBudgetHistory' on
+-- the single 'Connection' 'withConn' borrows here.
 listRecurringHandler :: Maybe Text -> Maybe Int -> AppM (Html ())
 listRecurringHandler monthParam fundedParam = do
   csrf <- askCsrfToken
@@ -131,16 +125,10 @@ listRecurringHandler monthParam fundedParam = do
 -- 'Api.Budget.renderFragment', just always a full 'page' (no HTMX
 -- fragment branch here, see the module header).
 renderPage :: Connection -> CsrfToken -> YearMonth -> Maybe Int -> Maybe Text -> IO (Html ())
-renderPage conn csrf ym fundedParam err = withReadSnapshot conn $ do
-  accounts <- Db.listAccounts conn
-  categories <- Db.listCategories conn
-  assignments <- Db.listAllAssignments conn
-  txs <- Db.listAllTransactions conn
+renderPage conn csrf ym fundedParam err = do
+  (_accounts, _groups, categories, budgets, txs) <- loadBudgetHistory conn ym
   rules <- Db.listRecurringRules conn
-  let categoryIds = map (.id) categories
-      months = monthsThrough ym assignments txs
-      budgets = rolloverMonths accounts categoryIds months assignments txs
-      mb = budgetFor ym budgets
+  let mb = budgetFor ym budgets
       rms = evaluateRecurringMonth ym rules mb txs
       archivedRules = filter isArchivedRecurringRule rules
   pure (page csrf "Recurring" (recurringContent csrf ym fundedParam err categories rms archivedRules))
@@ -174,8 +162,8 @@ createRecurringHandler form = do
           Right _        -> pure (Right "/recurring")
   throwError (either id redirectTo outcome)
 
-editRecurringHandler :: Int64 -> RecurringRuleForm -> AppM (Html ())
-editRecurringHandler rawId form = do
+editRecurringHandler :: RecurringRuleId -> RecurringRuleForm -> AppM (Html ())
+editRecurringHandler rid form = do
   csrf <- askCsrfToken
   outcome <- withConn $ \conn -> do
     ym <- resolveViewedMonth Nothing
@@ -183,7 +171,7 @@ editRecurringHandler rawId form = do
     case parseRecurringForm categories form of
       Left msg -> Left . htmlError err400 <$> renderPage conn csrf ym Nothing (Just msg)
       Right (name, payee, cid, amt, cadence, day, mAnchor, isFixed) -> do
-        result <- Db.updateRecurringRule conn (RecurringRuleId rawId) name payee cid amt cadence day mAnchor isFixed
+        result <- Db.updateRecurringRule conn rid name payee cid amt cadence day mAnchor isFixed
         case result of
           Left domainErr -> Left . htmlError err400 <$> renderPage conn csrf ym Nothing (Just (domainErrorText domainErr))
           Right Nothing  -> Left . htmlError err404 <$> renderPage conn csrf ym Nothing (Just "Unknown recurring rule.")
@@ -194,14 +182,14 @@ editRecurringHandler rawId form = do
 -- 'Db.Recurring.archiveRecurringRule' and
 -- 'Api.Accounts.archiveAccountHandler'\/'Api.Categories.archiveCategoryHandler'
 -- — nothing to validate, so there's no error branch at all.
-archiveRecurringHandler :: Int64 -> AppM (Html ())
-archiveRecurringHandler rawId = do
-  withConn $ \conn -> Db.archiveRecurringRule conn (RecurringRuleId rawId)
+archiveRecurringHandler :: RecurringRuleId -> AppM (Html ())
+archiveRecurringHandler rid = do
+  withConn $ \conn -> Db.archiveRecurringRule conn rid
   throwError (redirectTo "/recurring")
 
-unarchiveRecurringHandler :: Int64 -> AppM (Html ())
-unarchiveRecurringHandler rawId = do
-  withConn $ \conn -> Db.unarchiveRecurringRule conn (RecurringRuleId rawId)
+unarchiveRecurringHandler :: RecurringRuleId -> AppM (Html ())
+unarchiveRecurringHandler rid = do
+  withConn $ \conn -> Db.unarchiveRecurringRule conn rid
   throwError (redirectTo "/recurring")
 
 fundRecurringHandler :: FundRecurringForm -> AppM (Html ())
@@ -258,235 +246,3 @@ parseCategoryId t = CategoryId <$> parseStrictInt64 1 maxBound t
 
 parseIntText :: Text -> Maybe Int
 parseIntText = parseStrictInt 1 31
-
-domainErrorText :: DomainError -> Text
-domainErrorText (EmptyName kind) = kind <> " must not be empty."
-domainErrorText (InvalidCharacters kind) = kind <> " contains invalid characters."
-domainErrorText (NameTooLong kind maxLen) = kind <> " is longer than " <> Text.pack (show maxLen) <> " characters."
-domainErrorText RecurringAmountMustBePositive = "Amount must be a positive euro value."
-domainErrorText (InvalidExpectedDay _) = "Expected day must be between 1 and 31."
-domainErrorText (InvalidAnchorMonth _) =
-  "Anchor month must be between 1 and 12 for a quarterly or annual rule, and absent for a monthly one."
-domainErrorText ArchivedTargetCategory = "Cannot target an archived category."
-domainErrorText _ = "Could not save the recurring rule."
-
--- * Rendering
-
-recurringContent
-  :: CsrfToken -> YearMonth -> Maybe Int -> Maybe Text -> [Category] -> RecurringMonthSummary -> [RecurringRule]
-  -> Html ()
-recurringContent csrf ym fundedParam err categories rms archivedRules = div_ [id_ "recurring-content"] $ do
-  errorBanner err
-  fundedBanner ym fundedParam
-  monthNav ym
-  kpiCards rms
-  fundingToolbar csrf ym
-  newRuleForm csrf categories
-  h2_ "Fixed Obligations"
-  rulesTable csrf categories rms.fixedRules
-  h2_ "Discretionary Subscriptions"
-  rulesTable csrf categories rms.discretionaryRules
-  archivedSection csrf categories archivedRules
-
-fundedBanner :: YearMonth -> Maybe Int -> Html ()
-fundedBanner _ Nothing = mempty
-fundedBanner ym (Just n)
-  | n > 0 = successBanner (Just ("Funded " <> Text.pack (show n) <> " categories for " <> yearMonthToText ym <> "."))
-  | otherwise = successBanner (Just ("All recurring categories already funded for " <> yearMonthToText ym <> "."))
-
--- | @\<- Prev | YYYY-MM | Next -\>@ — same shape as
--- 'Api.Budget.monthNav'\/'Api.Reports.reportsNav'.
-monthNav :: YearMonth -> Html ()
-monthNav ym =
-  ul_ [class_ "month-nav"] $ do
-    li_ (a_ [href_ ("/recurring?month=" <> yearMonthToText (prevYearMonth ym))] "<- Prev")
-    li_ (toHtml (yearMonthToText ym))
-    li_ (a_ [href_ ("/recurring?month=" <> yearMonthToText (nextYearMonth ym))] "Next ->")
-
-kpiCards :: RecurringMonthSummary -> Html ()
-kpiCards rms = div_ [class_ "kpi-grid"] $ do
-  kpiCard "Fixed Obligations / mo" (centsToEuroText rms.fixedBaseline)
-  kpiCard "Discretionary / mo" (centsToEuroText rms.discretionaryBaseline)
-  kpiCard "Combined Recurring / mo" (centsToEuroText rms.combinedBaseline)
-  kpiCard ("Remaining Unfunded (" <> yearMonthToText rms.month <> ")") (centsToEuroText rms.remainingUnfunded)
-
-kpiCard :: Text -> Text -> Html ()
-kpiCard label value = div_ [class_ "kpi-card"] $ do
-  span_ [class_ "kpi-label"] (toHtml label)
-  span_ [class_ "kpi-value"] (toHtml value)
-
--- | Two separate one-click funding forms, both carrying the viewed
--- month forward as a hidden field — see 'fundRecurringHandler'.
-fundingToolbar :: CsrfToken -> YearMonth -> Html ()
-fundingToolbar csrf ym = div_ [class_ "entry-toolbar"] $ do
-  fundForm "fixed" "Fund Fixed Obligations"
-  fundForm "all" "Fund All Recurring"
-  where
-    fundForm :: Text -> Text -> Html ()
-    fundForm modeValue label =
-      csrfForm_ csrf [method_ "post", action_ "/recurring/fund"] $ do
-        input_ [type_ "hidden", name_ "frfMonth", value_ (yearMonthToText ym)]
-        input_ [type_ "hidden", name_ "frfMode", value_ modeValue]
-        button_ [type_ "submit"] (toHtml label)
-
-newRuleForm :: CsrfToken -> [Category] -> Html ()
-newRuleForm csrf categories =
-  csrfForm_ csrf [method_ "post", action_ "/recurring"] $
-    div_ [class_ "form-grid"] $ do
-      input_ [type_ "text", name_ "rfName", placeholder_ "Name (e.g. Netflix)"]
-      input_ [type_ "text", name_ "rfPayeeMatch", placeholder_ "Payee match (optional, defaults to name)"]
-      select_ [name_ "rfCategoryId"] (mapM_ categoryOption (activeCategories categories))
-      input_ [type_ "text", name_ "rfAmount", placeholder_ "Cycle amount (EUR)"]
-      cadenceSelect Nothing
-      input_ [type_ "text", name_ "rfExpectedDay", placeholder_ "Expected day (1-31)"]
-      input_ [type_ "text", name_ "rfAnchorMonth", placeholder_ "Anchor month (1-12, quarterly/annual only)"]
-      fixedCheckbox False
-      button_ [type_ "submit"] "Add rule"
-
-activeCategories :: [Category] -> [Category]
-activeCategories = filter (not . isArchivedCategory)
-
-categoryOption :: Category -> Html ()
-categoryOption cat = option_ [value_ (categoryIdText cat.id)] (toHtml cat.name)
-
-categoryOptionSelected :: CategoryId -> Category -> Html ()
-categoryOptionSelected selectedCid cat =
-  option_ (value_ (categoryIdText cat.id) : [selected_ "" | cat.id == selectedCid]) (toHtml cat.name)
-
-cadenceSelect :: Maybe RecurringCadence -> Html ()
-cadenceSelect selected =
-  select_ [name_ "rfCadence"] $ mapM_ cadenceOption [CadenceMonthly, CadenceQuarterly, CadenceAnnual]
-  where
-    cadenceOption :: RecurringCadence -> Html ()
-    cadenceOption c =
-      option_ (value_ (cadenceToText c) : [selected_ "" | selected == Just c]) (toHtml (cadenceToText c))
-
-fixedCheckbox :: Bool -> Html ()
-fixedCheckbox isFixed =
-  label_ $ do
-    input_ (type_ "checkbox" : name_ "rfIsFixed" : value_ "true" : [checked_ | isFixed])
-    " Fixed obligation"
-
-rulesTable :: CsrfToken -> [Category] -> [RecurringRuleView] -> Html ()
-rulesTable _ _ [] = p_ "None yet."
-rulesTable csrf categories views =
-  div_ [class_ "table-wrapper", tabindex_ "0", role_ "region", ariaLabel_ "Recurring rules"] $
-    table_ $ do
-      thead_ $
-        tr_ $ do
-          th_ "Name"
-          th_ "Category"
-          th_ "Cadence"
-          th_ [class_ "amount"] "Cycle Amount"
-          th_ [class_ "amount"] "Monthly Accrual"
-          th_ "Status"
-          th_ "Actions"
-      tbody_ (mapM_ (ruleRow csrf categories) views)
-
-ruleRow :: CsrfToken -> [Category] -> RecurringRuleView -> Html ()
-ruleRow csrf categories view = tr_ $ do
-  td_ $ do
-    toHtml rule.name
-    unless (rule.payeeMatch == rule.name) $
-      div_ [class_ "rule-payee-subtitle"] (toHtml rule.payeeMatch)
-  td_ (toHtml (categoryNameFor categories rule.categoryId))
-  td_ (toHtml (cadenceText rule))
-  td_ [class_ "amount"] (toHtml (centsToEuroText rule.amount))
-  td_ [class_ "amount"] (toHtml (centsToEuroText view.monthlyAccrual))
-  td_ (statusBadge view.status)
-  td_ (ruleActions csrf categories rule)
-  where
-    rule = view.rule
-
-statusBadge :: RecurringStatus -> Html ()
-statusBadge StatusPaid   = span_ [class_ "badge-status badge-paid"] "Paid"
-statusBadge StatusFunded = span_ [class_ "badge-status badge-funded"] "Funded"
-statusBadge StatusDue    = span_ [class_ "badge-status badge-due"] "Due"
-
-ruleActions :: CsrfToken -> [Category] -> RecurringRule -> Html ()
-ruleActions csrf categories rule = div_ [class_ "row-actions"] $ do
-  details_ [class_ "edit-toggle"] $ do
-    summary_ [role_ "button", class_ "outline secondary btn-sm"] "Edit"
-    div_ [class_ "edit-panel"] (editRuleForm csrf categories rule)
-  archiveToggleForm csrf rule
-
-editRuleForm :: CsrfToken -> [Category] -> RecurringRule -> Html ()
-editRuleForm csrf categories rule =
-  csrfForm_ csrf [method_ "post", action_ editPath] $
-    div_ [class_ "form-grid"] $ do
-      input_ [type_ "text", name_ "rfName", value_ rule.name]
-      input_ [type_ "text", name_ "rfPayeeMatch", value_ rule.payeeMatch]
-      select_ [name_ "rfCategoryId"] (mapM_ (categoryOptionSelected rule.categoryId) (activeCategories categories))
-      input_ [type_ "text", name_ "rfAmount", value_ (centsToEuroText rule.amount)]
-      cadenceSelect (Just rule.cadence)
-      input_ [type_ "text", name_ "rfExpectedDay", value_ (Text.pack (show rule.expectedDay))]
-      input_ [type_ "text", name_ "rfAnchorMonth", value_ (maybe "" (Text.pack . show) rule.anchorMonth)]
-      fixedCheckbox rule.isFixedObligation
-      button_ [type_ "submit"] "Save"
-  where
-    editPath = "/recurring/" <> recurringRuleIdText rule.id <> "/edit"
-
-archiveToggleForm :: CsrfToken -> RecurringRule -> Html ()
-archiveToggleForm csrf rule
-  | isArchivedRecurringRule rule =
-      csrfForm_ csrf [method_ "post", action_ (recurringRulePath rule "unarchive")] $
-        button_ [type_ "submit", class_ "secondary outline btn-sm"] "Unarchive"
-  | otherwise =
-      csrfForm_ csrf [method_ "post", action_ (recurringRulePath rule "archive")] $
-        button_ [type_ "submit", class_ "secondary outline btn-sm"] "Archive"
-
-recurringRulePath :: RecurringRule -> Text -> Text
-recurringRulePath rule suffix = "/recurring/" <> recurringRuleIdText rule.id <> "/" <> suffix
-
--- | Collapsible, and only shown at all when there's at least one
--- archived rule — matching 'Api.Accounts'\/'Api.Categories''s treatment
--- of archived rows.
-archivedSection :: CsrfToken -> [Category] -> [RecurringRule] -> Html ()
-archivedSection _ _ [] = mempty
-archivedSection csrf categories archived =
-  details_ [] $ do
-    summary_ [role_ "button", class_ "outline secondary"] "Archived Rules"
-    div_ [class_ "table-wrapper", tabindex_ "0", role_ "region", ariaLabel_ "Archived recurring rules"] $
-      table_ $ do
-        thead_ $
-          tr_ $ do
-            th_ "Name"
-            th_ "Category"
-            th_ "Cadence"
-            th_ [class_ "amount"] "Cycle Amount"
-            th_ "Actions"
-        tbody_ (mapM_ (archivedRuleRow csrf categories) archived)
-
-archivedRuleRow :: CsrfToken -> [Category] -> RecurringRule -> Html ()
-archivedRuleRow csrf categories rule = tr_ $ do
-  td_ (toHtml rule.name)
-  td_ (toHtml (categoryNameFor categories rule.categoryId))
-  td_ (toHtml (cadenceText rule))
-  td_ [class_ "amount"] (toHtml (centsToEuroText rule.amount))
-  td_ (archiveToggleForm csrf rule)
-
--- | @"Monthly · day 1"@, @"Quarterly · Jan, Apr, Jul, Oct"@,
--- @"Annual · Dec 15"@ — the cadence/anchor summary shown on every rule
--- row (Track E spec §5.3).
-cadenceText :: RecurringRule -> Text
-cadenceText r = case r.cadence of
-  CadenceMonthly -> "Monthly · day " <> Text.pack (show r.expectedDay)
-  CadenceQuarterly -> "Quarterly · " <> quarterMonthsText (fromMaybe 1 r.anchorMonth)
-  CadenceAnnual -> "Annual · " <> maybe "?" monthAbbrev r.anchorMonth <> " " <> Text.pack (show r.expectedDay)
-  where
-    quarterMonthsText anchor =
-      Text.intercalate ", " [monthAbbrev (((anchor - 1 + offset) `mod` 12) + 1) | offset <- [0, 3, 6, 9]]
-
-monthAbbrev :: Int -> Text
-monthAbbrev m = fromMaybe "?" (lookup m table)
-  where
-    table = zip [1 .. 12] ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-
-categoryNameFor :: [Category] -> CategoryId -> Text
-categoryNameFor categories cid = maybe "—" (.name) (find ((== cid) . (.id)) categories)
-
-categoryIdText :: CategoryId -> Text
-categoryIdText (CategoryId i) = Text.pack (show i)
-
-recurringRuleIdText :: RecurringRuleId -> Text
-recurringRuleIdText (RecurringRuleId i) = Text.pack (show i)

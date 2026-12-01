@@ -52,7 +52,13 @@ library
       Api.Reports
       Api.Svg
       Api.Transactions
+      Api.View.Accounts
+      Api.View.Budget
+      Api.View.Categories
       Api.View.Common
+      Api.View.Import
+      Api.View.Recurring
+      Api.View.Reports
       Api.View.Transactions
       Api.View.Transactions.Forms
       Config
