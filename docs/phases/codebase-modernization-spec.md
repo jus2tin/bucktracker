@@ -133,3 +133,12 @@
 - [ ] Zero un-snapshotted multi-query reads in `Db.*` (enforced by `ReadTx`/`WriteTx` types; verified by concurrent `updateSpending` vs `classifyDuplicates` contention test).
 - [ ] Single DB snapshot per HTTP GET across `/budget`, `/transactions`, `/reports`, `/recurring`, and `/accounts`.
 - [ ] Pressing `Escape` on `/reports` leaves `<details open>` spending breakdowns open; `Enter` on `/budget` `inlineAssign` fires at most 1 POST (0 when unchanged); `Idiomorph` keeps `manage-categories-drawer` open across category creation/reordering.
+
+---
+
+## 7. Execution Guardrails (`MOD-1`, `MOD-3`, `MOD-4`)
+
+1. **Keep `npm run build` Optional / Zero-Friction for Local Dev (`MOD-4`):**
+   - Commit the minified `static/app.min.js` and `static/app.min.css` outputs directly into git (and ensure `AppEnv` / `AssetManifest` falls back cleanly if unbuilt) so `stack run`, `stack test`, and CI remain 100% reproducible even without Node installed on a deployment machine.
+2. **`DuplicateRecordFields` + `HasField` + `OverloadedRecordDot` (`MOD-1`, `MOD-3`):**
+   - Keep `OverloadedRecordDot` enabled globally in `package.yaml` `default-extensions` so `form.payee` and `vm.month` work everywhere without per-file pragmas, while preserving `NoFieldSelectors` + custom read-only `HasField` encapsulation on `Account`, `Category`, `CategoryGroup`, `YearMonth`, `Transaction`, and `RecurringRule`.
