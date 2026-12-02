@@ -20,6 +20,7 @@ This firewall eliminates duplicate token spend, prevents merge/working-tree coll
   - `docs/reviews/*` — Immutable point-in-time adversarial reviews & `AUDIT-NN` ticket queues.
   - `docs/handoffs/*` — Step/Track exit-gate completion notes and release checklists.
   - `docs/RUNBOOK.md` — Daily-driver operator guide (backups, restore, integrity checks, reset).
+  - `docs/ROADMAP.md` — Master ordered execution queue and dependency graph.
   - `docs/README.md` — Governance index and workflow map.
   - `docs/onboarding/README.md` — Living new-developer onboarding guide (kept in sync with architecture, tracks, and workflows).
 - `ARCHITECTURE.md` — Living "Owner's Manual" of how the current system works and where to change things.
@@ -68,7 +69,7 @@ This firewall eliminates duplicate token spend, prevents merge/working-tree coll
    - **Read-only `HasField` (`OverloadedRecordDot`) vs. `DuplicateRecordFields` + `NoFieldSelectors`:**
      - On invariant-bearing types (`Account`, `CategoryGroup`, `Category`, `YearMonth`, `Transaction`, `RecurringRule`), enable module-local `{-# LANGUAGE DuplicateRecordFields, NoFieldSelectors #-}`, keep internal record fields `_`-prefixed and unexported, and expose explicit read-only **`GHC.Records.HasField`** instances so callers read via `x.field` (`acc.name`, `rule.amount`, `tx.id` — never shadowing `Prelude.id`) while record-update syntax (`x { ... }`) fails to compile.
      - On pure non-invariant DTO, budget-view, report, and import records, enable module-local `{-# LANGUAGE DuplicateRecordFields, NoFieldSelectors #-}` with unprefixed field names (`netWorth`, `assigned`, `bookingDate`, etc.) so callers use clean dot access (`pt.netWorth`, `cm.assigned`, `row.bookingDate`) with zero prefix soup (`rr*`, `acc*`, `cat*`, `tx*`, `nwp*`, `cs*`, `gs*`, `cfm*`, `asg*`, `cm*`, `mb*`, `ir*`, `ps*`).
-     - Keep `TemplateHaskell` strictly forbidden across the entire repository.
+     - Keep `src/Domain/**` and `src/Api/**` strictly Zero-TH. Per Product Owner decision (`DECISIONS.md` §17, 2026-12-02), scoped `QuasiQuotes` (`Database.SQLite.Simple.QQ.sql` in `src/Db/**`), `file-embed` (`src/Infra/EmbeddedAssets.hs` only), and `refined` (`test/**` only) may be enabled once `codebase-modernization-spec.md` executes (with `.hlint.yaml` `within:` updated in lockstep).
 3. **Locked-In Architectural & Dependency Choices (Product Owner Approved, 2026-11-30):**
    - **Control Flow & Validation (`D-1A`):** Use `mtl` (`ExceptT`, `MaybeT`) + `Either` (zero extra deps) to flatten deeply nested `case`/`if`/CPS validation pyramids via `hoistMaybe`, `hoistEither`, and `ensure`.
    - **Effect Plumbing & Transaction Safety (`D-2A`):** Keep `ReaderT AppEnv` + `ExceptT` paired with opaque `ReadTx` / `WriteTx` capability tokens (`withReadTx`, `withWriteTx`, `withWriteTxE`) for compile-time separation of read snapshots vs. `BEGIN IMMEDIATE` write transactions and automatic SQLite rollback on `Left`.

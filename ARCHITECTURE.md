@@ -551,13 +551,13 @@ tests tell them apart by that element's absence.
 Budget's inline-assign form carries the viewed month in a hidden
 `assignMonth` field, so assigning while browsing a past or future month
 assigns into *that* month, not silently back into the current one.
-Transactions' six forms (three create, three edit) don't carry the
-viewed month/account filter the same way — a deliberate v0.1
-simplification: every mutating action there (create, edit, delete,
-clear) re-renders the *default* view (today's month, no filter)
-afterward, rather than threading two more hidden fields through every
-form. Browsing March, creating a transaction, and landing back on the
-current month is a minor rough edge, not a correctness issue.
+Transactions' six forms (three create, three edit) don't thread hidden
+month/filter fields; instead, HTMX requests automatically send
+`HX-Current-URL`, which `Api.Transactions.viewedContextFromCurrentUrl`
+parses so every HTMX create, edit, delete, or clear action re-renders the
+exact `?month=` and `?account=` view the user was looking at (falling
+back cleanly to `localToday` + unfiltered register on non-JS form
+submissions where `HX-Current-URL` is absent).
 
 `/transactions?account=<id>` filters the register to one account (the
 Accounts page links each account's name there); the filter rides along
@@ -670,7 +670,7 @@ The ABN AMRO bank-statement importer (`Track C`) is structured around pure parsi
 | Change CSP, `Host`/`Origin` allowlists, CSRF rules, or HTTP body size limits | `src/Api/Middleware.hs` (`securityHeaders`, `hostAllowlistMiddleware`, `csrfAndBodyLimitMiddleware`, `maxBodyBytesForPath`); `src/Api/Html.hs` (`page`'s `<meta name="csrf-token">`, `csrfForm_`); `static/app.js` (`htmx:configRequest` listener); `test/Api/SecuritySpec.hs` |
 | Add a new database table | New numbered file in `migrations/`; a new `src/Db/<Name>.hs` module (queries + a `FromRow` instance, following `src/Db/Assignment.hs` as the smallest example); flag for the Architect to update **this file** after commit (see `GEMINI.md`) |
 | Add or update a vendored static asset (CSS/JS) | Drop the file in `static/`; it's already covered by the `static/*.css`/`static/*.js` globs in `package.yaml`'s `data-files` — no other wiring needed, it's served automatically at `/static/<filename>` |
-| Add a scheduled/recurring transaction or forecast rule (v0.2, see `DECISIONS.md` §10) | New `migrations/*_scheduled_items.sql`; a new, **pure** `src/Domain/Projection.hs` (no `IO`, reuses `rolloverCategoryMonth`/`available` — never edits them); a new `src/Db/ScheduledItem.hs`; a new `src/Api/Forecast.hs` mounted at `/forecast`. Critically: **never** make `Domain.Transaction`/`Domain.Budget`'s existing functions aware of "future" data — the real ledger stays strictly historical; a forecast is a read-only simulation layered on top, never a write to `transactions` |
+| Add a forecast scenario, planned event, or projection rule (Track F, see `DECISIONS.md` §10 & `docs/phases/track-f-projections-spec.md`) | `migrations/0007_forecast_scenarios.sql`; a new, **pure** `src/Domain/Projection.hs` (no `IO`, reuses `Domain.Recurring.RecurringRule` and `rolloverCategoryMonth`/`available` — never edits them); a new `src/Db/Forecast.hs`; a new `src/Api/Forecast.hs` + `src/Api/View/Forecast.hs` mounted at `/forecast`. Critically: **never** make `Domain.Transaction`/`Domain.Budget`'s existing functions aware of "future" data — the real ledger stays strictly historical; a forecast is a read-only simulation layered on top, never a write to `transactions` |
 | Change recurring obligations, sinking-fund accruals, `/recurring` status, or one-click funding | `migrations/0004_recurring_rules.sql`; `src/Domain/Recurring.hs` (`RecurringRule`, `clampDayInMonth`, `monthlyAccrualForMonth`, `fixedObligationMonthlyBaseline`, `evaluateRecurringMonth`, `computeFundingPlan`); `src/Db/Recurring.hs` (CRUD, `applyFundingPlan`) & `src/Db/Budget.hs` (`loadBudgetHistory`); `src/Db/Field.hs` (`RecurringRuleId`, `RecurringCadence`); `src/Api/Recurring.hs` (`/recurring` routes & PRG handlers) & `src/Api/View/Recurring.hs` (Lucid views, `editRuleForm`); `static/app.css` (`.badge-*`, `.rule-payee-subtitle`); `test/{Domain,Db,Api}/RecurringSpec.hs` |
 | Change a validation rule (e.g. a name's or payee's max length) | `src/Domain/Validation.hs` (`nonEmptyName` — trimmed, `<= 80` chars, no control chars; `validatePayee` — trimmed, `<= 160` chars, no control chars) |
 | Add a new kind of domain error | `src/Domain/Error.hs` (`DomainError`); whichever `Domain`/`Db` function should raise it; `src/Api/Error.hs` (`domainErrorText` — exhaustive under `-Werror`, no wildcard `_ ->`, plus any handler-local phrasing overrides in `Api.*`) |

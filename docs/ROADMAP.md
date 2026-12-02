@@ -1,0 +1,65 @@
+# Bucktracker — Master Execution Roadmap & Track Queue
+
+- **Last Updated:** 2026-12-02
+- **Governance Index:** [`docs/README.md`](README.md)
+- **Deep-Dive Architecture & Product Vision:** [`reviews/2026-12-02-deep-maintenance-and-vision-audit.md`](reviews/2026-12-02-deep-maintenance-and-vision-audit.md)
+
+This document is the single source of truth for **what is active right now, what runs next, and how tracks depend on each other**.
+
+---
+
+## Execution Dependency Graph
+
+```mermaid
+flowchart TD
+    UX["1. Finish Track UX (Steps UX-4 + UX-5 + Pre-Audit Fixes)"]
+    MOD["2. Codebase Modernization & UX Pipeline (MOD-1..MOD-4: GHC 9.10, ReadTx/WriteTx, Idiomorph, esbuild, ⌘K)"]
+    PROF["3. Profiling & 10-Year Stress Benchmarks (tasty-bench, -eventlog, QueryPlanSpec)"]
+    TF["4. Track F: Projections & Saved Scenarios (/forecast)"]
+    TG["5. Track G: Search, Payee Rules & Dutch Bank CSV/CAMT Pack"]
+    SET["6. Settings, Rollover Algebra, Category Goals & Credit-Card Envelopes (/settings)"]
+    GDPR["7. Lossless Portable Ledger Archive & GDPR Erase (/export, --export-archive)"]
+    SQUASH["8. Canonical SQLite v1 Schema Squash (Single STRICT / WITHOUT ROWID 0001_initial.sql)"]
+    API["9. Content-Negotiated JSON + /api/v1 Plugin API + Webhooks + --mcp"]
+    L2["10. Storage Decoupling Level 2 (LedgerStore) -> Track H (Playwright/Docker) -> Track I (Postgres/Multi-User)"]
+
+    UX --> MOD
+    MOD --> PROF
+    MOD --> TF
+    TF --> TG
+    TG --> SET
+    SET --> GDPR
+    GDPR --> SQUASH
+    SQUASH --> API
+    API --> L2
+```
+
+---
+
+## Ordered Track Queue
+
+| # | Track / Milestone | Status | Primary Spec / Ticket Sheet | Key Outcomes |
+|---:|---|---|---|---|
+| **1** | **Track UX (`Steps UX-4` & `UX-5`)** | 🟡 **In-Flight** (`feat/track-ux-step4`) | [`phases/phase-02-hardening-and-forecasting.md`](phases/phase-02-hardening-and-forecasting.md)<br>+ [`reviews/2026-12-02-ux4-inflight-pre-audit.md`](reviews/2026-12-02-ux4-inflight-pre-audit.md) | Daily check-in triage bar, clickable Activity deep-links, `POST /budget/move` + cross-page HTMX fix (`UX4-01`), CSS pills/tokens, smart defaults. |
+| **2** | **Codebase Modernization (`MOD-1`..`MOD-4`)** | ⏳ Queued Next | [`phases/codebase-modernization-spec.md`](phases/codebase-modernization-spec.md) | GHC 9.10 extensions (`BlockArguments`, `LambdaCase`, `StandaloneDeriving`, `RecordWildCards`), algebraic `Domain` (`jordanSplit`, packed `YearMonth`, `IdMap`), two-tier `ReadTx`/`WriteTx` `Db` (fixing `CorruptRow` race), typed `Api.Import`, `esbuild`+TypeScript, `Idiomorph`, `popover`s & `⌘K` palette. |
+| **3** | **Profiling & Stress Benchmarks** | ⏳ Queued | [`phases/profiling-and-benchmarks-spec.md`](phases/profiling-and-benchmarks-spec.md) | `-eventlog` + `-A32m`, `tasty-bench` (1y/5y/10y `50k` txs), automated `EXPLAIN QUERY PLAN` spec, `BUCKTRACKER_SQL_TRACE_MS`. |
+| **4** | **Track F — Future Projections (`/forecast`)** | ⏳ Queued | [`phases/track-f-projections-spec.md`](phases/track-f-projections-spec.md) | `3m..24m` runway + `5y..20y` net-worth compounding, named scenarios, emergency runway KPI, continuation SVG chart. |
+| **5** | **Track G — Search, Payee Rules & EU Imports** | ⏳ Queued | [`phases/track-g-daily-driver-polish-spec.md`](phases/track-g-daily-driver-polish-spec.md) | Multi-facet `/transactions` search + pagination, `payee_rules` auto-categorization, ING/Rabobank/Bunq/YNAB CSV & CAMT.053 pack. |
+| **6** | **User Settings, Rollover Algebra & Goals** | ⏳ Queued | [`phases/track-settings-and-budget-algebra-spec.md`](phases/track-settings-and-budget-algebra-spec.md) | Theme/accent/density/`nl-NL` settings, configurable rollover (`StrictRtaReset` vs. `CarryCategoryDebt` vs. `SweepToRta`/`CapCarryAt`), Category Goals, Credit-Card payment envelopes, *Spaarpotjes* check. |
+| **7** | **Portable Ledger Archive & GDPR** | ⏳ Queued | [`phases/gdpr-portable-bundle-spec.md`](phases/gdpr-portable-bundle-spec.md) | Lossless `BucktrackerArchiveV1` JSON export/restore (`--export-archive`/`--import-archive`), formula-safe CSVs, `VACUUM` GDPR hard erase. |
+| **8** | **Canonical SQLite v1 Schema Squash** | 🎯 **Real-Data Gate** | [`phases/schema-squash-v1-spec.md`](phases/schema-squash-v1-spec.md) | Fold `0001..000N` into one `STRICT`, `WITHOUT ROWID`, native-`CHECK` `0001_initial.sql` right before importing real personal finances. |
+| **9** | **JSON Content-Negotiation, Plugin API & `--mcp`** | ⏳ Queued | [`phases/track-api-json-plugins-spec.md`](phases/track-api-json-plugins-spec.md) | `PageResponse a` (`HTML` + `JSON`, `422` `UVerb`), `/api/v1/*` + OpenAPI 3.1, scoped `bt_pat_` tokens, HMAC webhooks, `bucktracker-exe --mcp`. |
+| **10** | **Level 2 `LedgerStore` → Track H → Track I** | 🔮 Horizon | [`phases/storage-decoupling-level2-spec.md`](phases/storage-decoupling-level2-spec.md)<br>[`phases/track-h-e2e-a11y-ops-spec.md`](phases/track-h-e2e-a11y-ops-spec.md)<br>[`phases/track-i-postgres-multiuser-saas-spec.md`](phases/track-i-postgres-multiuser-saas-spec.md) | Pure `LedgerStore` handle, Playwright E2E, zero-PII JSON logger, Docker + Caddy Stage 1, and optional `hasql` PostgreSQL + OIDC multi-user SaaS. |
+
+---
+
+## Completed Milestones (`main`)
+
+- **Phase 1 (`v0.1.0-rc`)** — Domain, SQLite, Servant/Lucid/HTMX MVP
+- **Track A & `v0.1.1` Polish** — Offline vendored Pico CSS / HTMX / Alpine CSP, inline `/budget` assign, dynamic splits, live reconcile, two-way guarded archiving
+- **Track B (`v0.1.0`)** — CSRF/CSP/`Host` security middleware, SQLite WAL single-checkout snapshots, chunked verified online backups, `-Werror` + HLint CI
+- **Track C** — ABN AMRO `CAMT.053` & `.TAB` bank import with window-invariant `ImportHash` dedup & IBAN matching
+- **Track D** — Zero-JS inline SVG Net-Worth, Spending & Cash-Flow `/reports`
+- **Track E** — Recurring obligations, sinking-fund accruals & one-click *"Fund Recurring"* (`/recurring`)
+- **Hardening Waves 1–3 (`AUDIT-16`..`AUDIT-35`), Storage Decoupling Level 1 & MTL `Has*` Pattern** — `OverloadedRecordDot` encapsulation, overflow-safe parsers, `safe-exceptions`, `Api.View.*` split, opaque `Db.Handle`, `ConnM`/`ActionM`
+- **Track UX (`Steps UX-1`..`UX-3`)** — `sort_order` & `last_reconciled_at`, consolidated `<nav>`, persistent `#accounts-strip`, global `+ Transaction` modal, inline `/budget` category CRUD & Payday Allocation loop (`594` passing tests)

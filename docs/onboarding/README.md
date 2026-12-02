@@ -1074,6 +1074,7 @@ because a second copy is a second thing that can go stale.
 | Understand *why* a choice was made | [`DECISIONS.md`](../../DECISIONS.md) |
 | Know the coding standards and the Developer's file ownership | [`CLAUDE.md`](../../CLAUDE.md) |
 | Know the Architect's file ownership and operating cadence | [`GEMINI.md`](../../GEMINI.md) |
+| See the ordered execution queue & track dependencies | [`docs/ROADMAP.md`](../ROADMAP.md) |
 | See the governance workflow and a map of everything else in `docs/` | [`docs/README.md`](../README.md) |
 | Back up, restore, or sanity-check the database | [`docs/RUNBOOK.md`](../RUNBOOK.md) |
 | See what's planned for an upcoming Track in full engineering detail | [`docs/phases/`](../phases/) |

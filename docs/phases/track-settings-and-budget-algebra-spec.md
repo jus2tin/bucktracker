@@ -1,0 +1,147 @@
+# Engineering Specification — User Settings, Parametric Rollover Algebra, Category Goals & Credit-Card Envelopes
+
+- **Date:** 2026-12-02
+- **Author:** Carbon / Gemini (Architect), for Justin (Product Owner) & Claude (Developer)
+- **Prerequisites:** [`codebase-modernization-spec.md`](codebase-modernization-spec.md) (`Domain.Algebra` Jordan split / monus) and [`schema-squash-v1-spec.md`](schema-squash-v1-spec.md) (`user_settings`, `category_goals`, `accounts.payment_category_id`).
+- **Parent Audit:** [`../reviews/2026-12-02-deep-maintenance-and-vision-audit.md`](../reviews/2026-12-02-deep-maintenance-and-vision-audit.md) §§6, 11–12
+
+> **Note for Claude:** Do NOT execute this spec while finishing Track UX on `feat/track-ux-step4`.
+
+---
+
+## 1. Track Goal
+
+Unlock the four capabilities that turn Bucktracker from a strict nYNAB clone into a customizable, mathematically airtight European & power-user flagship:
+1. **User-Controlled Presentation Settings (`/settings`):** Theme (`system | light | dark`), semantic accent palettes, compact/comfortable table density, and `nl-NL` (`1.234,56`) vs `en-US` (`1,234.56`) formatting — 100% strict CSP (`style-src 'self'`).
+2. **Configurable Rollover Algebra (`RolloverPolicy`):** Support nYNAB's strict RTA reset, YNAB4's beloved **"Red Arrow Right"** category debt carry (for reimbursable work/Tikkie expenses!), and automatic surplus sweeping/caps — all proven under **one universal conservation law**.
+3. **Category Targets / Goals (`CategoryGoal`):** Monthly funding targets, target balances, and target-by-date goals with visual progress bars and one-click *"Fund Underfunded"*.
+4. **Credit-Card Payment Envelopes (`AccountType = CreditCard`) & Dutch *Spaarpotjes* Check:** Automatic cash reservation on credit-card purchases so monthly direct-debit (`SEPA incasso`) card bills are always 100% cash-backed, plus a savings-pot parity check.
+
+---
+
+## 2. Step `SET-1` — User Presentation & Locale Settings (`/settings`)
+
+### 2.1 Pure Domain Types (`src/Domain/Settings.hs`)
+
+```haskell
+{-# LANGUAGE DuplicateRecordFields, NoFieldSelectors #-}
+module Domain.Settings where
+
+data ThemeMode     = ThemeSystem | ThemeLight | ThemeDark deriving stock (Eq, Ord, Show, Enum, Bounded)
+data AccentPalette = AccentSlate | AccentEmerald | AccentNord | AccentAmber | AccentContrast deriving stock (Eq, Ord, Show, Enum, Bounded)
+data UiDensity     = DensityComfortable | DensityCompact deriving stock (Eq, Ord, Show, Enum, Bounded)
+data NumberLocale  = LocaleNl | LocaleEnUs deriving stock (Eq, Ord, Show, Enum, Bounded)
+
+data UserSettings = UserSettings
+  { themeMode              :: ThemeMode
+  , accentPalette          :: AccentPalette
+  , uiDensity              :: UiDensity
+  , numberLocale           :: NumberLocale
+  , defaultLanding         :: Text            -- "/budget" | "/transactions" | "/reports" | "/forecast"
+  , defaultOverspendPolicy :: OverspendPolicy
+  , defaultSurplusPolicy   :: SurplusPolicy
+  } deriving stock (Eq, Show)
+```
+
+### 2.2 Zero-FOUC Strict-CSP Rendering (`src/Api/Html.hs`, `frontend/css/themes.css`)
+- Load `UserSettings` inside the single per-request snapshot (or fast `IORef` cache updated on `POST /settings`) and emit root attributes directly on `<html>`:
+  ```html
+  <html lang="en" data-theme="dark" data-accent="emerald" data-density="compact">
+  ```
+  *(When `themeMode == ThemeSystem`, omit `data-theme` so Pico CSS v2 + `light-dark()` automatically follow `prefers-color-scheme`!)*
+- Define all 5 accent palettes (`[data-accent="emerald"] { --pico-primary: ...; }`) and `[data-density="compact"] { --bt-row-pad-y: 0.22rem; font-size: 0.92rem; }` in `themes.css` — **zero inline `<style>` tags, zero dynamic CSS generation, 100% CSP `style-src 'self'` compliant**.
+- Update `formatMoney :: NumberLocale -> Cents -> Text` so `LocaleNl` renders `1.234,56` (while `Domain.Money.parseSignedEuros` already accepts both `,` and `.` decimals seamlessly!).
+
+---
+
+## 3. Step `SET-2` — Parametric Rollover Algebra (`Domain.Budget`)
+
+### 3.1 Policy Sum Types & Universal Conservation Law
+
+Each category resolves its effective `CategoryRolloverPolicy` by falling back from `cat.policyOverride` to `settings.defaultPolicy`:
+
+```haskell
+data OverspendPolicy
+  = StrictRtaReset     -- ^ nYNAB default: available < 0 resets category to 0, deducts shortfall from next RTA
+  | CarryCategoryDebt  -- ^ YNAB4 "Red Arrow Right": available < 0 carries into next month's category carriedIn
+  deriving stock (Eq, Ord, Show, Enum, Bounded)
+
+data SurplusPolicy
+  = KeepInCategory     -- ^ Default envelope/sinking fund: available > 0 stays in category
+  | SweepToRta         -- ^ Monthly cap reset: unspent available > 0 sweeps back into next month's RTA!
+  | CapCarryAt Cents   -- ^ >= 0: carries up to `cap`, sweeping `(available - cap)+` back to RTA!
+  deriving stock (Eq, Ord, Show)
+
+data CategoryRolloverPolicy = CategoryRolloverPolicy
+  { overspend :: OverspendPolicy
+  , surplus   :: SurplusPolicy
+  } deriving stock (Eq, Show)
+```
+
+### 3.2 Exact Transition Function (`rolloverCategoryMonthWith`)
+
+Given $x = \text{available}(cm) \in \mathbb{Z}$ with Jordan decomposition $x = x^+ + x^-$ ($x^+ = x \vee 0 \ge 0$, $x^- = x \wedge 0 \le 0$):
+
+$$\text{carry}^+(x^+) = \begin{cases} x^+ & \text{KeepInCategory} \\ 0 & \text{SweepToRta} \\ \min(\text{cap}, x^+) & \text{CapCarryAt}(\text{cap}) \end{cases}, \qquad \text{rta}^+(x^+) = x^+ - \text{carry}^+(x^+)$$
+
+$$\text{carry}^-(x^-) = \begin{cases} 0 & \text{StrictRtaReset} \\ x^- & \text{CarryCategoryDebt} \end{cases}, \qquad \text{rta}^-(x^-) = x^- - \text{carry}^-(x^-)$$
+
+$$\text{rollover}(P, x) = \bigl(\text{carry} = \text{carry}^+(x^+) + \text{carry}^-(x^-),\; \text{rtaAdjustment} = \text{rta}^+(x^+) + \text{rta}^-(x^-)\bigr)$$
+
+**Conservation Theorem (QuickCheck Property `ALG-1`):**
+For **any** `CategoryRolloverPolicy` $P$ (including mixed per-category overrides in the same month!):
+$$\text{carry}(P, x) + \text{rtaAdjustment}(P, x) = x^+ + x^- = x = \text{available}(cm)$$
+Therefore **Invariant 1 (`budgetBalancesAccounts`) holds unchanged across arbitrary multi-month histories!**
+
+**Cash-Backing Safety Guard (`overdraftExposure`):**
+When one or more categories use `CarryCategoryDebt` (e.g. *Reimbursable Work Expenses* or *Tikkie Split Bills* sitting at `-€120.00`), their negative `available` offsets positive `available` in other envelopes inside `sum(available)`. Add pure `carriedDebtTotal :: MonthlyBudget -> Cents` ($\sum_{cm} \min(0, \text{cm.carriedIn})$) and surface a subtle amber pill in `.rta-bar` (`"€120.00 pending reimbursement debt carried"`) so negative carry is transparent, never silent!
+
+---
+
+## 4. Step `SET-3` — Category Targets / Goals (`Domain.Goal`)
+
+Orthogonal to Track E's bill-specific `RecurringRule`s, a `CategoryGoal` sets a funding rule on the envelope itself:
+
+```haskell
+data CategoryGoal
+  = MonthlyFundingGoal PositiveCents              -- ^ Assign at least €X every month (e.g. Groceries €400/mo)
+  | TargetBalanceGoal PositiveCents               -- ^ Top up until available >= €X (e.g. Emergency Buffer €2,000)
+  | TargetByMonthGoal PositiveCents YearMonth     -- ^ Reach available >= €X by targetYm (sinking fund for Vacation)
+  deriving stock (Eq, Show)
+```
+
+### Pure Underfunded Formula (`goalUnderfunded :: YearMonth -> CategoryMonth -> CategoryGoal -> Cents`)
+Let $T = \text{posCents}(goal)$:
+1. **`MonthlyFundingGoal T`:** $\text{underfunded} = \text{monus}(T,\; cm.\text{assigned})$.
+2. **`TargetBalanceGoal T`:** $\text{underfunded} = \text{monus}(T,\; \text{available}(cm))$.
+3. **`TargetByMonthGoal T targetYm`:**
+   - Let $\Delta m = \max(0,\; \text{diffMonths}(\text{targetYm}, ym))$, so remaining months inclusive is $k = \Delta m + 1 \ge 1$.
+   - Total remaining needed from this month onward (before this month's assignment, counting positive carry + net refunds/activity if positive, or simply from current pre-assignment base $B = cm.\text{carriedIn} + cm.\text{activity}$):
+     $$\text{neededTotal} = \text{monus}(T,\; B), \qquad \text{monthlyTarget} = \left\lceil \frac{\text{neededTotal}}{k} \right\rceil$$
+   - $\text{underfunded} = \text{monus}(\text{monthlyTarget},\; cm.\text{assigned})$.
+
+**UI Integration on `/budget`:**
+- Compact progress bar / pill (`"€150 / €400"` or `"On track ✓"`) + one-click **"Fund Underfunded (€X)"** button in `.rta-bar` composing cleanly with Track E's `computeFundingPlan` (`max goalTarget recurringAccrual`, join-semilattice `∨` so a category with both a recurring rule and a goal is never double-counted!).
+
+---
+
+## 5. Step `SET-4` — Credit-Card Payment Envelopes & Dutch *Spaarpotjes* Parity
+
+### 5.1 Credit-Card Payment Envelope (`AccountType = CreditCard`)
+- Creating a `CreditCard` account (e.g. *ICS Visa* or *Amex Flying Blue*) automatically creates ( inside the same `BEGIN IMMEDIATE` transaction) a dedicated system category in group `"Credit Card Payments"` linked via `accounts.payment_category_id`.
+- `isOnBudget CreditCard == True` (spending on a credit card is real on-budget spending, and its negative balance reduces total on-budget net cash!).
+- **Pure Auto-Reservation Law in `Domain.Budget`:**
+  - When a `Categorized` outflow of $-s$ ($s > 0$) occurs on a `CreditCard` account against category $C$, `Domain.Budget` transfers the **cash-backed portion** $r = \min(s,\; \max(0, \text{available}_C^{\text{before}}))$ as an implicit zero-sum activity dipole $(-r \text{ on } C \text{ already spent},\; +r \text{ reserved into } C_{\text{cardPayment}})$ — or equivalently shifts $+r$ into `cardPaymentCategory.activity` while deducting $+r$ from backed pool so **Invariant 1 holds to the exact cent**!
+  - Paying the monthly credit-card direct debit (`SEPA incasso` from *ABN AMRO Checking* → *ICS Visa*) is an ordinary `Transfer` between two on-budget accounts, paired with spending/settling the reserved payment envelope!
+
+### 5.2 Dutch Savings Sub-Pots (*Spaarpotjes*) Parity Indicator
+- In the Netherlands, users often keep an on-budget *Savings Account* (*Spaarrekening*) and a Budget Category Group `"Savings Goals"` (*Vakantie*, *Auto*, *Belasting*).
+- Add pure `savingsGroupParity :: [Account] -> [Transaction] -> CategoryGroupId -> [Category] -> MonthlyBudget -> (Cents, Cents, Cents)` comparing `sum(Savings Accounts Balances)` vs `sum(Savings Category Group Available)` so `/budget` shows `"Savings accounts match Savings envelopes ✓"` (or highlights any `€X` mismatch to transfer!).
+
+---
+
+## 6. Acceptance Criteria
+
+- [ ] QuickCheck Property `ALG-1`: For arbitrary `MultiMonthWorld` and arbitrary per-category `(OverspendPolicy, SurplusPolicy)` combinations, `rolloverCarry <> rolloverRtaAdjustment == available` and `budgetBalancesAccounts` hold at every month.
+- [ ] QuickCheck Property `GOAL-1`: Applying `fundUnderfundedGoals` leaves `goalUnderfunded == zeroCents` for every active goal and is idempotent (`f . f == f`).
+- [ ] Switching theme, accent palette, density, and `nl-NL` number formatting on `/settings` updates all pages with zero CSP violations (`style-src 'self'`).

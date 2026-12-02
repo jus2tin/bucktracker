@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02">
+  <BkToCstmrStmt>
+    <GrpHdr>
+      <MsgId>RABO-STMT-2026-11-01</MsgId>
+      <CreDtTm>2026-11-30T23:59:59Z</CreDtTm>
+    </GrpHdr>
+    <Stmt>
+      <Id>2026-11-RABO-001</Id>
+      <Acct>
+        <Id>
+          <IBAN>NL44RABO0123456789</IBAN>
+        </Id>
+        <Ccy>EUR</Ccy>
+      </Acct>
+      <Bal>
+        <Tp><CdOrPrtry><Cd>PRCD</Cd></CdOrPrtry></Tp>
+        <Amt Ccy="EUR">1200.00</Amt>
+        <CdtDbtInd>CRDT</CdtDbtInd>
+        <Dt><Dt>2026-11-01</Dt></Dt>
+      </Bal>
+      <Bal>
+        <Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp>
+        <Amt Ccy="EUR">1062.40</Amt>
+        <CdtDbtInd>CRDT</CdtDbtInd>
+        <Dt><Dt>2026-11-30</Dt></Dt>
+      </Bal>
+      <!-- Entry 1: Timestamp DtTm booking date + SEPA Direct Debit (Incasso) -->
+      <Ntry>
+        <Amt Ccy="EUR">95.00</Amt>
+        <CdtDbtInd>DBIT</CdtDbtInd>
+        <Sts>BOOK</Sts>
+        <BookgDt><DtTm>2026-11-03T06:15:00+01:00</DtTm></BookgDt>
+        <ValDt><Dt>2026-11-03</Dt></ValDt>
+        <AcctSvcrRef>RABO2026110300001</AcctSvcrRef>
+        <NtryDtls>
+          <TxDtls>
+            <Refs><EndToEndId>VATTENFALL-2026-11</EndToEndId></Refs>
+            <AmtDtls><TxAmt><Amt Ccy="EUR">95.00</Amt></TxAmt></AmtDtls>
+            <RltdPties>
+              <Cdtr><Nm>Vattenfall Klantenservice</Nm></Cdtr>
+              <CdtrAcct><Id><IBAN>NL32INGB0000112233</IBAN></Id></CdtrAcct>
+            </RltdPties>
+            <RmtInf><Ustrd>Voorschot energie november 2026</Ustrd></RmtInf>
+          </TxDtls>
+        </NtryDtls>
+      </Ntry>
+      <!-- Entry 2: Multi-TxDtls batch entry (2 POS card swipes settled in one batch) -->
+      <Ntry>
+        <Amt Ccy="EUR">42.60</Amt>
+        <CdtDbtInd>DBIT</CdtDbtInd>
+        <Sts>BOOK</Sts>
+        <BookgDt><Dt>2026-11-12</Dt></BookgDt>
+        <ValDt><Dt>2026-11-12</Dt></ValDt>
+        <AcctSvcrRef>RABO20261112BATCH9</AcctSvcrRef>
+        <NtryDtls>
+          <TxDtls>
+            <Refs><EndToEndId>POS-JUMBO-001</EndToEndId></Refs>
+            <AmtDtls><TxAmt><Amt Ccy="EUR">27.10</Amt></TxAmt></AmtDtls>
+            <RltdPties><Cdtr><Nm>Jumbo Supermarkten</Nm></Cdtr></RltdPties>
+            <RmtInf><Ustrd>Betaalautomaat 12:04 pas 012</Ustrd></RmtInf>
+          </TxDtls>
+          <TxDtls>
+            <Refs><EndToEndId>POS-KRUIDVAT-002</EndToEndId></Refs>
+            <AmtDtls><TxAmt><Amt Ccy="EUR">15.50</Amt></TxAmt></AmtDtls>
+            <RltdPties><Cdtr><Nm>Kruidvat 4412</Nm></Cdtr></RltdPties>
+            <RmtInf><Ustrd>Betaalautomaat 12:22 pas 012</Ustrd></RmtInf>
+          </TxDtls>
+        </NtryDtls>
+      </Ntry>
+    </Stmt>
+  </BkToCstmrStmt>
+</Document>

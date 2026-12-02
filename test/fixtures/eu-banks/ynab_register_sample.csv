@@ -1,0 +1,5 @@
+"Account","Flag","Date","Payee","Category Group/Category","Category Group","Category","Memo","Outflow","Inflow","Cleared"
+"Checking","","2026-11-01","Starting Balance","Inflow: Ready to Assign","Inflow","Ready to Assign","Opening balance","€0.00","€2500.00","Reconciled"
+"Checking","","2026-11-04","Albert Heijn","Everyday Expenses: Groceries","Everyday Expenses","Groceries","Weekly groceries","€78.40","€0.00","Cleared"
+"Checking","","2026-11-10","NS Groep","Everyday Expenses: Transport","Everyday Expenses","Transport","Train Utrecht-Amsterdam","€19.20","€0.00","Cleared"
+"Checking","","2026-11-15","Transfer : Savings","","","Transfer to emergency fund","€400.00","€0.00","Uncleared"

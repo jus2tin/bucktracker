@@ -1,0 +1,8 @@
+"Datum";"Naam / Omschrijving";"Rekening";"Tegenrekening";"Code";"Af Bij";"Bedrag (EUR)";"MutatieSoort";"Mededelingen";"Saldo na mutatie";"Tag"
+"20261102";"Werkgever BV";"NL91INGB0001234567";"NL44RABO0123456789";"GT";"Bij";"3250,00";"Online bankieren";"Salaris november 2026";"4500,00";""
+"20261104";"Albert Heijn 1492>AMSTERDAM";"NL91INGB0001234567";"";"BA";"Af";"64,35";"Betaalautomaat";"Pasvolgnr: 001 04-11-2026 18:12 Transactie: P019283";"4435,65";""
+"20261105";"Buckaroo Stichting Derdengelden";"NL91INGB0001234567";"NL12ABNA0987654321";"ID";"Af";"29,99";"iDEAL";"Naam: Bol.com BV Omschrijving: Bestelling 90112233 Kenmerk: 11-22-33";"4405,66";""
+"20261108";"Zilveren Kruis Achmea";"NL91INGB0001234567";"NL88INGB0000001234";"IC";"Af";"148,50";"Incasso";"Doorlopende machtiging Kenmerk: ZK-2026-11";"4257,16";""
+"20261110";"Tikkie Terugbetaling";"NL91INGB0001234567";"NL20ABNA0111222333";"GT";"Bij";"18,50";"Overschrijving";"Etentje vrijdag dankjewel";"4275,66";""
+"20261115";"Oranje Spaarrekening";"NL91INGB0001234567";"NL91INGB0007654321";"GT";"Af";"500,00";"Online bankieren";"Maandelijkse inleg spaarpot vakantie";"3775,66";""
+"20261118";"=HYPERLINK(""https://evil.example"",""Fake Promo"")";"NL91INGB0001234567";"";"BA";"Af";"12,00";"Betaalautomaat";"CSV formula-injection test row";"3763,66";""

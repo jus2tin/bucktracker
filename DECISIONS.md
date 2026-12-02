@@ -678,3 +678,25 @@ Architectural rulings for Track UX (`docs/phases/phase-02-hardening-and-forecast
    - Both helpers emit only standard `assignments` rows inside `withImmediateTransactionE`, keeping **Invariant 1** (`budgetBalancesAccounts`) exact by construction and ensuring overspending nudges (`<Category> is overspent by €X`) resolve through real envelope reallocations.
 5. **Ephemeral Client-Side Payee Memory (`localStorage`):**
    - Client-side `payeeCategoryMemory` (`@alpinejs/csp` `Alpine.data` bound via `data-*`, wrapped in `try/catch`) pre-selects a last-used category purely as UI convenience; Haskell server validation remains sole source of truth until/beyond Track G's persistent `payee_rules`.
+
+---
+
+## 17. Maintenance Deep-Dive Rulings: Algebraic Core, Modern GHC, Frontend Pipeline, Rollover Policies & Plugin API (2026-12-02)
+
+Product Owner interview decisions captured during the 2026-12-02 repository-wide audit ([`docs/reviews/2026-12-02-deep-maintenance-and-vision-audit.md`](docs/reviews/2026-12-02-deep-maintenance-and-vision-audit.md), master queue in [`docs/ROADMAP.md`](docs/ROADMAP.md)):
+
+1. **Product Identity & Modular Monolith Rule:**
+   - Optimize first for a world-class personal & household daily driver while keeping clean boundaries (`Store.Ledger.LedgerStore`, portable JSON archive) so open-source self-hosting (Track H) and multi-user PostgreSQL SaaS (Track I) remain straightforward.
+   - Reject microservices and intra-request parallel SQLite queries (both violate single-transaction ACID conservation and add latency); restrict concurrency to WAL non-blocking readers, bracketed in-process `Async` background workers (webhook queue, scheduled backups/sync), and pure `parMap` simulation paths.
+2. **Algebraic Domain Modeling & Modern GHC 9.10 Extensions (`docs/phases/codebase-modernization-spec.md`):**
+   - Formalize `Cents` as a lattice-ordered Abelian group (`groups`: `Group`/`Abelian`, Jordan decomposition `jordanSplit`, `monus`, `splitEvenlyAt`), `YearMonth` (packed single `Int`) and `Balance` as `Torsor`s (`torsor`), entity maps as unboxed `IdMap`/`IdSet` (`IntMap`/`IntSet`), and multi-error validation via `validation-selective`.
+   - Enable `BlockArguments`, `LambdaCase`, `MultiWayIf`, `ViewPatterns`, `StandaloneDeriving`, `PatternSynonyms`, `RecordWildCards`, and `FunctionalDependencies` globally, plus `DuplicateRecordFields` + `NoFieldSelectors` across `Api.*` and `Db.*`.
+   - **Scoped TemplateHaskell / `QuasiQuotes` Refinement (superseding repo-wide blanket ban where justified):** Keep `src/Domain/**` and `src/Api/**` strictly Zero-TH, while permitting `QuasiQuotes` (`Database.SQLite.Simple.QQ.sql`) in `src/Db/**`, `file-embed` solely in `src/Infra/EmbeddedAssets.hs` for single-binary asset/migration bundling, and `refined` literals in `test/**`.
+3. **First-Class Frontend Build Step & `Idiomorph` UX Upgrade (amending §12's zero-build rule post-Track UX):**
+   - Adopt a fast `esbuild` + `lightningcss` + TypeScript frontend build step (`frontend/` -> minified `static/app.min.{js,css}`), paired with content-hashed `?v=<sha256>` immutable caching, `wai-extra` `gzip` compression, **HTMX `Idiomorph` DOM morphing** (`hx-swap="morph:outerHTML"`), native HTML `popover` menus, and a global `⌘K` Command Palette while keeping Pico CSS v2 semantic markup and strict `script-src 'self'; style-src 'self'` CSP intact.
+4. **Parametric Rollover Algebra, Category Goals & Credit-Card Envelopes (`docs/phases/track-settings-and-budget-algebra-spec.md`):**
+   - Support user-configurable presentation settings (`/settings`) and per-ledger / per-category `RolloverPolicy` (`StrictRtaReset` vs. YNAB4 `CarryCategoryDebt` for reimbursable expenses vs. `SweepToRta` / `CapCarryAt`), all satisfying $\text{carry}_P(x) + \text{rtaAdj}_P(x) = x$ so Invariant 1 holds universally, alongside `CategoryGoal`s, `CreditCard` payment envelopes, and Dutch *Spaarpotjes* parity checks.
+5. **Canonical SQLite v1 Schema Squash & Lossless Archive (`docs/phases/schema-squash-v1-spec.md`, `docs/phases/gdpr-portable-bundle-spec.md`):**
+   - Squash `0001..000N` into one `STRICT`, `WITHOUT ROWID`, native-`CHECK` `migrations/0001_initial.sql` right before importing real personal ledger data, paired with lossless `BucktrackerArchiveV1` JSON export/restore (`--export-archive` / `--import-archive`) and forensic `VACUUM` GDPR erasure.
+6. **Content-Negotiated `HTML`+`JSON` Routes, Scoped `/api/v1` Plugin API & `--mcp` (`docs/phases/track-api-json-plugins-spec.md`):**
+   - Unify UI handlers around `PageResponse a` (`MimeRender HTML` + `autodocodec` `ToJSON` + `422` `UVerb`), expose token-scoped `/api/v1/*` + OpenAPI 3.1 + signed webhooks for bank sync / mobile shortcuts / external sheets, and provide `bucktracker-exe --mcp` for local AI copilot analysis.

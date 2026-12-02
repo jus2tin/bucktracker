@@ -156,3 +156,23 @@ Bucktracker requires no manual seed script — `Db.Migrations.runMigrations` bui
 2. Back up first if the file holds anything you might ever want again (§2.1).
 3. Delete **all three** files (`bucktracker.db`, `bucktracker.db-wal`, `bucktracker.db-shm`).
 4. Start `stack run` — a fresh database is created and migrated automatically.
+
+---
+
+## 5. Performance Profiling & SQLite Query-Plan Diagnostics
+
+*(Full benchmark & `-eventlog` specification lives in [`phases/profiling-and-benchmarks-spec.md`](phases/profiling-and-benchmarks-spec.md).)*
+
+### 5.1 Isolated GHC Cost-Centre & Heap Profiling (Without Invalidating `--fast` Dev Cache)
+Always pass `--work-dir .stack-work-prof` when building with `--profile` so you never trigger a full rebuild of your normal `.stack-work` dev cache:
+```powershell
+stack build --work-dir .stack-work-prof --profile
+stack exec --work-dir .stack-work-prof bucktracker-exe -- +RTS -p -hc -s -RTS
+```
+- Inspect `bucktracker-exe.prof` for top CPU/allocation cost centres, and convert `.hp` / `.eventlog` (`+RTS -l-agu`) via `eventlog2html` or **ThreadScope**.
+
+### 5.2 Inspecting SQLite Index Usage (`EXPLAIN QUERY PLAN`)
+To verify that register, import-dedup, and split-line queries hit covering/composite indexes with zero `SCAN` or `USE TEMP B-TREE FOR ORDER BY`:
+```powershell
+sqlite3 "$env:APPDATA\bucktracker\bucktracker.db" "EXPLAIN QUERY PLAN SELECT id, account_id, date FROM transactions WHERE account_id = 1 ORDER BY date DESC, id DESC;"
+```
