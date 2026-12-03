@@ -4,12 +4,13 @@ module Api.View.Categories
   ( categoriesContent
   ) where
 
+import Data.Map.Strict (Map)
 import Data.Text (Text)
 import Lucid
 
 import Api.Html (csrfForm_, errorBanner, hxPost_, hxSwap_, hxTarget_)
 import Api.Middleware (CsrfToken)
-import Api.View.Common (archiveToggleButton, categoryGroupIdText, categoryIdText, tableWrapper)
+import Api.View.Common (archiveToggleButton, categoryGroupIdText, categoryIdText, groupNameMap, lookupNameOrDash, tableWrapper)
 import Domain.Category (Category, CategoryGroup, isArchivedCategory, isArchivedGroup)
 import Domain.Types (CategoryGroupId)
 
@@ -74,19 +75,16 @@ categoriesTable csrf groups categories =
   tableWrapper "Categories table" $
     table_ $ do
       thead_ (tr_ (mapM_ (th_ . toHtml) (["Category", "Group", "Status", ""] :: [Text])))
-      tbody_ (mapM_ (categoryRow csrf groups) categories)
+      tbody_ (mapM_ (categoryRow csrf groupMap) categories)
+  where
+    groupMap = groupNameMap groups
 
-categoryRow :: CsrfToken -> [CategoryGroup] -> Category -> Html ()
-categoryRow csrf groups cat = tr_ $ do
+categoryRow :: CsrfToken -> Map CategoryGroupId Text -> Category -> Html ()
+categoryRow csrf groupMap cat = tr_ $ do
   td_ (toHtml cat.name)
-  td_ (toHtml (groupNameFor groups cat.groupId))
+  td_ (toHtml (lookupNameOrDash groupMap cat.groupId))
   td_ (toHtml (statusText (isArchivedCategory cat)))
   td_ (archiveToggleButton csrf ("/categories/" <> categoryIdText cat.id) "#categories-content" (isArchivedCategory cat) "Archive this category?")
-
-groupNameFor :: [CategoryGroup] -> CategoryGroupId -> Text
-groupNameFor groups gid = case filter ((== gid) . (.id)) groups of
-  (cg : _) -> cg.name
-  []       -> "—"
 
 statusText :: Bool -> Text
 statusText archived = if archived then "Archived" else "Active"

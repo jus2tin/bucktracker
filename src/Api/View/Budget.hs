@@ -12,6 +12,7 @@ module Api.View.Budget
 
 import Control.Monad (unless)
 import Data.List (find)
+import Data.Map.Strict (Map)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Lucid
@@ -35,7 +36,7 @@ import Api.Html
   )
 import Api.Middleware (CsrfToken)
 import Api.Money (centsToEuroText)
-import Api.View.Common (categoryGroupIdText, categoryIdText, monthNav)
+import Api.View.Common (categoryGroupIdText, categoryIdText, categoryNameMap, groupNameMap, lookupNameOrDash, monthNav)
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available)
 import Domain.Category
   ( Category
@@ -148,10 +149,11 @@ archivedSection csrf ym groups categories
   | otherwise = div_ [class_ "archived-categories"] $ do
       p_ [class_ "archived-categories-label"] "Archived groups & categories"
       mapM_ (archivedGroupRow csrf ym) archivedGroups
-      mapM_ (archivedCategoryRow csrf ym groups) archivedCats
+      mapM_ (archivedCategoryRow csrf ym groupMap) archivedCats
   where
     archivedGroups = filter isArchivedGroup groups
     archivedCats = filter isArchivedCategory categories
+    groupMap = groupNameMap groups
 
 archivedGroupRow :: CsrfToken -> YearMonth -> CategoryGroup -> Html ()
 archivedGroupRow csrf ym cg = div_ [class_ "archived-row"] $ do
@@ -165,9 +167,9 @@ unarchiveGroupForm csrf ym gid =
        input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
        button_ [type_ "submit", class_ "secondary outline btn-sm"] "Unarchive"
 
-archivedCategoryRow :: CsrfToken -> YearMonth -> [CategoryGroup] -> Category -> Html ()
-archivedCategoryRow csrf ym groups cat = div_ [class_ "archived-row"] $ do
-  span_ (toHtml (cat.name <> " (" <> groupNameFor groups cat.groupId <> ")"))
+archivedCategoryRow :: CsrfToken -> YearMonth -> Map CategoryGroupId Text -> Category -> Html ()
+archivedCategoryRow csrf ym groupMap cat = div_ [class_ "archived-row"] $ do
+  span_ (toHtml (cat.name <> " (" <> lookupNameOrDash groupMap cat.groupId <> ")"))
   unarchiveCategoryForm csrf ym cat.id
 
 unarchiveCategoryForm :: CsrfToken -> YearMonth -> CategoryId -> Html ()
@@ -176,11 +178,6 @@ unarchiveCategoryForm csrf ym cid =
   in csrfForm_ csrf [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#budget-content", hxSwap_ "outerHTML"] $ do
        input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
        button_ [type_ "submit", class_ "secondary outline btn-sm"] "Unarchive"
-
-groupNameFor :: [CategoryGroup] -> CategoryGroupId -> Text
-groupNameFor groups gid = case filter ((== gid) . (.id)) groups of
-  (cg : _) -> cg.name
-  []       -> "—"
 
 -- | Categories are grouped visually under their 'CategoryGroup'
 -- heading instead of repeating the group name as a flat column. An
@@ -204,6 +201,7 @@ budgetTable csrf ym groups categories categoryMonths rta =
           th_ [class_ "actions-col"] ""
       tbody_ (mapM_ groupSection visibleGroups)
   where
+    catNameMap = categoryNameMap categories
     visibleGroups =
       [ (g, visibleRows)
       | g <- groups
@@ -218,7 +216,7 @@ budgetTable csrf ym groups categories categoryMonths rta =
       tr_ [class_ "group-header"] $ do
         th_ [colspan_ "5"] (toHtml g.name)
         th_ (groupRowActions csrf ym g)
-      mapM_ (categoryMonthRow csrf ym categories rta categoryMonths) rows
+      mapM_ (categoryMonthRow csrf ym catNameMap categories rta categoryMonths) rows
 
 isVisible :: [Category] -> CategoryMonth -> Bool
 isVisible categories cm = not (archived && allZero)
@@ -277,9 +275,9 @@ reorderDirectionText :: ReorderDirection -> Text
 reorderDirectionText MoveUp   = "up"
 reorderDirectionText MoveDown = "down"
 
-categoryMonthRow :: CsrfToken -> YearMonth -> [Category] -> Cents -> [CategoryMonth] -> CategoryMonth -> Html ()
-categoryMonthRow csrf ym categories rta categoryMonths cm = tr_ $ do
-  td_ (toHtml (categoryNameFor categories cm.categoryId))
+categoryMonthRow :: CsrfToken -> YearMonth -> Map CategoryId Text -> [Category] -> Cents -> [CategoryMonth] -> CategoryMonth -> Html ()
+categoryMonthRow csrf ym catNameMap categories rta categoryMonths cm = tr_ $ do
+  td_ (toHtml (lookupNameOrDash catNameMap cm.categoryId))
   td_ [class_ "amount"] (toHtml (centsToEuroText cm.carriedIn))
   td_ [class_ "amount"] (assignedCell csrf ym cm)
   td_ [class_ "amount"] (activityCell ym cm)
@@ -510,8 +508,3 @@ assignedCell csrf ym cm =
 -- | @data-initial-value@ — see the AUDIT-06.1 note on 'assignedCell'.
 dataInitialValue_ :: Text -> Attribute
 dataInitialValue_ = makeAttribute "data-initial-value"
-
-categoryNameFor :: [Category] -> CategoryId -> Text
-categoryNameFor categories cid = case filter ((== cid) . (.id)) categories of
-  (c : _) -> c.name
-  []      -> "—"

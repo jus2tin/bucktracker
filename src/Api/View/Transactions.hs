@@ -23,6 +23,7 @@ module Api.View.Transactions
 
 import Control.Monad (unless, when)
 import Data.List.NonEmpty (NonEmpty ((:|)), toList)
+import Data.Map.Strict (Map)
 import Data.Maybe (catMaybes)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -178,6 +179,10 @@ triageBar unclearedCount overspentCount rta ym
 triagePill :: Text -> Text -> Text -> Html ()
 triagePill modifier href label = a_ [class_ ("triage-pill " <> modifier), href_ href] (toHtml label)
 
+-- | Builds @accountNameMap@\/@categoryNameMap@ exactly once per render
+-- (MOD-3), not once per row: 'transactionRow''s own name lookups used
+-- to rebuild both from the full @accounts@\/@categories@ list on every
+-- single call.
 transactionsTable :: CsrfToken -> [Account] -> [Category] -> [Transaction] -> [Transaction] -> Html ()
 transactionsTable csrf accounts categories allTxsInMonth transactions =
   tableWrapper "Transactions register" $
@@ -191,15 +196,19 @@ transactionsTable csrf accounts categories allTxsInMonth transactions =
           th_ [class_ "amount"] "Amount"
           th_ "Status"
           th_ [class_ "actions-col"] ""
-      tbody_ (mapM_ (transactionRow csrf accounts categories allTxsInMonth) transactions)
+      tbody_ (mapM_ (transactionRow csrf accMap catMap accounts categories allTxsInMonth) transactions)
+  where
+    accMap = accountNameMap accounts
+    catMap = categoryNameMap categories
 
-transactionRow :: CsrfToken -> [Account] -> [Category] -> [Transaction] -> Transaction -> Html ()
-transactionRow csrf accounts categories allTxsInMonth tx = do
+transactionRow
+  :: CsrfToken -> Map AccountId Text -> Map CategoryId Text -> [Account] -> [Category] -> [Transaction] -> Transaction -> Html ()
+transactionRow csrf accMap catMap accounts categories allTxsInMonth tx = do
   tr_ [class_ "tx-row"] $ do
     td_ (toHtml (dayText tx.date))
-    td_ (toHtml (lookupNameOrDash (accountNameMap accounts) tx.accountId))
+    td_ (toHtml (lookupNameOrDash accMap tx.accountId))
     td_ (toHtml tx.payee)
-    td_ (toHtml (categorizationText accounts categories tx.categorization))
+    td_ (toHtml (categorizationText accMap catMap tx.categorization))
     td_ [class_ "amount"] (toHtml (centsToEuroText (transactionAmount tx)))
     td_ (statusBadge tx.status)
     td_ [class_ "actions-cell"] $
@@ -309,18 +318,18 @@ deleteButton csrf allTxsInMonth tx
 -- separate items on one receipt, Product Owner decision), so the
 -- category name alone would otherwise make a two-line split
 -- indistinguishable from a one-line one.
-categorizationText :: [Account] -> [Category] -> Categorization -> Text
-categorizationText _ categories (Categorized (l :| [])) =
-  lookupNameOrDash (categoryNameMap categories) l.categoryId
-categorizationText _ categories (Categorized ls) =
+categorizationText :: Map AccountId Text -> Map CategoryId Text -> Categorization -> Text
+categorizationText _ catMap (Categorized (l :| [])) =
+  lookupNameOrDash catMap l.categoryId
+categorizationText _ catMap (Categorized ls) =
   Text.intercalate
     ", "
-    [ lookupNameOrDash (categoryNameMap categories) l.categoryId <> " (" <> centsToEuroText l.amount <> ")"
+    [ lookupNameOrDash catMap l.categoryId <> " (" <> centsToEuroText l.amount <> ")"
     | l <- toList ls
     ]
 categorizationText _ _ (Inflow _) = "Ready to Assign"
-categorizationText accounts _ (TransferLeg _ counterpartAcc _) =
-  "Transfer: " <> lookupNameOrDash (accountNameMap accounts) counterpartAcc
+categorizationText accMap _ (TransferLeg _ counterpartAcc _) =
+  "Transfer: " <> lookupNameOrDash accMap counterpartAcc
 
 -- | An HTML @\<input type="date"\>@ value (@"YYYY-MM-DD"@) — 'Day's
 -- 'Show' instance already renders that.
