@@ -7,7 +7,7 @@ module Api.View.Accounts
 import Data.Text (Text)
 import Lucid
 
-import Api.Html (csrfForm_, errorBanner, hxPost_, hxSwap_, hxTarget_, successBanner)
+import Api.Html (errorBanner, hxPostForm_, successBanner)
 import Api.Middleware (CsrfToken)
 import Api.Money (centsToEuroText)
 import Api.View.Common (accountIdText, archiveToggleButton, reconcileForm, tableWrapper)
@@ -38,10 +38,8 @@ onboardingBanner _  = mempty
 
 newAccountForm :: CsrfToken -> Html ()
 newAccountForm csrf =
-  csrfForm_
-    csrf
-    [method_ "post", action_ "/accounts", hxPost_ "/accounts", hxTarget_ "#accounts-content", hxSwap_ "outerHTML"]
-    $ div_ [class_ "form-grid"] $ do
+  hxPostForm_ csrf "/accounts" "#accounts-content" $
+    div_ [class_ "form-grid"] $ do
       input_ [type_ "text", name_ "name", placeholder_ "Name"]
       select_ [name_ "accountType"] (mapM_ accountTypeOption [minBound .. maxBound])
       input_ [type_ "text", name_ "accountIban", placeholder_ "IBAN (optional)"]
@@ -51,10 +49,7 @@ newAccountForm csrf =
 -- 'Api.Accounts.createBackupHandler'.
 backupButton :: CsrfToken -> Html ()
 backupButton csrf =
-  csrfForm_
-    csrf
-    [method_ "post", action_ "/accounts/backup", hxPost_ "/accounts/backup", hxTarget_ "#accounts-content", hxSwap_ "outerHTML"]
-    (button_ [type_ "submit", class_ "secondary outline"] "Create Backup")
+  hxPostForm_ csrf "/accounts/backup" "#accounts-content" (button_ [type_ "submit", class_ "secondary outline"] "Create Backup")
 
 accountTypeOption :: AccountType -> Html ()
 accountTypeOption ty = option_ [value_ (accountTypeToText ty)] (toHtml (accountTypeToText ty))
@@ -94,10 +89,8 @@ accountRow csrf txs acc = tr_ $ do
 ibanCell :: CsrfToken -> Account -> Html ()
 ibanCell csrf acc =
   let routePath = "/accounts/" <> accountIdText acc.id <> "/iban"
-  in csrfForm_
-       csrf
-       [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#accounts-content", hxSwap_ "outerHTML"]
-       $ div_ [class_ "reconcile-inline"] $ do
+  in hxPostForm_ csrf routePath "#accounts-content" $
+       div_ [class_ "reconcile-inline"] $ do
          input_
            [ type_ "text"
            , name_ "iban"

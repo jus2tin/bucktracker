@@ -25,7 +25,7 @@ import Data.Time (Day)
 import Lucid
 import Lucid.Base (makeAttribute)
 
-import Api.Html (csrfForm_, hxPost_, hxSwap_, hxTarget_, inputmode_, xData_, xModel_, xOn_, xRef_, xText_)
+import Api.Html (csrfForm_, hxPost_, hxPostForm_, hxSwap_, hxTarget_, inputmode_, xData_, xModel_, xOn_, xRef_, xText_)
 import Api.Middleware (CsrfToken)
 import Api.Money (centsToEuroText)
 import Api.View.Common (accountIdText, categoryIdText, transactionIdText)
@@ -170,38 +170,27 @@ newInflowForm :: CsrfToken -> Bool -> Day -> [Account] -> Html ()
 newInflowForm csrf isQuickAdd today accounts =
   details_ [drawerId isQuickAdd "inflow", class_ "entry-drawer", drawerGroupName isQuickAdd] $ do
     summary_ [role_ "button", class_ "secondary outline"] ("+ New Inflow " <> kbd_ "i")
-    csrfForm_
-      csrf
-      [ method_ "post"
-      , action_ "/transactions/inflow"
-      , hxPost_ "/transactions/inflow"
-      , hxTarget_ (quickAddTarget isQuickAdd)
-      , hxSwap_ "outerHTML"
-      ]
-      $ do
-        quickAddHiddenField isQuickAdd
-        div_ [class_ "form-grid"] $ do
-          accountSelect "inflowAccountId" False Nothing accounts
-          input_ [type_ "date", name_ "inflowDate", value_ (dayText today)]
-          input_ [type_ "text", name_ "inflowPayee", placeholder_ "Payee"]
-          input_ [type_ "text", name_ "inflowAmount", placeholder_ "0.00 (negative = opening balance correction)"]
-        button_ [type_ "submit"] "Add inflow"
+    hxPostForm_ csrf "/transactions/inflow" (quickAddTarget isQuickAdd) $ do
+      quickAddHiddenField isQuickAdd
+      div_ [class_ "form-grid"] $ do
+        accountSelect "inflowAccountId" False Nothing accounts
+        input_ [type_ "date", name_ "inflowDate", value_ (dayText today)]
+        input_ [type_ "text", name_ "inflowPayee", placeholder_ "Payee"]
+        input_ [type_ "text", name_ "inflowAmount", placeholder_ "0.00 (negative = opening balance correction)"]
+      button_ [type_ "submit"] "Add inflow"
 
 -- | The same shape as 'newInflowForm', pre-filled and pointed at the
 -- @edit-inflow@ route instead of @inflow@ — the "Edit" control inside
 -- 'Api.View.Transactions.editToggle'.
 editInflowForm :: CsrfToken -> [Account] -> Transaction -> Cents -> Html ()
 editInflowForm csrf accounts tx amt =
-  csrfForm_
-    csrf
-    [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#transactions-content", hxSwap_ "outerHTML"]
-    $ do
-      div_ [class_ "form-grid"] $ do
-        accountSelect "inflowAccountId" False (Just tx.accountId) accounts
-        input_ [type_ "date", name_ "inflowDate", value_ (dayText tx.date)]
-        input_ [type_ "text", name_ "inflowPayee", value_ tx.payee]
-        input_ [type_ "text", name_ "inflowAmount", value_ (centsToEuroText amt)]
-      button_ [type_ "submit"] "Save"
+  hxPostForm_ csrf routePath "#transactions-content" $ do
+    div_ [class_ "form-grid"] $ do
+      accountSelect "inflowAccountId" False (Just tx.accountId) accounts
+      input_ [type_ "date", name_ "inflowDate", value_ (dayText tx.date)]
+      input_ [type_ "text", name_ "inflowPayee", value_ tx.payee]
+      input_ [type_ "text", name_ "inflowAmount", value_ (centsToEuroText amt)]
+    button_ [type_ "submit"] "Save"
   where
     routePath = "/transactions/" <> transactionIdText tx.id <> "/edit-inflow"
 
@@ -331,22 +320,14 @@ newTransferForm :: CsrfToken -> Bool -> Day -> [Account] -> Html ()
 newTransferForm csrf isQuickAdd today accounts =
   details_ [drawerId isQuickAdd "transfer", class_ "entry-drawer", drawerGroupName isQuickAdd] $ do
     summary_ [role_ "button", class_ "secondary outline"] ("+ New Transfer " <> kbd_ "t")
-    csrfForm_
-      csrf
-      [ method_ "post"
-      , action_ "/transactions/transfer"
-      , hxPost_ "/transactions/transfer"
-      , hxTarget_ (quickAddTarget isQuickAdd)
-      , hxSwap_ "outerHTML"
-      ]
-      $ do
-        quickAddHiddenField isQuickAdd
-        div_ [class_ "form-grid"] $ do
-          accountSelect "transferFromAccountId" False Nothing accounts
-          accountSelect "transferToAccountId" False Nothing accounts
-          input_ [type_ "date", name_ "transferDate", value_ (dayText today)]
-          input_ [type_ "text", inputmode_ "decimal", name_ "transferAmount", placeholder_ "0.00"]
-        button_ [type_ "submit"] "Add transfer"
+    hxPostForm_ csrf "/transactions/transfer" (quickAddTarget isQuickAdd) $ do
+      quickAddHiddenField isQuickAdd
+      div_ [class_ "form-grid"] $ do
+        accountSelect "transferFromAccountId" False Nothing accounts
+        accountSelect "transferToAccountId" False Nothing accounts
+        input_ [type_ "date", name_ "transferDate", value_ (dayText today)]
+        input_ [type_ "text", inputmode_ "decimal", name_ "transferAmount", placeholder_ "0.00"]
+      button_ [type_ "submit"] "Add transfer"
 
 -- | The same shape as 'newTransferForm', pre-filled and pointed at
 -- @edit-transfer@ instead of @transfer@. @counterpartAcc@/@legAmount@
@@ -356,16 +337,13 @@ newTransferForm csrf isQuickAdd today accounts =
 -- replaced together either way.
 editTransferForm :: CsrfToken -> [Account] -> Transaction -> AccountId -> Cents -> Html ()
 editTransferForm csrf accounts tx counterpartAcc legAmount =
-  csrfForm_
-    csrf
-    [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#transactions-content", hxSwap_ "outerHTML"]
-    $ do
-      div_ [class_ "form-grid"] $ do
-        accountSelect "transferFromAccountId" False (Just fromAccId) accounts
-        accountSelect "transferToAccountId" False (Just toAccId) accounts
-        input_ [type_ "date", name_ "transferDate", value_ (dayText tx.date)]
-        input_ [type_ "text", inputmode_ "decimal", name_ "transferAmount", value_ (centsToEuroText absAmount)]
-      button_ [type_ "submit"] "Save"
+  hxPostForm_ csrf routePath "#transactions-content" $ do
+    div_ [class_ "form-grid"] $ do
+      accountSelect "transferFromAccountId" False (Just fromAccId) accounts
+      accountSelect "transferToAccountId" False (Just toAccId) accounts
+      input_ [type_ "date", name_ "transferDate", value_ (dayText tx.date)]
+      input_ [type_ "text", inputmode_ "decimal", name_ "transferAmount", value_ (centsToEuroText absAmount)]
+    button_ [type_ "submit"] "Save"
   where
     routePath = "/transactions/" <> transactionIdText tx.id <> "/edit-transfer"
     (fromAccId, toAccId, absAmount)

@@ -22,6 +22,7 @@ import Api.Html
   , errorBanner
   , hxConfirm_
   , hxPost_
+  , hxPostForm_
   , hxSwap_
   , hxTarget_
   , successBanner
@@ -93,21 +94,15 @@ rtaBar csrf ym rta
 
 copyPreviousForm :: CsrfToken -> YearMonth -> Html ()
 copyPreviousForm csrf ym =
-  csrfForm_
-    csrf
-    [method_ "post", action_ "/budget/copy-previous", hxPost_ "/budget/copy-previous", hxTarget_ "#budget-content", hxSwap_ "outerHTML"]
-    $ do
-      input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
-      button_ [type_ "submit", class_ "secondary outline btn-sm"] "Copy Last Month"
+  hxPostForm_ csrf "/budget/copy-previous" "#budget-content" $ do
+    input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
+    button_ [type_ "submit", class_ "secondary outline btn-sm"] "Copy Last Month"
 
 fundRecurringForm :: CsrfToken -> YearMonth -> Html ()
 fundRecurringForm csrf ym =
-  csrfForm_
-    csrf
-    [method_ "post", action_ "/budget/fund-recurring", hxPost_ "/budget/fund-recurring", hxTarget_ "#budget-content", hxSwap_ "outerHTML"]
-    $ do
-      input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
-      button_ [type_ "submit", class_ "secondary outline btn-sm"] "Fund Recurring"
+  hxPostForm_ csrf "/budget/fund-recurring" "#budget-content" $ do
+    input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
+    button_ [type_ "submit", class_ "secondary outline btn-sm"] "Fund Recurring"
 
 -- | Folds category\/group management directly into @\/budget@ (Track
 -- UX Step UX-3): collapsed by default so it never competes with the
@@ -124,7 +119,7 @@ manageCategoriesDrawer csrf ym groups categories =
 
 newGroupForm :: CsrfToken -> YearMonth -> Html ()
 newGroupForm csrf ym =
-  csrfForm_ csrf [method_ "post", action_ "/budget/groups", hxPost_ "/budget/groups", hxTarget_ "#budget-content", hxSwap_ "outerHTML"] $
+  hxPostForm_ csrf "/budget/groups" "#budget-content" $
     div_ [class_ "form-grid"] $ do
       input_ [type_ "text", name_ "groupName", placeholder_ "New group name"]
       input_ [type_ "hidden", name_ "groupReturnMonth", value_ (yearMonthToText ym)]
@@ -132,7 +127,7 @@ newGroupForm csrf ym =
 
 newCategoryForm :: CsrfToken -> YearMonth -> [CategoryGroup] -> Html ()
 newCategoryForm csrf ym groups =
-  csrfForm_ csrf [method_ "post", action_ "/budget/categories", hxPost_ "/budget/categories", hxTarget_ "#budget-content", hxSwap_ "outerHTML"] $
+  hxPostForm_ csrf "/budget/categories" "#budget-content" $
     div_ [class_ "form-grid"] $ do
       input_ [type_ "text", name_ "newCategoryName", placeholder_ "New category name"]
       select_ [name_ "newCategoryGroupId"] (mapM_ groupOption (filter (not . isArchivedGroup) groups))
@@ -162,7 +157,7 @@ archivedGroupRow csrf ym cg = div_ [class_ "archived-row"] $ do
 unarchiveGroupForm :: CsrfToken -> YearMonth -> CategoryGroupId -> Html ()
 unarchiveGroupForm csrf ym gid =
   let routePath = "/budget/groups/" <> categoryGroupIdText gid <> "/unarchive"
-  in csrfForm_ csrf [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#budget-content", hxSwap_ "outerHTML"] $ do
+  in hxPostForm_ csrf routePath "#budget-content" $ do
        input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
        button_ [type_ "submit", class_ "secondary outline btn-sm"] "Unarchive"
 
@@ -174,7 +169,7 @@ archivedCategoryRow csrf ym groupMap cat = div_ [class_ "archived-row"] $ do
 unarchiveCategoryForm :: CsrfToken -> YearMonth -> CategoryId -> Html ()
 unarchiveCategoryForm csrf ym cid =
   let routePath = "/budget/categories/" <> categoryIdText cid <> "/unarchive"
-  in csrfForm_ csrf [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#budget-content", hxSwap_ "outerHTML"] $ do
+  in hxPostForm_ csrf routePath "#budget-content" $ do
        input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
        button_ [type_ "submit", class_ "secondary outline btn-sm"] "Unarchive"
 
@@ -241,7 +236,7 @@ renameGroupToggle csrf ym g =
   details_ [class_ "rename-toggle"] $ do
     summary_ [role_ "button", class_ "secondary outline btn-sm"] "Rename"
     let routePath = "/budget/groups/" <> categoryGroupIdText g.id <> "/rename"
-    csrfForm_ csrf [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#budget-content", hxSwap_ "outerHTML"] $ do
+    hxPostForm_ csrf routePath "#budget-content" $ do
       input_ [type_ "hidden", name_ "renameReturnMonth", value_ (yearMonthToText ym)]
       input_ [type_ "text", name_ "renameName", value_ g.name]
       button_ [type_ "submit", class_ "btn-sm"] "Save"
@@ -249,7 +244,7 @@ renameGroupToggle csrf ym g =
 reorderGroupButton :: CsrfToken -> YearMonth -> CategoryGroupId -> ReorderDirection -> Text -> Html ()
 reorderGroupButton csrf ym gid dir label =
   let routePath = "/budget/groups/" <> categoryGroupIdText gid <> "/reorder"
-  in csrfForm_ csrf [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#budget-content", hxSwap_ "outerHTML"] $ do
+  in hxPostForm_ csrf routePath "#budget-content" $ do
        input_ [type_ "hidden", name_ "reorderReturnMonth", value_ (yearMonthToText ym)]
        input_ [type_ "hidden", name_ "reorderDirection", value_ (reorderDirectionText dir)]
        button_ [type_ "submit", class_ "secondary outline btn-sm"] (toHtml label)
@@ -333,7 +328,7 @@ renameCategoryToggle csrf ym cat =
   details_ [class_ "rename-toggle"] $ do
     summary_ [role_ "button", class_ "secondary outline btn-sm"] "Rename"
     let routePath = "/budget/categories/" <> categoryIdText cat.id <> "/rename"
-    csrfForm_ csrf [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#budget-content", hxSwap_ "outerHTML"] $ do
+    hxPostForm_ csrf routePath "#budget-content" $ do
       input_ [type_ "hidden", name_ "renameReturnMonth", value_ (yearMonthToText ym)]
       input_ [type_ "text", name_ "renameName", value_ cat.name]
       button_ [type_ "submit", class_ "btn-sm"] "Save"
@@ -341,7 +336,7 @@ renameCategoryToggle csrf ym cat =
 reorderCategoryButton :: CsrfToken -> YearMonth -> CategoryId -> ReorderDirection -> Text -> Html ()
 reorderCategoryButton csrf ym cid dir label =
   let routePath = "/budget/categories/" <> categoryIdText cid <> "/reorder"
-  in csrfForm_ csrf [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#budget-content", hxSwap_ "outerHTML"] $ do
+  in hxPostForm_ csrf routePath "#budget-content" $ do
        input_ [type_ "hidden", name_ "reorderReturnMonth", value_ (yearMonthToText ym)]
        input_ [type_ "hidden", name_ "reorderDirection", value_ (reorderDirectionText dir)]
        button_ [type_ "submit", class_ "secondary outline btn-sm"] (toHtml label)

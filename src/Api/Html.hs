@@ -9,6 +9,7 @@ module Api.Html
   , pageShell
   , pageOrFragment
   , csrfForm_
+  , hxPostForm_
   , errorBanner
   , successBanner
   , hxPost_
@@ -222,6 +223,20 @@ successBanner (Just msg) =
   p_ [class_ "banner success", role_ "status"] $ do
     strong_ "OK: "
     toHtml msg
+
+-- | 'csrfForm_' wrapping the one attribute set almost every mutating
+-- form on this site repeats verbatim (Wave MOD-3): the same @path@
+-- for both the plain-browser POST (@method_ "post", action_ path@,
+-- the progressive-enhancement fallback) and the HTMX one
+-- (@hx-post@\/@hx-target@\/@hx-swap="outerHTML"@) — covers every
+-- mutating form whose non-JS and HTMX submissions land at the same
+-- path and swap the same target; a form with its own distinct
+-- fallback\/HTMX behavior (e.g. 'Api.View.Nudge.coverDrawer', which
+-- sometimes renders with no @hx-*@ attributes at all) still builds
+-- its own attribute list directly.
+hxPostForm_ :: CsrfToken -> Text -> Text -> Html () -> Html ()
+hxPostForm_ csrf path target =
+  csrfForm_ csrf [method_ "post", action_ path, hxPost_ path, hxTarget_ target, hxSwap_ "outerHTML"]
 
 hxPost_ :: Text -> Attribute
 hxPost_ = makeAttribute "hx-post"

@@ -8,7 +8,7 @@ import Data.Map.Strict (Map)
 import Data.Text (Text)
 import Lucid
 
-import Api.Html (csrfForm_, errorBanner, hxPost_, hxSwap_, hxTarget_)
+import Api.Html (errorBanner, hxPostForm_)
 import Api.Middleware (CsrfToken)
 import Api.View.Common (archiveToggleButton, categoryGroupIdText, categoryIdText, groupNameMap, lookupNameOrDash, tableWrapper)
 import Domain.Category (Category, CategoryGroup, isArchivedCategory, isArchivedGroup)
@@ -34,15 +34,8 @@ onboardingBanner _ _  = mempty
 
 newCategoryGroupForm :: CsrfToken -> Html ()
 newCategoryGroupForm csrf =
-  csrfForm_
-    csrf
-    [ method_ "post"
-    , action_ "/category-groups"
-    , hxPost_ "/category-groups"
-    , hxTarget_ "#categories-content"
-    , hxSwap_ "outerHTML"
-    ]
-    $ div_ [class_ "form-grid"] $ do
+  hxPostForm_ csrf "/category-groups" "#categories-content" $
+    div_ [class_ "form-grid"] $ do
       input_ [type_ "text", name_ "name", placeholder_ "Group name"]
       button_ [type_ "submit"] "Add group"
 
@@ -61,7 +54,7 @@ categoryGroupRow csrf cg = tr_ $ do
 
 newCategoryForm :: CsrfToken -> [CategoryGroup] -> Html ()
 newCategoryForm csrf groups =
-  csrfForm_ csrf [method_ "post", action_ "/categories", hxPost_ "/categories", hxTarget_ "#categories-content", hxSwap_ "outerHTML"] $
+  hxPostForm_ csrf "/categories" "#categories-content" $
     div_ [class_ "form-grid"] $ do
       input_ [type_ "text", name_ "categoryName", placeholder_ "Category name"]
       select_ [name_ "groupId"] (mapM_ groupOption (filter (not . isArchivedGroup) groups))
