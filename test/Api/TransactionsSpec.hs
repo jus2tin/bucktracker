@@ -1,6 +1,6 @@
 module Api.TransactionsSpec (spec) where
 
-import Api.Setup (bodyContains, bodyContainsCI, postHtmlFormHx, withTestApp)
+import Api.Setup (bodyContains, bodyContainsCI, localToday, postHtmlFormHx, withTestApp)
 import Data.Bifunctor (bimap)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
@@ -8,7 +8,7 @@ import qualified Data.ByteString.Lazy as LBS
 import qualified Data.Text.Encoding.Error as TextEncodingError
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
-import Data.Time (getCurrentTime, showGregorian, utctDay)
+import Data.Time (showGregorian)
 import Network.HTTP.Types (hContentType, methodPost, status200, status303)
 import Network.HTTP.Types.URI (renderSimpleQuery)
 import Network.Wai.Test (SResponse (simpleBody, simpleStatus))
@@ -20,7 +20,7 @@ import Test.Hspec.Wai
 -- module header) — so posting a transaction dated today keeps these
 -- tests passing regardless of which real month they happen to run in.
 today :: IO String
-today = showGregorian . utctDay <$> getCurrentTime
+today = showGregorian <$> localToday
 
 -- | Like 'Api.Setup.postHtmlFormHx', but also sends @HX-Current-URL@
 -- (HTMX's own header, carrying the full URL of whichever page
