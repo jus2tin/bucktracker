@@ -105,7 +105,7 @@ transactionsContent csrf err cta today ym filters accounts categories allTxsInMo
     errorBanner err
     cta
     monthNavWithSuffix "/transactions" (filterQuerySuffix filters) ym
-    activeFiltersBanner accounts categories filters
+    activeFiltersBanner ym accounts categories filters
     div_ [class_ "entry-toolbar"] $ do
       newSpendingForm csrf False today accounts categories
       newInflowForm csrf False today accounts
@@ -131,14 +131,17 @@ quickAddPanel csrf err successMsg cta today accounts categories =
 -- | "Showing: <account>, <category>, <status> [Clear filters]"
 -- (Track UX Step UX-4 — generalizes the old account-only
 -- @accountFilterBanner@), rendered only when at least one of the three
--- scoping filters is active.
-activeFiltersBanner :: [Account] -> [Category] -> TransactionFilters -> Html ()
-activeFiltersBanner accounts categories filters
+-- scoping filters is active. @[Clear filters]@ keeps the viewed @ym@
+-- (UX4-05): it used to link to the bare @\/transactions@, dropping the
+-- user back to today's month even while they were browsing a past or
+-- future one.
+activeFiltersBanner :: YearMonth -> [Account] -> [Category] -> TransactionFilters -> Html ()
+activeFiltersBanner ym accounts categories filters
   | null descriptions = mempty
   | otherwise =
       p_ $ do
         toHtml ("Showing: " <> Text.intercalate ", " descriptions <> " ")
-        a_ [href_ "/transactions"] "[Clear filters]"
+        a_ [href_ ("/transactions?month=" <> yearMonthToText ym)] "[Clear filters]"
   where
     descriptions =
       catMaybes
@@ -178,7 +181,7 @@ triagePill modifier href label = a_ [class_ ("triage-pill " <> modifier), href_ 
 transactionsTable :: CsrfToken -> [Account] -> [Category] -> [Transaction] -> [Transaction] -> Html ()
 transactionsTable csrf accounts categories allTxsInMonth transactions =
   tableWrapper "Transactions register" $
-    table_ $ do
+    table_ [class_ "ledger-table"] $ do
       thead_ $
         tr_ $ do
           th_ "Date"

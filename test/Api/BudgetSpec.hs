@@ -382,6 +382,31 @@ spec = withTestApp $ do
       liftIO (bodyContains "avail-pill avail-pos" response `shouldBe` True)
       liftIO (bodyContains "avail-pill avail-zero" response `shouldBe` True)
 
+  describe "Ergonomic Ledger CSS Design Tokens (Track UX Step UX-5)" $
+    it "renders all three Available pill states, the ledger-table class, and the sticky rta-bar together" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")] -- avail-pos
+      _ <- postHtmlForm "/categories" [("categoryName", "Rent"), ("groupId", "1")] -- avail-zero
+      _ <- postHtmlForm "/categories" [("categoryName", "Fun"), ("groupId", "1")] -- avail-neg
+      month <- liftIO thisMonth
+      _ <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "20.00"), ("assignMonth", month)]
+      _ <-
+        postHtmlForm
+          "/transactions/spending"
+          [ ("spendingAccountId", "1")
+          , ("spendingDate", month <> "-15")
+          , ("spendingPayee", "Albert Heijn")
+          , ("lineCategoryId", "3")
+          , ("lineAmount", "40.00")
+          ]
+      response <- get "/budget"
+      liftIO (bodyContains "avail-pill avail-pos" response `shouldBe` True)
+      liftIO (bodyContains "avail-pill avail-zero" response `shouldBe` True)
+      liftIO (bodyContains "avail-pill avail-neg" response `shouldBe` True)
+      liftIO (bodyContains "<table class=\"ledger-table\">" response `shouldBe` True)
+      liftIO (bodyContains "class=\"rta-bar " response `shouldBe` True)
+
   describe "POST /budget/move (Track UX Step UX-4's move-money loop)" $ do
     it "moves money from Ready to Assign straight into a category" $ do
       _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]

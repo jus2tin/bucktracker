@@ -47,7 +47,6 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
 import qualified Data.Text.Encoding.Error as TextEncodingError
-import Data.Time (Day)
 import qualified Data.Vault.Lazy as Vault
 import Lucid (Html, renderBS)
 import Network.HTTP.Types (Status, status200, status400, status404)
@@ -317,14 +316,11 @@ commitSteps env req conn accounts categories stripItems = do
       -- Track UX Step UX-3's Payday Allocation CTA: only worth
       -- checking at all when at least one committed row actually had
       -- inflow impact (an Inflow, or a positive categorized line) —
-      -- 'paydayCtaFor' re-checks the *real* Ready to Assign anyway, so
+      -- the CTA below re-checks the *real* Ready to Assign anyway, so
       -- this is just "is it worth asking". Uses the *latest* such
       -- row's own month, picked with a total 'foldl'' rather than
       -- partial 'Prelude.maximum' (CLAUDE.md "Total functions only").
-      let qualifyingDays = [row.criDay | row <- inputs, hasInflowImpact row]
-      cta <- case qualifyingDays of
-        [] -> pure mempty
-        (d : ds) -> liftIO (paydayCtaFor conn (foldl' max d ds))
+      --
       -- Track UX Step UX-4's Contextual Overspending Nudge: grouped by
       -- affected month, since one statement can span more than one
       -- (each committed row's own 'Domain.Types.YearMonth' is just
@@ -333,10 +329,28 @@ commitSteps env req conn accounts categories stripItems = do
       -- imported) — nothing actually changed this batch, so nudging
       -- about an overspend that predates it would be stale noise on a
       -- re-upload.
-      nudge <-
-        if imported == 0
-          then pure mempty
-          else liftIO (overspendingNudgeForTouched env conn (touchedCategoriesByMonth inputs))
+      --
+      -- UX4-03: both used to each run their own 'Db.loadBudgetHistory'
+      -- (the nudge once *per touched month*, on top of that) — up to 4
+      -- separate full-ledger snapshots for one commit. One call here,
+      -- at whichever touched\/qualifying month is latest, is enough:
+      -- 'Domain.Budget.monthsThrough' already folds every month with
+      -- any assignment\/transaction activity into the one
+      -- @[MonthlyBudget]@ regardless of which single month it's asked
+      -- for, so 'paydayCtaIfPositive' and every month's own
+      -- 'overspendingNudgeBanner' can all read out of that same list.
+      let qualifyingDays = [row.criDay | row <- inputs, hasInflowImpact row]
+          touchedByMonth = if imported == 0 then [] else touchedCategoriesByMonth inputs
+          candidateYms = map dayToYearMonth qualifyingDays ++ map fst touchedByMonth
+      (cta, nudge) <- case candidateYms of
+        [] -> pure (mempty, mempty)
+        (y : ys) -> do
+          (_, _, budgetCategories, budgets, _) <- liftIO (Db.loadBudgetHistory conn (foldl' max y ys))
+          let ctaHtml = case qualifyingDays of
+                [] -> mempty
+                (d : ds) -> paydayCtaIfPositive (dayToYearMonth (foldl' max d ds)) budgets
+              nudgeHtml = mconcat (map (nudgeBannerForTouchedMonth env budgetCategories budgets) touchedByMonth)
+          pure (ctaHtml, nudgeHtml)
       pure
         ( htmlResponse
             ( wrapPage
@@ -357,26 +371,18 @@ commitSteps env req conn accounts categories stripItems = do
 -- positive-amount categorized line is kept too (still money landing in
 -- the account, even though a 'Domain.Transaction.Categorized'
 -- transaction's own amount never touches Ready to Assign directly) —
--- 'paydayCtaFor' re-checks the real figure afterwards regardless, so
--- this only ever decides whether that extra read is worth running.
+-- 'Api.View.Common.paydayCtaIfPositive' re-checks the real figure
+-- afterwards regardless, so this only ever decides whether it's even
+-- worth looking.
 hasInflowImpact :: CommitRowInput -> Bool
 hasInflowImpact row = row.criAmount > zeroCents && case row.criAction of
   CommitInflow      -> True
   CommitCategory {} -> True
   CommitTransfer {} -> False
 
--- | The Payday Allocation CTA (Track UX Step UX-3) for whichever month
--- @day@ falls in — see 'Api.View.Common.paydayCtaIfPositive'.
-paydayCtaFor :: DbConn -> Day -> IO (Html ())
-paydayCtaFor conn day = do
-  (_, _, _, budgets, _) <- Db.loadBudgetHistory conn ym
-  pure (paydayCtaIfPositive ym budgets)
-  where
-    ym = dayToYearMonth day
-
 -- | Every month a committed 'CommitCategory' row touched, paired with
 -- the (deduplicated) 'CategoryId's it touched in that month —
--- 'overspendingNudgeForTouched''s own grouping key.
+-- 'nudgeBannerForTouchedMonth''s own grouping key.
 touchedCategoriesByMonth :: [CommitRowInput] -> [(YearMonth, [CategoryId])]
 touchedCategoriesByMonth inputs =
   [ (ym, nub [cid | (m, cid) <- touchedRows, m == ym])
@@ -385,29 +391,29 @@ touchedCategoriesByMonth inputs =
   where
     touchedRows = [(dayToYearMonth row.criDay, cid) | row <- inputs, CommitCategory cid <- [row.criAction]]
 
--- | The Contextual Overspending Nudge (Track UX Step UX-4,
+-- | One month's Contextual Overspending Nudge (Track UX Step UX-4,
 -- 'Api.Transactions.overspendingNudgeFor') for an import commit: one
--- banner per still-active, now-overspent touched category, grouped by
--- month and worst shortfall first, exactly like the register's own
--- version — just driven by 'commitImportBatch''s own just-written
--- rows instead of one freshly-submitted split.
-overspendingNudgeForTouched :: AppEnv -> DbConn -> [(YearMonth, [CategoryId])] -> IO (Html ())
-overspendingNudgeForTouched env conn touched = mconcat <$> mapM nudgeForMonth touched
+-- banner per still-active, now-overspent touched category in that
+-- month, worst shortfall first, exactly like the register's own
+-- version — just driven by 'commitImportBatch''s own just-written rows
+-- instead of one freshly-submitted split, and purely from the one
+-- @[MonthlyBudget]@ 'commitSteps' already loaded (UX4-03) rather than
+-- its own separate 'Db.loadBudgetHistory' read per touched month.
+nudgeBannerForTouchedMonth :: AppEnv -> [Category] -> [MonthlyBudget] -> (YearMonth, [CategoryId]) -> Html ()
+nudgeBannerForTouchedMonth env categories budgets (ym, cids) =
+  overspendingNudgeBanner (appCsrfToken env) ym "" categories viewedBudget overspent
   where
-    nudgeForMonth (ym, cids) = do
-      (_, _, categories, budgets, _) <- Db.loadBudgetHistory conn ym
-      let viewedBudget = budgetFor ym budgets
-          overspent =
-            sortOn
-              snd
-              [ (cat, available cm)
-              | cid <- cids
-              , cat <- mapMaybe (\c -> if c.id == cid then Just c else Nothing) categories
-              , not (isArchivedCategory cat)
-              , cm <- mapMaybe (\m -> if m.categoryId == cid then Just m else Nothing) viewedBudget.categoryMonths
-              , available cm < zeroCents
-              ]
-      pure (overspendingNudgeBanner (appCsrfToken env) ym "" categories viewedBudget overspent)
+    viewedBudget = budgetFor ym budgets
+    overspent =
+      sortOn
+        snd
+        [ (cat, available cm)
+        | cid <- cids
+        , cat <- mapMaybe (\c -> if c.id == cid then Just c else Nothing) categories
+        , not (isArchivedCategory cat)
+        , cm <- mapMaybe (\m -> if m.categoryId == cid then Just m else Nothing) viewedBudget.categoryMonths
+        , available cm < zeroCents
+        ]
 
 summaryText :: Int -> Int -> Text
 summaryText imported 0 = Text.pack (show imported) <> " row(s) imported."
