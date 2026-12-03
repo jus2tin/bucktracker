@@ -678,6 +678,9 @@ Architectural rulings for Track UX (`docs/phases/phase-02-hardening-and-forecast
    - Both helpers emit only standard `assignments` rows inside `withImmediateTransactionE`, keeping **Invariant 1** (`budgetBalancesAccounts`) exact by construction and ensuring overspending nudges (`<Category> is overspent by €X`) resolve through real envelope reallocations.
 5. **Ephemeral Client-Side Payee Memory (`localStorage`):**
    - Client-side `payeeCategoryMemory` (`@alpinejs/csp` `Alpine.data` bound via `data-*`, wrapped in `try/catch`) pre-selects a last-used category purely as UI convenience; Haskell server validation remains sole source of truth until/beyond Track G's persistent `payee_rules`.
+6. **Implementation Note (2026-12-03 — Track UX Shipped, `Steps UX-1`..`UX-6`, `632` Tests):**
+   - **Cross-page `coverDrawer` submission (`UX4-01`):** Only the inline `/budget` trigger uses HTMX (`hx-post="/budget/move"` targeting `#budget-content`); `overspendingNudgeBanner` on `/transactions`, `#quick-add-panel`, and `/import` uses a plain progressive-enhancement `<form method="post">` so browser submits follow `/budget/move`'s allowlisted `303` redirect (`/transactions`) or full-page render cleanly without HTMX swap-target or nested-document mismatches.
+   - **Single-snapshot nudge/triage reads (`UX4-03`):** `Api.Transactions.renderFragmentWithCta` (`OutcomeCta`) and `Api.Import.commitSteps` load `Db.loadBudgetHistory` once per request and derive triage counts, payday CTAs, and overspending nudges from that single snapshot.
 
 ---
 

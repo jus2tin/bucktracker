@@ -1000,20 +1000,36 @@ you're most likely to bump into early. That's the whole goal.
   `hoistDb` helpers and avoidable `liftIO` / `conn` / `csrf` threading
   across `Api.*` while keeping `src/Db/*` concrete `IO` (`532` tests,
   `46ba92f`).
+- **Track UX — UX Cohesion, Ergonomics & Happy-Flow Polish (`Steps UX-1`..`UX-6`):**
+  consolidated top `<nav>` + `Tools` disclosure, persistent
+  `<aside id="accounts-strip">` with OOB HTMX updates and inline
+  Reconcile, global `+ Transaction` `<dialog>`/`n`, `/budget` inline
+  group/category CRUD (`0006_ux_ordering_and_reconciled_at.sql`), Payday
+  Allocation loop (Inflow CTA + `Copy Last Month` + `Fund Recurring` +
+  sticky `.rta-bar`), Daily Check-In triage pills (`triage-uncleared`/
+  `triage-overspent`/`triage-rta`), clickable `/budget` Activity links,
+  contextual overspending nudge + pure `planMoveMoney` + atomic
+  `POST /budget/move`, `:root` CSS design tokens/pills/sticky headers/
+  progressive `.row-actions`, Checking-first defaults, and CSP-safe
+  `payeeCategoryMemory` (`localStorage`) (`632` tests, `0` warnings
+  under `-Werror`, `0` HLint hints; merged through `88d4e9f`/`768b8e5`).
 
 **Planned next, in order:**
 
-- **Track UX — UX Cohesion, Ergonomics & Happy-Flow Polish (`Steps UX-1`..`UX-5`).**
-  Consolidated navigation + `Tools` disclosure, persistent Accounts
-  Summary Strip (`#accounts-strip`) with inline Reconcile, global
-  `+ Transaction` `<dialog>`/`n`, `/budget` inline group/category CRUD
-  (`0006_ux_ordering_and_reconciled_at.sql`), Payday Allocation loop
-  (Inflow CTA + `Copy Last Month` + `Fund Recurring` + calm `RTA = €0`
-  bar), Daily Check-In triage pills (`uncleared`/`overspent`/`RTA`),
-  clickable `/budget` Activity links, contextual overspending nudge +
-  atomic `POST /budget/move`, and ergonomic CSS tokens + client-side
-  `payeeCategoryMemory`. Spec:
-  [`phase-02-hardening-and-forecasting.md`](../phases/phase-02-hardening-and-forecasting.md).
+- **Codebase Modernization (`MOD-1`..`MOD-4`).** Four-wave architectural
+  upgrade introducing GHC 9.10 extensions (`BlockArguments`,
+  `LambdaCase`, `RecordWildCards`, `PatternSynonyms`, etc.), an
+  algebraic `Domain` core (`groups`, `torsor`, `IdMap`, packed
+  `YearMonth`, space-leak fixes), two-tier `ReadTx`/`WriteTx` `Db`
+  enforcement (closing the `CorruptRow` race), typed Servant
+  `NamedRoutes` + `PageView` records, and an `esbuild` + `lightningcss`
+  + TypeScript + `Idiomorph` + native `popover` + `⌘K` frontend
+  pipeline. Spec:
+  [`codebase-modernization-spec.md`](../phases/codebase-modernization-spec.md).
+- **Profiling & 10-Year Stress Benchmarks.** `-eventlog`, `tasty-bench`
+  1y/5y/10y (`50k` txs) benchmarks, automated `EXPLAIN QUERY PLAN`
+  checks, and `BUCKTRACKER_SQL_TRACE_MS`. Spec:
+  [`profiling-and-benchmarks-spec.md`](../phases/profiling-and-benchmarks-spec.md).
 - **Track F — Future projections & saved scenarios (`/forecast`).** A
   *pure simulation* (`src/Domain/Projection.hs`) layered on top of the
   real ledger and Track E's recurring rules — never writing to
