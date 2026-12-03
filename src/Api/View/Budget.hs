@@ -7,14 +7,12 @@
 -- replacing the old, static @.rta-banner@.
 module Api.View.Budget
   ( budgetContent
-  , overspendingNudgeBanner
   ) where
 
 import Control.Monad (unless)
 import Data.List (find)
 import Data.Map.Strict (Map)
 import Data.Text (Text)
-import qualified Data.Text as Text
 import Lucid
 import Lucid.Base (makeAttribute)
 
@@ -37,7 +35,8 @@ import Api.Html
 import Api.Middleware (CsrfToken)
 import Api.Money (centsToEuroText)
 import Api.View.Common (categoryGroupIdText, categoryIdText, categoryNameMap, groupNameMap, lookupNameOrDash, monthNav)
-import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available)
+import Api.View.Nudge (coverDrawer)
+import Domain.Budget (CategoryMonth (..), available)
 import Domain.Category
   ( Category
   , CategoryGroup
@@ -315,89 +314,6 @@ availableCell csrf ym categories rta categoryMonths cm
   where
     avail = available cm
     archived = maybe False isArchivedCategory (find ((== cm.categoryId) . (.id)) categories)
-
--- | The Contextual Overspending Nudge banner (Track UX Step UX-4,
--- 'Api.Transactions.overspendingNudgeFor'\/'Api.Import.handleCommit'):
--- one @div.banner.warning@ per already-overspent category in
--- @overspent@ (worst shortfall first — see the callers' own
--- 'Data.List.sortOn'), each with an inline 'coverDrawer'. @returnTo@
--- is threaded straight into that drawer's hidden @moveReturnTo@ field
--- (see 'Api.Budget.moveMoneyHandler') so the one-click fix lands back
--- on whichever page actually showed this banner.
---
--- This banner is rendered on @\/transactions@, its quick-add dialog,
--- and @\/import@ — none of which have a @#budget-content@ element in
--- their DOM (UX4-01) — so its own 'coverDrawer' is always the plain,
--- non-HTMX form: a real browser POST, never an @hx-post@ targeting a
--- swap target that only exists on \/budget. See 'coverDrawer''s own
--- Haddock.
-overspendingNudgeBanner :: CsrfToken -> YearMonth -> Text -> [Category] -> MonthlyBudget -> [(Category, Cents)] -> Html ()
-overspendingNudgeBanner csrf ym returnTo categories mb = mapM_ oneBanner
-  where
-    oneBanner (cat, avail) =
-      div_ [class_ "banner warning", role_ "status"] $ do
-        p_ (toHtml (cat.name <> " is overspent by " <> centsToEuroText (negateCents avail)))
-        coverDrawer False csrf ym returnTo categories mb.readyToAssign mb.categoryMonths cat.id (negateCents avail)
-
--- | "Cover from another category" (Track UX Step UX-4): a collapsed
--- @\<details\>@ so it never competes with the figure it sits beside,
--- opening onto a small form posting straight to @POST \/budget\/move@
--- — pre-filled with @amt@ (the exact shortfall) and @targetCid@,
--- offering every source 'moveFromOptions' lists. @returnTo@, when
--- non-empty, becomes the hidden @moveReturnTo@ field
--- ('Api.Budget.moveMoneyHandler''s allowlisted redirect target); left
--- empty for the \/budget page's own inline trigger, which just wants
--- @#budget-content@ re-rendered in place.
---
--- @useHx@ (UX4-01) is 'True' only for that one \/budget inline trigger
--- ('availableCell'): @#budget-content@, the only @hx-target@ this form
--- could ever swap into, exists only on \/budget itself. Every other
--- call site ('overspendingNudgeBanner', reachable from \/transactions,
--- its quick-add dialog, and \/import) instead renders a plain
--- progressive-enhancement form with no @hx-*@ attributes at all: a
--- real browser POST to @\/budget\/move@ either follows its @303@
--- redirect straight back to \/transactions (when @moveReturnTo@ is
--- that allowlisted target) or lands on a full \/budget page — never an
--- HTMX swap into a target\/page that was never there.
-coverDrawer :: Bool -> CsrfToken -> YearMonth -> Text -> [Category] -> Cents -> [CategoryMonth] -> CategoryId -> Cents -> Html ()
-coverDrawer useHx csrf ym returnTo categories rta categoryMonths targetCid amt =
-  details_ [class_ "cover-drawer"] $ do
-    summary_ [role_ "button", class_ "secondary outline btn-sm"] "Cover from another category"
-    csrfForm_ csrf formAttrs $ do
-      input_ [type_ "hidden", name_ "moveToCategoryId", value_ (categoryIdText targetCid)]
-      input_ [type_ "hidden", name_ "moveMonth", value_ (yearMonthToText ym)]
-      unless (Text.null returnTo) (input_ [type_ "hidden", name_ "moveReturnTo", value_ returnTo])
-      select_ [name_ "moveFrom"] (moveFromOptions rta categories categoryMonths targetCid)
-      input_ [type_ "text", name_ "moveAmount", value_ (centsToEuroText amt)]
-      button_ [type_ "submit", class_ "btn-sm"] "Move"
-  where
-    formAttrs
-      | useHx = [method_ "post", action_ "/budget/move", hxPost_ "/budget/move", hxTarget_ "#budget-content", hxSwap_ "outerHTML"]
-      | otherwise = [method_ "post", action_ "/budget/move"]
-
--- | Every "move money from" choice 'coverDrawer' offers: Ready to
--- Assign itself, plus every active category (other than the target)
--- that currently has a positive 'available' balance to give up —
--- never the target category itself (see 'Domain.Budget.planMoveMoney',
--- which rejects that as 'Domain.Error.MoveRequiresDistinctCategories').
-moveFromOptions :: Cents -> [Category] -> [CategoryMonth] -> CategoryId -> Html ()
-moveFromOptions rta categories categoryMonths targetCid = do
-  option_ [value_ "rta"] (toHtml ("Ready to Assign (" <> centsToEuroText rta <> ")"))
-  mapM_ categoryOption eligible
-  where
-    eligible =
-      [ cat
-      | cat <- categories
-      , cat.id /= targetCid
-      , not (isArchivedCategory cat)
-      , availableFor cat.id > zeroCents
-      ]
-    availableFor cid = maybe zeroCents available (find ((== cid) . (.categoryId)) categoryMonths)
-    categoryOption :: Category -> Html ()
-    categoryOption cat =
-      option_
-        [value_ ("category:" <> categoryIdText cat.id)]
-        (toHtml (cat.name <> " (" <> centsToEuroText (availableFor cat.id) <> " available)"))
 
 -- | Rename\/reorder\/archive, only for an active category — same
 -- reasoning as 'groupRowActions'.

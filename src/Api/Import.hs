@@ -41,8 +41,7 @@ import qualified Data.ByteString.Lazy as LBS
 import qualified Data.ByteString.Lazy.Char8 as LBS8
 import Data.Either (lefts)
 import Data.Int (Int64)
-import Data.List (find, nub, sortOn)
-import Data.Maybe (mapMaybe)
+import Data.List (find, nub)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
@@ -79,11 +78,11 @@ import qualified Db.Transaction as Db
 import Db.Import (CommitAction (..), CommitRowInput (..), loadImportContext, preparePreview, commitImportBatch)
 import Db.Handle (DbConn, withDbConn)
 import Db.Transaction (AccountStripItem)
-import Api.View.Budget (overspendingNudgeBanner)
-import Api.View.Common (paydayCtaIfPositive)
+import Api.Nudge (overspendingBannerFor)
+import Api.View.Nudge (paydayCtaIfPositive)
 import Api.View.Import (previewTable, uploadForm, wrapPage)
 import Domain.Account (Account, isArchived, sameBudgetStatus)
-import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
+import Domain.Budget (MonthlyBudget)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Import
   ( ImportParseError (..)
@@ -392,28 +391,16 @@ touchedCategoriesByMonth inputs =
     touchedRows = [(dayToYearMonth row.criDay, cid) | row <- inputs, CommitCategory cid <- [row.criAction]]
 
 -- | One month's Contextual Overspending Nudge (Track UX Step UX-4,
--- 'Api.Transactions.overspendingNudgeFor') for an import commit: one
--- banner per still-active, now-overspent touched category in that
--- month, worst shortfall first, exactly like the register's own
--- version — just driven by 'commitImportBatch''s own just-written rows
--- instead of one freshly-submitted split, and purely from the one
+-- 'Api.Nudge.overspendingBannerFor') for an import commit: one banner
+-- per still-active, now-overspent touched category in that month,
+-- worst shortfall first, exactly like the register's own version —
+-- just driven by 'commitImportBatch''s own just-written rows instead
+-- of one freshly-submitted split, and purely from the one
 -- @[MonthlyBudget]@ 'commitSteps' already loaded (UX4-03) rather than
 -- its own separate 'Db.loadBudgetHistory' read per touched month.
 nudgeBannerForTouchedMonth :: AppEnv -> [Category] -> [MonthlyBudget] -> (YearMonth, [CategoryId]) -> Html ()
 nudgeBannerForTouchedMonth env categories budgets (ym, cids) =
-  overspendingNudgeBanner (appCsrfToken env) ym "" categories viewedBudget overspent
-  where
-    viewedBudget = budgetFor ym budgets
-    overspent =
-      sortOn
-        snd
-        [ (cat, available cm)
-        | cid <- cids
-        , cat <- mapMaybe (\c -> if c.id == cid then Just c else Nothing) categories
-        , not (isArchivedCategory cat)
-        , cm <- mapMaybe (\m -> if m.categoryId == cid then Just m else Nothing) viewedBudget.categoryMonths
-        , available cm < zeroCents
-        ]
+  overspendingBannerFor (appCsrfToken env) "" cids categories budgets ym
 
 summaryText :: Int -> Int -> Text
 summaryText imported 0 = Text.pack (show imported) <> " row(s) imported."

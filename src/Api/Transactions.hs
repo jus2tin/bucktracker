@@ -31,9 +31,9 @@ module Api.Transactions
 import Control.Monad (join, void)
 import Control.Monad.IO.Class (MonadIO)
 import qualified Data.ByteString as BS
-import Data.List (find, nub, sortOn)
+import Data.List (find)
 import Data.List.NonEmpty (NonEmpty ((:|)), toList)
-import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
@@ -53,8 +53,9 @@ import qualified Db.Account as Db
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
 import qualified Db.Transaction as Db
-import Api.View.Budget (overspendingNudgeBanner)
-import Api.View.Common (accountsStripAside, pageOrFragmentWithStrip, paydayCtaIfPositive)
+import Api.Nudge (overspendingBannerFor)
+import Api.View.Common (accountsStripAside, pageOrFragmentWithStrip)
+import Api.View.Nudge (paydayCtaIfPositive)
 import Api.View.Transactions (TransactionFilters (..), quickAddPanel, transactionsContent, triageBar)
 import Domain.Account (Account, buildAccountsStrip, isArchived)
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
@@ -535,18 +536,7 @@ overspendingNudgeFor :: Day -> NonEmpty CategoryId -> ConnM (Html ())
 overspendingNudgeFor day touchedCids = do
   csrf <- askCsrfToken
   (_, _, categories, budgets, _) <- db (`Db.loadBudgetHistory` ym)
-  let viewedBudget = budgetFor ym budgets
-      overspent =
-        sortOn
-          snd
-          [ (cat, available cm)
-          | cid <- nub (toList touchedCids)
-          , cat <- mapMaybe (\c -> if c.id == cid then Just c else Nothing) categories
-          , not (isArchivedCategory cat)
-          , cm <- mapMaybe (\m -> if m.categoryId == cid then Just m else Nothing) viewedBudget.categoryMonths
-          , available cm < zeroCents
-          ]
-  pure (overspendingNudgeBanner csrf ym "/transactions" categories viewedBudget overspent)
+  pure (overspendingBannerFor csrf "/transactions" (toList touchedCids) categories budgets ym)
   where
     ym = dayToYearMonth day
 
@@ -629,20 +619,7 @@ outcomeCtaHtml :: CsrfToken -> [Category] -> [MonthlyBudget] -> OutcomeCta -> Ht
 outcomeCtaHtml _ _ _ NoOutcomeCta = mempty
 outcomeCtaHtml _ _ budgets (PaydayCtaFor day) = paydayCtaIfPositive (dayToYearMonth day) budgets
 outcomeCtaHtml csrf categories budgets (SpendingNudgeFor day touchedCids) =
-  overspendingNudgeBanner csrf dayYm "/transactions" categories dayBudget overspent
-  where
-    dayYm = dayToYearMonth day
-    dayBudget = budgetFor dayYm budgets
-    overspent =
-      sortOn
-        snd
-        [ (cat, available cm)
-        | cid <- nub (toList touchedCids)
-        , cat <- mapMaybe (\c -> if c.id == cid then Just c else Nothing) categories
-        , not (isArchivedCategory cat)
-        , cm <- mapMaybe (\m -> if m.categoryId == cid then Just m else Nothing) dayBudget.categoryMonths
-        , available cm < zeroCents
-        ]
+  overspendingBannerFor csrf "/transactions" (toList touchedCids) categories budgets (dayToYearMonth day)
 
 -- | Narrows @transactionsInMonth@ to the rows actually rendered —
 -- @allTxsInMonth@ itself must stay unfiltered (see
