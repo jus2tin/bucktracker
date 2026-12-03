@@ -12,17 +12,16 @@ module Db.Assignment
   , listAllAssignments
   ) where
 
-import Control.Monad (when)
+import Control.Monad (unless)
 import Control.Monad.Except (ExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
-import Data.Maybe (isJust)
-import Data.Text (Text)
-import Database.SQLite.Simple (FromRow (..), Only (Only), execute, field, query, query_)
+import Database.SQLite.Simple (FromRow (..), execute, executeMany, field, query, query_)
 import Db.Field (yearMonthField)
 import Db.Handle (DbConn, unwrapDbConn)
+import qualified Db.Sql as Sql
 import Db.Tx (withImmediateTransactionE)
 import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..), MoveSource (..), planMoveMoney)
-import Domain.Error (DomainError (ArchivedCategory))
+import Domain.Error (DomainError)
 import Domain.Types (CategoryId, Cents, PositiveCents, YearMonth, zeroCents)
 
 instance FromRow Assignment where
@@ -40,26 +39,17 @@ setAssignment dbConn cid ym amount =
     (cid, ym.year, ym.month, amount)
 
 -- | Rejects a target category that doesn't exist, or that's already
--- archived (both as 'Domain.Error.ArchivedCategory' — mirrors
--- 'Domain.Error.ArchivedCategoryGroup'\/'Domain.Error.ArchivedTargetCategory'
--- conflating "missing" and "archived" the same way) — shared by
+-- archived (both as 'Domain.Error.ArchivedCategory') — shared by
 -- 'setAssignmentIfActive', 'setAssignmentsBatchIfActive' and
--- 'moveAssignment' (UX4-06: previously three copy-pasted copies of the
--- same @SELECT ... WHERE id = ?@ in this one module). Checks
--- @categories.archived_at@ directly (the same lightweight idiom as
--- 'Db.Recurring.isActiveCategory', AUDIT-31) rather than importing
--- "Db.Category": that would need "Db.Category" to re-export
--- 'Db.Category.listCategoriesInGroup'-style helpers for no benefit
--- over one scoped column lookup. Always runs inside the caller's own
--- 'withImmediateTransactionE' (AUDIT-22) so a concurrent archive can
--- never land in the gap between this check and whatever write follows
--- it.
+-- 'moveAssignment'. A thin 'DbConn' wrapper (MOD-2) around the one
+-- @Db.*@-wide copy of this check, 'Db.Sql.requireActiveCategory'
+-- (previously three independent copies of the same @SELECT@, across
+-- this module, "Db.Transaction.Write" and "Db.Recurring"). Always runs
+-- inside the caller's own 'withImmediateTransactionE' (AUDIT-22) so a
+-- concurrent archive can never land in the gap between this check and
+-- whatever write follows it.
 requireActiveCategory :: DbConn -> CategoryId -> ExceptT DomainError IO ()
-requireActiveCategory dbConn cid = do
-  rows <- liftIO (query (unwrapDbConn dbConn) "SELECT archived_at FROM categories WHERE id = ?" (Only cid) :: IO [Only (Maybe Text)])
-  case rows of
-    [] -> throwError ArchivedCategory
-    (Only archivedAt : _) -> when (isJust archivedAt) (throwError ArchivedCategory)
+requireActiveCategory dbConn = Sql.requireActiveCategory (unwrapDbConn dbConn)
 
 -- | Like 'setAssignment', but atomically (AUDIT-22) rejects assigning
 -- to a category that doesn't exist, or that's already archived —
@@ -81,10 +71,20 @@ setAssignmentIfActive dbConn cid ym amount = withImmediateTransactionE (unwrapDb
 -- silently applying a partial subset. Returns the number of rows
 -- upserted on success.
 setAssignmentsBatchIfActive :: DbConn -> YearMonth -> [(CategoryId, Cents)] -> IO (Either DomainError Int)
-setAssignmentsBatchIfActive dbConn ym assignmentsBatch = withImmediateTransactionE (unwrapDbConn dbConn) $ do
+setAssignmentsBatchIfActive dbConn ym assignmentsBatch = withImmediateTransactionE conn $ do
   mapM_ (requireActiveCategory dbConn . fst) assignmentsBatch
-  liftIO (mapM_ (\(cid, amount) -> setAssignment dbConn cid ym amount) assignmentsBatch)
+  liftIO $
+    unless
+      (null assignmentsBatch)
+      ( executeMany
+          conn
+          "INSERT INTO assignments (category_id, year, month, amount) VALUES (?, ?, ?, ?) \
+            \ON CONFLICT (category_id, year, month) DO UPDATE SET amount = excluded.amount"
+          [(cid, ym.year, ym.month, amount) | (cid, amount) <- assignmentsBatch]
+      )
   pure (length assignmentsBatch)
+  where
+    conn = unwrapDbConn dbConn
 
 -- | "Cover from another category" \/ "Move to category" (Track UX
 -- Step UX-4): checks @targetCid@ (and, for 'MoveFromCategory', the

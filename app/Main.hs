@@ -3,19 +3,36 @@ module Main (main) where
 import Api (application)
 import Api.Middleware (generateCsrfToken)
 import Api.Monad (AppEnv (AppEnv))
-import Config (Config (configDbPath, configPort), loadConfig)
+import Cli (BackupDest (..), Cmd (..), CmdAction (..), cliParserInfo)
+import Config (Config (..), loadConfig)
 import Control.Exception (SomeException, bracket)
 import qualified Data.Vault.Lazy as Vault
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Db.Backup (BackupError, checkIntegrity, createTimestampedBackup, backupTo, mkSerializedBackupAction)
+import Db.Backup
+  ( BackupError
+  , checkIntegrity
+  , createTimestampedBackup
+  , backupTo
+  , mkSerializedBackupAction
+  , offlineStepPages
+  , offlineYieldMicros
+  )
 import Db.Handle (wrapDbPool)
 import Db.Pool (MaintenanceOpenError (MissingDatabaseFile), closePool, createPool, openExistingForMaintenance)
 import Network.HTTP.Types (hContentType, status500)
 import Network.Wai (Response, responseLBS)
-import Network.Wai.Handler.Warp (defaultSettings, runSettings, setHost, setOnExceptionResponse, setPort)
+import Network.Wai.Handler.Warp
+  ( defaultSettings
+  , runSettings
+  , setGracefulShutdownTimeout
+  , setHost
+  , setOnExceptionResponse
+  , setPort
+  )
+import Options.Applicative (execParser)
 import Paths_bucktracker (getDataDir)
-import System.Environment (getArgs)
 import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, hSetEncoding, stderr, stdout, utf8)
@@ -28,26 +45,27 @@ main = do
   -- encoding of stdout/stderr follows that codepage.
   hSetEncoding stdout utf8
   hSetEncoding stderr utf8
-  args <- getArgs
-  config <- loadConfig
-  case args of
-    [] -> runServer config
-    ["--integrity-check"] -> runIntegrityCheck config
-    ["--backup"] -> runManualBackup config
-    ["--backup", dest] -> runBackupTo config dest
-    ["--init-db"] -> runInitDb config
-    _ -> do
-      hPutStrLn stderr usage
-      exitFailure
+  -- Parsed *before* 'loadConfig' (MOD-2): @--help@\/@--version@ must
+  -- exit 0 cleanly via optparse-applicative's own 'helper'\/'infoOption'
+  -- handling, regardless of whatever BUCKTRACKER_PORT/BUCKTRACKER_DB_PATH
+  -- happen to already be set to in the environment this runs in.
+  cmd <- execParser cliParserInfo
+  config <- applyCliOverrides cmd <$> loadConfig
+  case cmd.cmdAction of
+    Serve -> runServer config
+    IntegrityCheck -> runIntegrityCheck config
+    InitDb -> runInitDb config
+    Backup DefaultBackupDest -> runManualBackup config
+    Backup (BackupDestAt dest) -> runBackupTo config dest
 
-usage :: String
-usage =
-  "usage: bucktracker-exe [--integrity-check | --backup [DEST] | --init-db]\n\
-  \  (no arguments)        start the Warp server\n\
-  \  --integrity-check     run PRAGMA integrity_check on the database and exit\n\
-  \  --backup              create a verified, timestamped backup and exit\n\
-  \  --backup DEST         create a verified backup at DEST and exit\n\
-  \  --init-db             create the database file (if missing) and apply every migration, then exit"
+-- | @--port@\/@--db-path@ take precedence over whatever
+-- 'Config.loadConfig' already read from the environment.
+applyCliOverrides :: Cmd -> Config -> Config
+applyCliOverrides cmd config =
+  config
+    { configPort = fromMaybe config.configPort cmd.cmdPortOverride
+    , configDbPath = fromMaybe config.configDbPath cmd.cmdDbPathOverride
+    }
 
 runServer :: Config -> IO ()
 runServer config = do
@@ -83,8 +101,17 @@ runServer config = do
     -- body with zero exception details — never leaking a stack trace
     -- or exception message to the client, regardless of whatever
     -- Warp's own default happens to render.
+    --
+    -- 'setGracefulShutdownTimeout' (Just 5) (MOD-2): on Ctrl-C/SIGTERM,
+    -- Warp stops accepting new connections but gives in-flight requests
+    -- up to 5s to finish normally before it force-closes them, instead
+    -- of cutting every open HTMX request off mid-response the instant
+    -- the signal arrives.
     runSettings
-      (setOnExceptionResponse genericErrorResponse (setHost "127.0.0.1" (setPort (configPort config) defaultSettings)))
+      ( setGracefulShutdownTimeout
+          (Just 5)
+          (setOnExceptionResponse genericErrorResponse (setHost "127.0.0.1" (setPort (configPort config) defaultSettings)))
+      )
       (application env)
 
 genericErrorResponse :: SomeException -> Response
@@ -116,17 +143,28 @@ integrityFailureMessage reasons = "bucktracker: integrity_check FAILED: " <> Tex
 -- 'openExistingForMaintenance' @False@ (AUDIT-25): not read-only, since
 -- the online backup API needs ordinary query access to the source
 -- connection, but still never creates the database, switches its
--- journal mode, or runs migrations the way 'createPool' would.
+-- journal mode, or runs migrations the way 'createPool' would. Steps
+-- through at 'offlineStepPages'\/'offlineYieldMicros' (MOD-2): this CLI
+-- command runs with the server not even started, so there's no
+-- concurrent writer left to yield to.
 runManualBackup :: Config -> IO ()
 runManualBackup config = do
-  outcome <- openExistingForMaintenance False (configDbPath config) (\conn -> createTimestampedBackup conn (configDbPath config) "manual" 20)
+  outcome <-
+    openExistingForMaintenance
+      False
+      (configDbPath config)
+      (\conn -> createTimestampedBackup conn offlineStepPages offlineYieldMicros (configDbPath config) "manual" 20)
   either reportMaintenanceOpenError reportBackupResult outcome
 
 -- | @--backup DEST@: a verified backup at an exact, caller-chosen path.
 -- Same 'openExistingForMaintenance' treatment as 'runManualBackup'.
 runBackupTo :: Config -> FilePath -> IO ()
 runBackupTo config dest = do
-  outcome <- openExistingForMaintenance False (configDbPath config) (\conn -> backupTo conn (configDbPath config) dest)
+  outcome <-
+    openExistingForMaintenance
+      False
+      (configDbPath config)
+      (\conn -> backupTo conn offlineStepPages offlineYieldMicros (configDbPath config) dest)
   either reportMaintenanceOpenError (reportBackupResult . fmap (const dest)) outcome
 
 -- | @--init-db@ (AUDIT-25): the one CLI command that *does* go through

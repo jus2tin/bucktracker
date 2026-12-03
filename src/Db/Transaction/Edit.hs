@@ -33,7 +33,7 @@ import Data.List (find)
 import Data.List.NonEmpty (NonEmpty, toList)
 import Data.Text (Text)
 import Data.Time (Day, getCurrentTime)
-import Database.SQLite.Simple (Connection, Only (Only), execute, query)
+import Database.SQLite.Simple (Connection, Only (Only), execute)
 import Db.Transaction.Query (getTransaction, listTransactionsForAccount, transferSiblingsOf)
 import Db.Transaction.Write
   ( insertInflowRows
@@ -57,23 +57,29 @@ import Domain.Types
   , ImportHash
   , TransactionId
   , TransactionStatus (Cleared, Reconciled, Uncleared)
-  , toggleCleared
   , zeroCents
   )
 
 -- | Flips a transaction between 'Domain.Types.Uncleared' and
--- 'Domain.Types.Cleared' from the register ('Domain.Types.toggleCleared').
--- A no-op on an unknown id or an already-'Reconciled' transaction —
--- reconciling is the deliberate, account-wide action in
--- 'reconcileAccount', not something a single click on one row should
--- be able to undo.
+-- 'Domain.Types.Cleared' from the register (the same toggle
+-- 'Domain.Types.toggleCleared' computes in Haskell, now expressed
+-- directly as one @UPDATE ... CASE@, MOD-2 — a single statement
+-- instead of a read-then-conditional-write, so there's no longer a
+-- separate select whose result could go stale before the matching
+-- update). A no-op on an unknown id or an already-'Reconciled'
+-- transaction (the @ELSE status@ branch) — reconciling is the
+-- deliberate, account-wide action in 'reconcileAccount', not something
+-- a single click on one row should be able to undo.
 setTransactionCleared :: Connection -> TransactionId -> IO ()
-setTransactionCleared conn txId' = withImmediateTransaction conn $ do
-  rows <- query conn "SELECT status FROM transactions WHERE id = ?" (Only txId') :: IO [Only TransactionStatus]
-  case rows of
-    [Only current] ->
-      execute conn "UPDATE transactions SET status = ? WHERE id = ?" (toggleCleared current, txId')
-    _ -> pure ()
+setTransactionCleared conn txId' =
+  execute
+    conn
+    "UPDATE transactions SET status = CASE status \
+      \WHEN 'uncleared' THEN 'cleared' \
+      \WHEN 'cleared' THEN 'uncleared' \
+      \ELSE status END \
+      \WHERE id = ?"
+    (Only txId')
 
 -- | The "commit" step of reconciling an account: every 'Cleared'
 -- transaction on it becomes 'Reconciled'. Only ever called once the
@@ -192,15 +198,28 @@ withReplaceable
   -> (Transaction -> [Transaction] -> Connection -> ExceptT DomainError IO a)
   -> IO (Either DomainError (Maybe a))
 withReplaceable conn txId' precheck replaceWith = withImmediateTransactionE conn $ do
+  maybeTarget <- loadModifiableTarget conn txId'
+  case maybeTarget of
+    Nothing -> pure Nothing
+    Just (tx, siblings) -> do
+      precheck tx siblings
+      liftIO (deleteRowsFor conn tx)
+      Just <$> replaceWith tx siblings conn
+
+-- | Looks up @txId'@ and its transfer siblings, and checks
+-- ('lockCheck') it isn't already locked by reconciliation (MOD-2:
+-- flattened out of 'withReplaceable' itself, so the lookup+lock-check
+-- prefix every caller needs isn't nested three deep inside it).
+-- 'Nothing' means the id doesn't exist — a no-op, not an error.
+loadModifiableTarget :: Connection -> TransactionId -> ExceptT DomainError IO (Maybe (Transaction, [Transaction]))
+loadModifiableTarget conn txId' = do
   maybeTx <- liftIO (getTransaction conn txId')
   case maybeTx of
     Nothing -> pure Nothing
     Just tx -> do
       siblings <- liftIO (transferSiblingsOf conn tx)
       liftEither (lockCheck tx siblings)
-      precheck tx siblings
-      liftIO (deleteRowsFor conn tx)
-      Just <$> replaceWith tx siblings conn
+      pure (Just (tx, siblings))
 
 -- | AUDIT-03.1: an edit that keeps the transaction on the *same*
 -- account preserves its import hash (so Track C's bank-statement

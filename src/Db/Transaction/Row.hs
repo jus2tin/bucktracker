@@ -12,14 +12,15 @@ module Db.Transaction.Row
   , assembleTransaction
   , rowToTransaction
   , rowsToTransactions
+  , allRowsToTransactions
   , fetchLines
   , fetchLinesGrouped
+  , fetchAllLinesGrouped
   ) where
 
 import Control.Exception (Exception, throwIO)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NonEmpty
-import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (Day)
@@ -31,8 +32,10 @@ import Database.SQLite.Simple
   , ToRow
   , field
   , query
+  , query_
   )
 import Db.Field ()
+import Domain.Id (IdMap, emptyIdMap, fromDistinctAscListId, lookupId)
 import Domain.Transaction
   ( Categorization (Categorized, Inflow, TransferLeg)
   , Transaction
@@ -168,21 +171,38 @@ fetchLines conn txId' = do
 -- @transaction_lines@ scan is scoped to the same rows the caller
 -- already fetched, instead of the whole table.
 rowsToTransactions :: ToRow q => Connection -> Query -> q -> [TransactionRow] -> IO [Transaction]
-rowsToTransactions conn predicateClause predicateParams rows = do
+rowsToTransactions conn predicateClause predicateParams rows =
+  rowsToTransactionsWith rows (fetchLinesGrouped conn predicateClause predicateParams)
+
+-- | Like 'rowsToTransactions', but for 'Db.Transaction.Query.listAllTransactions'
+-- (MOD-2): unlike every other listing, it already has no predicate to
+-- scope by, so it goes straight to 'fetchAllLinesGrouped' instead of
+-- going through 'fetchLinesGrouped' with the always-true
+-- @WHERE transaction_id IN (SELECT id FROM transactions WHERE 1 = 1)@
+-- this used to build (a full, index-defeating subquery scan to express
+-- "no scoping at all").
+allRowsToTransactions :: Connection -> [TransactionRow] -> IO [Transaction]
+allRowsToTransactions conn rows = rowsToTransactionsWith rows (fetchAllLinesGrouped conn)
+
+-- | Shared by 'rowsToTransactions'\/'allRowsToTransactions': assembles
+-- every row, fetching 'Categorized' lines via whichever @IdMap@-producing
+-- action the caller already chose to match its own scope.
+rowsToTransactionsWith :: [TransactionRow] -> IO (IdMap TransactionId (NonEmpty TransactionLine)) -> IO [Transaction]
+rowsToTransactionsWith rows fetchGrouped = do
   linesMap <-
     if any ((== "categorized") . trKind) rows
-      then fetchLinesGrouped conn predicateClause predicateParams
-      else pure Map.empty
+      then fetchGrouped
+      else pure emptyIdMap
   traverse (\row -> assembleTransaction (lookupLinesOrThrow linesMap row) row) rows
 
-lookupLinesOrThrow :: Map.Map TransactionId (NonEmpty TransactionLine) -> TransactionRow -> IO (NonEmpty TransactionLine)
+lookupLinesOrThrow :: IdMap TransactionId (NonEmpty TransactionLine) -> TransactionRow -> IO (NonEmpty TransactionLine)
 lookupLinesOrThrow linesMap row =
   maybe
     ( throwIO
         (CorruptRow ("transaction_lines has none for kind='categorized' transaction " <> Text.pack (show (trId row))))
     )
     pure
-    (Map.lookup (trId row) linesMap)
+    (lookupId (trId row) linesMap)
 
 -- | Every row of @transaction_lines@ belonging to a transaction
 -- matching @predicateClause@\/@predicateParams@, in one round trip,
@@ -190,18 +210,9 @@ lookupLinesOrThrow linesMap row =
 -- subquery against @transactions@ instead of scanning
 -- @transaction_lines@ unconditionally — the exact scope
 -- 'rowsToTransactions'\' callers need is whatever rows they themselves
--- already fetched). Rows for the same transaction stay in the same
--- ascending-@id@ order 'fetchLines' itself relies on: each one is
--- 'NonEmpty.cons'ed onto the front as it arrives (@O(1)@ per row, unlike
--- the @old <> new@ this replaces, which cost @O(k)@ per row for a
--- transaction's @k@-th line), so the per-transaction lists are built in
--- descending-@id@ order and then 'NonEmpty.reverse'd back once at the
--- end — @O(N)@ overall instead of @O(N^2)@ in the worst case (one
--- transaction with many split lines). Note: in GHC 9.10 (base-4.20),
--- 'foldl'' is exported by Prelude — do NOT import Data.List (foldl') or
--- -Wall emits a redundant-import warning.
+-- already fetched).
 fetchLinesGrouped
-  :: ToRow q => Connection -> Query -> q -> IO (Map.Map TransactionId (NonEmpty TransactionLine))
+  :: ToRow q => Connection -> Query -> q -> IO (IdMap TransactionId (NonEmpty TransactionLine))
 fetchLinesGrouped conn predicateClause predicateParams = do
   rows <-
     query
@@ -211,7 +222,27 @@ fetchLinesGrouped conn predicateClause predicateParams = do
           <> " ORDER BY transaction_id, id"
       )
       predicateParams
-  pure (Map.map NonEmpty.reverse (foldl' addLine Map.empty rows))
+  pure (groupLines rows)
+
+-- | Like 'fetchLinesGrouped', but for every @transaction_lines@ row in
+-- the whole table — 'allRowsToTransactions''s own unscoped read (MOD-2).
+fetchAllLinesGrouped :: Connection -> IO (IdMap TransactionId (NonEmpty TransactionLine))
+fetchAllLinesGrouped conn = do
+  rows <- query_ conn "SELECT transaction_id, category_id, amount FROM transaction_lines ORDER BY transaction_id, id"
+  pure (groupLines rows)
+
+-- | @O(L)@ (MOD-2, replacing an @O(N)@ fold through 'Data.Map.Strict'):
+-- @rows@ already arrive @ORDER BY transaction_id, id@, so
+-- 'NonEmpty.groupBy' splits them into one run per transaction — each
+-- run already in the ascending-@id@ order 'fetchLines' itself relies
+-- on, no separate reverse needed — and those runs, themselves already
+-- strictly ascending by 'TransactionId' (rows arrived in that order),
+-- build the 'IdMap' via 'Domain.Id.fromDistinctAscListId' rather than
+-- the @log@-factor 'Domain.Id.fromListId'.
+groupLines :: [GroupedLineRow] -> IdMap TransactionId (NonEmpty TransactionLine)
+groupLines rows =
+  fromDistinctAscListId [(groupKey grp, NonEmpty.map toLine grp) | grp <- NonEmpty.groupBy sameTransaction rows]
   where
-    addLine acc (GroupedLineRow tid lineRow) =
-      Map.insertWith (NonEmpty.cons . NonEmpty.head) tid (toTransactionLine lineRow :| []) acc
+    sameTransaction (GroupedLineRow a _) (GroupedLineRow b _) = a == b
+    groupKey (GroupedLineRow tid _ :| _) = tid
+    toLine (GroupedLineRow _ lineRow) = toTransactionLine lineRow

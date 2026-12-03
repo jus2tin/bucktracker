@@ -13,7 +13,7 @@ module Db.Transaction.Query
 import Data.Time (fromGregorian)
 import Database.SQLite.Simple (Connection, Only (Only), query, query_)
 import Db.Field ()
-import Db.Transaction.Row (rowToTransaction, rowsToTransactions, transactionColumnsSelect)
+import Db.Transaction.Row (allRowsToTransactions, rowToTransaction, rowsToTransactions, transactionColumnsSelect)
 import Domain.Transaction (Categorization (TransferLeg), Transaction)
 import Domain.Types (AccountId, TransactionId, YearMonth, nextYearMonth)
 
@@ -66,14 +66,17 @@ listTransactionsInMonth conn ym = do
 -- unlike 'listTransactionsInMonth', deliberately not restricted to one
 -- month. Needed to fold the multi-month rollover
 -- ('Domain.Budget.rolloverMonths') from the first month with any
--- activity up through the current one (DECISIONS.md §8, H-5). The
--- always-true predicate below is deliberate (AUDIT-31 only scopes the
--- two listings above that genuinely restrict to one account/month) —
--- this one really does need every transaction's lines.
+-- activity up through the current one (DECISIONS.md §8, H-5). Goes
+-- straight to 'Db.Transaction.Row.allRowsToTransactions' (MOD-2)
+-- rather than 'rowsToTransactions' with an always-true predicate
+-- (AUDIT-31 only scopes the two listings above that genuinely restrict
+-- to one account/month; this one really does need every transaction's
+-- lines, with no @WHERE ... IN (SELECT id FROM transactions WHERE 1 = 1)@
+-- subquery standing in for "no scoping at all").
 listAllTransactions :: Connection -> IO [Transaction]
 listAllTransactions conn = do
   rows <- query_ conn ("SELECT " <> transactionColumnsSelect <> " FROM transactions ORDER BY date, id")
-  rowsToTransactions conn "1 = 1" () rows
+  allRowsToTransactions conn rows
 
 -- | For a 'TransferLeg', every *other* row still sharing the same
 -- 'Domain.Types.TransferId' (there's exactly one: the other leg) —

@@ -15,6 +15,10 @@
 module Db.Backup
   ( BackupError (..)
   , backupTo
+  , onlineStepPages
+  , onlineYieldMicros
+  , offlineStepPages
+  , offlineYieldMicros
   , createTimestampedBackup
   , pruneBackups
   , checkIntegrity
@@ -23,9 +27,11 @@ module Db.Backup
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (newMVar, withMVar)
-import Control.Exception (bracket, onException, try)
-import Control.Exception.Safe (tryAny)
-import Control.Monad (forM_, void, when)
+import Control.Exception (bracket, try)
+import Control.Exception.Safe (bracketOnError, tryAny)
+import Control.Monad (forM_, unless, void, when)
+import Control.Monad.Except (runExceptT, throwError)
+import Control.Monad.IO.Class (liftIO)
 import qualified Data.UUID as UUID
 import Data.UUID.V4 (nextRandom)
 import Data.List (isPrefixOf, isSuffixOf, sortOn)
@@ -64,10 +70,19 @@ data BackupError
 
 -- | Makes a verified, consistent copy of the database @conn@ is
 -- connected to (at @sourceDbPath@) at @destPath@. Steps the backup
--- 100 pages at a time with a 10ms yield in between, so a concurrent
--- HTMX writer on @conn@ is never starved for long; retries on
--- @SQLITE_BUSY@\/@SQLITE_LOCKED@ for up to ~5s. The copy is staged at
--- a fresh, UUID-suffixed path (AUDIT-25 — not the fixed
+-- @stepPages@ pages at a time with a @yieldMicros@ pause in between —
+-- 'onlineStepPages'\/'onlineYieldMicros' (100 pages, 10ms) so a
+-- concurrent HTMX writer on @conn@ is never starved for long while the
+-- server is up, 'offlineStepPages'\/'offlineYieldMicros' (1000 pages,
+-- no pause) for the CLI's @--backup@, which runs with the server not
+-- even started and nothing else to yield to. Retries on
+-- @SQLITE_BUSY@\/@SQLITE_LOCKED@ for up to ~5s regardless. Built on
+-- 'ExceptT' (MOD-2, replacing nested 'case' matches on the same
+-- "clean up @tmpPath@, then report this error" shape): 'bracketOnError'
+-- guards @tmpPath@ against being leaked by an *exception* out of
+-- 'runRawBackup' itself, while 'cleanupAndThrow' is the matching
+-- cleanup for an ordinary 'Left' already-caught failure. The copy is
+-- staged at a fresh, UUID-suffixed path (AUDIT-25 — not the fixed
 -- @destPath <.> "tmp"@ this used to be: two concurrent backups whose
 -- own @destPath@s happen to collide, e.g. from
 -- 'uniqueBackupPath''s own existence-check racing across two
@@ -77,28 +92,45 @@ data BackupError
 -- either absent/unchanged or a fully-verified backup, never a
 -- half-written one. Refuses outright to "back up" a database onto
 -- itself.
-backupTo :: Connection -> FilePath -> FilePath -> IO (Either BackupError ())
-backupTo conn sourceDbPath destPath = do
-  selfOverwrite <- isSelfOverwrite sourceDbPath destPath
-  if selfOverwrite
-    then pure (Left BackupDestinationMatchesSource)
-    else do
-      createDirectoryIfMissing True (takeDirectory destPath)
-      tmpPath <- uniqueTmpPath destPath
-      stepResult <- runRawBackup conn tmpPath `onException` ignoringExceptions (removeFile tmpPath)
+backupTo :: Connection -> Int -> Int -> FilePath -> FilePath -> IO (Either BackupError ())
+backupTo conn stepPages yieldMicros sourceDbPath destPath = runExceptT $ do
+  selfOverwrite <- liftIO (isSelfOverwrite sourceDbPath destPath)
+  when selfOverwrite (throwError BackupDestinationMatchesSource)
+  liftIO (createDirectoryIfMissing True (takeDirectory destPath))
+  tmpPath <- liftIO (uniqueTmpPath destPath)
+  bracketOnError
+    (pure ())
+    (\() -> liftIO (ignoringExceptions (removeFile tmpPath)))
+    (\() -> stepThenVerify tmpPath)
+  where
+    stepThenVerify tmpPath = do
+      stepResult <- liftIO (runRawBackup conn stepPages yieldMicros tmpPath)
       case stepResult of
-        Left err -> do
-          ignoringExceptions (removeFile tmpPath)
-          pure (Left err)
+        Left err -> cleanupAndThrow tmpPath err
         Right () -> do
-          verified <- bracket (open tmpPath) close checkIntegrity
+          verified <- liftIO (bracket (open tmpPath) close checkIntegrity)
           case verified of
-            Left reasons -> do
-              ignoringExceptions (removeFile tmpPath)
-              pure (Left (BackupIntegrityFailed reasons))
-            Right () -> do
-              renameFile tmpPath destPath
-              pure (Right ())
+            Left reasons -> cleanupAndThrow tmpPath (BackupIntegrityFailed reasons)
+            Right () -> liftIO (renameFile tmpPath destPath)
+    cleanupAndThrow tmpPath err = do
+      liftIO (ignoringExceptions (removeFile tmpPath))
+      throwError err
+
+-- | 'backupTo''s @stepPages@\/@yieldMicros@ while the Warp server (and
+-- its concurrent HTMX writers) is up: 'mkSerializedBackupAction''s own
+-- backup button, and 'Db.Pool.createPool''s pre-migration auto-backup.
+onlineStepPages, onlineYieldMicros :: Int
+onlineStepPages = 100
+onlineYieldMicros = 10000
+
+-- | 'backupTo''s @stepPages@\/@yieldMicros@ for the CLI's @--backup@
+-- (MOD-2): nothing else has the database open while this runs, so
+-- there's no concurrent writer left to yield to, and no reason not to
+-- step through it as fast as @SQLITE_BUSY@\/@SQLITE_LOCKED@ retries
+-- allow.
+offlineStepPages, offlineYieldMicros :: Int
+offlineStepPages = 1000
+offlineYieldMicros = 0
 
 -- | A fresh, guaranteed-unique staging path alongside @destPath@
 -- (AUDIT-25) — a random v4 UUID, not a counter or a timestamp, so two
@@ -141,37 +173,30 @@ isSelfOverwrite sourceDbPath destPath
 
 -- | Opens the destination @.tmp@ file as a raw direct-sqlite
 -- 'Raw.Database' (the online backup API needs that, not a sqlite-simple
--- 'Connection') and steps the backup to completion.
-runRawBackup :: Connection -> FilePath -> IO (Either BackupError ())
-runRawBackup conn tmpPath =
+-- 'Connection') and steps the backup to completion, @stepPages@ pages
+-- at a time with a @yieldMicros@ pause after each successful step.
+runRawBackup :: Connection -> Int -> Int -> FilePath -> IO (Either BackupError ())
+runRawBackup conn stepPages yieldMicros tmpPath =
   bracket (Raw.open (Text.pack tmpPath)) Raw.close $ \dest ->
     bracket (Raw.backupInit dest "main" (connectionHandle conn) "main") Raw.backupFinish $ \backup ->
-      stepLoop backup 0
+      stepLoop backup stepPages yieldMicros 0
 
-stepLoop :: Raw.Backup -> Int -> IO (Either BackupError ())
-stepLoop backup retries = do
-  attempt <- try @Raw.SQLError (Raw.backupStep backup pagesPerStep)
+stepLoop :: Raw.Backup -> Int -> Int -> Int -> IO (Either BackupError ())
+stepLoop backup stepPages yieldMicros retries = do
+  attempt <- try @Raw.SQLError (Raw.backupStep backup stepPages)
   case attempt of
     Left sqlErr
       | isBusyOrLocked sqlErr && retries < maxRetries -> do
           threadDelay retryDelayMicros
-          stepLoop backup (retries + 1)
+          stepLoop backup stepPages yieldMicros (retries + 1)
       | otherwise -> pure (Left (BackupFailed (Text.pack (show sqlErr))))
     Right Raw.BackupDone -> pure (Right ())
     Right Raw.BackupOK -> do
-      threadDelay stepYieldMicros
-      stepLoop backup retries
+      unless (yieldMicros <= 0) (threadDelay yieldMicros)
+      stepLoop backup stepPages yieldMicros retries
 
 isBusyOrLocked :: Raw.SQLError -> Bool
 isBusyOrLocked err = Raw.sqlError err `elem` [Raw.ErrorBusy, Raw.ErrorLocked]
-
-pagesPerStep :: Int
-pagesPerStep = 100
-
--- | 10ms between successful steps, so an active HTMX writer on @conn@
--- is never starved for long by a backup running at the same time.
-stepYieldMicros :: Int
-stepYieldMicros = 10000
 
 -- | 50ms between retries on @SQLITE_BUSY@\/@SQLITE_LOCKED@, up to
 -- 'maxRetries' (~5s total) before giving up.
@@ -196,14 +221,14 @@ checkIntegrity conn = do
 -- backups started within the same second never overwrite each other),
 -- pruning every older @\<prefix\>-*.db@ snapshot beyond the newest
 -- @keepCount@ once the new one is verified.
-createTimestampedBackup :: Connection -> FilePath -> Text -> Int -> IO (Either BackupError FilePath)
-createTimestampedBackup conn sourceDbPath prefix keepCount = do
+createTimestampedBackup :: Connection -> Int -> Int -> FilePath -> Text -> Int -> IO (Either BackupError FilePath)
+createTimestampedBackup conn stepPages yieldMicros sourceDbPath prefix keepCount = do
   now <- getCurrentTime
   let backupsDir = takeDirectory sourceDbPath </> "backups"
       baseName = Text.unpack prefix <> "-" <> formatTime defaultTimeLocale "%Y%m%d-%H%M%S" now
   createDirectoryIfMissing True backupsDir
   destPath <- uniqueBackupPath backupsDir baseName
-  result <- backupTo conn sourceDbPath destPath
+  result <- backupTo conn stepPages yieldMicros sourceDbPath destPath
   case result of
     Left err -> pure (Left err)
     Right () -> do
@@ -269,7 +294,7 @@ mkSerializedBackupAction pool dbPath = do
     withMVar lock $ \() ->
       withDbConn pool $ \dbConn ->
         either (Left . backupErrorText) Right
-          <$> createTimestampedBackup (unwrapDbConn dbConn) dbPath "bucktracker" 20
+          <$> createTimestampedBackup (unwrapDbConn dbConn) onlineStepPages onlineYieldMicros dbPath "bucktracker" 20
 
 -- | A plain, user-safe rendering of a 'BackupError' — never the raw
 -- exception text a failed 'Raw.backupStep' might carry.

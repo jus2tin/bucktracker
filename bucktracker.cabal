@@ -63,6 +63,7 @@ library
       Api.View.Reports
       Api.View.Transactions
       Api.View.Transactions.Forms
+      Cli
       Config
       Db.Account
       Db.Assignment
@@ -75,6 +76,7 @@ library
       Db.Migrations
       Db.Pool
       Db.Recurring
+      Db.Sql
       Db.Transaction
       Db.Transaction.Edit
       Db.Transaction.Query
@@ -139,6 +141,7 @@ library
     , http-types
     , lucid
     , mtl
+    , optparse-applicative
     , resource-pool
     , safe-exceptions
     , servant-lucid
@@ -179,12 +182,13 @@ executable bucktracker-exe
       PatternSynonyms
       RecordWildCards
       FunctionalDependencies
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -threaded -rtsopts -with-rtsopts=-N
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -threaded -rtsopts "-with-rtsopts=-N -T -A32m -qn4"
   build-depends:
       base >=4.7 && <5
     , bucktracker
     , filepath
     , http-types
+    , optparse-applicative
     , text
     , vault
     , wai
@@ -207,6 +211,7 @@ test-suite bucktracker-test
       Api.Setup
       Api.StaticSpec
       Api.TransactionsSpec
+      CliSpec
       ConfigSpec
       Db.AccountSpec
       Db.AssignmentSpec
@@ -270,6 +275,7 @@ test-suite bucktracker-test
     , hspec-wai
     , http-types
     , mtl
+    , optparse-applicative
     , servant-server
     , sqlite-simple
     , temporary

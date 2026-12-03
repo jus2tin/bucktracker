@@ -7,7 +7,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Database.SQLite.Simple (Only (Only), SQLError, close, execute_, open, query_)
 import Db.Account (insertAccount, listAccounts)
-import Db.Backup (checkIntegrity, createTimestampedBackup)
+import Db.Backup (checkIntegrity, createTimestampedBackup, offlineStepPages, offlineYieldMicros)
 import Db.Handle (wrapDbConn)
 import Db.Migrations (applyMigration)
 import Db.Pool (MaintenanceOpenError (MissingDatabaseFile), closePool, createPool, openExistingForMaintenance, withConnection)
@@ -115,7 +115,11 @@ spec =
           Right (Right ()) -> pure ()
           other -> expectationFailure ("expected a clean integrity_check, got " <> show other)
 
-        backupResult <- openExistingForMaintenance False dbPath (\conn -> createTimestampedBackup conn dbPath "manual" 20)
+        backupResult <-
+          openExistingForMaintenance
+            False
+            dbPath
+            (\conn -> createTimestampedBackup conn offlineStepPages offlineYieldMicros dbPath "manual" 20)
         case backupResult of
           Right (Right backupPath) -> doesFileExist backupPath `shouldReturn` True
           other -> expectationFailure ("expected a successful backup, got " <> show other)

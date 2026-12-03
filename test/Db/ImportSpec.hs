@@ -96,6 +96,31 @@ spec = around withTestDbConn $ do
       result <- commitImportBatch conn acc.id [already, fresh] >>= expectRight
       result `shouldBe` (1, 1)
 
+    it "MOD-2: two rows in the SAME batch sharing a hash import exactly once (the running hash set, not a fresh query, catches it)" $ \conn -> do
+      acc <- insertAccount conn "Checking" Checking "" >>= expectRight
+      let hash = ImportHash "same-batch-hash"
+          row1 = CommitRowInput (fromGregorian 2026 11 15) (cents (-340)) "Coffee" hash CommitInflow
+          row2 = CommitRowInput (fromGregorian 2026 11 16) (cents (-500)) "Lunch" hash CommitInflow
+      result <- commitImportBatch conn acc.id [row1, row2] >>= expectRight
+      result `shouldBe` (1, 1)
+      txs <- Db.listTransactionsForAccount conn acc.id
+      length txs `shouldBe` 1
+
+    it "MOD-2: a batch of several rows across inflow/category/transfer actions all import correctly, with the active category set fetched once" $ \conn -> do
+      acc <- insertAccount conn "Checking" Checking "" >>= expectRight
+      other <- insertAccount conn "Savings" Checking "" >>= expectRight
+      group <- insertCategoryGroup conn "Groceries" >>= expectRight
+      cat <- insertCategory conn group.id "Supermarket" >>= expectRight
+      let rows =
+            [ CommitRowInput (fromGregorian 2026 11 1) (cents 100000) "Salary" (ImportHash "batch-inflow") CommitInflow
+            , CommitRowInput (fromGregorian 2026 11 2) (cents (-250)) "Supermarket" (ImportHash "batch-cat") (CommitCategory cat.id)
+            , CommitRowInput (fromGregorian 2026 11 3) (cents (-9900)) "Transfer" (ImportHash "batch-transfer") (CommitTransfer other.id Nothing)
+            ]
+      result <- commitImportBatch conn acc.id rows >>= expectRight
+      result `shouldBe` (3, 0)
+      txs <- Db.listTransactionsForAccount conn acc.id
+      length txs `shouldBe` 3
+
     it "AUDIT-23: a category archived after preview but before commit rolls back the whole batch, not just that row" $ \conn -> do
       acc <- insertAccount conn "Checking" Checking "" >>= expectRight
       group <- insertCategoryGroup conn "Groceries" >>= expectRight

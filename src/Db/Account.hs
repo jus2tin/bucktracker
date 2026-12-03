@@ -20,11 +20,9 @@ import Control.Monad.Except (throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
-import Data.Time (getCurrentTime)
 import Database.SQLite.Simple
   ( FromRow (..)
   , Only (Only)
-  , Query
   , execute
   , field
   , lastInsertRowId
@@ -33,10 +31,11 @@ import Database.SQLite.Simple
   )
 import Db.Field ()
 import Db.Handle (DbConn, unwrapDbConn)
+import Db.Sql (archiveById, queryScalar, unarchiveById)
 import Db.Tx (withImmediateTransactionE)
 import Domain.Account (Account, unsafeReconstructAccount)
 import Domain.Error (DomainError (..))
-import Domain.Types (AccountId (..), AccountType, Cents, Iban, mkIban, zeroCents)
+import Domain.Types (AccountId (..), AccountType, Iban, mkIban, zeroCents)
 import Domain.Validation (nonEmptyName)
 
 instance FromRow Account where
@@ -83,16 +82,15 @@ setAccountIban dbConn aid iban = execute (unwrapDbConn dbConn) "UPDATE accounts 
 -- archived account a second time is a no-op rather than overwriting its
 -- original @archived_at@ timestamp with a later one (DECISIONS.md §11).
 archiveAccount :: DbConn -> AccountId -> IO ()
-archiveAccount dbConn aid = do
-  now <- getCurrentTime
-  execute (unwrapDbConn dbConn) "UPDATE accounts SET archived_at = ? WHERE id = ? AND archived_at IS NULL" (now, aid)
+archiveAccount dbConn =
+  archiveById (unwrapDbConn dbConn) "UPDATE accounts SET archived_at = ? WHERE id = ? AND archived_at IS NULL"
 
 -- | The undo for 'archiveAccount' (DECISIONS.md §11, "Archiving is a
 -- one-way trip" — now fixed): also idempotent, and a no-op on an
 -- already-active account.
 unarchiveAccount :: DbConn -> AccountId -> IO ()
-unarchiveAccount dbConn aid =
-  execute (unwrapDbConn dbConn) "UPDATE accounts SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL" (Only aid)
+unarchiveAccount dbConn =
+  unarchiveById (unwrapDbConn dbConn) "UPDATE accounts SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL"
 
 -- | Like 'archiveAccount', but atomically (AUDIT-22) rejects archiving
 -- an account that still has a non-zero balance, or that still has any
@@ -117,13 +115,14 @@ unarchiveAccount dbConn aid =
 -- error) on an unknown id, consistent with 'archiveAccount'.
 archiveAccountIfClean :: DbConn -> AccountId -> IO (Either DomainError ())
 archiveAccountIfClean dbConn aid = withImmediateTransactionE (unwrapDbConn dbConn) $ do
-  direct <- liftIO (sumCents dbConn directAmountSql aid)
-  fromLines <- liftIO (sumCents dbConn lineAmountSql aid)
+  direct <- liftIO (queryScalar conn zeroCents directAmountSql (Only aid))
+  fromLines <- liftIO (queryScalar conn zeroCents lineAmountSql (Only aid))
   when (direct <> fromLines /= zeroCents) (throwError AccountHasNonZeroBalance)
-  unreconciled <- liftIO (countRows dbConn unreconciledCountSql aid)
+  unreconciled <- liftIO (queryScalar conn (0 :: Int) unreconciledCountSql (Only aid))
   when (unreconciled > 0) (throwError AccountHasUnreconciledTransactions)
   liftIO (archiveAccount dbConn aid)
   where
+    conn = unwrapDbConn dbConn
     directAmountSql =
       "SELECT COALESCE(SUM(amount), 0) FROM transactions \
       \WHERE account_id = ? AND kind IN ('inflow', 'transfer')"
@@ -133,23 +132,3 @@ archiveAccountIfClean dbConn aid = withImmediateTransactionE (unwrapDbConn dbCon
       \WHERE t.account_id = ? AND t.kind = 'categorized'"
     unreconciledCountSql =
       "SELECT COUNT(*) FROM transactions WHERE account_id = ? AND status != 'reconciled'"
-
--- | A total @SELECT@-one-aggregate-row helper (never a partial list
--- pattern match): a @SUM@\/@COUNT@ with no @GROUP BY@ always returns
--- exactly one row, but nothing in the type system says so, so both
--- this and 'countRows' still fall back to a zero total on the (dead,
--- but total) empty case instead of a partial pattern match (CLAUDE.md
--- "Total functions only").
-sumCents :: DbConn -> Query -> AccountId -> IO Cents
-sumCents dbConn sql aid = do
-  rows <- query (unwrapDbConn dbConn) sql (Only aid) :: IO [Only Cents]
-  case rows of
-    [Only total] -> pure total
-    _            -> pure zeroCents
-
-countRows :: DbConn -> Query -> AccountId -> IO Int
-countRows dbConn sql aid = do
-  rows <- query (unwrapDbConn dbConn) sql (Only aid) :: IO [Only Int]
-  case rows of
-    [Only n] -> pure n
-    _        -> pure 0

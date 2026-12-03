@@ -1,0 +1,79 @@
+-- | Small SQL primitives shared across the @Db.*@ table modules
+-- (MOD-2): previously duplicated near-identically in three places
+-- ('Db.Assignment', 'Db.Transaction.Write', 'Db.Recurring').
+module Db.Sql
+  ( isActiveCategory
+  , requireActiveCategory
+  , queryScalar
+  , queryExists
+  , archiveById
+  , unarchiveById
+  ) where
+
+import Control.Monad (unless)
+import Control.Monad.Except (ExceptT, throwError)
+import Control.Monad.IO.Class (liftIO)
+import Data.Time (getCurrentTime)
+import Database.SQLite.Simple (Connection, Only (Only), Query, ToRow, execute, query)
+import Database.SQLite.Simple.FromField (FromField)
+import Database.SQLite.Simple.ToField (ToField)
+import Db.Field ()
+import Domain.Error (DomainError (ArchivedCategory))
+import Domain.Types (CategoryId)
+
+-- | 'True' iff @cid@ names an existing, unarchived category — a
+-- single indexed row lookup, shared by every "does this category
+-- still exist and isn't archived" check in @Db.*@ (previously
+-- duplicated, as either this same 'Bool' shape or an 'ExceptT'-raising
+-- one, across 'Db.Assignment', 'Db.Transaction.Write' and
+-- 'Db.Recurring').
+isActiveCategory :: Connection -> CategoryId -> IO Bool
+isActiveCategory conn cid = queryExists conn "SELECT 1 FROM categories WHERE id = ? AND archived_at IS NULL" (Only cid)
+
+-- | Rejects a target category that doesn't exist, or that's already
+-- archived (as 'ArchivedCategory' — conflating "missing" and
+-- "archived" the same way every other archived-target check in this
+-- codebase does). Always runs inside the caller's own open write
+-- transaction, so a concurrent archive can never land in the gap
+-- between this check and whatever write follows it. Callers that need
+-- a different 'DomainError' on failure (e.g. 'Db.Recurring''s
+-- @ArchivedTargetCategory@) use 'isActiveCategory' directly instead.
+requireActiveCategory :: Connection -> CategoryId -> ExceptT DomainError IO ()
+requireActiveCategory conn cid = do
+  active <- liftIO (isActiveCategory conn cid)
+  unless active (throwError ArchivedCategory)
+
+-- | A single scalar column from a query guaranteed (by its own @SUM@\/
+-- @COUNT@\/@COALESCE@ shape) to return exactly one row — falls back to
+-- @dflt@ on the empty case rather than a partial pattern match
+-- (CLAUDE.md "Total functions only"), which can only ever be dead code
+-- for a well-formed aggregate query.
+queryScalar :: (ToRow q, FromField a) => Connection -> a -> Query -> q -> IO a
+queryScalar conn dflt sql params = do
+  rows <- query conn sql params
+  pure (case rows of
+    [Only v] -> v
+    _        -> dflt)
+
+-- | 'True' iff @sql@ (a @SELECT 1 FROM ... WHERE ... LIMIT 1@-shaped
+-- query) returns any row at all.
+queryExists :: ToRow q => Connection -> Query -> q -> IO Bool
+queryExists conn sql params = do
+  rows <- query conn sql params :: IO [Only Int]
+  pure (not (null rows))
+
+-- | Idempotent archive (@AND archived_at IS NULL@): archiving an
+-- already-archived row a second time is a no-op rather than
+-- overwriting its original @archived_at@ timestamp with a later one
+-- (DECISIONS.md §11) — the same @UPDATE@ shape repeated across
+-- 'Db.Account.archiveAccount', 'Db.Category.archiveCategory'\/
+-- 'Db.Category.archiveCategoryGroup' and 'Db.Recurring.archiveRecurringRule'.
+archiveById :: ToField idType => Connection -> Query -> idType -> IO ()
+archiveById conn sql rid = do
+  now <- getCurrentTime
+  execute conn sql (now, rid)
+
+-- | The undo for 'archiveById' — a no-op on a row that's already
+-- active.
+unarchiveById :: ToField idType => Connection -> Query -> idType -> IO ()
+unarchiveById conn sql rid = execute conn sql (Only rid)

@@ -28,6 +28,7 @@ module Domain.Id
   , findWithDefaultId
   , fromListId
   , fromListWithId
+  , fromDistinctAscListId
   , idMapElems
   , IdSet
   , emptyIdSet
@@ -129,6 +130,16 @@ fromListId kvs = IdMap (IntMap.fromList [(idKeyInt k, v) | (k, v) <- kvs])
 
 fromListWithId :: IdKey id => (v -> v -> v) -> [(id, v)] -> IdMap id v
 fromListWithId f kvs = IdMap (IntMap.fromListWith f [(idKeyInt k, v) | (k, v) <- kvs])
+
+-- | @O(n)@ construction from @kvs@ already strictly ascending and
+-- distinct by @idKeyInt@ (e.g. grouped consecutive runs of rows a
+-- @SELECT ... ORDER BY id@ already delivered in that order) — the
+-- caller's responsibility to maintain that order; 'IntMap.fromDistinctAscList'
+-- itself does not check it, and a @kvs@ that isn't would silently
+-- build a wrong map instead of failing loudly, so only ever call this
+-- on an input already known to satisfy it.
+fromDistinctAscListId :: IdKey id => [(id, v)] -> IdMap id v
+fromDistinctAscListId kvs = IdMap (IntMap.fromDistinctAscList [(idKeyInt k, v) | (k, v) <- kvs])
 
 idMapElems :: IdMap id v -> [v]
 idMapElems (IdMap m) = IntMap.elems m

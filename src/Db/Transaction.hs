@@ -10,9 +10,13 @@
 -- those stays 'Database.SQLite.Simple.Connection'-based, since none of
 -- them is ever imported outside this facade. This module is also the
 -- one place that boundary gets crossed (Storage Decoupling Level 1):
--- every function here takes the opaque 'DbConn' instead, unwrapping it
--- exactly once before delegating to the real, @Connection@-based
--- implementation.
+-- most functions here take the opaque 'DbConn', unwrapping it exactly
+-- once before delegating to the real, @Connection@-based
+-- implementation. A handful (MOD-2: 'listTransactionsForAccountTx',
+-- 'insertInflowRowsTx', 'insertSpendingRowsTx', 'requireActiveAccountTx')
+-- take a 'Db.Tx.ReadTx'\/'Db.Tx.WriteTx' instead, for a caller
+-- ("Db.Import") that must run them on a snapshot\/write lock it
+-- already holds open, rather than this facade opening a fresh one.
 module Db.Transaction
   ( insertInflow
   , insertInflowInTx
@@ -24,6 +28,7 @@ module Db.Transaction
   , attachImportHash
   , getTransaction
   , listTransactionsForAccount
+  , listTransactionsForAccountTx
   , listTransactionsInMonth
   , listAllTransactions
   , setTransactionCleared
@@ -38,8 +43,12 @@ module Db.Transaction
   , loadTransactionsPage
   , AccountStripItem (..)
   , loadAccountsStripSnapshot
+  , insertInflowRowsTx
+  , insertSpendingRowsTx
+  , requireActiveAccountTx
   ) where
 
+import Control.Monad.Except (ExceptT)
 import Data.List.NonEmpty (NonEmpty)
 import Data.Text (Text)
 import Data.Time (Day)
@@ -51,7 +60,7 @@ import qualified Db.Transaction.Edit as Edit
 import qualified Db.Transaction.Query as Query
 import Db.Transaction.Row (CorruptRow (..))
 import qualified Db.Transaction.Write as Write
-import Db.Tx (withReadSnapshot)
+import Db.Tx (ReadTx, WriteTx, readTxConn, withReadSnapshot, writeTxConn)
 import Domain.Account (Account, AccountStripItem (..), buildAccountsStrip)
 import Domain.Category (Category)
 import Domain.Error (DomainError)
@@ -70,6 +79,19 @@ getTransaction conn = Query.getTransaction (unwrapDbConn conn)
 
 listTransactionsForAccount :: DbConn -> AccountId -> IO [Transaction]
 listTransactionsForAccount conn = Query.listTransactionsForAccount (unwrapDbConn conn)
+
+-- | Like 'listTransactionsForAccount', but for a caller
+-- ('Db.Import.classifyDuplicates') that must run this on an already-
+-- open 'ReadTx' instead of opening its own fresh, unsnapshotted
+-- 'Connection' access (MOD-2): 'listTransactionsForAccount''s own two
+-- queries (the transaction rows, then their lines) are exactly the
+-- 'Db.Transaction.Row.CorruptRow' race this closes — a transaction (and
+-- its lines) deleted by a *different* connection in between those two
+-- queries would otherwise leave the second one looking for lines that
+-- are already gone. Taking a 'ReadTx' makes "already inside a
+-- snapshot" a type-level requirement instead of a caller convention.
+listTransactionsForAccountTx :: ReadTx -> AccountId -> IO [Transaction]
+listTransactionsForAccountTx tx = Query.listTransactionsForAccount (readTxConn tx)
 
 listTransactionsInMonth :: DbConn -> YearMonth -> IO [Transaction]
 listTransactionsInMonth conn = Query.listTransactionsInMonth (unwrapDbConn conn)
@@ -188,3 +210,23 @@ loadAccountsStripSnapshot conn = withReadSnapshot (unwrapDbConn conn) $ do
   accounts <- Account.listAccounts conn
   txs <- listAllTransactions conn
   pure (buildAccountsStrip accounts txs)
+
+-- | 'Db.Transaction.Write.insertInflowRows', gated behind a 'WriteTx'
+-- instead of a bare 'Database.SQLite.Simple.Connection' (MOD-2): for
+-- 'Db.Import.commitImportBatch', which has already validated
+-- @targetAccountId@ once for the whole batch and no longer needs
+-- 'insertInflowInTx''s own per-row re-validation.
+insertInflowRowsTx
+  :: WriteTx -> AccountId -> Day -> Text -> TransactionStatus -> Cents -> Maybe ImportHash -> IO Transaction
+insertInflowRowsTx tx = Write.insertInflowRows (writeTxConn tx)
+
+-- | Like 'insertInflowRowsTx', for 'Db.Transaction.Write.insertSpendingRows'.
+insertSpendingRowsTx
+  :: WriteTx -> AccountId -> Day -> Text -> TransactionStatus -> NonEmpty TransactionLine -> Maybe ImportHash -> IO Transaction
+insertSpendingRowsTx tx = Write.insertSpendingRows (writeTxConn tx)
+
+-- | 'Db.Transaction.Write.requireActiveAccount', gated behind a
+-- 'WriteTx' (MOD-2) — 'Db.Import.commitImportBatch''s one,
+-- whole-batch account check.
+requireActiveAccountTx :: WriteTx -> AccountId -> ExceptT DomainError IO Account
+requireActiveAccountTx tx = Write.requireActiveAccount (writeTxConn tx)
