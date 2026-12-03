@@ -366,18 +366,22 @@ redirectTo location = err303 {errHeaders = [("Location", TextEncoding.encodeUtf8
 -- this drawer can be opened from — anything else, including
 -- 'Nothing', falls back to @#budget-content@): a bare
 -- 'Api.Monad.ConnM' has no 'Control.Monad.Except.MonadError' instance
--- to redirect from, so the write runs first (inside its own
--- 'withConnEnv', re-rendering @#budget-content@ itself on error, same
--- as every other handler here) and only *this* function, back in
--- 'AppM', ever decides to 'throwError' a redirect instead.
+-- to redirect from, so 'runMove' decides *within* the one
+-- 'withConnEnv' checkout (Track B §1.4 — one pool checkout per
+-- request) whether a redirect is even called for, returning
+-- @Right Nothing@ when it is (handled by 'throwError'\/'redirectTo'
+-- back in 'AppM', the only layer that can actually redirect) or
+-- @Right (Just html)@ with the already-rendered @#budget-content@
+-- fragment — rendered on that *same* connection — otherwise. An error
+-- always renders @#budget-content@ in place, never a redirect.
 moveMoneyHandler :: Maybe Text -> MoveMoneyForm -> AppM (Html ())
 moveMoneyHandler hx form = do
   ym <- resolveViewedMonth (Just form.moveMonth)
   outcome <- withConnEnv (runMove ym)
   case outcome of
     Left html -> pure html
-    Right () | form.moveReturnTo == Just "/transactions" -> throwError (redirectTo "/transactions")
-    Right () -> withConnEnv (renderFragment hx ym Nothing Nothing)
+    Right Nothing -> throwError (redirectTo "/transactions")
+    Right (Just html) -> pure html
   where
     runMove ym = case validateMoveForm form of
       Left msg -> Left <$> renderFragment hx ym (Just msg) Nothing
@@ -385,7 +389,9 @@ moveMoneyHandler hx form = do
         result <- db (\conn -> Db.moveAssignment conn ym source targetCid posAmt)
         case result of
           Left domainErr -> Left <$> renderFragment hx ym (Just (domainErrorText domainErr)) Nothing
-          Right () -> pure (Right ())
+          Right ()
+            | form.moveReturnTo == Just "/transactions" -> pure (Right Nothing)
+            | otherwise -> Right . Just <$> renderFragment hx ym Nothing Nothing
 
 -- | Every handler renders back through this, on the one checked-out
 -- 'Db.Handle.DbConn'. A plain (non-HTMX) request gets a full page

@@ -823,6 +823,12 @@ spec = withTestApp $ do
       liftIO (bodyContains "Groceries is overspent by 40.00" response `shouldBe` True)
       liftIO (bodyContains "class=\"cover-drawer\"" response `shouldBe` True)
       liftIO (bodyContains "name=\"moveReturnTo\" value=\"/transactions\"" response `shouldBe` True)
+      -- UX4-01: #transactions-content exists here, but #budget-content
+      -- doesn't — this drawer must be a plain, non-HTMX fallback form
+      -- (a real browser POST, following /budget/move's 303 back to
+      -- /transactions), never an hx-post with nowhere valid to swap.
+      liftIO (bodyContains "action=\"/budget/move\"" response `shouldBe` True)
+      liftIO (bodyContains "hx-post=\"/budget/move\"" response `shouldBe` False)
 
     it "shows no nudge when the spend doesn't push the category negative" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]

@@ -277,7 +277,7 @@ spec = describe "Api.Import (Track C §4.2)" $ do
         bodyContains "Allocate now" resp `shouldBe` True
         bodyContains "/budget?month=2026-11" resp `shouldBe` True
 
-  describe "POST /import/commit Contextual Overspending Nudge (Track UX Step UX-4)" $
+  describe "POST /import/commit Contextual Overspending Nudge (Track UX Step UX-4)" $ do
     it "shows an overspending nudge banner with an inline Cover drawer when a committed categorized row overspends a category" $
       withRawTestApp $ \(csrf, app) -> do
         _ <- createAccount app csrf
@@ -303,6 +303,39 @@ spec = describe "Api.Import (Track C §4.2)" $ do
         bodyContains "class=\"banner warning\"" resp `shouldBe` True
         bodyContains "Groceries is overspent by 40.00" resp `shouldBe` True
         bodyContains "class=\"cover-drawer\"" resp `shouldBe` True
+        -- UX4-01: /import has no #budget-content element either — this
+        -- drawer must be a plain, non-HTMX fallback form (a real
+        -- browser POST landing on a full /budget page), never an
+        -- hx-post targeting a swap target that was never there.
+        bodyContains "action=\"/budget/move\"" resp `shouldBe` True
+        bodyContains "hx-post=\"/budget/move\"" resp `shouldBe` False
+
+    it "shows no nudge when every row in the commit was a skipped duplicate (UX4-05)" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        _ <- createCategoryGroup app csrf "Everyday"
+        _ <- createCategory app csrf "Groceries" "1"
+        let dupRow =
+              [ ("targetAccountId", "1")
+              , ("rowCount", "1")
+              , ("row0_selected", "on")
+              , ("row0_date", "2026-11-15")
+              , ("row0_amount", "-40.00")
+              , ("row0_payee", "Groceries Shop")
+              , ("row0_hash", "already-imported-hash")
+              , ("row0_action", "category:1")
+              , ("row0_existingId", "")
+              ]
+        _ <- srequest' app (commitRequest [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf] dupRow)
+        -- Re-submitting the exact same row a second time: AUDIT-11's
+        -- own hash uniqueness means this one is skipped as a duplicate,
+        -- so nothing new was imported — even though the category is
+        -- still overspent from the first commit, a fresh nudge about
+        -- it here would be stale noise, not news.
+        resp <- srequest' app (commitRequest [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf] dupRow)
+        simpleStatus resp `shouldBe` status200
+        bodyContains "already imported, skipped" resp `shouldBe` True
+        bodyContains "class=\"banner warning\"" resp `shouldBe` False
 
   describe "POST /import/commit server-side validation (AUDIT-10)" $ do
     it "rejects a rowCount above the 5000-row cap without looping or crashing" $

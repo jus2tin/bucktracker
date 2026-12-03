@@ -158,16 +158,22 @@ triageBar unclearedCount overspentCount rta ym
       div_ [class_ "triage-bar"] $ do
         when
           (unclearedCount > 0)
-          (triagePill ("/transactions?status=uncleared&month=" <> yearMonthToText ym) (Text.pack (show unclearedCount) <> " uncleared"))
+          ( triagePill
+              "triage-uncleared"
+              ("/transactions?status=uncleared&month=" <> yearMonthToText ym)
+              (Text.pack (show unclearedCount) <> " uncleared")
+          )
         when
           (overspentCount > 0)
-          (triagePill ("/budget?month=" <> yearMonthToText ym) (Text.pack (show overspentCount) <> " overspent"))
+          (triagePill "triage-overspent" ("/budget?month=" <> yearMonthToText ym) (Text.pack (show overspentCount) <> " overspent"))
         when
           (rta > zeroCents)
-          (triagePill ("/budget?month=" <> yearMonthToText ym) (centsToEuroText rta <> " Ready to Assign"))
+          (triagePill "triage-rta" ("/budget?month=" <> yearMonthToText ym) (centsToEuroText rta <> " Ready to Assign"))
 
-triagePill :: Text -> Text -> Html ()
-triagePill href label = a_ [class_ "triage-pill", href_ href] (toHtml label)
+-- | @modifier@ is one of @triage-uncleared@\/@triage-overspent@\/
+-- @triage-rta@ (Step UX-5 styles each differently).
+triagePill :: Text -> Text -> Text -> Html ()
+triagePill modifier href label = a_ [class_ ("triage-pill " <> modifier), href_ href] (toHtml label)
 
 transactionsTable :: CsrfToken -> [Account] -> [Category] -> [Transaction] -> [Transaction] -> Html ()
 transactionsTable csrf accounts categories allTxsInMonth transactions =

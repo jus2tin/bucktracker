@@ -328,8 +328,15 @@ commitSteps env req conn accounts categories stripItems = do
       -- Track UX Step UX-4's Contextual Overspending Nudge: grouped by
       -- affected month, since one statement can span more than one
       -- (each committed row's own 'Domain.Types.YearMonth' is just
-      -- 'dayToYearMonth' of its own date).
-      nudge <- liftIO (overspendingNudgeForTouched env conn (touchedCategoriesByMonth inputs))
+      -- 'dayToYearMonth' of its own date). Skipped entirely when
+      -- @imported == 0@ (every checked row was a duplicate, already
+      -- imported) — nothing actually changed this batch, so nudging
+      -- about an overspend that predates it would be stale noise on a
+      -- re-upload.
+      nudge <-
+        if imported == 0
+          then pure mempty
+          else liftIO (overspendingNudgeForTouched env conn (touchedCategoriesByMonth inputs))
       pure
         ( htmlResponse
             ( wrapPage

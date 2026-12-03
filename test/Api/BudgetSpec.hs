@@ -348,7 +348,7 @@ spec = withTestApp $ do
       response <- get "/budget"
       liftIO (bodyContains "class=\"activity-link\"" response `shouldBe` False)
 
-  describe "Contextual overspending nudge & inline Cover drawer on /budget (Track UX Step UX-4)" $
+  describe "Contextual overspending nudge & inline Cover drawer on /budget (Track UX Step UX-4)" $ do
     it "shows a Cover drawer beside a negative Available balance, offering Ready to Assign as a source" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
       _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
@@ -367,6 +367,20 @@ spec = withTestApp $ do
       liftIO (bodyContains "avail-pill avail-neg" response `shouldBe` True)
       liftIO (bodyContains "class=\"cover-drawer\"" response `shouldBe` True)
       liftIO (bodyContains "Ready to Assign (0.00)" response `shouldBe` True)
+      -- UX4-01: this inline /budget trigger is the one place
+      -- coverDrawer is still allowed to use hx-post, since
+      -- #budget-content (its swap target) actually exists here.
+      liftIO (bodyContains "hx-post=\"/budget/move\"" response `shouldBe` True)
+
+    it "marks a positive Available balance avail-pos and an exactly-zero one avail-zero" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Rent"), ("groupId", "1")]
+      month <- liftIO thisMonth
+      _ <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "20.00"), ("assignMonth", month)]
+      response <- get "/budget"
+      liftIO (bodyContains "avail-pill avail-pos" response `shouldBe` True)
+      liftIO (bodyContains "avail-pill avail-zero" response `shouldBe` True)
 
   describe "POST /budget/move (Track UX Step UX-4's move-money loop)" $ do
     it "moves money from Ready to Assign straight into a category" $ do
@@ -419,15 +433,21 @@ spec = withTestApp $ do
       liftIO (simpleStatus response `shouldBe` status303)
       liftIO (lookup hLocation (simpleHeaders response) `shouldBe` Just "/transactions")
 
-    it "re-renders #budget-content in place when moveReturnTo is anything other than \"/transactions\"" $ do
+    it "re-renders #budget-content in place (never redirecting) when moveReturnTo is anything other than the allowlisted \"/transactions\" (open-redirect guard)" $ do
       _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
       _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
       month <- liftIO thisMonth
       response <-
         postHtmlFormHx
           "/budget/move"
-          [("moveMonth", month), ("moveFrom", "rta"), ("moveToCategoryId", "1"), ("moveAmount", "20.00")]
+          [ ("moveMonth", month)
+          , ("moveFrom", "rta")
+          , ("moveToCategoryId", "1")
+          , ("moveAmount", "20.00")
+          , ("moveReturnTo", "https://evil.example")
+          ]
       liftIO (simpleStatus response `shouldBe` status200)
+      liftIO (lookup hLocation (simpleHeaders response) `shouldBe` Nothing)
       liftIO (bodyContains "id=\"budget-content\"" response `shouldBe` True)
 
 -- | The lowest index at which @needle@ starts in @response@'s decoded
