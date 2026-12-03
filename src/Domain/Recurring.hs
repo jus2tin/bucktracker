@@ -46,11 +46,12 @@ module Domain.Recurring
 
 import Data.List.NonEmpty (toList)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe, isJust, listToMaybe)
+import Data.Maybe (isJust)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (Day, UTCTime, fromGregorian, gregorianMonthLength)
+import Domain.Algebra (splitEvenlyAt)
 import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..))
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (..))
@@ -71,7 +72,6 @@ import Domain.Types
   , mkMonthOfYear
   , monthOfYearToInt
   , positiveCentsToCents
-  , splitEvenly
   , zeroCents
   )
 import Domain.Validation (nonEmptyName)
@@ -100,30 +100,39 @@ data RecurringRule = RecurringRule
   } deriving stock (Eq, Show)
 
 instance HasField "id" RecurringRule RecurringRuleId where
+  {-# INLINE getField #-}
   getField RecurringRule {_rrId = x} = x
 
 instance HasField "name" RecurringRule Text where
+  {-# INLINE getField #-}
   getField RecurringRule {_rrName = x} = x
 
 instance HasField "payeeMatch" RecurringRule Text where
+  {-# INLINE getField #-}
   getField RecurringRule {_rrPayeeMatch = x} = x
 
 instance HasField "categoryId" RecurringRule CategoryId where
+  {-# INLINE getField #-}
   getField RecurringRule {_rrCategoryId = x} = x
 
 instance HasField "amount" RecurringRule PositiveCents where
+  {-# INLINE getField #-}
   getField RecurringRule {_rrAmount = x} = x
 
 instance HasField "schedule" RecurringRule RecurringSchedule where
+  {-# INLINE getField #-}
   getField RecurringRule {_rrSchedule = x} = x
 
 instance HasField "expectedDay" RecurringRule DayOfMonth where
+  {-# INLINE getField #-}
   getField RecurringRule {_rrExpectedDay = x} = x
 
 instance HasField "isFixedObligation" RecurringRule Bool where
+  {-# INLINE getField #-}
   getField RecurringRule {_rrIsFixedObligation = x} = x
 
 instance HasField "archivedAt" RecurringRule (Maybe UTCTime) where
+  {-# INLINE getField #-}
   getField RecurringRule {_rrArchivedAt = x} = x
 
 -- | How often a rule bills, sealed so the anchor month it needs
@@ -273,11 +282,14 @@ isDueInMonth r ym = case r.schedule of
 -- | The exact, remainder-safe sinking-fund accrual for @ym@: an
 -- archived rule accrues nothing; a monthly rule accrues its whole
 -- amount every month; a quarterly\/annual rule accrues one
--- 'splitEvenly' slice of its cycle, indexed by how far @ym@ sits past
--- the anchor month. Because 'splitEvenly' puts any remainder cents on
--- the *earliest* slices, every run of 'cadencePeriodMonths' consecutive
--- months — whichever one happens to be due — sums to exactly the
--- rule's amount (invariant E-1), never 1-2 cents short at the due month.
+-- 'splitEvenlyAt' slice of its cycle, indexed by how far @ym@ sits past
+-- the anchor month, computed in closed form (MOD-1) instead of
+-- materializing every slice via 'Domain.Algebra.splitEvenly' just to
+-- drop down to the one this call wants. Because 'splitEvenlyAt' puts
+-- any remainder cents on the *earliest* slices, every run of
+-- 'cadencePeriodMonths' consecutive months — whichever one happens to
+-- be due — sums to exactly the rule's amount (invariant E-1), never 1-2
+-- cents short at the due month.
 monthlyAccrualForMonth :: RecurringRule -> YearMonth -> Cents
 monthlyAccrualForMonth r ym
   | isArchivedRecurringRule r = zeroCents
@@ -288,8 +300,7 @@ monthlyAccrualForMonth r ym
   where
     cycleSlice n anchor =
       let idx = (ym.month - anchor - 1) `mod` n
-          parts = toList (splitEvenly (positiveCentsToCents r.amount) n)
-      in fromMaybe zeroCents (listToMaybe (drop idx parts))
+      in splitEvenlyAt (positiveCentsToCents r.amount) n idx
 
 -- | Sum of normalized monthly rates across every active rule matching
 -- @predFn@: exact ceiling integer division of

@@ -1,9 +1,9 @@
 -- | Parses ISO 20022 @camt.053.001.02@ bank statement XML (§3.2 of
 -- @docs\/phases\/track-c-abn-amro-import-spec.md@): total, pure,
 -- 'IO'-free (CLAUDE.md "Architecture"). Element matching is
--- namespace-agnostic throughout (always 'XML.nameLocalName', never the
--- full qualified 'XML.Name') so both @camt.053.001.02@ and @.08@
--- documents parse identically.
+-- namespace-agnostic throughout (always 'Text.XML.Cursor.laxElement',
+-- never a full qualified 'XML.Name', MOD-1) so both @camt.053.001.02@
+-- and @.08@ documents parse identically.
 module Domain.Import.Camt053
   ( parseCamt053
   ) where
@@ -12,12 +12,12 @@ import Control.Applicative ((<|>))
 import qualified Data.ByteString.Lazy as LBS
 import Data.Either (partitionEithers)
 import Data.List (groupBy, sortOn)
-import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, listToMaybe, maybeToList)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (Day)
 import qualified Text.XML as XML
+import Text.XML.Cursor (Cursor, ($/), content, fromDocument, laxAttribute, laxElement)
 
 import Domain.Import
   ( ImportParseError (..)
@@ -37,7 +37,7 @@ parseCamt053 bytes = do
   doc <- case XML.parseLBS XML.def bytes of
     Left _ -> Left (MalformedXml "could not parse XML")
     Right d -> Right d
-  let root = XML.documentRoot doc
+  let root = fromDocument doc
   stmt <- require (MalformedXml "missing BkToCstmrStmt/Stmt") (followPath ["BkToCstmrStmt", "Stmt"] root)
   acct <- require (MalformedXml "missing Stmt/Acct") (childNamed "Acct" stmt)
   ccy <- require (MalformedXml "missing Acct/Ccy") (textOfChild "Ccy" acct)
@@ -109,7 +109,7 @@ data RawRow = RawRow
   , rrBatchIdx         :: Int
   }
 
-entryToRows :: Text -> XML.Element -> Either ImportParseError [RawRow]
+entryToRows :: Text -> Cursor -> Either ImportParseError [RawRow]
 entryToRows _stmtIban ntry = do
   bookDay <- require (MalformedXml "entry missing BookgDt/Dt or BookgDt/DtTm") (dateOfChild "BookgDt" ntry)
   let valDay = fromMaybe bookDay (dateOfChild "ValDt" ntry)
@@ -127,7 +127,7 @@ entryToRows _stmtIban ntry = do
 -- back to @\<DtTm\>@ (date-time, §3.2 — some banks emit this instead)
 -- by taking its first 10 characters (@"YYYY-MM-DD"@ is always a
 -- well-formed prefix of an ISO 8601 date-time).
-dateOfChild :: Text -> XML.Element -> Maybe Day
+dateOfChild :: Text -> Cursor -> Maybe Day
 dateOfChild tag el = do
   wrapper <- childNamed tag el
   (textOfChild "Dt" wrapper >>= parseIsoDashedDate) <|> (textOfChild "DtTm" wrapper >>= parseIsoDashedDate . Text.take 10)
@@ -135,16 +135,12 @@ dateOfChild tag el = do
 -- | Validates @\<Amt Ccy="..."\>@ (when the attribute is present) is
 -- @"EUR"@ (AUDIT-13, §3.2) — never just @\<Acct\>\<Ccy\>@, which only
 -- confirms the *account's* currency, not this one entry's.
-checkCcy :: XML.Element -> Either ImportParseError ()
+checkCcy :: Cursor -> Either ImportParseError ()
 checkCcy amtEl = case attrByLocalName "Ccy" amtEl of
   Just ccy | ccy /= "EUR" -> Left (UnsupportedCurrency ccy)
   _ -> Right ()
 
-attrByLocalName :: Text -> XML.Element -> Maybe Text
-attrByLocalName name el =
-  listToMaybe [v | (k, v) <- Map.toList (XML.elementAttributes el), XML.nameLocalName k == name]
-
-amountFromNtry :: XML.Element -> Either ImportParseError Cents
+amountFromNtry :: Cursor -> Either ImportParseError Cents
 amountFromNtry ntry = do
   amtEl <- require (MalformedXml "entry missing Amt") (childNamed "Amt" ntry)
   checkCcy amtEl
@@ -157,13 +153,13 @@ amountFromNtry ntry = do
 -- card entry) — the merchant name lives only in @\<AddtlNtryInf\>@,
 -- the exact same @"BEA, ..."@ string the @.TAB@ format puts in its own
 -- description column, so this reuses "Domain.Import.AbnTab"'s parser.
-singleEntryPayeeIbanRemit :: XML.Element -> (Text, Text, Text)
+singleEntryPayeeIbanRemit :: Cursor -> (Text, Text, Text)
 singleEntryPayeeIbanRemit ntry = case textOfChild "AddtlNtryInf" ntry of
   Just info -> let (payee, iban, remit) = parseAbnDescription info in (payee, fromMaybe "" iban, remit)
   Nothing -> ("", "", "")
 
 rowFromTxDtls
-  :: XML.Element -> Maybe Text -> Day -> Day -> Maybe Text -> Maybe Text -> Int -> XML.Element -> Either ImportParseError RawRow
+  :: Cursor -> Maybe Text -> Day -> Day -> Maybe Text -> Maybe Text -> Int -> Cursor -> Either ImportParseError RawRow
 rowFromTxDtls ntry bankTxCode bookDay valDay ntryAcctSvcrRef ntryNtryRef idx txd = do
   indText <- require (MalformedXml "TxDtls missing CdtDbtInd") (textOfChild "CdtDbtInd" txd <|> textOfChild "CdtDbtInd" ntry)
   ind <- parseCreditDebit indText
@@ -178,7 +174,7 @@ rowFromTxDtls ntry bankTxCode bookDay valDay ntryAcctSvcrRef ntryNtryRef idx txd
             in (fallbackPayee, if Text.null rawIban then fallbackIban else rawIban)
   pure (RawRow 0 bookDay valDay amt payee iban remit bankTxCode acctSvcrRef idx)
 
-amountFromTxDtls :: XML.Element -> XML.Element -> CreditDebit -> Either ImportParseError Cents
+amountFromTxDtls :: Cursor -> Cursor -> CreditDebit -> Either ImportParseError Cents
 amountFromTxDtls txd ntry ind = do
   amtEl <- require (MalformedXml "TxDtls missing an amount") (followPath ["AmtDtls", "TxAmt", "Amt"] txd <|> childNamed "Amt" ntry)
   checkCcy amtEl
@@ -188,7 +184,7 @@ amountFromTxDtls txd ntry ind = do
 -- | Direction-sensitive counterparty (§3.2): outgoing ('Debit') looks
 -- at the creditor, incoming ('Credit') at the debtor — paying a bill
 -- names who you paid; receiving a refund names who refunded you.
-counterpartyOf :: XML.Element -> CreditDebit -> (Text, Text)
+counterpartyOf :: Cursor -> CreditDebit -> (Text, Text)
 counterpartyOf txd ind = fromMaybe ("", "") $ do
   rp <- childNamed "RltdPties" txd
   case ind of
@@ -205,7 +201,7 @@ counterpartyOf txd ind = fromMaybe ("", "") $ do
 -- @"Ref: " <> ref@ when a structured @\<CdtrRefInf\>\<Ref\>@ exists;
 -- falls back to @\<Ntry\>\<AddtlNtryInf\>@ when there's no @\<RmtInf\>@
 -- at all (§3.2).
-remittanceOf :: XML.Element -> XML.Element -> Text
+remittanceOf :: Cursor -> Cursor -> Text
 remittanceOf ntry txd = case childNamed "RmtInf" txd of
   Nothing -> fromMaybe "" (textOfChild "AddtlNtryInf" ntry)
   Just rmt ->
@@ -218,7 +214,7 @@ remittanceOf ntry txd = case childNamed "RmtInf" txd of
         parts = ustrdLines ++ maybeToList refPart
     in if null parts then fromMaybe "" (textOfChild "AddtlNtryInf" ntry) else Text.intercalate " — " parts
 
-bankTxCodeOf :: XML.Element -> Maybe Text
+bankTxCodeOf :: Cursor -> Maybe Text
 bankTxCodeOf ntry = do
   domn <- followPath ["BkTxCd", "Domn"] ntry
   cd <- textOfChild "Cd" domn
@@ -231,13 +227,13 @@ bankTxCodeOf ntry = do
 -- — a single @\<Ntry\>@ batching several card-terminal transactions
 -- can legally repeat @\<NtryDtls\>@, and taking only the first would
 -- silently drop every transaction after it.
-txDtlsListOf :: XML.Element -> [XML.Element]
+txDtlsListOf :: Cursor -> [Cursor]
 txDtlsListOf ntry = concatMap (childrenNamed "TxDtls") (childrenNamed "NtryDtls" ntry)
 
-isBooked :: XML.Element -> Bool
+isBooked :: Cursor -> Bool
 isBooked ntry = textOfChild "Sts" ntry == Just "BOOK"
 
-balanceFor :: [Text] -> XML.Element -> Either ImportParseError (Maybe Cents)
+balanceFor :: [Text] -> Cursor -> Either ImportParseError (Maybe Cents)
 balanceFor codes stmt = case matchingBalances of
   [] -> Right Nothing
   (balEl : _) -> do
@@ -255,35 +251,39 @@ balanceFor codes stmt = case matchingBalances of
       , code `elem` codes
       ]
 
-ibanOf :: XML.Element -> Maybe Text
+ibanOf :: Cursor -> Maybe Text
 ibanOf acct = textOfPath ["Id", "IBAN"] acct <|> textOfPath ["Id", "Othr", "Id"] acct
 
--- * Generic, namespace-agnostic element navigation
+-- * Generic, namespace-agnostic element navigation (MOD-1:
+-- 'Text.XML.Cursor' instead of a hand-rolled 'XML.Element' walker).
+-- 'laxElement'\/'laxAttribute' already match by local name only, the
+-- same namespace-agnostic rule the old 'localName'\/'attrByLocalName'
+-- enforced by hand.
 
-childElements :: XML.Element -> [XML.Element]
-childElements el = [e | XML.NodeElement e <- XML.elementNodes el]
+childrenNamed :: Text -> Cursor -> [Cursor]
+childrenNamed name cur = cur $/ laxElement name
 
-localName :: XML.Element -> Text
-localName = XML.nameLocalName . XML.elementName
+childNamed :: Text -> Cursor -> Maybe Cursor
+childNamed name cur = listToMaybe (childrenNamed name cur)
 
-childrenNamed :: Text -> XML.Element -> [XML.Element]
-childrenNamed name el = filter ((== name) . localName) (childElements el)
+-- | The concatenation of this node's own direct text-content children
+-- — never descends into a child *element*'s own text, matching the old
+-- walker's @[t | NodeContent t <- elementNodes el]@ exactly.
+elementText :: Cursor -> Text
+elementText cur = Text.concat (cur $/ content)
 
-childNamed :: Text -> XML.Element -> Maybe XML.Element
-childNamed name el = listToMaybe (childrenNamed name el)
+textOfChild :: Text -> Cursor -> Maybe Text
+textOfChild name cur = elementText <$> childNamed name cur
 
-elementText :: XML.Element -> Text
-elementText el = Text.concat [t | XML.NodeContent t <- XML.elementNodes el]
+followPath :: [Text] -> Cursor -> Maybe Cursor
+followPath [] cur = Just cur
+followPath (p : ps) cur = childNamed p cur >>= followPath ps
 
-textOfChild :: Text -> XML.Element -> Maybe Text
-textOfChild name el = elementText <$> childNamed name el
+textOfPath :: [Text] -> Cursor -> Maybe Text
+textOfPath path cur = elementText <$> followPath path cur
 
-followPath :: [Text] -> XML.Element -> Maybe XML.Element
-followPath [] el = Just el
-followPath (p : ps) el = childNamed p el >>= followPath ps
-
-textOfPath :: [Text] -> XML.Element -> Maybe Text
-textOfPath path el = elementText <$> followPath path el
+attrByLocalName :: Text -> Cursor -> Maybe Text
+attrByLocalName name cur = listToMaybe (laxAttribute name cur)
 
 -- * Finalizing: deciding Primary vs. Fallback 'ImportHash' per row
 

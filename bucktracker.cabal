@@ -83,14 +83,18 @@ library
       Db.Tx
       Domain
       Domain.Account
+      Domain.Algebra
       Domain.Budget
+      Domain.Calendar
       Domain.Category
       Domain.Error
+      Domain.Id
       Domain.Import
       Domain.Import.AbnTab
       Domain.Import.Camt053
       Domain.Money
       Domain.Parse
+      Domain.Percentage
       Domain.Recurring
       Domain.Report
       Domain.Transaction
@@ -110,9 +114,18 @@ library
       DerivingVia
       DeriveAnyClass
       OverloadedRecordDot
+      BlockArguments
+      LambdaCase
+      MultiWayIf
+      ViewPatterns
+      StandaloneDeriving
+      PatternSynonyms
+      RecordWildCards
+      FunctionalDependencies
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages
   build-depends:
       base >=4.7 && <5
+    , base16-bytestring
     , bytestring
     , containers
     , cookie
@@ -121,6 +134,7 @@ library
     , directory
     , envparse
     , filepath
+    , groups
     , http-api-data
     , http-types
     , lucid
@@ -132,6 +146,7 @@ library
     , sqlite-simple
     , text
     , time
+    , torsor
     , uuid
     , vault
     , wai
@@ -156,6 +171,14 @@ executable bucktracker-exe
       DerivingVia
       DeriveAnyClass
       OverloadedRecordDot
+      BlockArguments
+      LambdaCase
+      MultiWayIf
+      ViewPatterns
+      StandaloneDeriving
+      PatternSynonyms
+      RecordWildCards
+      FunctionalDependencies
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -threaded -rtsopts -with-rtsopts=-N
   build-depends:
       base >=4.7 && <5
@@ -197,10 +220,13 @@ test-suite bucktracker-test
       Db.TransactionSpec
       Db.TxSpec
       Domain.AccountSpec
+      Domain.AlgebraSpec
       Domain.BudgetSpec
+      Domain.CalendarSpec
       Domain.CategorySpec
       Domain.Gen
       Domain.ImportSpec
+      Domain.PercentageSpec
       Domain.RecurringSpec
       Domain.ReportSpec
       Domain.TransactionSpec
@@ -219,6 +245,14 @@ test-suite bucktracker-test
       DerivingVia
       DeriveAnyClass
       OverloadedRecordDot
+      BlockArguments
+      LambdaCase
+      MultiWayIf
+      ViewPatterns
+      StandaloneDeriving
+      PatternSynonyms
+      RecordWildCards
+      FunctionalDependencies
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -threaded -rtsopts -with-rtsopts=-N
   build-tool-depends:
       hspec-discover:hspec-discover
@@ -231,6 +265,7 @@ test-suite bucktracker-test
     , containers
     , directory
     , filepath
+    , groups
     , hspec
     , hspec-wai
     , http-types
@@ -240,6 +275,7 @@ test-suite bucktracker-test
     , temporary
     , text
     , time
+    , torsor
     , vault
     , wai
     , wai-extra

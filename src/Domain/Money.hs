@@ -20,7 +20,7 @@ module Domain.Money
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Domain.Parse (parseStrictInt64)
-import Domain.Report (BasisPoints, basisPointsValue)
+import Domain.Percentage (BasisPoints, basisPointsValue)
 import Domain.Types (Cents, cents, centsValue, negateCents, zeroCents)
 
 -- | Parses a decimal euro amount with an optional leading @-@ and
@@ -74,35 +74,28 @@ centsFromParts wholePart fracPart
       frac <- parseStrictInt64 0 99 fracPart
       Just (cents (whole * 100 + frac))
 
--- | Formats whole cents as a euro string (@"-25.50"@, @"12.00"@).
--- Goes through 'Integer' rather than working on the underlying
--- 'Data.Int.Int64' directly: @abs (minBound :: Int64) == minBound@
--- (two's-complement wraparound) used to make @centsToEuroText (cents
--- minBound)@ print nonsense (double minus signs, a still-negative
--- "absolute value") — 'Integer' has no such bound to wrap around.
-centsToEuroText :: Cents -> Text
-centsToEuroText amt =
-  sign <> Text.pack (show whole) <> "." <> pad2 frac
+-- | Formats a signed, scaled-by-100 'Integer' as @"-25.50"@\/@"12.00"@
+-- (MOD-1: the one shared formatter behind both 'centsToEuroText' and
+-- 'basisPointsToPercentText', which only differed in their trailing
+-- unit suffix). Goes through 'Integer' rather than the caller's own
+-- fixed-width type directly: @abs (minBound :: Data.Int.Int64) ==
+-- minBound@ (two's-complement wraparound) used to make
+-- @centsToEuroText (cents minBound)@ print nonsense (double minus
+-- signs, a still-negative "absolute value") — 'Integer' has no such
+-- bound to wrap around.
+formatScaled2 :: Integer -> Text
+formatScaled2 raw = sign <> Text.pack (show whole) <> "." <> Text.justifyRight 2 '0' (Text.pack (show frac))
   where
-    raw = toInteger (centsValue amt)
     sign = if raw < 0 then "-" else ""
     absValue = abs raw
     (whole, frac) = absValue `quotRem` 100
-    pad2 n =
-      let s = Text.pack (show n)
-      in if Text.length s < 2 then "0" <> s else s
+
+-- | Formats whole cents as a euro string (@"-25.50"@, @"12.00"@).
+centsToEuroText :: Cents -> Text
+centsToEuroText = formatScaled2 . toInteger . centsValue
 
 -- | Formats basis points as a signed percentage string (@"42.37%"@,
--- @"-2.50%"@) — the display counterpart to 'Domain.Report.BasisPoints',
+-- @"-2.50%"@) — the display counterpart to 'Domain.Percentage.BasisPoints',
 -- same shape as 'centsToEuroText'.
 basisPointsToPercentText :: BasisPoints -> Text
-basisPointsToPercentText bp =
-  sign <> Text.pack (show whole) <> "." <> pad2 frac <> "%"
-  where
-    raw = toInteger (basisPointsValue bp)
-    sign = if raw < 0 then "-" else ""
-    absValue = abs raw
-    (whole, frac) = absValue `quotRem` 100
-    pad2 n =
-      let s = Text.pack (show n)
-      in if Text.length s < 2 then "0" <> s else s
+basisPointsToPercentText bp = formatScaled2 (toInteger (basisPointsValue bp)) <> "%"

@@ -8,7 +8,7 @@
 -- @docs\/phases\/track-d-reporting-spec.md@ §§2-3 for the invariants
 -- ('R-1'..'R-5') this module's QuickCheck suite holds it to.
 module Domain.Report
-  ( -- * Basis points
+  ( -- * Basis points (now "Domain.Percentage")
     BasisPoints
   , basisPointsValue
   , zeroBp
@@ -34,97 +34,24 @@ module Domain.Report
   , buildCashFlowSeries
   ) where
 
-import Data.Int (Int64)
-import Data.List (find, sortOn)
+import Data.List (sortOn)
 import Data.List.NonEmpty (toList)
 import qualified Data.Map.Strict as Map
 import Data.Ord (Down (Down))
 import qualified Data.Set as Set
 import Domain.Account (Account, isOnBudget)
 import Domain.Category (Category, CategoryGroup)
+import Domain.Id (CategoryGroupId, CategoryId, IdMap, findWithDefaultId, fromListId, fromListWithId, lookupId)
+import Domain.Percentage (BasisPoints, allocateBasisPoints, basisPointsValue, ratioBasisPoints, zeroBp)
 import Domain.Transaction (Categorization (..), Transaction, TransactionLine (..), transactionAmount)
 import Domain.Types
   ( AccountId
   , Cents
-  , CategoryGroupId
-  , CategoryId
   , YearMonth
-  , centsValue
   , dayToYearMonth
   , negateCents
   , zeroCents
   )
-
--- | Integer basis points: @10000 == 100.00%@, @-250 == -2.50%@. No
--- smart constructor (unlike 'Domain.Types.Cents') because every value
--- here is always *derived* — from 'allocateBasisPoints' or
--- 'ratioBasisPoints' — never typed in by a user, so there's nothing to
--- validate at a boundary.
-newtype BasisPoints = BasisPoints Int64
-  deriving stock (Eq, Ord, Show)
-
-basisPointsValue :: BasisPoints -> Int64
-basisPointsValue (BasisPoints bp) = bp
-
-zeroBp :: BasisPoints
-zeroBp = BasisPoints 0
-
--- | A plain ratio in basis points, truncated toward zero (e.g. the
--- cash-flow savings rate, Report 3) — unlike 'allocateBasisPoints',
--- there's no set of sibling shares this has to sum exactly against, so
--- ordinary integer division is enough. @denominator <= 0@ has no
--- meaningful ratio and returns 'zeroBp' rather than dividing by zero.
--- The division itself happens in unbounded 'Integer' (so it can never
--- overflow), but the result is then clamped (AUDIT-30) before landing
--- in the 'Int64'-backed 'BasisPoints' — an extreme ratio (e.g. a tiny
--- denominator against a large numerator) saturates at the 'Int64'
--- bound instead of silently wrapping around to a bogus sign.
-ratioBasisPoints :: Cents -> Cents -> BasisPoints
-ratioBasisPoints numerator denominator
-  | denominator <= zeroCents = zeroBp
-  | otherwise = BasisPoints (clampToInt64 (quot (toInteger (centsValue numerator) * 10000) (toInteger (centsValue denominator))))
-
--- | Saturates an unbounded 'Integer' to the 'Int64' range instead of
--- 'fromInteger'\'s silent wraparound (AUDIT-30) — used wherever a
--- derived ratio could, in principle, exceed what an 'Int64'-backed
--- type can represent.
-clampToInt64 :: Integer -> Int64
-clampToInt64 n
-  | n > toInteger (maxBound :: Int64) = maxBound
-  | n < toInteger (minBound :: Int64) = minBound
-  | otherwise = fromInteger n
-
--- | Deterministic largest-remainder allocation (R-4): every row with a
--- non-negative amount gets a share of @total@ in basis points, and
--- those shares sum to *exactly* @10000@ whenever @total > 0@ — no
--- floating-point rounding drift, ever. Works by taking each row's
--- @floor@ share first, then handing the single extra basis point each
--- rounding-down step cost to the rows that lost the most of it (largest
--- remainder first, ties broken by the row's position in @rows@ so the
--- result never depends on sort stability elsewhere). Any row not in
--- @rows@, or @total <= 0@, implicitly gets 'zeroBp' — callers look that
--- up via the returned association list.
-allocateBasisPoints :: Cents -> [(k, Cents)] -> [(k, BasisPoints)]
-allocateBasisPoints total rows
-  | total <= zeroCents || null rows = [(k, zeroBp) | (k, _) <- rows]
-  | otherwise = [(k, bpFor idx base) | (idx, k, base, _) <- shares]
-  where
-    totalI = toInteger (centsValue total)
-    -- Each row's (index, key, floor share, remainder) travels together
-    -- from the start (AUDIT-30), so 'bpFor' never needs to re-look the
-    -- share back up by index afterwards — the partial 'Map.!' this
-    -- used to need (every index here is guaranteed present only because
-    -- 'shares' built the map itself) is gone because there is no map.
-    shares =
-      [ (idx, k, base, remainder)
-      | (idx, (k, amt)) <- zip [0 :: Int ..] rows
-      , let (base, remainder) = quotRem (toInteger (centsValue amt) * 10000) totalI
-      ]
-    baseSum = sum [b | (_, _, b, _) <- shares]
-    leftover = 10000 - baseSum
-    rankedByRemainder = sortOn (\(idx, _, _, remainder) -> (Down remainder, idx)) shares
-    bumped = Set.fromList [idx | (idx, _, _, _) <- take (fromInteger (max 0 leftover)) rankedByRemainder]
-    bpFor idx base = BasisPoints (fromInteger (base + if Set.member idx bumped then 1 else 0))
 
 -- | One month's net worth snapshot. See
 -- @docs\/phases\/track-d-reporting-spec.md@ §2.1.
@@ -198,7 +125,7 @@ buildAccountSnapshots accounts months txs = map snapshotFor accounts
         go _ _ [] = []
         go running deltas (m : ms) =
           let (due, rest) = span ((<= m) . fst) deltas
-              running' = running <> mconcat (map snd due)
+              running' = running <> foldMap snd due
           in (m, running') : go running' rest ms
 
 -- | Builds the net-worth time series across @months@ (ascending), from
@@ -269,6 +196,19 @@ data GroupSpending = GroupSpending
   , shareBp    :: BasisPoints -- ^ Share of total positive net spending across ALL groups; 'zeroBp' when @netSpent@ is 0.
   } deriving stock (Eq, Show)
 
+-- | One category's raw gross-outflow\/refund split for a month (MOD-1)
+-- — the strict, unpacked accumulator 'buildSpendingBreakdown' buckets
+-- @txs@'s lines into, by category, instead of a lazy @(Cents, Cents)@
+-- tuple (the same lazy-pair-accumulator space leak
+-- 'Domain.Budget.rolloverMonths' had).
+data SignSplit = SignSplit {-# UNPACK #-} !Cents {-# UNPACK #-} !Cents
+
+instance Semigroup SignSplit where
+  SignSplit g1 r1 <> SignSplit g2 r2 = SignSplit (g1 <> g2) (r1 <> r2)
+
+instance Monoid SignSplit where
+  mempty = SignSplit zeroCents zeroCents
+
 -- | Builds the monthly spending breakdown for @month@, restricted to
 -- 'Categorized' lines on on-budget accounts (spec §2.2, point 3) — a
 -- 'TransferLeg' never touches a category, and a tracking account's
@@ -291,20 +231,30 @@ buildSpendingBreakdown accounts categories groups month' txs = sortOn (Down . (.
       , l <- toList ls
       ]
 
-    categoryRaw :: Map.Map CategoryId (Cents, Cents)
-    categoryRaw = Map.fromListWith combine [(cid, splitSign amt) | (cid, amt) <- monthLines]
+    -- 'IdMap' of strict 'SignSplit' pairs instead of 'Data.Map.Strict.Map'
+    -- of a lazy @(Cents, Cents)@ tuple (MOD-1, Report.hs:294): the same
+    -- lazy-pair-accumulator shape 'Domain.Budget.rolloverMonths' had.
+    categoryRaw :: IdMap CategoryId SignSplit
+    categoryRaw = fromListWithId (<>) [(cid, splitSign amt) | (cid, amt) <- monthLines]
       where
         splitSign amt
-          | amt < zeroCents = (amt, zeroCents)
-          | otherwise       = (zeroCents, amt)
-        combine (g1, r1) (g2, r2) = (g1 <> g2, r1 <> r2)
+          | amt < zeroCents = SignSplit amt zeroCents
+          | otherwise       = SignSplit zeroCents amt
+
+    -- Every category's own group, looked up once (MOD-1) instead of via
+    -- a 'Data.List.find' re-scan of @categories@ per
+    -- 'CategorySpending' row per group (an $O(|G| \cdot |C|^2)$ cost,
+    -- Report.hs:346) — 'toGroupSpending' below reads @cat.groupId@
+    -- straight out of this 'IdMap' in $O(1)$.
+    catGroupIndex :: IdMap CategoryId CategoryGroupId
+    catGroupIndex = fromListId [(cat.id, cat.groupId) | cat <- categories]
 
     -- (category, gross outflow, refunds, net spent)
     categoryRows :: [(Category, Cents, Cents, Cents)]
     categoryRows =
       [ (cat, gross, refunds, netSpentOf gross refunds)
       | cat <- categories
-      , let (gross, refunds) = Map.findWithDefault (zeroCents, zeroCents) cat.id categoryRaw
+      , let SignSplit gross refunds = findWithDefaultId mempty cat.id categoryRaw
       ]
 
     netSpentOf gross refunds = max zeroCents (negateCents (gross <> refunds))
@@ -343,7 +293,7 @@ buildSpendingBreakdown accounts categories groups month' txs = sortOn (Down . (.
       , shareBp    = Map.findWithDefault zeroBp g.id groupBp
       }
       where
-        inGroup cs = fmap (.groupId) (find ((== cs.categoryId) . (.id)) categories) == Just g.id
+        inGroup cs = lookupId cs.categoryId catGroupIndex == Just g.id
 
 -- | One month's inflow/spending/savings-rate summary (Report 3). See
 -- @docs\/phases\/track-d-reporting-spec.md@ §2.3.
@@ -376,6 +326,14 @@ buildCashFlowSeries openingPolicy accounts months txs = map pointFor months
     onBudgetIds = Set.fromList [a.id | a <- accounts, isOnBudget a]
     isOpeningBalance tx = tx.payee == "Opening Balance"
 
+    -- Every on-budget transaction bucketed by its own 'YearMonth' in
+    -- one $O(T)$ pass (MOD-1), instead of 'pointFor' re-scanning the
+    -- whole of @txs@ once per month in @months@ (an $O(M \times T)$
+    -- cost).
+    txsByMonth :: Map.Map YearMonth [Transaction]
+    txsByMonth = Map.fromListWith (++)
+      [ (dayToYearMonth tx.date, [tx]) | tx <- txs, Set.member tx.accountId onBudgetIds ]
+
     pointFor month' = CashFlowMonth
       { month          = month'
       , inflows        = inflows'
@@ -384,8 +342,7 @@ buildCashFlowSeries openingPolicy accounts months txs = map pointFor months
       , savingsRateBp  = if inflows' > zeroCents then Just (ratioBasisPoints netCashFlow inflows') else Nothing
       }
       where
-        monthTxs =
-          [ tx | tx <- txs, dayToYearMonth tx.date == month', Set.member tx.accountId onBudgetIds ]
+        monthTxs = Map.findWithDefault [] month' txsByMonth
         inflows' = mconcat
           [ amt
           | tx <- monthTxs

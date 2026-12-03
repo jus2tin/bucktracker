@@ -26,13 +26,13 @@ module Domain.Import
 
 import qualified Crypto.Hash.SHA256 as SHA256
 import qualified Data.ByteString as BS
+import qualified Data.ByteString.Base16 as Base16
 import Data.Char (isDigit)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
 import Data.Time (Day)
-import Data.Word (Word8)
 import Domain.Account (normalizeIban)
 import Domain.Types (Cents, ImportHash (..), TransactionId, centsValue)
 
@@ -123,20 +123,13 @@ normalizeAccountDigits raw =
       stripped = Text.dropWhile (== '0') digitsOnly
   in if Text.null stripped then "0" else stripped
 
--- | 64 lowercase hex characters for a 32-byte SHA-256 digest — a
--- small, pure 'Word8' formatter instead of pulling in
--- @base16-bytestring@ purely to avoid that package's own version churn
--- across @lts@ snapshots (per the spec's package note).
+-- | 64 lowercase hex characters for a 32-byte SHA-256 digest, via
+-- @base16-bytestring@ (MOD-1, replacing a hand-rolled 'Data.Word.Word8'
+-- formatter) — 'Data.ByteString.Base16.encode' always produces lowercase
+-- ASCII hex digits, so 'TextEncoding.decodeUtf8' on its result can never
+-- fail.
 sha256Hex :: BS.ByteString -> Text
-sha256Hex = Text.pack . concatMap byteToHex . BS.unpack . SHA256.hash
-
-byteToHex :: Word8 -> String
-byteToHex w = [hexDigit hi, hexDigit lo]
-  where
-    (hi, lo) = w `divMod` 16
-    hexDigit n
-      | n < 10 = toEnum (fromEnum '0' + fromIntegral n)
-      | otherwise = toEnum (fromEnum 'a' + fromIntegral n - 10)
+sha256Hex = TextEncoding.decodeUtf8 . Base16.encode . SHA256.hash
 
 -- | Joins hash-input fields with @"\\n"@ and SHA-256-hashes the UTF-8
 -- encoding — the one piece of plumbing shared by all three formulas

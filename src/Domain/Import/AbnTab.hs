@@ -29,6 +29,7 @@ import Domain.Import
   , normalizeAccountDigits
   )
 import Domain.Money (parseSignedEuros)
+import Domain.Parse (parseStrictInt)
 import Domain.Types (Cents)
 
 -- | One already-validated row of the 8 tab-separated columns
@@ -93,19 +94,15 @@ parseYyyymmdd t
           (mText, dText) = Text.splitAt 2 rest1
       in dateFromDigitParts yText mText dText
 
--- | Bounded to @[1900, 2200]@ (AUDIT-01/AUDIT-10) — see
--- 'Domain.Parse.parseIsoDashedDate' for why.
+-- | Bounded to @[1900, 2200]@ (AUDIT-01/AUDIT-10), via
+-- 'Domain.Parse.parseStrictInt' (MOD-1, replacing a hand-rolled
+-- digit-string decoder) — see 'Domain.Parse.parseIsoDashedDate' for why.
 dateFromDigitParts :: Text -> Text -> Text -> Maybe Day
 dateFromDigitParts yText mText dText = do
-  y <- decimalText yText
-  m <- decimalText mText
-  d <- decimalText dText
-  if y < 1900 || y > 2200 then Nothing else fromGregorianValid (fromIntegral (y :: Int)) m d
-  where
-    decimalText s
-      | Text.null s || not (Text.all isDigit s) = Nothing
-      | otherwise = Just (textToInt s)
-    textToInt = Text.foldl' (\acc c -> acc * 10 + (fromEnum c - fromEnum '0')) 0
+  y <- parseStrictInt 1900 2200 yText
+  m <- parseStrictInt 1 12 mText
+  d <- parseStrictInt 1 31 dText
+  fromGregorianValid (fromIntegral y) m d
 
 toImportedRow :: TabRow -> ImportedRow
 toImportedRow row =

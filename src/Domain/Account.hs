@@ -12,14 +12,20 @@ module Domain.Account
   , isArchived
   , sameBudgetStatus
   , normalizeIban
+
+    -- * Accounts Strip (MOD-1)
+  , AccountStripItem (..)
+  , buildAccountsStrip
   ) where
 
-import Data.Char (isAlphaNum, toUpper)
+import Data.List (sortOn)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (UTCTime)
 import Domain.Error (DomainError)
-import Domain.Types (AccountId, AccountType (..), Iban, isOnBudgetType, mkIban)
+import Domain.Id (AccountId, findWithDefaultId, fromListWithId)
+import Domain.Transaction (Transaction, transactionAmount)
+import Domain.Types (AccountType (..), Cents, Iban, TransactionStatus (Uncleared), isOnBudgetType, mkIban, normalizeIbanText, zeroCents)
 import Domain.Validation (nonEmptyName)
 import GHC.Records (HasField (getField))
 
@@ -53,24 +59,30 @@ data Account = Account
   } deriving stock (Eq, Show)
 
 instance HasField "id" Account AccountId where
+  {-# INLINE getField #-}
   getField Account {_accId = x} = x
 
 instance HasField "name" Account Text where
+  {-# INLINE getField #-}
   getField Account {_accName = x} = x
 
 instance HasField "accountType" Account AccountType where
+  {-# INLINE getField #-}
   getField Account {_accType = x} = x
 
 instance HasField "archivedAt" Account (Maybe UTCTime) where
+  {-# INLINE getField #-}
   getField Account {_accArchivedAt = x} = x
 
 instance HasField "iban" Account (Maybe Iban) where
+  {-# INLINE getField #-}
   getField Account {_accIban = x} = x
 
 -- | When this account's balance was last confirmed against a bank
 -- statement via 'Db.Transaction.Edit.reconcileAccountIfMatches'.
 -- 'Nothing' means never reconciled yet.
 instance HasField "lastReconciledAt" Account (Maybe UTCTime) where
+  {-# INLINE getField #-}
   getField Account {_accLastReconciledAt = x} = x
 
 -- | A newly created account is, by definition, not archived yet. The
@@ -104,11 +116,90 @@ unsafeReconstructAccount = Account
 -- plain 'Text' (not 'Domain.Types.Iban') here deliberately: that
 -- matching happens against free-form statement text that may itself be
 -- blank or over-length, long before (if ever) it becomes a real
--- 'Domain.Types.Iban' (AUDIT-29/AUDIT-30).
+-- 'Domain.Types.Iban' (AUDIT-29/AUDIT-30). Delegates the actual
+-- uppercase\/alphanumeric-only rule to 'Domain.Types.normalizeIbanText'
+-- (MOD-1) instead of repeating it, so there is exactly one place that
+-- rule is written.
 normalizeIban :: Text -> Maybe Text
 normalizeIban raw =
-  let cleaned = Text.map toUpper (Text.filter isAlphaNum raw)
+  let cleaned = normalizeIbanText raw
   in if Text.null cleaned then Nothing else Just cleaned
+
+-- | One account's row in the persistent Accounts Strip (Track UX Step
+-- UX-1, @docs/phases/phase-02-hardening-and-forecasting.md@ lines
+-- 251-261): the account itself alongside its live balance\/cleared
+-- balance and how many of its own transactions are still
+-- 'Domain.Types.Uncleared'. A plain DTO, not an invariant-bearing
+-- domain type, hence 'DuplicateRecordFields'\/'NoFieldSelectors' at the
+-- top of this module (its own @clearedBalance@ field would otherwise
+-- collide with a same-named function elsewhere).
+data AccountStripItem = AccountStripItem
+  { account        :: Account
+  , balance        :: Cents
+  , clearedBalance :: Cents
+  , unclearedCount :: Int
+  } deriving stock (Eq, Show)
+
+-- | One account's running totals, folded in a single left-to-right
+-- pass over every transaction (MOD-1) — the 'Semigroup'\/'Monoid'
+-- accumulator 'buildAccountsStrip' buckets @txs@ into, by
+-- 'Domain.Transaction.Transaction.accountId', before ever looking at
+-- @accounts@ itself.
+data StripAccumulator = StripAccumulator
+  { saBalance        :: !Cents
+  , saCleared        :: !Cents
+  , saUnclearedCount :: !Int
+  }
+
+instance Semigroup StripAccumulator where
+  StripAccumulator b1 c1 u1 <> StripAccumulator b2 c2 u2 =
+    StripAccumulator (b1 <> b2) (c1 <> c2) (u1 + u2)
+
+instance Monoid StripAccumulator where
+  mempty = StripAccumulator zeroCents zeroCents 0
+
+-- | Every account's live balance\/cleared balance\/uncleared count
+-- (Track UX Step UX-1), in one $O(T + A \log A)$ pass over @txs@
+-- instead of the $O(T \times A)$ a per-account re-filter of the whole
+-- ledger used to cost (MOD-1: moved here from "Db.Transaction" so
+-- "Api.*" can build this straight off a snapshot it already holds,
+-- without a second DB round trip — 'Db.Transaction.loadAccountsStripSnapshot'
+-- now just calls this).
+--
+-- Order: active on-budget accounts, then active tracking accounts,
+-- then archived accounts but only those that still carry a non-zero
+-- balance (an archived, already-zeroed-out account has nothing left to
+-- show here) — matching 'Account''s own account-type grouping.
+-- 'sortOn' is stable, so within each group accounts keep their
+-- incoming order (the same order 'Db.Account.listAccounts' returns,
+-- when @accounts@ comes straight from there).
+buildAccountsStrip :: [Account] -> [Transaction] -> [AccountStripItem]
+buildAccountsStrip accounts txs = sortOn stripRank (filter isRelevant items)
+  where
+    perAccount =
+      fromListWithId (<>)
+        [ (tx.accountId, deltaFor tx) | tx <- txs ]
+
+    deltaFor tx = StripAccumulator
+      { saBalance        = transactionAmount tx
+      , saCleared        = if tx.status /= Uncleared then transactionAmount tx else zeroCents
+      , saUnclearedCount = if tx.status == Uncleared then 1 else 0
+      }
+
+    items = [ toStripItem a (findWithDefaultId mempty a.id perAccount) | a <- accounts ]
+
+    toStripItem a acc = AccountStripItem
+      { account        = a
+      , balance        = acc.saBalance
+      , clearedBalance = acc.saCleared
+      , unclearedCount = acc.saUnclearedCount
+      }
+
+    isRelevant item = not (isArchived item.account) || item.balance /= zeroCents
+    stripRank item
+      | isArchived item.account = 2 :: Int
+      | isOnBudget item.account = 0
+      | otherwise = 1
 
 isOnBudget :: Account -> Bool
 isOnBudget acc = isOnBudgetType acc.accountType

@@ -34,12 +34,15 @@ data CategoryGroup = CategoryGroup
   } deriving stock (Eq, Show)
 
 instance HasField "id" CategoryGroup CategoryGroupId where
+  {-# INLINE getField #-}
   getField CategoryGroup {_cgId = x} = x
 
 instance HasField "name" CategoryGroup Text where
+  {-# INLINE getField #-}
   getField CategoryGroup {_cgName = x} = x
 
 instance HasField "archivedAt" CategoryGroup (Maybe UTCTime) where
+  {-# INLINE getField #-}
   getField CategoryGroup {_cgArchivedAt = x} = x
 
 -- | Display order among sibling groups (Track UX Step UX-1) — lower
@@ -47,6 +50,7 @@ instance HasField "archivedAt" CategoryGroup (Maybe UTCTime) where
 -- (migrations/0006_ux_ordering_and_reconciled_at.sql), then only ever
 -- changed in place by 'Db.Category.reorderCategoryGroup'.
 instance HasField "sortOrder" CategoryGroup Int where
+  {-# INLINE getField #-}
   getField CategoryGroup {_cgSortOrder = x} = x
 
 mkCategoryGroup :: CategoryGroupId -> Text -> Either DomainError CategoryGroup
@@ -77,21 +81,26 @@ data Category = Category
   } deriving stock (Eq, Show)
 
 instance HasField "id" Category CategoryId where
+  {-# INLINE getField #-}
   getField Category {_catId = x} = x
 
 instance HasField "groupId" Category CategoryGroupId where
+  {-# INLINE getField #-}
   getField Category {_catGroupId = x} = x
 
 instance HasField "name" Category Text where
+  {-# INLINE getField #-}
   getField Category {_catName = x} = x
 
 instance HasField "archivedAt" Category (Maybe UTCTime) where
+  {-# INLINE getField #-}
   getField Category {_catArchivedAt = x} = x
 
 -- | Display order among sibling categories *within the same group*
 -- (Track UX Step UX-1) — see 'Domain.Category.CategoryGroup''s own
 -- @sortOrder@ field for the same reasoning.
 instance HasField "sortOrder" Category Int where
+  {-# INLINE getField #-}
   getField Category {_catSortOrder = x} = x
 
 mkCategory :: CategoryId -> CategoryGroupId -> Text -> Either DomainError Category

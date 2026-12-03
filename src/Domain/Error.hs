@@ -4,16 +4,17 @@
 -- translates this itself into an HTTP status and a message in the user's
 -- language. See DECISIONS.md §3 for the reasoning behind each case.
 --
--- Deliberately carries a raw 'Data.Int.Int64' rather than
--- 'Domain.Types.AccountId' in 'UnknownAccountId': 'Domain.Types' itself
--- imports this module (for 'Domain.Types.mkYearMonth'), so a
--- 'Domain.Types.AccountId' field here would be a module import cycle.
+-- 'UnknownAccountId' carries a typed 'Domain.Id.AccountId' (MOD-1, not
+-- a raw 'Data.Int.Int64' any more): 'Domain.Id' is a leaf module with no
+-- dependency on this one (unlike the old 'Domain.Types', which this
+-- module's 'Either' return types still need), so importing it here
+-- creates no cycle.
 module Domain.Error
   ( DomainError (..)
   ) where
 
-import Data.Int (Int64)
 import Data.Text (Text)
+import Domain.Id (AccountId)
 
 data DomainError
   = -- | An account/category(group) name was empty or whitespace-only.
@@ -93,12 +94,11 @@ data DomainError
     -- new recurring rules too.
     ArchivedTargetCategory
   | -- | A write (a transfer leg, a categorized line, a spending
-    -- transaction) named an 'Domain.Types.AccountId' that doesn't
+    -- transaction) named an 'Domain.Id.AccountId' that doesn't
     -- exist at all (AUDIT-22) — replaces the uncaught @UnknownAccount@
     -- IO exception 'Db.Transaction.requireAccount' used to throw
     -- (an unhandled @500@) with an ordinary, catchable 'DomainError'.
-    -- Carries the raw account id (see the module-level note).
-    UnknownAccountId Int64
+    UnknownAccountId AccountId
   | -- | A write targeted an account that exists but is already
     -- archived (AUDIT-22) — e.g. a transfer whose "to"\/"from" account
     -- was archived between the create form being rendered and this

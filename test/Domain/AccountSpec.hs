@@ -2,7 +2,8 @@ module Domain.AccountSpec (spec) where
 
 import Domain.Account
 import Domain.Error (DomainError (..))
-import Domain.Gen ()
+import Domain.Gen (World (..), genWorld)
+import Domain.Transaction (transactionAmount)
 import Domain.Types
 import Test.Hspec
 import Test.QuickCheck
@@ -39,3 +40,22 @@ spec = do
         case (mkAccount (AccountId 1) "A" ta "", mkAccount (AccountId 2) "B" tb "") of
           (Right a, Right b) -> sameBudgetStatus a b == (isOnBudget a == isOnBudget b)
           _                  -> False
+
+  describe "buildAccountsStrip" $ do
+    it "returns exactly one item per account, in the same order 'genWorld' built them in \
+       \(every on-budget account already precedes every tracking account there)" $
+      property $ forAll genWorld $ \w ->
+        map (\item -> item.account.id) (buildAccountsStrip w.wAccounts w.wTransactions) === map (.id) w.wAccounts
+
+    it "sums each account's own transactions into its balance/clearedBalance/unclearedCount" $
+      property $ forAll genWorld $ \w ->
+        let items = buildAccountsStrip w.wAccounts w.wTransactions
+            txsFor aid = [tx | tx <- w.wTransactions, tx.accountId == aid]
+            expectedBalance aid = foldMap transactionAmount (txsFor aid)
+            expectedCleared aid = foldMap (\tx -> if tx.status /= Uncleared then transactionAmount tx else zeroCents) (txsFor aid)
+            expectedUncleared aid = length (filter (\tx -> tx.status == Uncleared) (txsFor aid))
+            checkItem item =
+              item.balance == expectedBalance item.account.id
+                && item.clearedBalance == expectedCleared item.account.id
+                && item.unclearedCount == expectedUncleared item.account.id
+        in all checkItem items
