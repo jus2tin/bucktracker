@@ -19,6 +19,14 @@
     - -XDerivingVia
     - -XDeriveAnyClass
     - -XOverloadedRecordDot
+    - -XBlockArguments
+    - -XLambdaCase
+    - -XMultiWayIf
+    - -XViewPatterns
+    - -XStandaloneDeriving
+    - -XPatternSynonyms
+    - -XRecordWildCards
+    - -XFunctionalDependencies
 
 # Disallow TemplateHaskell repo-wide (GEMINI.md / CLAUDE.md policy).
 - extensions:
