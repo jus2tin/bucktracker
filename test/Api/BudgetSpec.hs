@@ -5,7 +5,8 @@ import qualified Data.Text.Encoding.Error as TextEncodingError
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
 import Data.Time (getCurrentTime, toGregorian, utctDay)
-import Network.Wai.Test (SResponse, simpleBody)
+import Network.HTTP.Types (hLocation, status200, status303)
+import Network.Wai.Test (SResponse, simpleBody, simpleHeaders, simpleStatus)
 import Test.Hspec
 import Test.Hspec.Wai
 
@@ -317,6 +318,137 @@ spec = withTestApp $ do
       liftIO (bodyContains "class=\"rta-bar rta-positive\"" budgetPage `shouldBe` True)
       liftIO (bodyContains "Copy Last Month" budgetPage `shouldBe` True)
       liftIO (bodyContains "Fund Recurring" budgetPage `shouldBe` True)
+
+  describe "Activity deep-link (Track UX Step UX-4)" $ do
+    it "wraps a non-zero Activity figure in a link scoped to that category and month" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      month <- liftIO thisMonth
+      _ <-
+        postHtmlForm
+          "/transactions/spending"
+          [ ("spendingAccountId", "1")
+          , ("spendingDate", month <> "-15")
+          , ("spendingPayee", "Albert Heijn")
+          , ("lineCategoryId", "1")
+          , ("lineAmount", "40.00")
+          ]
+      response <- get "/budget"
+      liftIO
+        ( bodyContains
+            ("class=\"activity-link\" href=\"/transactions?category=1&amp;month=" <> month <> "\"")
+            response
+            `shouldBe` True
+        )
+
+    it "leaves a zero Activity figure as plain text, with no link" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      response <- get "/budget"
+      liftIO (bodyContains "class=\"activity-link\"" response `shouldBe` False)
+
+  describe "Contextual overspending nudge & inline Cover drawer on /budget (Track UX Step UX-4)" $ do
+    it "shows a Cover drawer beside a negative Available balance, offering Ready to Assign as a source" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      month <- liftIO thisMonth
+      _ <-
+        postHtmlForm
+          "/transactions/spending"
+          [ ("spendingAccountId", "1")
+          , ("spendingDate", month <> "-15")
+          , ("spendingPayee", "Albert Heijn")
+          , ("lineCategoryId", "1")
+          , ("lineAmount", "40.00")
+          ]
+      response <- get "/budget"
+      liftIO (bodyContains "avail-pill avail-neg" response `shouldBe` True)
+      liftIO (bodyContains "class=\"cover-drawer\"" response `shouldBe` True)
+      liftIO (bodyContains "Ready to Assign (0.00)" response `shouldBe` True)
+      -- UX4-01: this inline /budget trigger is the one place
+      -- coverDrawer is still allowed to use hx-post, since
+      -- #budget-content (its swap target) actually exists here.
+      liftIO (bodyContains "hx-post=\"/budget/move\"" response `shouldBe` True)
+
+    it "marks a positive Available balance avail-pos and an exactly-zero one avail-zero" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Rent"), ("groupId", "1")]
+      month <- liftIO thisMonth
+      _ <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "20.00"), ("assignMonth", month)]
+      response <- get "/budget"
+      liftIO (bodyContains "avail-pill avail-pos" response `shouldBe` True)
+      liftIO (bodyContains "avail-pill avail-zero" response `shouldBe` True)
+
+  describe "POST /budget/move (Track UX Step UX-4's move-money loop)" $ do
+    it "moves money from Ready to Assign straight into a category" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      month <- liftIO thisMonth
+      response <-
+        postHtmlForm "/budget/move" [("moveMonth", month), ("moveFrom", "rta"), ("moveToCategoryId", "1"), ("moveAmount", "20.00")]
+      liftIO (bodyContains "Groceries" response `shouldBe` True)
+      liftIO (bodyContains "20.00" response `shouldBe` True)
+
+    it "moves money directly from one category into another, leaving Ready to Assign unchanged" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Rent"), ("groupId", "1")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      month <- liftIO thisMonth
+      _ <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "90.00"), ("assignMonth", month)]
+      response <-
+        postHtmlForm
+          "/budget/move"
+          [("moveMonth", month), ("moveFrom", "category:1"), ("moveToCategoryId", "2"), ("moveAmount", "20.00")]
+      liftIO (bodyContains "70.00" response `shouldBe` True)
+      liftIO (bodyContains "20.00" response `shouldBe` True)
+
+    it "rejects moving a category to itself, with no change" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      month <- liftIO thisMonth
+      _ <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "50.00"), ("assignMonth", month)]
+      response <-
+        postHtmlForm
+          "/budget/move"
+          [("moveMonth", month), ("moveFrom", "category:1"), ("moveToCategoryId", "1"), ("moveAmount", "20.00")]
+      liftIO (bodyContains "Choose a different category to move money from." response `shouldBe` True)
+      liftIO (bodyContains "50.00" response `shouldBe` True)
+
+    it "redirects (303) to /transactions when moveReturnTo is the allowlisted \"/transactions\"" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      month <- liftIO thisMonth
+      response <-
+        postHtmlForm
+          "/budget/move"
+          [ ("moveMonth", month)
+          , ("moveFrom", "rta")
+          , ("moveToCategoryId", "1")
+          , ("moveAmount", "20.00")
+          , ("moveReturnTo", "/transactions")
+          ]
+      liftIO (simpleStatus response `shouldBe` status303)
+      liftIO (lookup hLocation (simpleHeaders response) `shouldBe` Just "/transactions")
+
+    it "re-renders #budget-content in place (never redirecting) when moveReturnTo is anything other than the allowlisted \"/transactions\" (open-redirect guard)" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      month <- liftIO thisMonth
+      response <-
+        postHtmlFormHx
+          "/budget/move"
+          [ ("moveMonth", month)
+          , ("moveFrom", "rta")
+          , ("moveToCategoryId", "1")
+          , ("moveAmount", "20.00")
+          , ("moveReturnTo", "https://evil.example")
+          ]
+      liftIO (simpleStatus response `shouldBe` status200)
+      liftIO (lookup hLocation (simpleHeaders response) `shouldBe` Nothing)
+      liftIO (bodyContains "id=\"budget-content\"" response `shouldBe` True)
 
 -- | The lowest index at which @needle@ starts in @response@'s decoded
 -- body, if it appears at all — used by the group-reorder test above to

@@ -50,3 +50,4 @@ domainErrorText CategoryHasActiveRecurringRules =
   "Cannot archive a category that an active recurring rule still targets."
 domainErrorText CategoryHasNonZeroBalance =
   "Cannot archive a category with a non-zero balance now or in a later month."
+domainErrorText MoveRequiresDistinctCategories = "Choose a different category to move money from."

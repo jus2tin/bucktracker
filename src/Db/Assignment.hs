@@ -6,6 +6,7 @@ module Db.Assignment
   ( setAssignment
   , setAssignmentIfActive
   , setAssignmentsBatchIfActive
+  , moveAssignment
   , listAssignmentsForMonth
   , listAllAssignments
   ) where
@@ -19,9 +20,9 @@ import Database.SQLite.Simple (FromRow (..), Only (Only), execute, field, query,
 import Db.Field (yearMonthField)
 import Db.Handle (DbConn, unwrapDbConn)
 import Db.Tx (withImmediateTransactionE)
-import Domain.Budget (Assignment (Assignment))
+import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..), MoveSource (..), planMoveMoney)
 import Domain.Error (DomainError (ArchivedCategory))
-import Domain.Types (CategoryId, Cents, YearMonth)
+import Domain.Types (CategoryId, Cents, PositiveCents, YearMonth, zeroCents)
 
 instance FromRow Assignment where
   fromRow = Assignment <$> field <*> yearMonthField <*> field
@@ -75,6 +76,43 @@ setAssignmentsBatchIfActive dbConn ym assignmentsBatch = withImmediateTransactio
   pure (length assignmentsBatch)
   where
     checkActive (cid, _) = do
+      rows <- liftIO (query (unwrapDbConn dbConn) "SELECT archived_at FROM categories WHERE id = ?" (Only cid) :: IO [Only (Maybe Text)])
+      case rows of
+        [] -> throwError ArchivedCategory
+        (Only archivedAt : _) -> when (isJust archivedAt) (throwError ArchivedCategory)
+
+-- | "Cover from another category" \/ "Move to category" (Track UX
+-- Step UX-4): checks @targetCid@ (and, for 'MoveFromCategory', the
+-- source category too) exist and are unarchived, then writes
+-- 'Domain.Budget.planMoveMoney''s plan — both in one
+-- 'withImmediateTransactionE', so a concurrent archive of either
+-- category can never land in the gap between checking and writing.
+-- Builds its own minimal 'MonthlyBudget' (just the two categories' own
+-- current @ym@ assignment rows, read directly — no accounts\/
+-- transactions\/rollover fold needed, since 'planMoveMoney' only ever
+-- reads a 'CategoryMonth''s @assigned@ field) purely so the atomic
+-- write can reuse that same pure plan instead of duplicating its
+-- arithmetic here.
+moveAssignment :: DbConn -> YearMonth -> MoveSource -> CategoryId -> PositiveCents -> IO (Either DomainError ())
+moveAssignment dbConn ym source targetCid amt = withImmediateTransactionE (unwrapDbConn dbConn) $ do
+  checkActive targetCid
+  case source of
+    MoveFromCategory srcCid -> checkActive srcCid
+    MoveFromReadyToAssign -> pure ()
+  assignments <- liftIO (listAssignmentsForMonth dbConn ym)
+  let relevantCids = targetCid : [srcCid | MoveFromCategory srcCid <- [source]]
+      assignedIn cid = mconcat [a.amount | a <- assignments, a.categoryId == cid]
+      -- Positional construction (not record syntax): 'CategoryMonth'
+      -- and 'MonthlyBudget' both have a @month@ field, and this module
+      -- doesn't enable 'DuplicateRecordFields' the way "Domain.Budget"
+      -- itself does, so @month = ym@ record syntax here would be an
+      -- ambiguous-field compile error.
+      miniBudget = MonthlyBudget ym [CategoryMonth cid ym (assignedIn cid) zeroCents zeroCents | cid <- relevantCids] zeroCents
+  case planMoveMoney source targetCid amt miniBudget of
+    Left err -> throwError err
+    Right plan -> liftIO (mapM_ (\(cid, newAmt) -> setAssignment dbConn cid ym newAmt) plan)
+  where
+    checkActive cid = do
       rows <- liftIO (query (unwrapDbConn dbConn) "SELECT archived_at FROM categories WHERE id = ?" (Only cid) :: IO [Only (Maybe Text)])
       case rows of
         [] -> throwError ArchivedCategory

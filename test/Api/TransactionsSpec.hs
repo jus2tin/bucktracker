@@ -8,7 +8,7 @@ import qualified Data.ByteString.Lazy as LBS
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
 import Data.Time (getCurrentTime, showGregorian, utctDay)
-import Network.HTTP.Types (hContentType, methodPost, status200)
+import Network.HTTP.Types (hContentType, methodPost, status200, status303)
 import Network.HTTP.Types.URI (renderSimpleQuery)
 import Network.Wai.Test (SResponse (simpleBody, simpleStatus))
 import Test.Hspec
@@ -100,7 +100,7 @@ spec = withTestApp $ do
       filtered <- get "/transactions?account=1"
       liftIO (bodyContains "Checking Salary" filtered `shouldBe` True)
       liftIO (bodyContains "Savings Interest" filtered `shouldBe` False)
-      liftIO (bodyContains "[show all accounts]" filtered `shouldBe` True)
+      liftIO (bodyContains "[Clear filters]" filtered `shouldBe` True)
 
       accountsPage <- get "/accounts"
       liftIO (bodyContains "/transactions?account=1" accountsPage `shouldBe` True)
@@ -719,6 +719,166 @@ spec = withTestApp $ do
       response <- postHtmlFormHx "/transactions/spending" (singleLineSpending day "1" "1" "12.34")
       liftIO (bodyContains "id=\"accounts-strip\"" response `shouldBe` True)
       liftIO (bodyContains "hx-swap-oob=\"outerHTML\"" response `shouldBe` True)
+
+  describe "category/status filtering (Track UX Step UX-4)" $ do
+    it "?category=<id> only shows transactions with a matching split line" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Household"), ("groupId", "1")]
+      day <- liftIO today
+      _ <- postHtmlForm "/transactions/spending" (singleLineSpending day "1" "1" "40.00")
+      _ <- postHtmlForm "/transactions/spending" (singleLineSpending day "1" "2" "10.00")
+      filtered <- get "/transactions?category=1"
+      liftIO (bodyContains "-40.00" filtered `shouldBe` True)
+      liftIO (bodyContains "-10.00" filtered `shouldBe` False)
+      liftIO (bodyContains "[Clear filters]" filtered `shouldBe` True)
+
+    it "?status=uncleared only shows uncleared transactions" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      day <- liftIO today
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Bonus"), ("inflowAmount", "50.00")]
+      _ <- postHtmlForm "/transactions/1/clear" []
+      filtered <- get "/transactions?status=uncleared"
+      liftIO (bodyContains "Bonus" filtered `shouldBe` True)
+      liftIO (bodyContains "Salary" filtered `shouldBe` False)
+
+    it "an unrecognized ?status= value is safely ignored (shows every status)" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      day <- liftIO today
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+      response <- get "/transactions?status=bogus"
+      liftIO (bodyContains "Salary" response `shouldBe` True)
+
+    it "clearing a transaction while viewing ?category=1 re-renders with that category filter still active (HX-Current-URL)" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Household"), ("groupId", "1")]
+      day <- liftIO today
+      _ <- postHtmlForm "/transactions/spending" (singleLineSpending day "1" "1" "40.00")
+      _ <- postHtmlForm "/transactions/spending" (singleLineSpending day "1" "2" "10.00")
+      response <- postHtmlFormHxWithCurrentUrl "http://localhost:8080/transactions?category=1" "/transactions/1/clear" []
+      liftIO (bodyContains "-40.00" response `shouldBe` True)
+      liftIO (bodyContains "-10.00" response `shouldBe` False)
+      liftIO (bodyContains "[Clear filters]" response `shouldBe` True)
+
+  describe "the Daily Check-In triage bar (Track UX Step UX-4)" $ do
+    it "shows no triage bar at all on a clean, empty register" $ do
+      response <- get "/transactions"
+      liftIO (bodyContains "class=\"triage-bar\"" response `shouldBe` False)
+
+    it "shows an uncleared pill linking to ?status=uncleared&month=... when there's an uncleared transaction" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      day <- liftIO today
+      let month = take 7 day
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+      response <- get "/transactions"
+      liftIO (bodyContains "class=\"triage-bar\"" response `shouldBe` True)
+      liftIO (bodyContains "1 uncleared" response `shouldBe` True)
+      liftIO (bodyContains ("/transactions?status=uncleared&amp;month=" <> month) response `shouldBe` True)
+
+    it "shows an overspent pill linking to /budget when a category's Available balance is negative" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      day <- liftIO today
+      let month = take 7 day
+      _ <- postHtmlForm "/transactions/spending" (singleLineSpending day "1" "1" "40.00")
+      response <- get "/transactions"
+      liftIO (bodyContains "1 overspent" response `shouldBe` True)
+      liftIO (bodyContains ("href=\"/budget?month=" <> month <> "\"") response `shouldBe` True)
+
+    it "shows a Ready to Assign pill once it's positive" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      day <- liftIO today
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+      response <- get "/transactions"
+      liftIO (bodyContains "100.00 Ready to Assign" response `shouldBe` True)
+
+  describe "contextual overspending nudge after spending (Track UX Step UX-4)" $ do
+    it "shows an overspending nudge banner with an inline Cover drawer after a spend overspends a category" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      day <- liftIO today
+      response <- postHtmlForm "/transactions/spending" (singleLineSpending day "1" "1" "40.00")
+      liftIO (bodyContains "class=\"banner warning\"" response `shouldBe` True)
+      liftIO (bodyContains "Groceries is overspent by 40.00" response `shouldBe` True)
+      liftIO (bodyContains "class=\"cover-drawer\"" response `shouldBe` True)
+      liftIO (bodyContains "name=\"moveReturnTo\" value=\"/transactions\"" response `shouldBe` True)
+      -- UX4-01: #transactions-content exists here, but #budget-content
+      -- doesn't — this drawer must be a plain, non-HTMX fallback form
+      -- (a real browser POST, following /budget/move's 303 back to
+      -- /transactions), never an hx-post with nowhere valid to swap.
+      liftIO (bodyContains "action=\"/budget/move\"" response `shouldBe` True)
+      liftIO (bodyContains "hx-post=\"/budget/move\"" response `shouldBe` False)
+
+    it "shows no nudge when the spend doesn't push the category negative" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      day <- liftIO today
+      let month = take 7 day
+      _ <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "50.00"), ("assignMonth", month)]
+      response <- postHtmlForm "/transactions/spending" (singleLineSpending day "1" "1" "40.00")
+      liftIO (bodyContains "class=\"banner warning\"" response `shouldBe` False)
+
+    it "shows the nudge again after an edit pushes the category negative" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      day <- liftIO today
+      let month = take 7 day
+      _ <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "50.00"), ("assignMonth", month)]
+      _ <- postHtmlForm "/transactions/spending" (singleLineSpending day "1" "1" "40.00")
+      response <-
+        postHtmlForm
+          "/transactions/1/edit-spending"
+          [ ("spendingAccountId", "1")
+          , ("spendingDate", day)
+          , ("spendingPayee", "Supermarket")
+          , ("lineCategoryId", "1")
+          , ("lineAmount", "90.00")
+          ]
+      liftIO (bodyContains "class=\"banner warning\"" response `shouldBe` True)
+      liftIO (bodyContains "overspent by 40.00" response `shouldBe` True)
+
+    it "the nudge's inline Cover drawer actually moves money through POST /budget/move" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      day <- liftIO today
+      let month = take 7 day
+      _ <- postHtmlForm "/transactions/spending" (singleLineSpending day "1" "1" "40.00")
+      moveResponse <-
+        postHtmlForm
+          "/budget/move"
+          [ ("moveMonth", month)
+          , ("moveFrom", "rta")
+          , ("moveToCategoryId", "1")
+          , ("moveAmount", "40.00")
+          , ("moveReturnTo", "/transactions")
+          ]
+      liftIO (simpleStatus moveResponse `shouldBe` status303)
+      afterward <- get (BS8.pack ("/budget?month=" <> month))
+      liftIO (bodyContains "avail-pill avail-neg" afterward `shouldBe` False)
 
 -- | A spending form post with a single split line.
 singleLineSpending :: String -> String -> String -> String -> [(String, String)]

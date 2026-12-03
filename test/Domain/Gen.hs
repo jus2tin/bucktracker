@@ -8,6 +8,7 @@
 {-# OPTIONS_GHC -Wno-orphans #-}
 module Domain.Gen
   ( genCents
+  , genPositiveCents
   , genYearMonth
   , genDayIn
   , genAccount
@@ -66,6 +67,18 @@ genCents =
 
 instance Arbitrary Cents where
   arbitrary = genCents
+
+-- | A strictly positive 'PositiveCents' (Track UX Step UX-4's
+-- move-money loop needs one for 'Domain.Budget.planMoveMoney''s own
+-- amount). The 'mkPositiveCents' failure branch is unreachable (@n@ is
+-- always @>= 1@) but, per the module header, never assumed away with
+-- a partial function.
+genPositiveCents :: Gen PositiveCents
+genPositiveCents = do
+  n <- choose (1, 100000000)
+  case mkPositiveCents (cents n) of
+    Right p  -> pure p
+    Left _   -> genPositiveCents
 
 instance Arbitrary AccountType where
   arbitrary = elements [minBound .. maxBound]

@@ -26,9 +26,11 @@ module Api.Budget
   ) where
 
 import qualified Data.Map.Strict as Map
+import Data.Bifunctor (first)
 import Data.List (find)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as TextEncoding
 import GHC.Generics (Generic)
 import Lucid (Html)
 import Servant
@@ -37,7 +39,7 @@ import Servant.HTML.Lucid (HTML)
 import Api.Error (domainErrorText)
 import Api.Form (ensure, hoistMaybe)
 import Api.Monad (AppM, ConnM, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
-import Api.Money (parseSignedEuros)
+import Api.Money (parsePositiveEuros, parseSignedEuros)
 import Api.View.Budget (budgetContent)
 import Api.View.Common (pageOrFragmentWithStrip)
 import qualified Db.Assignment as Db
@@ -45,11 +47,11 @@ import qualified Db.Budget as Db
 import qualified Db.Category as Db
 import qualified Db.Recurring as Db
 import qualified Db.Transaction as Db
-import Domain.Budget (MonthlyBudget (..), budgetFor, copyAssignmentsFromPreviousMonth)
+import Domain.Budget (MonthlyBudget (..), MoveSource (..), budgetFor, copyAssignmentsFromPreviousMonth)
 import Domain.Category (ReorderDirection (MoveDown, MoveUp), isArchivedCategory)
 import Domain.Error (DomainError (EmptyName))
 import Domain.Recurring (FundMode (FundAll))
-import Domain.Types (CategoryGroupId (CategoryGroupId), CategoryId (CategoryId), YearMonth, dayToYearMonth)
+import Domain.Types (CategoryGroupId (CategoryGroupId), CategoryId (CategoryId), PositiveCents, YearMonth, dayToYearMonth, mkPositiveCents)
 import Domain.Parse (parseStrictInt64)
 import Web.FormUrlEncoded (FromForm)
 
@@ -68,6 +70,7 @@ type BudgetApi =
     :<|> Header "HX-Request" Text :> "budget" :> "categories" :> Capture "id" CategoryId :> "unarchive" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "budget" :> "copy-previous" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "budget" :> "fund-recurring" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> "budget" :> "move" :> ReqBody '[FormUrlEncoded] MoveMoneyForm :> Post '[HTML] (Html ())
 
 -- | Field names must match the @name@ attributes of
 -- 'Api.View.Budget.assignedCell' — 'FromForm' parses by field name.
@@ -132,6 +135,22 @@ newtype MonthContextForm = MonthContextForm
   deriving stock (Generic)
   deriving anyclass (FromForm)
 
+-- | Field names must match 'Api.View.Budget.coverDrawer' (Track UX
+-- Step UX-4). @moveFrom@ is @"rta"@ or @"category:<id>"@, parsed by
+-- 'parseMoveSource'. @moveReturnTo@ is optional and allowlisted by
+-- 'moveMoneyHandler': only @Just "/transactions"@ triggers a redirect
+-- back there, anything else (including 'Nothing', the \/budget inline
+-- trigger's own case) just re-renders @#budget-content@ in place.
+data MoveMoneyForm = MoveMoneyForm
+  { moveMonth        :: Text
+  , moveFrom         :: Text
+  , moveToCategoryId :: Text
+  , moveAmount       :: Text
+  , moveReturnTo     :: Maybe Text
+  }
+  deriving stock (Generic)
+  deriving anyclass (FromForm)
+
 budgetServer :: ServerT BudgetApi AppM
 budgetServer =
   listBudgetHandler
@@ -148,6 +167,7 @@ budgetServer =
     :<|> unarchiveBudgetCategoryHandler
     :<|> copyPreviousHandler
     :<|> fundRecurringHandler
+    :<|> moveMoneyHandler
 
 -- | Exactly one pool checkout per request (Track B §1.4): every read
 -- this handler needs — resolving @?month=@ touches no database at all,
@@ -311,6 +331,67 @@ fundRecurringHandler hx form = do
   runConnMutation (renderOutcome hx ym) $ do
     n <- db (\conn -> Db.applyFundingPlan conn ym FundAll)
     pure (Just ("Funded " <> Text.pack (show n) <> " recurring categories."))
+
+-- | @"rta"@ -> straight out of Ready to Assign; @"category:<id>"@ ->
+-- out of that category's own current-month assignment — see
+-- 'Domain.Budget.MoveSource'.
+parseMoveSource :: Text -> Maybe MoveSource
+parseMoveSource "rta" = Just MoveFromReadyToAssign
+parseMoveSource t = MoveFromCategory <$> (Text.stripPrefix "category:" t >>= parseCategoryId)
+
+-- | Parses\/validates every field of a 'MoveMoneyForm' in one place
+-- (Track UX Step UX-4) — a plain 'Either' chain, same shape as
+-- 'Api.Recurring.parseRecurringForm', since 'moveMoneyHandler' needs
+-- this *before* deciding whether to redirect, not inside an 'ActionM'
+-- that always re-renders @#budget-content@ on error.
+validateMoveForm :: MoveMoneyForm -> Either Text (MoveSource, CategoryId, PositiveCents)
+validateMoveForm form = do
+  source <- maybe (Left "Invalid move source.") Right (parseMoveSource form.moveFrom)
+  targetCid <- maybe (Left "Unknown category.") Right (parseCategoryId form.moveToCategoryId)
+  amt <- maybe (Left "Invalid amount.") Right (parsePositiveEuros form.moveAmount)
+  posAmt <- first domainErrorText (mkPositiveCents amt)
+  pure (source, targetCid, posAmt)
+
+-- | A plain HTTP redirect — see 'Api.Recurring.redirectTo' (duplicated
+-- here rather than shared, same reasoning 'Api.Recurring''s own module
+-- header gives for a small, self-contained helper).
+redirectTo :: Text -> ServerError
+redirectTo location = err303 {errHeaders = [("Location", TextEncoding.encodeUtf8 location)]}
+
+-- | "Cover from another category" \/ "Move to category"
+-- (Track UX Step UX-4, 'Domain.Budget.planMoveMoney'\/
+-- 'Db.Assignment.moveAssignment'). Unlike every other mutation on this
+-- page, a successful move's re-render depends on @moveReturnTo@
+-- (allowlisted to exactly @Just "/transactions"@, the one other page
+-- this drawer can be opened from — anything else, including
+-- 'Nothing', falls back to @#budget-content@): a bare
+-- 'Api.Monad.ConnM' has no 'Control.Monad.Except.MonadError' instance
+-- to redirect from, so 'runMove' decides *within* the one
+-- 'withConnEnv' checkout (Track B §1.4 — one pool checkout per
+-- request) whether a redirect is even called for, returning
+-- @Right Nothing@ when it is (handled by 'throwError'\/'redirectTo'
+-- back in 'AppM', the only layer that can actually redirect) or
+-- @Right (Just html)@ with the already-rendered @#budget-content@
+-- fragment — rendered on that *same* connection — otherwise. An error
+-- always renders @#budget-content@ in place, never a redirect.
+moveMoneyHandler :: Maybe Text -> MoveMoneyForm -> AppM (Html ())
+moveMoneyHandler hx form = do
+  ym <- resolveViewedMonth (Just form.moveMonth)
+  outcome <- withConnEnv (runMove ym)
+  case outcome of
+    Left html -> pure html
+    Right Nothing -> throwError (redirectTo "/transactions")
+    Right (Just html) -> pure html
+  where
+    runMove ym = case validateMoveForm form of
+      Left msg -> Left <$> renderFragment hx ym (Just msg) Nothing
+      Right (source, targetCid, posAmt) -> do
+        result <- db (\conn -> Db.moveAssignment conn ym source targetCid posAmt)
+        case result of
+          Left domainErr -> Left <$> renderFragment hx ym (Just (domainErrorText domainErr)) Nothing
+          Right ()
+            | form.moveReturnTo == Just "/transactions" -> pure (Right Nothing)
+            | otherwise -> Right . Just <$> renderFragment hx ym Nothing Nothing
 
 -- | Every handler renders back through this, on the one checked-out
 -- 'Db.Handle.DbConn'. A plain (non-HTMX) request gets a full page
