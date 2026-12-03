@@ -42,6 +42,14 @@ default-extensions:
 - DerivingVia
 - DeriveAnyClass
 - OverloadedRecordDot
+- BlockArguments
+- LambdaCase
+- MultiWayIf
+- ViewPatterns
+- StandaloneDeriving
+- PatternSynonyms
+- RecordWildCards
+- FunctionalDependencies
 
 ghc-options:
 - -Wall
@@ -58,6 +66,7 @@ ghc-options:
 library:
   source-dirs: src
   dependencies:
+  - base16-bytestring # Domain.Import.sha256Hex: hex-encode the SHA-256 digest without a hand-rolled loop
   - bytestring
   - containers
   - cookie            # Web.Cookie.parseCookies: RFC 6265 Cookie header parsing in Api.Middleware
@@ -66,6 +75,7 @@ library:
   - directory        # XDG data path for the default DB file
   - envparse
   - filepath
+  - groups            # Domain.Algebra/Domain.Calendar/Domain.Percentage: Group/Abelian instances (Cents, Months, BasisPoints)
   - http-api-data     # Web.FormUrlEncoded (FromForm) for HTMX forms
   - http-types        # Api.Middleware: Host/Origin/Cookie header handling
   - lucid
@@ -76,12 +86,13 @@ library:
   - servant-server    # also re-exports the bare "Servant" convenience module every Api.* imports
   - sqlite-simple
   - time
+  - torsor            # Domain.Algebra/Domain.Calendar: Torsor YearMonth Months, Torsor Balance Cents
   - uuid
   - vault             # Api.Middleware/Api.Import: caches one multipart parse per request
   - wai
   - wai-app-static
   - wai-extra         # Network.Wai.Parse.parseRequestBodyEx: multipart /import uploads + CSRF
-  - xml-conduit       # Text.XML.parseLBS: pure CAMT.053 XML parsing, no TemplateHaskell
+  - xml-conduit       # Text.XML.parseLBS/Text.XML.Cursor: pure CAMT.053 XML parsing, no TemplateHaskell
 
 executables:
   bucktracker-exe:
@@ -128,3 +139,5 @@ tests:
     - servant-server  # Api.MonadSpec: runHandler, to unwrap AppM/Handler down to IO for ActionM/runConnMutation tests
     - async      # AUDIT-33: concurrently_ for multi-threaded WAL contention tests
     - temporary  # AUDIT-33: withSystemTempDirectory, race-free vs. openTempFile+removeFile+createDirectory
+    - groups     # Domain.AlgebraSpec/Domain.CalendarSpec/Domain.PercentageSpec: Group/Abelian law properties
+    - torsor     # Domain.AlgebraSpec/Domain.CalendarSpec: Torsor law properties

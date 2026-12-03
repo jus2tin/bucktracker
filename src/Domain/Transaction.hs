@@ -16,7 +16,7 @@ module Domain.Transaction
   , unsafeReconstructTransaction
   ) where
 
-import Data.List.NonEmpty (NonEmpty, toList)
+import Data.List.NonEmpty (NonEmpty)
 import Data.Text (Text)
 import Data.Time (Day)
 import Domain.Error (DomainError (..))
@@ -83,30 +83,38 @@ data Transaction = Transaction
   } deriving stock (Eq, Show)
 
 instance HasField "id" Transaction TransactionId where
+  {-# INLINE getField #-}
   getField Transaction {_txId = x} = x
 
 instance HasField "accountId" Transaction AccountId where
+  {-# INLINE getField #-}
   getField Transaction {_txAccount = x} = x
 
 instance HasField "date" Transaction Day where
+  {-# INLINE getField #-}
   getField Transaction {_txDate = x} = x
 
 instance HasField "payee" Transaction Text where
+  {-# INLINE getField #-}
   getField Transaction {_txPayee = x} = x
 
 instance HasField "status" Transaction TransactionStatus where
+  {-# INLINE getField #-}
   getField Transaction {_txStatus = x} = x
 
 instance HasField "categorization" Transaction Categorization where
+  {-# INLINE getField #-}
   getField Transaction {_txCategorization = x} = x
 
 instance HasField "importHash" Transaction (Maybe ImportHash) where
+  {-# INLINE getField #-}
   getField Transaction {_txImportHash = x} = x
 
 -- | Not a stored field: computed from 'transactionAmount' every time,
 -- so it can never drift from the lines/'Categorization' it's derived
 -- from.
 instance HasField "amount" Transaction Cents where
+  {-# INLINE getField #-}
   getField = transactionAmount
 
 -- | The total, signed effect of this transaction on the account
@@ -115,7 +123,7 @@ instance HasField "amount" Transaction Cents where
 -- 3), because there's no separate total for it to drift from.
 transactionAmount :: Transaction -> Cents
 transactionAmount tx = case tx.categorization of
-  Categorized ls         -> mconcat (map (.amount) (toList ls))
+  Categorized ls         -> foldMap (.amount) ls
   Inflow amount          -> amount
   TransferLeg _ _ amount -> amount
 

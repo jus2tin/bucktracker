@@ -35,9 +35,11 @@ import Data.List.NonEmpty (toList)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
+import Data.Traversable (mapAccumL)
 import Domain.Account (Account, isOnBudget)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (MoveRequiresDistinctCategories))
+import Domain.Id (IdMap, emptyIdMap, findWithDefaultId, fromListId)
 import Domain.Transaction
   ( Categorization (..)
   , Transaction
@@ -207,7 +209,7 @@ readyToAssign rtaCarriedIn accounts month' assignments txs =
 budgetBalancesAccounts
   :: [Account] -> [CategoryMonth] -> Cents -> [Transaction] -> Bool
 budgetBalancesAccounts accounts categoryMonths rta txs =
-  onBudgetBalanceTotal accounts txs == mconcat (map available categoryMonths) <> rta
+  onBudgetBalanceTotal accounts txs == foldMap available categoryMonths <> rta
 
 -- | One month's rollover-folded budget state: every tracked category's
 -- 'CategoryMonth' (after applying the carry it actually received from
@@ -220,6 +222,28 @@ data MonthlyBudget = MonthlyBudget
   , readyToAssign  :: Cents
   } deriving stock (Eq, Show)
 
+-- | One ledger's worth of pre-bucketed per-month deltas (MOD-1):
+-- strict (under 'StrictData') unpacked fields instead of the lazy
+-- @(Map, Map)@ pair 'rolloverMonths' used to accumulate through its own
+-- @foldl'@ — a bare tuple accumulator only forces its outer constructor
+-- to WHNF on every step, never the 'Map's inside it, so the un-forced
+-- @Map.insertWith@ thunks used to pile up one per transaction instead
+-- of being evaluated as they're built.
+data LedgerBuckets = LedgerBuckets
+  { ledgerSpending :: !(Map (YearMonth, CategoryId) Cents)
+  , ledgerInflow   :: !(Map YearMonth Cents)
+  }
+
+-- | What carries from one month's rollover into the next (MOD-1): each
+-- category's already-'nextCarriedIn' carry, kept in a lean 'IdMap'
+-- instead of rebuilding a @Map CategoryId CategoryMonth@ (the *whole*
+-- previous month's rows) from scratch on every step, and Ready to
+-- Assign's own carry-in as a plain scalar.
+data RolloverCarry = RolloverCarry
+  { carryIndex :: !(IdMap CategoryId Cents)
+  , rtaCarry   :: !Cents
+  }
+
 -- | Folds the YNAB month rollover (DECISIONS.md §3, "Categories &
 -- months") across a whole sequence of months, for every tracked
 -- category: each month's per-category carry ('nextCarriedIn') and
@@ -231,7 +255,9 @@ data MonthlyBudget = MonthlyBudget
 --
 -- @months@ must already be in ascending chronological order — this
 -- doesn't re-sort or deduplicate it, it just folds left to right, one
--- rollover per step. The very first month starts fresh: every
+-- rollover per step via 'Data.Traversable.mapAccumL' (MOD-1, replacing
+-- a @reverse . foldl'@ that built its history newest-first purely to
+-- reverse it back afterwards). The very first month starts fresh: every
 -- category's carry and the Ready to Assign carry-in are both
 -- 'zeroCents', since there's no "month 0" to carry in from. @txs@ and
 -- @assignments@ can safely span more than just @months@ (every lookup
@@ -241,16 +267,15 @@ data MonthlyBudget = MonthlyBudget
 -- AUDIT-31: @assignments@ and @txs@ are each bucketed into 'Map's
 -- exactly once before the month fold starts — assignments by
 -- @(YearMonth, CategoryId)@ and by @YearMonth@ alone; transactions into
--- per-@(YearMonth, CategoryId)@ spending and per-@YearMonth@ inflow
--- buckets, both restricted to on-budget accounts — so the fold itself
--- is @O(M * C * log(M * C))@ map lookups instead of re-scanning all of
--- @assignments@\/@txs@ for every @(month, category)@ pair (@O((A+T) *
--- log(A+T) + M * C * log(M * C))@ overall). Produces byte-identical
--- results to the equivalent naive 'buildCategoryMonth'\/'readyToAssign'
--- calls this replaces.
+-- a single strict 'LedgerBuckets' (MOD-1), both restricted to on-budget
+-- accounts — so the fold itself is @O(M * C * log(M * C))@ map lookups
+-- instead of re-scanning all of @assignments@\/@txs@ for every @(month,
+-- category)@ pair (@O((A+T) * log(A+T) + M * C * log(M * C))@
+-- overall). Produces byte-identical results to the equivalent naive
+-- 'buildCategoryMonth'\/'readyToAssign' calls this replaces.
 rolloverMonths
   :: [Account] -> [CategoryId] -> [YearMonth] -> [Assignment] -> [Transaction] -> [MonthlyBudget]
-rolloverMonths accounts categoryIds months assignments txs = reverse (foldl' step [] months)
+rolloverMonths accounts categoryIds months assignments txs = snd (mapAccumL stepRollover initialCarry months)
   where
     onBudgetIds = Set.fromList [a.id | a <- accounts, isOnBudget a]
 
@@ -268,45 +293,51 @@ rolloverMonths accounts categoryIds months assignments txs = reverse (foldl' ste
     -- 'Inflow' total, both restricted to on-budget accounts in one pass
     -- over @txs@ — mirrors 'categoryActivity'\/'accountInflows' exactly,
     -- just bucketed once instead of re-filtered on every call.
-    (spendingIndex, inflowIndex) = foldl' bucketTx (Map.empty, Map.empty) txs
+    buckets :: LedgerBuckets
+    buckets = foldl' bucketTx (LedgerBuckets Map.empty Map.empty) txs
 
-    bucketTx acc@(spending, inflow) tx
+    bucketTx acc@(LedgerBuckets spending inflow) tx
       | not (Set.member tx.accountId onBudgetIds) = acc
       | otherwise = case tx.categorization of
           Categorized ls ->
-            ( foldl' (\m l -> Map.insertWith (<>) (txMonth, l.categoryId) l.amount m) spending (toList ls)
-            , inflow
-            )
-          Inflow amount  -> (spending, Map.insertWith (<>) txMonth amount inflow)
+            LedgerBuckets
+              (foldl' (\m l -> Map.insertWith (<>) (txMonth, l.categoryId) l.amount m) spending (toList ls))
+              inflow
+          Inflow amount  -> LedgerBuckets spending (Map.insertWith (<>) txMonth amount inflow)
           TransferLeg {} -> acc
       where
         txMonth = dayToYearMonth tx.date
 
-    step [] month' = [buildMonth month' Map.empty zeroCents]
-    step history@(prevMonth : _) month' =
-      buildMonth month' prevCarryIndex (rtaCarriedInFrom prevMonth) : history
+    initialCarry :: RolloverCarry
+    initialCarry = RolloverCarry emptyIdMap zeroCents
+
+    -- 'Data.Traversable.mapAccumL''s step: thread 'RolloverCarry'
+    -- forward across @months@ (ascending), emitting each month's
+    -- 'MonthlyBudget' as we go — no @reverse@ needed afterwards, since
+    -- 'mapAccumL' already preserves the input list's order.
+    stepRollover carry month' = (nextCarry, mb)
       where
-        prevCarryIndex = Map.fromList [ (cm.categoryId, cm) | cm <- prevMonth.categoryMonths ]
+        mb = buildMonth month' carry
+        nextCarry = RolloverCarry
+          { carryIndex = fromListId [ (cm.categoryId, nextCarriedIn cm) | cm <- mb.categoryMonths ]
+          , rtaCarry   = mb.readyToAssign <> foldMap ((.rtaAdjustment) . rolloverCategoryMonth) mb.categoryMonths
+          }
 
-    rtaCarriedInFrom prevMonth =
-      prevMonth.readyToAssign
-        <> mconcat (map ((.rtaAdjustment) . rolloverCategoryMonth) prevMonth.categoryMonths)
-
-    buildMonth month' prevCarryIndex rtaCarriedIn = MonthlyBudget
+    buildMonth month' carry = MonthlyBudget
       { month          = month'
       , categoryMonths =
           [ CategoryMonth
               { categoryId = cid
               , month      = month'
               , assigned   = Map.findWithDefault zeroCents (month', cid) assignedByCategoryIndex
-              , activity   = Map.findWithDefault zeroCents (month', cid) spendingIndex
-              , carriedIn  = maybe zeroCents nextCarriedIn (Map.lookup cid prevCarryIndex)
+              , activity   = Map.findWithDefault zeroCents (month', cid) buckets.ledgerSpending
+              , carriedIn  = findWithDefaultId zeroCents cid carry.carryIndex
               }
           | cid <- categoryIds
           ]
       , readyToAssign =
-          rtaCarriedIn
-            <> Map.findWithDefault zeroCents month' inflowIndex
+          carry.rtaCarry
+            <> Map.findWithDefault zeroCents month' buckets.ledgerInflow
             <> negateCents (Map.findWithDefault zeroCents month' assignedByMonthIndex)
       }
 

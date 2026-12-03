@@ -1,6 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
-
 -- | Transaction repository: insert, read, update, reconcile and delete
 -- for all three 'Domain.Transaction.Categorization' kinds, including
 -- the shared-'Domain.Types.TransferId' bookkeeping a transfer's two
@@ -16,11 +13,6 @@
 -- every function here takes the opaque 'DbConn' instead, unwrapping it
 -- exactly once before delegating to the real, @Connection@-based
 -- implementation.
---
--- 'DuplicateRecordFields'\/'NoFieldSelectors' (Track UX Step UX-1):
--- 'AccountStripItem' is a plain, non-invariant DTO, whose @clearedBalance@
--- field would otherwise collide with the imported 'Domain.Budget.clearedBalance'
--- function of the same name.
 module Db.Transaction
   ( insertInflow
   , insertInflowInTx
@@ -48,7 +40,6 @@ module Db.Transaction
   , loadAccountsStripSnapshot
   ) where
 
-import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty)
 import Data.Text (Text)
 import Data.Time (Day)
@@ -61,8 +52,7 @@ import qualified Db.Transaction.Query as Query
 import Db.Transaction.Row (CorruptRow (..))
 import qualified Db.Transaction.Write as Write
 import Db.Tx (withReadSnapshot)
-import Domain.Account (Account, isArchived, isOnBudget)
-import Domain.Budget (accountBalance, clearedBalance)
+import Domain.Account (Account, AccountStripItem (..), buildAccountsStrip)
 import Domain.Category (Category)
 import Domain.Error (DomainError)
 import Domain.Transaction (Transaction, TransactionLine)
@@ -71,9 +61,8 @@ import Domain.Types
   , Cents
   , ImportHash
   , TransactionId
-  , TransactionStatus (Uncleared)
+  , TransactionStatus
   , YearMonth
-  , zeroCents
   )
 
 getTransaction :: DbConn -> TransactionId -> IO (Maybe Transaction)
@@ -190,48 +179,12 @@ loadTransactionsPage conn ym = withReadSnapshot (unwrapDbConn conn) $ do
   categories <- Category.listCategories conn
   pure (txs, accounts, categories)
 
--- | One account's row in the persistent Accounts Strip (Track UX Step
--- UX-1, @docs/phases/phase-02-hardening-and-forecasting.md@ lines
--- 251-261): the account itself alongside its live
--- 'Domain.Budget.accountBalance'\/'clearedBalance' and how many of its
--- own transactions are still 'Domain.Types.Uncleared'. A plain DTO, not
--- an invariant-bearing domain type — see the module header's
--- 'NoFieldSelectors' note.
-data AccountStripItem = AccountStripItem
-  { account        :: Account
-  , balance        :: Cents
-  , clearedBalance :: Cents
-  , unclearedCount :: Int
-  } deriving stock (Eq, Show)
-
--- | Lives here, not in "Db.Account", for the same reason
--- 'loadAccountsSnapshot' does: "Db.Transaction.Write" already depends on
--- "Db.Account", so "Db.Account" depending back on this facade for
--- 'listAllTransactions' (needed to compute each account's live balance
--- via 'Domain.Budget.accountBalance'\/'clearedBalance') would be
--- circular — flagged for Carbon to fold into the Track UX handoff.
---
--- Order: active on-budget accounts, then active tracking accounts,
--- then archived accounts but only those that still carry a non-zero
--- balance (an archived, already-zeroed-out account has nothing left to
--- show here) — matching 'Domain.Account''s own account-type grouping.
--- 'sortOn' is stable, so within each group accounts keep
--- 'Db.Account.listAccounts''s own id order.
+-- | 'Domain.Account.AccountStripItem' re-exported for Track UX Step
+-- UX-1's callers. Lives in "Domain.Account" now (MOD-1, not here): see
+-- 'Domain.Account.buildAccountsStrip' for the actual pure computation
+-- and ordering this just loads a snapshot for.
 loadAccountsStripSnapshot :: DbConn -> IO [AccountStripItem]
 loadAccountsStripSnapshot conn = withReadSnapshot (unwrapDbConn conn) $ do
   accounts <- Account.listAccounts conn
   txs <- listAllTransactions conn
-  let items = [ toStripItem a txs | a <- accounts ]
-  pure (sortOn stripRank (filter isRelevant items))
-  where
-    toStripItem a txs = AccountStripItem
-      { account        = a
-      , balance        = accountBalance a.id txs
-      , clearedBalance = clearedBalance a.id txs
-      , unclearedCount = length [ () | tx <- txs, tx.accountId == a.id, tx.status == Uncleared ]
-      }
-    isRelevant item = not (isArchived item.account) || item.balance /= zeroCents
-    stripRank item
-      | isArchived item.account = 2 :: Int
-      | isOnBudget item.account = 0
-      | otherwise = 1
+  pure (buildAccountsStrip accounts txs)

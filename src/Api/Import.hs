@@ -349,7 +349,7 @@ commitSteps env req conn accounts categories stripItems = do
           let ctaHtml = case qualifyingDays of
                 [] -> mempty
                 (d : ds) -> paydayCtaIfPositive (dayToYearMonth (foldl' max d ds)) budgets
-              nudgeHtml = mconcat (map (nudgeBannerForTouchedMonth env budgetCategories budgets) touchedByMonth)
+              nudgeHtml = foldMap (nudgeBannerForTouchedMonth env budgetCategories budgets) touchedByMonth
           pure (ctaHtml, nudgeHtml)
       pure
         ( htmlResponse

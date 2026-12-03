@@ -410,7 +410,7 @@ transactionCrudSpec = around withTestDbConn $
       let lines' = TransactionLine cat.id (cents (-3000)) :| []
           ghostAccount = AccountId 999999
       result <- insertSpending conn ghostAccount (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' Nothing
-      result `shouldBe` Left (UnknownAccountId 999999)
+      result `shouldBe` Left (UnknownAccountId (AccountId 999999))
       existing <- listTransactionsForAccount conn ghostAccount
       existing `shouldBe` []
 
@@ -418,7 +418,7 @@ transactionCrudSpec = around withTestDbConn $
       from <- insertAccount conn "Checking Account" Checking "" >>= expectRight
       let ghostAccount = AccountId 999999
       result <- insertTransfer conn (from.id, ghostAccount) (fromGregorian 2026 1 10) Uncleared (cents 1000)
-      result `shouldBe` Left (UnknownAccountId 999999)
+      result `shouldBe` Left (UnknownAccountId (AccountId 999999))
       existing <- listTransactionsForAccount conn from.id
       existing `shouldBe` []
 
@@ -434,7 +434,7 @@ transactionCrudSpec = around withTestDbConn $
     it "insertInflow on an unknown account id returns Left (UnknownAccountId _) instead of throwing, without adding rows (AUDIT-22)" $ \conn -> do
       let ghostAccount = AccountId 999999
       result <- insertInflow conn ghostAccount (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) Nothing
-      result `shouldBe` Left (UnknownAccountId 999999)
+      result `shouldBe` Left (UnknownAccountId (AccountId 999999))
       existing <- listTransactionsForAccount conn ghostAccount
       existing `shouldBe` []
 

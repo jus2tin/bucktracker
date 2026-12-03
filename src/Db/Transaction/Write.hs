@@ -43,7 +43,7 @@ import Domain.Transaction
   , unsafeReconstructTransaction
   )
 import Domain.Types
-  ( AccountId (AccountId)
+  ( AccountId
   , CategoryId
   , Cents
   , ImportHash
@@ -344,10 +344,8 @@ requireAccount :: Connection -> AccountId -> ExceptT DomainError IO Account
 requireAccount conn aid = do
   maybeAcc <- liftIO (getAccount (wrapDbConn conn) aid)
   case maybeAcc of
-    Nothing -> throwError (UnknownAccountId rawId)
+    Nothing -> throwError (UnknownAccountId aid)
     Just acc -> pure acc
-  where
-    AccountId rawId = aid
 
 -- | Like 'requireAccount', but also rejects an account that exists but
 -- is already archived (AUDIT-22) — the default for a brand new write
