@@ -28,9 +28,9 @@ import Db.Category (listCategories)
 import Db.Handle (DbConn, unwrapDbConn, wrapDbConn)
 import qualified Db.Transaction as Transaction
 import Db.Tx (ReadTx, WriteTx, readTxConn, withReadTx, withWriteTxE, writeTxConn)
-import Domain.Account (Account)
+import Domain.Account (Account, isOnBudget)
 import Domain.Category (Category, isArchivedCategory)
-import Domain.Error (DomainError (ArchivedCategory))
+import Domain.Error (DomainError (ArchivedCategory, CategorizedTransactionRequiresOnBudgetAccount))
 import Domain.Id (IdSet, fromListIdSet, memberIdSet)
 import Domain.Import (DuplicateStatus (..), ImportedRow (..))
 import Domain.Transaction (Transaction, TransactionLine (TransactionLine), transactionAmount)
@@ -207,11 +207,11 @@ data CommitRowInput = CommitRowInput
 -- Returns @(importedCount, skippedCount)@ on success.
 commitImportBatch :: DbConn -> AccountId -> [CommitRowInput] -> IO (Either DomainError (Int, Int))
 commitImportBatch dbConn targetAccountId rows = withWriteTxE (unwrapDbConn dbConn) $ \tx -> do
-  _ <- Transaction.requireActiveAccountTx tx targetAccountId
+  targetAcc <- Transaction.requireActiveAccountTx tx targetAccountId
   categories <- liftIO (listCategories (wrapDbConn (writeTxConn tx)))
   let activeCategoryIds = fromListIdSet [c.id | c <- categories, not (isArchivedCategory c)]
   existingHashes <- liftIO (fetchExistingHashes (writeTxConn tx) targetAccountId)
-  (imported, _) <- foldM (commitOneRow tx targetAccountId activeCategoryIds) (0, existingHashes) rows
+  (imported, _) <- foldM (commitOneRow tx targetAcc activeCategoryIds) (0, existingHashes) rows
   pure (imported, length rows - imported)
 
 fetchExistingHashes :: Connection -> AccountId -> IO (Set.Set ImportHash)
@@ -226,36 +226,43 @@ fetchExistingHashes conn aid = do
 -- 'Domain.Error.ArchivedCategory' check for 'CommitCategory' is now a
 -- pure 'memberIdSet' probe against the once-fetched active set
 -- (MOD-2), rather than 'commitImportBatch''s old per-row,
--- freshly-re-fetched 'Db.Category.listCategories' read.
+-- freshly-re-fetched 'Db.Category.listCategories' read. Takes the
+-- whole already-validated @targetAcc@ (not just its id, MOD2-01): a
+-- 'CommitCategory' row also needs 'isOnBudget' on it, enforcing
+-- Invariant 1 (DECISIONS.md §3/§7) the same way
+-- 'Db.Transaction.insertSpending' does on the non-import path — an
+-- import batch targeting a 'Domain.Types.Tracking' account must not be
+-- able to create categorized activity Invariant 1 forbids there.
 commitOneRow
   :: WriteTx
-  -> AccountId
+  -> Account
   -> IdSet CategoryId
   -> (Int, Set.Set ImportHash)
   -> CommitRowInput
   -> ExceptT DomainError IO (Int, Set.Set ImportHash)
-commitOneRow tx targetAccountId activeCategoryIds (imported, hashes) row
+commitOneRow tx targetAcc activeCategoryIds (imported, hashes) row
   | Set.member (criHash row) hashes = pure (imported, hashes)
   | otherwise = case criAction row of
       CommitInflow -> do
         _ <-
           liftIO
             ( Transaction.insertInflowRowsTx
-                tx targetAccountId (criDay row) (criPayee row) Cleared (criAmount row) (Just (criHash row))
+                tx targetAcc.id (criDay row) (criPayee row) Cleared (criAmount row) (Just (criHash row))
             )
         pure (imported + 1, Set.insert (criHash row) hashes)
       CommitCategory cid -> do
+        unless (isOnBudget targetAcc) (throwError CategorizedTransactionRequiresOnBudgetAccount)
         unless (memberIdSet cid activeCategoryIds) (throwError ArchivedCategory)
         _ <-
           liftIO
             ( Transaction.insertSpendingRowsTx
-                tx targetAccountId (criDay row) (criPayee row) Cleared (TransactionLine cid (criAmount row) :| [])
+                tx targetAcc.id (criDay row) (criPayee row) Cleared (TransactionLine cid (criAmount row) :| [])
                 (Just (criHash row))
             )
         pure (imported + 1, Set.insert (criHash row) hashes)
       CommitTransfer _otherAccountId (Just existingLegId) -> do
         changed <-
-          liftIO (Transaction.attachImportHash (wrapDbConn (writeTxConn tx)) targetAccountId existingLegId (criHash row))
+          liftIO (Transaction.attachImportHash (wrapDbConn (writeTxConn tx)) targetAcc.id existingLegId (criHash row))
         pure
           ( if changed then imported + 1 else imported
           , if changed then Set.insert (criHash row) hashes else hashes
@@ -272,8 +279,8 @@ commitOneRow tx targetAccountId activeCategoryIds (imported, hashes) row
         -- whole-batch @targetAccountId@ check.
         let (fromAccountId, toAccountId, transferAmount, legHashes)
               | criAmount row < zeroCents =
-                  (targetAccountId, otherAccountId, negateCents (criAmount row), (Just (criHash row), Nothing))
-              | otherwise = (otherAccountId, targetAccountId, criAmount row, (Nothing, Just (criHash row)))
+                  (targetAcc.id, otherAccountId, negateCents (criAmount row), (Just (criHash row), Nothing))
+              | otherwise = (otherAccountId, targetAcc.id, criAmount row, (Nothing, Just (criHash row)))
         in do
              _ <-
                ExceptT

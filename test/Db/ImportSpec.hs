@@ -7,9 +7,9 @@ import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
 import Db.Import (CommitAction (..), CommitRowInput (..), classifyDuplicates, commitImportBatch)
 import Db.Setup (expectRight, withTestDbConn)
 import qualified Db.Transaction as Db
-import Domain.Error (DomainError (ArchivedCategory))
+import Domain.Error (DomainError (ArchivedCategory, CategorizedTransactionRequiresOnBudgetAccount))
 import Domain.Import (DuplicateStatus (..), ImportedRow (..))
-import Domain.Types (AccountType (Checking), Cents, ImportHash (ImportHash), TransactionStatus (Cleared), cents)
+import Domain.Types (AccountType (Checking, Tracking), Cents, ImportHash (ImportHash), TransactionStatus (Cleared), cents)
 import Test.Hspec
 
 spec :: Spec
@@ -120,6 +120,19 @@ spec = around withTestDbConn $ do
       result `shouldBe` (3, 0)
       txs <- Db.listTransactionsForAccount conn acc.id
       length txs `shouldBe` 3
+
+    it "MOD2-01: a CommitCategory row targeting a Tracking account rejects the whole batch (Invariant 1)" $ \conn -> do
+      tracking <- insertAccount conn "Investments" Tracking "" >>= expectRight
+      group <- insertCategoryGroup conn "Groceries" >>= expectRight
+      cat <- insertCategory conn group.id "Supermarket" >>= expectRight
+      let fresh = CommitRowInput (fromGregorian 2026 11 16) (cents (-500)) "Lunch" (ImportHash "track-a") CommitInflow
+          categorized = CommitRowInput (fromGregorian 2026 11 17) (cents (-100)) "Snack" (ImportHash "track-b") (CommitCategory cat.id)
+      result <- commitImportBatch conn tracking.id [fresh, categorized]
+      result `shouldBe` Left CategorizedTransactionRequiresOnBudgetAccount
+      -- the whole batch rolled back, including the row that would
+      -- otherwise have succeeded on its own
+      txs <- Db.listTransactionsForAccount conn tracking.id
+      txs `shouldBe` []
 
     it "AUDIT-23: a category archived after preview but before commit rolls back the whole batch, not just that row" $ \conn -> do
       acc <- insertAccount conn "Checking" Checking "" >>= expectRight

@@ -34,6 +34,22 @@ spec = describe "Cli.cliParserInfo" $ do
   it "rejects a non-numeric --port" $
     isParseFailure ["--port", "notanumber"] `shouldBe` True
 
+  it "MOD2-02: rejects --port 0 (below the valid 1-65535 range)" $
+    isParseFailure ["--port", "0"] `shouldBe` True
+
+  it "MOD2-02: rejects --port 99999 (above the valid 1-65535 range)" $
+    isParseFailure ["--port", "99999"] `shouldBe` True
+
+  it "MOD2-02: rejects an empty --db-path" $
+    isParseFailure ["--db-path", ""] `shouldBe` True
+
+  it "MOD2-04: parses the explicit 'serve' command as Serve" $
+    parse ["serve"] `shouldBe` Just (Cmd Serve Nothing Nothing)
+
+  it "MOD2-04: parses 'serve' alongside --port/--db-path overrides" $
+    parse ["serve", "--port", "9090", "--db-path", "/tmp/x.db"]
+      `shouldBe` Just (Cmd Serve (Just 9090) (Just "/tmp/x.db"))
+
 parse :: [String] -> Maybe Cmd
 parse args = getParseResult (execParserPure defaultPrefs cliParserInfo args)
 
