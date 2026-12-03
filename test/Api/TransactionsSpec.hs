@@ -5,6 +5,7 @@ import Data.Bifunctor (bimap)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as LBS
+import qualified Data.Text.Encoding.Error as TextEncodingError
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
 import Data.Time (getCurrentTime, showGregorian, utctDay)
@@ -880,6 +881,26 @@ spec = withTestApp $ do
       afterward <- get (BS8.pack ("/budget?month=" <> month))
       liftIO (bodyContains "avail-pill avail-neg" afterward `shouldBe` False)
 
+  describe "[Clear filters] preserves the viewed month (UX4-05)" $
+    it "links to /transactions?month=YYYY-MM instead of resetting to today's month" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("inflowAccountId", "1"), ("inflowDate", "2026-06-15"), ("inflowPayee", "June Salary"), ("inflowAmount", "100.00")]
+      response <- get "/transactions?month=2026-06&account=1"
+      liftIO (bodyContains "[Clear filters]" response `shouldBe` True)
+      liftIO (bodyContains "href=\"/transactions?month=2026-06\">[Clear filters]</a>" response `shouldBe` True)
+
+  describe "Smart Form Defaults (Track UX Step UX-5)" $
+    it "defaults the primary Checking account first in create forms, even when a Savings account has a lower AccountId" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Savings"), ("accountType", "savings")]
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      response <- get "/transactions"
+      case (indexOfSubstring ">Checking<" response, indexOfSubstring ">Savings<" response) of
+        (Just checkingIndex, Just savingsIndex) -> liftIO (checkingIndex < savingsIndex `shouldBe` True)
+        _ -> liftIO (expectationFailure "expected both account names to appear in the response")
+
 -- | A spending form post with a single split line.
 singleLineSpending :: String -> String -> String -> String -> [(String, String)]
 singleLineSpending day accountId categoryId amount =
@@ -892,3 +913,16 @@ singleLineSpending day accountId categoryId amount =
 
 countOccurrences :: TL.Text -> SResponse -> Int
 countOccurrences needle = fromIntegral . TL.count needle . TLE.decodeUtf8 . simpleBody
+
+-- | The lowest index at which @needle@ starts in @response@'s decoded
+-- body, if it appears at all — see 'Api.BudgetSpec''s own copy (used
+-- there to check which of two group names renders first after a
+-- reorder; here, which of two account names renders first in a
+-- picker).
+indexOfSubstring :: String -> SResponse -> Maybe Int
+indexOfSubstring needle response = TL.pack needle `substringIndex` decodedBody
+  where
+    decodedBody = TLE.decodeUtf8With TextEncodingError.lenientDecode (simpleBody response)
+    substringIndex n h = case TL.breakOn n h of
+      (prefix, suffix) | not (TL.null suffix) -> Just (fromIntegral (TL.length prefix))
+      _ -> Nothing

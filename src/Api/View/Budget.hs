@@ -193,7 +193,7 @@ groupNameFor groups gid = case filter ((== gid) . (.id)) groups of
 budgetTable :: CsrfToken -> YearMonth -> [CategoryGroup] -> [Category] -> [CategoryMonth] -> Cents -> Html ()
 budgetTable csrf ym groups categories categoryMonths rta =
   div_ [class_ "table-wrapper", tabindex_ "0", role_ "region", ariaLabel_ "Budget categories"] $
-    table_ $ do
+    table_ [class_ "ledger-table"] $ do
       thead_ $
         tr_ $ do
           th_ "Category"

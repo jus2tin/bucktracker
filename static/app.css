@@ -2,6 +2,25 @@
    already style for us. Lives in /static (not an inline <style> in
    Api.Html.page) so a strict `style-src 'self'` CSP can allow it. */
 
+/* Step UX-5's own design tokens: the Available pills' three states
+   (avail-pos/-zero/-neg, Api.View.Budget.availableCell), the sticky
+   ledger header/RTA bar background, and the one non-Pico warning
+   color .banner.warning needs (Pico has no semantic "warning" tone of
+   its own between its ins/del colors). light-dark() picks the right
+   warning shade for whichever of Pico's light/dark themes is active
+   without a separate prefers-color-scheme block. */
+:root {
+  --bt-row-pad-y: 0.4rem;
+  --bt-sticky-bg: var(--pico-background-color);
+  --bt-avail-pos: var(--pico-ins-color);
+  --bt-avail-pos-bg: color-mix(in oklab, var(--pico-ins-color) 16%, transparent);
+  --bt-avail-zero: var(--pico-muted-color);
+  --bt-avail-zero-bg: color-mix(in oklab, var(--pico-muted-color) 14%, transparent);
+  --bt-avail-neg: var(--pico-del-color);
+  --bt-avail-neg-bg: color-mix(in oklab, var(--pico-del-color) 18%, transparent);
+  --bt-warn-color: light-dark(#9a5b00, #f0b44c);
+}
+
 /* HTMX's own boot-time indicator styles, normally injected as an
    inline <style> (includeIndicatorStyles: true) — also blocked by a
    strict style-src; disabled via <meta name="htmx-config"> in
@@ -43,6 +62,13 @@
 .banner.action {
   color: var(--pico-primary);
   border-inline-start-color: var(--pico-primary);
+}
+/* The Contextual Overspending Nudge (Track UX Step UX-4,
+   Api.View.Budget.overspendingNudgeBanner) — a warning, not an
+   error/success/action: nothing failed, but it's worth a glance. */
+.banner.warning {
+  color: var(--bt-warn-color);
+  border-inline-start-color: var(--bt-warn-color);
 }
 
 /* Horizontal month navigation bar on /budget and /transactions. Kept
@@ -97,8 +123,16 @@ ul.month-nav a:hover {
   border: 1px solid var(--pico-muted-border-color);
   border-inline-start-width: 0.25rem;
   border-radius: var(--pico-border-radius);
-  background-color: var(--pico-card-background-color);
+  background-color: var(--bt-sticky-bg);
   margin-block-end: var(--pico-spacing);
+  font-variant-numeric: tabular-nums;
+  /* Step UX-5: stays visible above a long /budget table as it scrolls,
+     same reasoning as table.ledger-table's own sticky thead th below —
+     one above the other (z-index 3 vs. 2), since the table's sticky
+     header scrolls in underneath it. */
+  position: sticky;
+  top: 0;
+  z-index: 3;
 }
 .rta-bar-label {
   margin: 0;
@@ -118,6 +152,39 @@ ul.month-nav a:hover {
 .rta-overassigned {
   border-inline-start-color: var(--pico-del-color);
   color: var(--pico-del-color);
+}
+
+/* The "Daily Check-In Triage" bar on /transactions (Track UX Step
+   UX-4, Api.View.Transactions.triageBar/triagePill) — a row of
+   actionable pill links, styled distinctly per modifier
+   (triage-uncleared/-overspent/-rta) so each reads as its own kind of
+   thing rather than three identical gray chips. */
+.triage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block-end: var(--pico-spacing);
+}
+.triage-pill {
+  display: inline-block;
+  padding: 0.25rem 0.65rem;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-decoration: none;
+  font-variant-numeric: tabular-nums;
+}
+.triage-uncleared {
+  color: var(--pico-primary);
+  background-color: color-mix(in oklab, var(--pico-primary) 14%, transparent);
+}
+.triage-overspent {
+  color: var(--bt-avail-neg);
+  background-color: var(--bt-avail-neg-bg);
+}
+.triage-rta {
+  color: var(--bt-avail-pos);
+  background-color: var(--bt-avail-pos-bg);
 }
 
 /* Inline category/group management drawer on /budget (Track UX Step
@@ -193,6 +260,51 @@ details.rename-toggle input[type="text"] {
   text-align: right;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+/* The /budget "Available" column's three states (Track UX Step UX-4/
+   UX-5, Api.View.Budget.availableCell) — a pill instead of plain text
+   so positive/zero/negative read at a glance, not just by (easy to
+   miss, and WCAG 1.4.1-unfriendly on its own) color alone. */
+.avail-pill {
+  display: inline-block;
+  padding: 0.12rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.avail-pos {
+  color: var(--bt-avail-pos);
+  background-color: var(--bt-avail-pos-bg);
+}
+.avail-zero {
+  color: var(--bt-avail-zero);
+  background-color: var(--bt-avail-zero-bg);
+}
+.avail-neg {
+  color: var(--bt-avail-neg);
+  background-color: var(--bt-avail-neg-bg);
+}
+
+/* Tighter row density and a sticky header on /budget's and
+   /transactions' own main tables (Step UX-5) — table.ledger-table on
+   both (Api.View.Budget.budgetTable, Api.View.Transactions
+   .transactionsTable). Sits inside .table-wrapper's own
+   overflow-x: auto, which is what makes "sticky to the wrapper's own
+   scroll, not the whole page" the right mental model here: real
+   page-level stickiness while scrolling the *page* past a tall table
+   would need the wrapper itself removed or made non-scrolling, which
+   isn't this ticket's scope. */
+table.ledger-table th,
+table.ledger-table td {
+  padding-block: var(--bt-row-pad-y);
+}
+table.ledger-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background-color: var(--bt-sticky-bg);
 }
 
 /* Lets a wide table scroll horizontally by keyboard or touch, instead
@@ -334,6 +446,28 @@ tr.tx-row:has(details.edit-toggle[open]) + tr.tx-edit-row {
   align-items: center;
   justify-content: flex-end;
   gap: 0.35rem;
+}
+/* Progressive disclosure (Step UX-5): a row's own trailing actions
+   stay faint until that row (or one of its own controls) actually has
+   attention — :focus-within/:hover cover mouse & keyboard, :has(details
+   [open]) keeps a row's actions visible while its own edit-toggle
+   panel is open (not just while the cursor happens to still be over
+   the row), and the touch/no-hover media query keeps them always at
+   full opacity for a touchscreen, which has no hover state to reveal
+   them with at all. */
+tr .row-actions {
+  opacity: 0.25;
+  transition: opacity 120ms ease;
+}
+tr:hover .row-actions,
+tr:focus-within .row-actions,
+tr:has(details[open]) .row-actions {
+  opacity: 1;
+}
+@media (hover: none) {
+  tr .row-actions {
+    opacity: 1;
+  }
 }
 details.edit-toggle {
   display: inline-block;
@@ -531,6 +665,14 @@ details.nav-more {
 details.nav-more > summary {
   inline-size: auto;
 }
+/* The Tools menu's own dropdown panel (Api.Html.navMoreMenu's
+   <ul>) — Pico CSS v2's .dropdown class already floats it; this just
+   makes sure it reads as a distinct surface against whatever's behind
+   it, consistent with every other floating/sticky surface here. */
+.nav-more > ul {
+  background-color: var(--pico-card-background-color);
+  border: 1px solid var(--pico-muted-border-color);
+}
 
 /* Active-page indicator in the top-level/Tools nav
    (Api.Html.topNavLink/navMoreMenu/toolsNavLink) — aria-current="page"
@@ -587,6 +729,19 @@ header nav details.nav-more.nav-more-active > summary {
   display: flex;
   flex-direction: column;
   gap: 0.1rem;
+}
+/* Step UX-5's own name for this same chip (.strip-acc already carries
+   it above — both classes sit on the one element, see
+   Api.View.Common.stripChip) — a light compact-card treatment so each
+   account reads as its own distinct chip inside the strip, instead of
+   floating directly on its background. */
+.account-chip {
+  padding: 0.3rem 0.6rem;
+  border-radius: var(--pico-border-radius);
+  background-color: var(--pico-card-background-color);
+}
+.strip-acc-balance {
+  font-variant-numeric: tabular-nums;
 }
 .strip-acc-link {
   display: inline-flex;

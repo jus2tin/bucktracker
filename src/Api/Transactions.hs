@@ -46,6 +46,7 @@ import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
 import Api.Form (ensure, hoistEither, hoistMaybe)
+import Api.Middleware (CsrfToken)
 import Api.Monad (ActionM, AppM, ConnM, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
 import Api.Money (parseNonZeroSignedEuros, parsePositiveEuros)
 import qualified Db.Account as Db
@@ -479,11 +480,18 @@ renderDefault hx (ym, filters) _ = renderFragment hx ym filters Nothing
 -- month\/account filter of its own to preserve.
 renderInflowOutcome :: Maybe Text -> (YearMonth, TransactionFilters) -> Maybe Text -> Either Text Day -> ConnM (Html ())
 renderInflowOutcome hx viewedCtx qas (Left msg) = withError hx viewedCtx qas msg
-renderInflowOutcome hx (ym, filters) qas (Right day) = do
-  cta <- paydayCtaFor day
+renderInflowOutcome hx (ym, filters) qas (Right day) =
   case qas of
-    Just "quick-add" -> renderQuickAddPanelWithCta Nothing (Just "Transaction added.") cta
-    _ -> renderFragmentWithCta hx ym filters Nothing cta
+    Just "quick-add" -> do
+      cta <- paydayCtaFor day
+      renderQuickAddPanelWithCta Nothing (Just "Transaction added.") cta
+    -- UX4-03/Step UX-5: the non-quick-add path used to also call
+    -- 'paydayCtaFor' here (its own 'Db.loadBudgetHistory' read) before
+    -- 'renderFragmentWithCta' loaded a *second*, separate snapshot for
+    -- the same request — 'PaydayCtaFor' instead defers to the one
+    -- snapshot 'renderFragmentWithCta' already needs for its own
+    -- triage bar\/viewed month.
+    _ -> renderFragmentWithCta hx ym filters Nothing (PaydayCtaFor day)
 
 -- | The Payday Allocation CTA (Track UX Step UX-3) for whichever month
 -- @day@ falls in — empty when that month's Ready to Assign isn't
@@ -502,11 +510,18 @@ paydayCtaFor day = do
 renderSpendingOutcome
   :: Maybe Text -> (YearMonth, TransactionFilters) -> Maybe Text -> Either Text (Day, NonEmpty CategoryId) -> ConnM (Html ())
 renderSpendingOutcome hx viewedCtx qas (Left msg) = withError hx viewedCtx qas msg
-renderSpendingOutcome hx (ym, filters) qas (Right (day, touchedCids)) = do
-  nudge <- overspendingNudgeFor day touchedCids
+renderSpendingOutcome hx (ym, filters) qas (Right (day, touchedCids)) =
   case qas of
-    Just "quick-add" -> renderQuickAddPanelWithCta Nothing (Just "Transaction added.") nudge
-    _ -> renderFragmentWithCta hx ym filters Nothing nudge
+    Just "quick-add" -> do
+      nudge <- overspendingNudgeFor day touchedCids
+      renderQuickAddPanelWithCta Nothing (Just "Transaction added.") nudge
+    -- UX4-03/Step UX-5: same reasoning as 'renderInflowOutcome' — the
+    -- non-quick-add path used to call 'overspendingNudgeFor' (its own
+    -- 'Db.loadBudgetHistory' read) *and* have 'renderFragmentWithCta'
+    -- load a second one right after, three snapshots total across one
+    -- POST \/transactions\/spending. 'SpendingNudgeFor' instead folds
+    -- the nudge into that one shared snapshot.
+    _ -> renderFragmentWithCta hx ym filters Nothing (SpendingNudgeFor day touchedCids)
 
 -- | The Contextual Overspending Nudge (Track UX Step UX-4): for each of
 -- @touchedCids@ that's still active and now has a negative
@@ -546,17 +561,36 @@ overspendingNudgeFor day touchedCids = do
 -- Track B §1.4/DECOUPLE-01), both against the one connection
 -- 'Api.Monad.withConnEnv' already checked out for this request.
 renderFragment :: Maybe Text -> YearMonth -> TransactionFilters -> Maybe Text -> ConnM (Html ())
-renderFragment hx ym filters err = renderFragmentWithCta hx ym filters err mempty
+renderFragment hx ym filters err = renderFragmentWithCta hx ym filters err NoOutcomeCta
+
+-- | What extra CTA\/nudge banner (if any) 'renderFragmentWithCta'
+-- renders alongside the triage bar — a plain sum type, rather than a
+-- pre-rendered @Html ()@ (UX4-03): building the banner's own 'Html ()'
+-- needs its own 'Db.Budget.loadBudgetHistory' read, so handing one in
+-- already-rendered meant 'renderInflowOutcome'\/'renderSpendingOutcome'
+-- and this function each loaded that snapshot separately — up to three
+-- times in one @POST \/transactions\/spending@. Threading the *request*
+-- through instead lets 'outcomeCtaHtml' reuse the one snapshot
+-- 'renderFragmentWithCta' already needs for its own triage bar\/viewed
+-- month. 'PaydayCtaFor'\/'SpendingNudgeFor''s own 'Day' can fall in a
+-- month other than @ym@ (a back-\/forward-dated inflow or spend) — safe
+-- regardless, since 'Domain.Budget.monthsThrough' already folds every
+-- month with any activity into the one @[MonthlyBudget]@ 'Db.loadBudgetHistory'
+-- returns, whichever @ym@ it's called with.
+data OutcomeCta
+  = NoOutcomeCta
+  | PaydayCtaFor Day
+  | SpendingNudgeFor Day (NonEmpty CategoryId)
 
 -- | Like 'renderFragment', with an extra slot for a CTA\/nudge banner
--- ('paydayCtaFor' or 'overspendingNudgeFor'), rendered inside
--- @#transactions-content@ itself (never as a sibling of it — see
+-- ('OutcomeCta'), rendered inside @#transactions-content@ itself
+-- (never as a sibling of it — see
 -- 'Api.View.Transactions.transactionsContent'), right after the
 -- Step UX-4 triage bar — also computed here on *every* render (not
 -- just a mutation's), from the same 'Db.Budget.loadBudgetHistory' read
 -- 'Api.View.Common.paydayCtaIfPositive' already needed.
-renderFragmentWithCta :: Maybe Text -> YearMonth -> TransactionFilters -> Maybe Text -> Html () -> ConnM (Html ())
-renderFragmentWithCta hx ym filters err cta = do
+renderFragmentWithCta :: Maybe Text -> YearMonth -> TransactionFilters -> Maybe Text -> OutcomeCta -> ConnM (Html ())
+renderFragmentWithCta hx ym filters err outcomeCta = do
   csrf <- askCsrfToken
   today <- localToday
   (transactionsInMonth, accounts, categories) <- db (`Db.loadTransactionsPage` ym)
@@ -573,6 +607,7 @@ renderFragmentWithCta hx ym filters err cta = do
           , maybe False (not . isArchivedCategory) (find ((== cm.categoryId) . (.id)) categories)
           ]
       triage = triageBar unclearedCount overspentCount viewedBudget.readyToAssign ym
+      cta = outcomeCtaHtml csrf categories budgets outcomeCta
   pure
     ( pageOrFragmentWithStrip
         csrf
@@ -581,6 +616,27 @@ renderFragmentWithCta hx ym filters err cta = do
         stripItems
         (transactionsContent csrf err (triage <> cta) today ym filters accounts categories transactionsInMonth transactions)
     )
+
+-- | Renders 'OutcomeCta' purely from the one @[MonthlyBudget]@
+-- 'renderFragmentWithCta' already loaded — see its own Haddock.
+outcomeCtaHtml :: CsrfToken -> [Category] -> [MonthlyBudget] -> OutcomeCta -> Html ()
+outcomeCtaHtml _ _ _ NoOutcomeCta = mempty
+outcomeCtaHtml _ _ budgets (PaydayCtaFor day) = paydayCtaIfPositive (dayToYearMonth day) budgets
+outcomeCtaHtml csrf categories budgets (SpendingNudgeFor day touchedCids) =
+  overspendingNudgeBanner csrf dayYm "/transactions" categories dayBudget overspent
+  where
+    dayYm = dayToYearMonth day
+    dayBudget = budgetFor dayYm budgets
+    overspent =
+      sortOn
+        snd
+        [ (cat, available cm)
+        | cid <- nub (toList touchedCids)
+        , cat <- mapMaybe (\c -> if c.id == cid then Just c else Nothing) categories
+        , not (isArchivedCategory cat)
+        , cm <- mapMaybe (\m -> if m.categoryId == cid then Just m else Nothing) dayBudget.categoryMonths
+        , available cm < zeroCents
+        ]
 
 -- | Narrows @transactionsInMonth@ to the rows actually rendered —
 -- @allTxsInMonth@ itself must stay unfiltered (see

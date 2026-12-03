@@ -6,8 +6,12 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.ByteString.Lazy.Char8 as BSL8
+import Data.Char (isAsciiLower)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
+import qualified Data.Text.Encoding.Error as TextEncodingError
+import qualified Data.Text.Lazy as TL
+import qualified Data.Text.Lazy.Encoding as TLE
 import Network.HTTP.Types
   ( Header
   , Status
@@ -24,7 +28,7 @@ import Network.HTTP.Types
   )
 import Network.HTTP.Types.URI (renderSimpleQuery)
 import Network.Wai (Application, Request, defaultRequest, requestHeaderHost, requestHeaders, requestMethod)
-import Network.Wai.Test (SRequest (SRequest), SResponse (simpleHeaders, simpleStatus), runSession, setPath, srequest)
+import Network.Wai.Test (SRequest (SRequest), SResponse (simpleBody, simpleHeaders, simpleStatus), runSession, setPath, srequest)
 import Test.Hspec
 
 -- | The exact CSP string 'Api.Middleware.securityHeaders' sends — kept
@@ -104,6 +108,17 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
         bodyContains "global-add-tx-btn" resp `shouldBe` True
         bodyContains "onclick=" resp `shouldBe` False
         bodyContains "style=" resp `shouldBe` False
+
+  describe "strict CSP compliance across every main page (Track UX Step UX-5)" $
+    it "renders /budget, /transactions, /accounts and /transactions/quick-add with zero inline style, zero inline event handlers, zero inline <script>, and zero interpolated x-data=\"{...\" literals" $
+      withRawTestApp $ \(_, app) ->
+        mapM_
+          ( \path -> do
+              resp <- get1 app path [hostHeader "localhost:8080"]
+              simpleStatus resp `shouldBe` status200
+              assertCspClean resp
+          )
+          ["/budget", "/transactions", "/accounts", "/transactions/quick-add"]
 
   describe "CSRF enforcement & non-mutation on POST /accounts" $ do
     it "rejects a POST with no Cookie, without creating the account" $
@@ -280,3 +295,55 @@ tokenString = Text.unpack . unCsrfToken
 
 setCookieOf :: SResponse -> Maybe BS.ByteString
 setCookieOf = lookup "Set-Cookie" . simpleHeaders
+
+-- * Strict CSP compliance (Track UX Step UX-5)
+
+-- | Asserts @resp@'s body carries none of the four things a strict
+-- @style-src 'self'; script-src 'self'@ CSP (see 'expectedCsp') would
+-- otherwise block outright: an inline @style="..."@ attribute, an
+-- inline @on*="..."@ event handler, a @\<script\>@ tag with literal JS
+-- content rather than just a @src="..."@ reference (every real one
+-- here, 'Api.Html.page''s own @htmx.min.js@\/@app.js@\/
+-- @alpine-csp.min.js@, is @\<script defer src="..."\>\</script\>@ with
+-- an empty body), and an 'Api.Html.xData_' expression built by
+-- interpolating a dynamic value into an object literal
+-- (AUDIT-06.1\/the CSP Alpine build can't evaluate one of those at
+-- all) rather than calling a pre-registered @Alpine.data(...)@
+-- factory.
+assertCspClean :: SResponse -> IO ()
+assertCspClean resp = do
+  bodyContains "style=\"" resp `shouldBe` False
+  hasInlineEventHandler bodyText `shouldBe` False
+  hasBareInlineScript bodyText `shouldBe` False
+  hasInterpolatedXData bodyText `shouldBe` False
+  where
+    bodyText = TLE.decodeUtf8With TextEncodingError.lenientDecode (simpleBody resp)
+
+-- | Whether @body@ contains an @\<... on\<letters\>="...\>@ inline
+-- event handler attribute, e.g. @onclick="..."@\/@onchange="..."@ —
+-- checked generically (any lowercase-letter event name after a space
+-- and "on"), rather than one hardcoded name at a time.
+hasInlineEventHandler :: TL.Text -> Bool
+hasInlineEventHandler body = any looksLikeHandler (TL.breakOnAll (TL.pack " on") body)
+  where
+    looksLikeHandler (_, match) =
+      let rest = TL.drop (TL.length (TL.pack " on")) match
+          (letters, remainder) = TL.span isAsciiLower rest
+      in not (TL.null letters) && TL.pack "=\"" `TL.isPrefixOf` remainder
+
+-- | Whether @body@ has a @\<script\>@ tag carrying literal content —
+-- every legitimate @\<script\>@ here (vendored\/local assets, loaded
+-- via @\<script defer src="...">\</script\>@ with an empty body) has a
+-- @src="..."@ reference instead, so a plain count of each ought to
+-- match exactly.
+hasBareInlineScript :: TL.Text -> Bool
+hasBareInlineScript body = countOf (TL.pack "<script") /= countOf (TL.pack "<script defer src=\"")
+  where
+    countOf needle = TL.count needle body
+
+-- | Whether @body@ interpolates a dynamic value straight into an
+-- @x-data="{..."@ object literal (AUDIT-06.1) instead of calling a
+-- pre-registered @Alpine.data(...)@ factory — the CSP Alpine build
+-- can't evaluate the former at all.
+hasInterpolatedXData :: TL.Text -> Bool
+hasInterpolatedXData body = TL.pack "x-data=\"{" `TL.isInfixOf` body

@@ -232,11 +232,11 @@ stripGroup label csrf items =
 -- account — an inline, progressive-disclosure reconcile drawer reusing
 -- 'reconcileForm'.
 stripChip :: CsrfToken -> AccountStripItem -> Html ()
-stripChip csrf item = div_ [class_ "strip-acc"] $ do
+stripChip csrf item = div_ [class_ "strip-acc account-chip"] $ do
   a_ [class_ "strip-acc-link", href_ ("/transactions?account=" <> accountIdText item.account.id)] $ do
     toHtml item.account.name
     " "
-    span_ [class_ "amount"] (toHtml (centsToEuroText item.balance))
+    span_ [class_ "amount strip-acc-balance"] (toHtml (centsToEuroText item.balance))
   p_ [class_ "strip-acc-meta"] $ do
     toHtml (reconciledStatusText item.account.lastReconciledAt)
     when (item.unclearedCount > 0) $

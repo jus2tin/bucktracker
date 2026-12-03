@@ -18,6 +18,7 @@ module Api.View.Transactions.Forms
 
 import Data.List (find)
 import Data.List.NonEmpty (NonEmpty, toList)
+import Data.Maybe (isNothing)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (Day)
@@ -31,7 +32,7 @@ import Api.View.Common (accountIdText, categoryIdText, transactionIdText)
 import Domain.Account (Account, isArchived, isOnBudget)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Transaction (Transaction, TransactionLine (..))
-import Domain.Types (AccountId, CategoryId, Cents, negateCents, zeroCents)
+import Domain.Types (AccountId, AccountType (Checking), CategoryId, Cents, negateCents, zeroCents)
 
 -- | Accounts offered in a picker: active accounts (also on-budget-only,
 -- for the spending form's @onBudgetOnly@), plus — if @selected@ names
@@ -40,10 +41,27 @@ import Domain.Types (AccountId, CategoryId, Cents, negateCents, zeroCents)
 -- the @\<select\>@ never loses its currently-selected option and
 -- silently reassigns the transaction to whatever's first in the list on
 -- save.
+--
+-- On a *create* form (@selected == Nothing@, Step UX-5): active
+-- 'Checking' accounts sort ahead of 'Domain.Account.Savings'\/
+-- 'Domain.Account.Cash'\/'Domain.Account.Tracking', preserving each
+-- tier's own relative @id@ order ('Db.Account.listAccounts' already
+-- lists ascending by id, and 'filter' is stable) — so a fresh
+-- @\<select\>@'s browser-default first option is the user's own
+-- everyday spending account, not whichever account happened to be
+-- created first. An *edit* form (@selected = Just aid@) stays in plain
+-- id order: it already pins @aid@ as selected regardless of position,
+-- and re-sorting would only make the picker's order inconsistent
+-- between visits for no benefit.
 accountChoices :: Bool -> Maybe AccountId -> [Account] -> [Account]
-accountChoices onBudgetOnly selected accounts = eligible ++ extra
+accountChoices onBudgetOnly selected accounts = orderedEligible ++ extra
   where
     eligible = filter (\a -> not (isArchived a) && (not onBudgetOnly || isOnBudget a)) accounts
+    orderedEligible
+      | isNothing selected = checkingFirst ++ otherTiers
+      | otherwise = eligible
+    checkingFirst = filter ((== Checking) . (.accountType)) eligible
+    otherTiers = filter ((/= Checking) . (.accountType)) eligible
     extra = case selected >>= \aid -> find ((== aid) . (.id)) accounts of
       Just acc | acc.id `notElem` map (.id) eligible -> [acc]
       _ -> []
@@ -89,6 +107,13 @@ categoryOption selected cat =
 
 dataArchivedExtra_ :: Text -> Attribute
 dataArchivedExtra_ = makeAttribute "data-archived-extra"
+
+-- | Marks 'newSpendingForm''s own @\<details\>@ wrapper for
+-- @static\/app.js@'s @payeeCategoryMemory@ Alpine component (Step
+-- UX-5) — a plain, static marker attribute (AUDIT-06.1: never an
+-- interpolated value), not read by anything server-side.
+dataPayeeMemory_ :: Text -> Attribute
+dataPayeeMemory_ = makeAttribute "data-payee-memory"
 
 -- | The one @\<select name=fieldName\>@ fragment every account picker
 -- on this page builds the same way — factored out since it's the one
@@ -193,9 +218,24 @@ editInflowForm csrf accounts tx amt =
 -- show first, so starting collapsed would leave @static\/app.js@'s
 -- @htmx:afterSwap@ focus call landing on a hidden field inside a
 -- closed @\<details\>@ instead of a visible one.
+-- | @data-payee-memory="true"@ + @x-data="payeeCategoryMemory()"@
+-- (Step UX-5): a client-side-only, non-authoritative convenience that
+-- remembers the last category chosen for a given payee in
+-- @localStorage@ and pre-selects it next time the same payee is typed
+-- here — never on 'editSpendingForm', which already shows the
+-- transaction's real, already-saved category. @x-on:submit@\/
+-- @x-on:change@ sit on this same @\<details\>@ (not the inner
+-- @\<form\>@\/@\<select\>@ directly) so they reach every cloned split
+-- line 'splitEditor' adds via plain DOM cloning (@static\/app.js@'s
+-- @addLine()@) through ordinary event bubbling, with nothing new to
+-- wire up per clone. See @static\/app.js@'s own Haddock-style comment
+-- on @Alpine.data('payeeCategoryMemory', ...)@ for exactly what it
+-- stores and reads — Haskell\/'Domain.Validation.validatePayee' and
+-- the chosen category's own server-side existence\/archived checks
+-- remain the sole source of truth either way.
 newSpendingForm :: CsrfToken -> Bool -> Day -> [Account] -> [Category] -> Html ()
 newSpendingForm csrf isQuickAdd today accounts categories =
-  details_ (expenseDrawerAttrs ++ [open_ "" | isQuickAdd]) $ do
+  details_ (expenseDrawerAttrs ++ [open_ "" | isQuickAdd] ++ payeeMemoryAttrs) $ do
     summary_ [role_ "button", class_ "outline"] ("+ New Expense " <> kbd_ "n")
     csrfForm_
       csrf
@@ -211,7 +251,13 @@ newSpendingForm csrf isQuickAdd today accounts categories =
         div_ [class_ "form-grid"] $ do
           accountSelect "spendingAccountId" True Nothing accounts
           input_ [type_ "date", name_ "spendingDate", value_ (dayText today)]
-          input_ [type_ "text", name_ "spendingPayee", placeholder_ "Payee"]
+          input_
+            [ type_ "text"
+            , name_ "spendingPayee"
+            , placeholder_ "Payee"
+            , xOn_ "change" "onPayeeChange($event)"
+            , xOn_ "blur" "onPayeeChange($event)"
+            ]
           input_
             [ type_ "text"
             , xModel_ "receiptTotal"
@@ -224,6 +270,12 @@ newSpendingForm csrf isQuickAdd today accounts categories =
         button_ [type_ "submit"] "Add expense"
   where
     expenseDrawerAttrs = [drawerId isQuickAdd "expense", class_ "entry-drawer", drawerGroupName isQuickAdd]
+    payeeMemoryAttrs =
+      [ dataPayeeMemory_ "true"
+      , xData_ "payeeCategoryMemory()"
+      , xOn_ "submit" "rememberPayeeCategory($event)"
+      , xOn_ "change" "trackCategoryTouch($event)"
+      ]
 
 -- | The same shape as 'newSpendingForm', pre-filled (one row per
 -- existing split line) and pointed at @edit-spending@ instead of
