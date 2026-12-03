@@ -45,7 +45,7 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
-import Api.Form (ensure, hoistEither, hoistMaybe)
+import Api.Form (ensure, hoistEither, hoistMaybe, parsePositiveAccountId, parsePositiveCategoryId)
 import Api.Middleware (CsrfToken)
 import Api.Monad (ActionM, AppM, ConnM, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
 import Api.Money (parseNonZeroSignedEuros, parsePositiveEuros)
@@ -61,7 +61,7 @@ import Domain.Account (Account, buildAccountsStrip, isArchived)
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (..))
-import Domain.Parse (parseIsoDashedDate, parseStrictInt64)
+import Domain.Parse (parseIsoDashedDate)
 import Domain.Transaction
   ( Categorization (Categorized, TransferLeg)
   , Transaction
@@ -69,8 +69,8 @@ import Domain.Transaction
   )
 import Domain.Validation (validatePayee)
 import Domain.Types
-  ( AccountId (AccountId)
-  , CategoryId (CategoryId)
+  ( AccountId
+  , CategoryId
   , Cents
   , TransactionId
   , TransactionStatus (Uncleared)
@@ -203,7 +203,7 @@ listTransactionsHandler monthParam accountParam categoryParam statusParam = do
 parseAccountFilterText :: Text -> Maybe AccountId
 parseAccountFilterText t
   | Text.null (Text.strip t) = Nothing
-  | otherwise = parseAccountId t
+  | otherwise = parsePositiveAccountId t
 
 -- | Every mutating handler's single entry point (AUDIT-27) — same
 -- shape as 'Api.Accounts.renderOutcome'/'Api.Categories.renderOutcome':
@@ -244,7 +244,7 @@ viewedContextFromCurrentUrl currentUrl = do
       filters =
         TransactionFilters
           { tfAccount = lookupQueryText "account" queryItems >>= parseAccountFilterText
-          , tfCategory = lookupQueryText "category" queryItems >>= parseCategoryId
+          , tfCategory = lookupQueryText "category" queryItems >>= parsePositiveCategoryId
           , tfStatus = lookupQueryText "status" queryItems >>= transactionStatusFromText
           }
   pure (ym, filters)
@@ -291,7 +291,7 @@ knownAccounts aids = do
 -- check on top without a second query.
 validateInflowForm :: NewInflowForm -> ActionM ([Account], AccountId, Day, Text, Cents)
 validateInflowForm form = do
-  aid <- hoistMaybe "Unknown account." (parseAccountId (inflowAccountId form))
+  aid <- hoistMaybe "Unknown account." (parsePositiveAccountId (inflowAccountId form))
   day <- hoistMaybe "Invalid date." (parseIsoDashedDate (inflowDate form))
   amt <- hoistMaybe "Invalid amount." (parseNonZeroSignedEuros (inflowAmount form))
   payee <- either (const (throwError "Invalid payee.")) pure (validatePayee (inflowPayee form))
@@ -334,7 +334,7 @@ movesOntoArchivedAccount accounts aid existing =
 validateSpendingForm
   :: NewSpendingForm -> ActionM ([Account], [Category], AccountId, Day, Text, NonEmpty TransactionLine)
 validateSpendingForm form = do
-  aid <- hoistMaybe "Unknown account." (parseAccountId (spendingAccountId form))
+  aid <- hoistMaybe "Unknown account." (parsePositiveAccountId (spendingAccountId form))
   day <- hoistMaybe "Invalid date." (parseIsoDashedDate (spendingDate form))
   -- AUDIT-03.4: a crafted POST submitting unequal numbers of
   -- lineCategoryId/lineAmount fields would otherwise have 'zip'
@@ -397,8 +397,8 @@ isArchivedLine categories l = maybe False isArchivedCategory (find ((== l.catego
 -- 'validateInflowForm'.
 validateTransferForm :: NewTransferForm -> ActionM ([Account], AccountId, AccountId, Day, Cents)
 validateTransferForm form = do
-  fromAid <- hoistMaybe "Unknown account." (parseAccountId (transferFromAccountId form))
-  toAid <- hoistMaybe "Unknown account." (parseAccountId (transferToAccountId form))
+  fromAid <- hoistMaybe "Unknown account." (parsePositiveAccountId (transferFromAccountId form))
+  toAid <- hoistMaybe "Unknown account." (parsePositiveAccountId (transferToAccountId form))
   day <- hoistMaybe "Invalid date." (parseIsoDashedDate (transferDate form))
   amt <- hoistMaybe "Invalid amount." (parsePositiveEuros (transferAmount form))
   accounts <- knownAccounts [fromAid, toAid]
@@ -683,20 +683,12 @@ quickAddHandler = withConnEnv $ do
   categories <- db Db.listCategories
   pure (quickAddPanel csrf Nothing Nothing mempty today accounts categories)
 
--- | Parses a decimal id out of an HTML @\<select\>@'s value, total and
--- without 'Prelude.read'.
-parseAccountId :: Text -> Maybe AccountId
-parseAccountId t = AccountId <$> parseStrictInt64 1 maxBound t
-
-parseCategoryId :: Text -> Maybe CategoryId
-parseCategoryId t = CategoryId <$> parseStrictInt64 1 maxBound t
-
 -- | Parses every (category, amount) pair the split editor submitted;
 -- the amount is *signed* (a negative line is a refund/credit).
 parseSplitLines :: [(Text, Text)] -> Either Text [TransactionLine]
 parseSplitLines = traverse parseOneLine
   where
-    parseOneLine (catText, amtText) = case parseCategoryId catText of
+    parseOneLine (catText, amtText) = case parsePositiveCategoryId catText of
       Nothing -> Left "Unknown category."
       Just cid -> case parseNonZeroSignedEuros amtText of
         Nothing -> Left "Invalid amount."

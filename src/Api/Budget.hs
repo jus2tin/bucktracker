@@ -37,7 +37,7 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
-import Api.Form (ensure, hoistMaybe)
+import Api.Form (ensure, hoistMaybe, parsePositiveCategoryGroupId, parsePositiveCategoryId)
 import Api.Monad (AppM, ConnM, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
 import Api.Money (parsePositiveEuros, parseSignedEuros)
 import Api.View.Budget (budgetContent)
@@ -50,8 +50,7 @@ import Domain.Account (buildAccountsStrip)
 import Domain.Budget (MonthlyBudget (..), MoveSource (..), budgetFor, copyAssignmentsFromPreviousMonth)
 import Domain.Category (ReorderDirection (MoveDown, MoveUp), isArchivedCategory)
 import Domain.Recurring (FundMode (FundAll))
-import Domain.Types (CategoryGroupId (CategoryGroupId), CategoryId (CategoryId), PositiveCents, YearMonth, dayToYearMonth, mkPositiveCents)
-import Domain.Parse (parseStrictInt64)
+import Domain.Types (CategoryGroupId, CategoryId, PositiveCents, YearMonth, dayToYearMonth, mkPositiveCents)
 import Web.FormUrlEncoded (FromForm)
 
 type BudgetApi =
@@ -206,7 +205,7 @@ assignHandler :: Maybe Text -> NewAssignmentForm -> AppM (Html ())
 assignHandler hx form = do
   ym <- resolveViewedMonth (Just (assignMonth form))
   runConnMutation (renderOutcome hx ym) $ do
-    cid <- hoistMaybe "Unknown category." (parseCategoryId (assignCategoryId form))
+    cid <- hoistMaybe "Unknown category." (parsePositiveCategoryId (assignCategoryId form))
     amt <- hoistMaybe "Invalid amount." (parseSignedEuros (assignAmount form))
     categories <- db Db.listCategories
     cat <- hoistMaybe "Unknown category." (find ((== cid) . (.id)) categories)
@@ -258,7 +257,7 @@ createBudgetCategoryHandler :: Maybe Text -> NewBudgetCategoryForm -> AppM (Html
 createBudgetCategoryHandler hx form = do
   ym <- resolveViewedMonth (Just form.newCategoryReturnMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    gid <- hoistMaybe "Unknown category group." (parseCategoryGroupId form.newCategoryGroupId)
+    gid <- hoistMaybe "Unknown category group." (parsePositiveCategoryGroupId form.newCategoryGroupId)
     groups <- db Db.listCategoryGroups
     ensure "Unknown category group." (any ((== gid) . (.id)) groups)
     _ <- dbE domainErrorText (\conn -> Db.insertCategory conn gid form.newCategoryName)
@@ -328,7 +327,7 @@ fundRecurringHandler hx form = do
 -- 'Domain.Budget.MoveSource'.
 parseMoveSource :: Text -> Maybe MoveSource
 parseMoveSource "rta" = Just MoveFromReadyToAssign
-parseMoveSource t = MoveFromCategory <$> (Text.stripPrefix "category:" t >>= parseCategoryId)
+parseMoveSource t = MoveFromCategory <$> (Text.stripPrefix "category:" t >>= parsePositiveCategoryId)
 
 -- | Parses\/validates every field of a 'MoveMoneyForm' in one place
 -- (Track UX Step UX-4) — a plain 'Either' chain, same shape as
@@ -338,7 +337,7 @@ parseMoveSource t = MoveFromCategory <$> (Text.stripPrefix "category:" t >>= par
 validateMoveForm :: MoveMoneyForm -> Either Text (MoveSource, CategoryId, PositiveCents)
 validateMoveForm form = do
   source <- maybe (Left "Invalid move source.") Right (parseMoveSource form.moveFrom)
-  targetCid <- maybe (Left "Unknown category.") Right (parseCategoryId form.moveToCategoryId)
+  targetCid <- maybe (Left "Unknown category.") Right (parsePositiveCategoryId form.moveToCategoryId)
   amt <- maybe (Left "Invalid amount.") Right (parsePositiveEuros form.moveAmount)
   posAmt <- first domainErrorText (mkPositiveCents amt)
   pure (source, targetCid, posAmt)
@@ -410,11 +409,3 @@ renderFragment hx ym err successMsg = do
         stripItems
         (budgetContent csrf err successMsg ym groups categories viewedBudget.categoryMonths viewedBudget.readyToAssign)
     )
-
--- | Parses a decimal id out of an HTML @\<select\>@'s value, total and
--- without 'Prelude.read' (CLAUDE.md "Total functions only").
-parseCategoryId :: Text -> Maybe CategoryId
-parseCategoryId t = CategoryId <$> parseStrictInt64 1 maxBound t
-
-parseCategoryGroupId :: Text -> Maybe CategoryGroupId
-parseCategoryGroupId t = CategoryGroupId <$> parseStrictInt64 1 maxBound t

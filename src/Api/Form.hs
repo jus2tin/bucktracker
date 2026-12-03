@@ -10,6 +10,12 @@ module Api.Form
     hoistMaybe
   , hoistEither
   , ensure
+
+    -- * Positive-id form-field parsers
+  , parsePositiveAccountId
+  , parsePositiveCategoryId
+  , parsePositiveCategoryGroupId
+  , parsePositiveTransactionId
   ) where
 
 import Control.Monad (unless)
@@ -101,3 +107,29 @@ instance ToHttpApiData YearMonth where
 -- | Shared by every id instance above.
 parseInt64Piece :: Text -> Either Text Int64
 parseInt64Piece t = maybe (Left "invalid id") Right (parseStrictInt64 minBound maxBound t)
+
+-- * Positive-id form-field parsers.
+--
+-- Every id a handler re-parses out of a plain POST-body form field
+-- (an HTML @\<select\>@'s value, a hidden input) rather than off a
+-- 'Servant.Capture'd route segment (see the 'FromHttpApiData'
+-- instances above for that) — total and without 'Prelude.read'
+-- (CLAUDE.md "Total functions only"). Unlike 'parseInt64Piece', these
+-- reject zero and negative values outright: a form field naming an
+-- id is never legitimately non-positive, so there's no reason to let
+-- one reach a handler's own lookup just to fail "not found" there
+-- instead of here. Previously duplicated once per handler module
+-- ('Api.Budget', 'Api.Categories', 'Api.Import', 'Api.Recurring',
+-- 'Api.Transactions').
+
+parsePositiveAccountId :: Text -> Maybe AccountId
+parsePositiveAccountId t = AccountId <$> parseStrictInt64 1 maxBound t
+
+parsePositiveCategoryId :: Text -> Maybe CategoryId
+parsePositiveCategoryId t = CategoryId <$> parseStrictInt64 1 maxBound t
+
+parsePositiveCategoryGroupId :: Text -> Maybe CategoryGroupId
+parsePositiveCategoryGroupId t = CategoryGroupId <$> parseStrictInt64 1 maxBound t
+
+parsePositiveTransactionId :: Text -> Maybe TransactionId
+parsePositiveTransactionId t = TransactionId <$> parseStrictInt64 1 maxBound t

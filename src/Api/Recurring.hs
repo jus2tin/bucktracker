@@ -32,6 +32,7 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
+import Api.Form (parsePositiveCategoryId)
 import Api.Monad (AppM, ConnM, askCsrfToken, db, resolveViewedMonth, withConnEnv)
 import Api.Money (parsePositiveEuros)
 import Api.View.Common (pageWithStrip)
@@ -48,10 +49,9 @@ import Domain.Recurring
   , isArchivedRecurringRule
   , mkRecurringSchedule
   )
-import Domain.Parse (parseStrictInt, parseStrictInt64)
+import Domain.Parse (parseStrictInt)
 import Domain.Types
-  ( CategoryId (CategoryId)
-  , RecurringCadence (CadenceMonthly)
+  ( RecurringCadence (CadenceMonthly)
   , RecurringRuleId
   , YearMonth
   , cadenceFromText
@@ -233,7 +233,7 @@ parseFundMode _       = Nothing
 -- on those before ever writing.
 parseRecurringForm :: [Category] -> RecurringRuleForm -> Either Text RecurringRuleDraft
 parseRecurringForm categories form = do
-  cid <- maybe (Left "Unknown category.") Right (parseCategoryId (rfCategoryId form))
+  cid <- maybe (Left "Unknown category.") Right (parsePositiveCategoryId (rfCategoryId form))
   cat <- maybe (Left "Unknown category.") Right (find ((== cid) . (.id)) categories)
   when (isArchivedCategory cat) (Left "Cannot target an archived category.")
   amt <- maybe (Left "Invalid amount.") Right (parsePositiveEuros (rfAmount form))
@@ -265,9 +265,6 @@ parseRecurringForm categories form = do
 
 nonBlank :: Text -> Maybe Text
 nonBlank t = if Text.null (Text.strip t) then Nothing else Just t
-
-parseCategoryId :: Text -> Maybe CategoryId
-parseCategoryId t = CategoryId <$> parseStrictInt64 1 maxBound t
 
 parseDayText :: Text -> Maybe Int
 parseDayText = parseStrictInt 1 31
