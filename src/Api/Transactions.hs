@@ -33,12 +33,13 @@ import Control.Monad.IO.Class (MonadIO)
 import qualified Data.ByteString as BS
 import Data.List (find)
 import Data.List.NonEmpty (NonEmpty ((:|)), toList)
-import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
 import qualified Data.Text.Encoding.Error as TextEncodingError
 import Data.Time (Day)
+import GHC.Generics (Generic)
 import Lucid (Html)
 import Network.HTTP.Types.URI (Query, parseQuery)
 import Servant
@@ -54,9 +55,10 @@ import qualified Db.Budget as Db
 import qualified Db.Category as Db
 import qualified Db.Transaction as Db
 import Api.Nudge (overspendingBannerFor)
+import Api.Transactions.Form (NewInflowForm (..), NewSpendingForm (..), NewTransferForm (..))
 import Api.View.Common (accountsStripAside, pageOrFragmentWithStrip)
 import Api.View.Nudge (paydayCtaIfPositive)
-import Api.View.Transactions (TransactionFilters (..), quickAddPanel, transactionsContent, triageBar)
+import Api.View.Transactions (TransactionFilters (..), TransactionsPageView (..), quickAddPanel, transactionsContent, triageBar)
 import Domain.Account (Account, buildAccountsStrip, isArchived)
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
 import Domain.Category (Category, isArchivedCategory)
@@ -81,108 +83,46 @@ import Domain.Types
   , transactionStatusFromText
   , zeroCents
   )
-import Web.FormUrlEncoded (Form, FromForm (fromForm), lookupAll, parseUnique)
-
-type TransactionsApi =
-  "transactions"
-    :> QueryParam "month" Text
-    :> QueryParam "account" Text
-    :> QueryParam "category" CategoryId
-    :> QueryParam "status" Text
-    :> Get '[HTML] (Html ())
-    :<|> "transactions" :> "quick-add" :> Get '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "transactions" :> "inflow" :> ReqBody '[FormUrlEncoded] NewInflowForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "transactions" :> "spending" :> ReqBody '[FormUrlEncoded] NewSpendingForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "transactions" :> "transfer" :> ReqBody '[FormUrlEncoded] NewTransferForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "transactions" :> Capture "id" TransactionId :> "clear" :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "transactions" :> Capture "id" TransactionId :> "delete" :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "transactions" :> Capture "id" TransactionId :> "edit-inflow" :> ReqBody '[FormUrlEncoded] NewInflowForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "transactions" :> Capture "id" TransactionId :> "edit-spending" :> ReqBody '[FormUrlEncoded] NewSpendingForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "transactions" :> Capture "id" TransactionId :> "edit-transfer" :> ReqBody '[FormUrlEncoded] NewTransferForm :> Post '[HTML] (Html ())
-
--- | Fields are prefixed so the three forms on one page never collide
--- on a shared @name@ attribute — 'FromForm' parses by field name (and
--- so three records could never share one literal field name without
--- 'DuplicateRecordFields', which this module doesn't enable). Each
--- form's own @*QuickAddSource@ (Track UX Step UX-2) is a manual parse
--- of the one, shared HTML hidden-field name @quickAddSource@ (see
--- 'Api.View.Transactions.Forms.quickAddHiddenField') — present, holding
--- @"quick-add"@, only when this came from the global @+Transaction@
--- dialog's quick-add panel rather than the @\/transactions@ toolbar;
--- see 'withError'\/'renderDefault'.
-data NewInflowForm = NewInflowForm
-  { inflowAccountId      :: Text
-  , inflowDate           :: Text
-  , inflowPayee          :: Text
-  , inflowAmount         :: Text
-  , inflowQuickAddSource :: Maybe Text
+-- | @NamedRoutes@ (MOD-3b): every branch below used to repeat
+-- @"transactions" :>@ for itself; here it's written once, at
+-- 'TransactionsApi' itself. 'NewInflowForm'\/'NewSpendingForm'\/
+-- 'NewTransferForm' themselves (extracted into 'Api.Transactions.Form',
+-- alongside their own 'Web.FormUrlEncoded.FromForm' instances) now
+-- share plain field names via 'DuplicateRecordFields' — see that
+-- module's own Haddock for why that's safe despite three forms landing
+-- on one page.
+data TransactionsRoutes mode = TransactionsRoutes
+  { list :: mode :- QueryParam "month" Text :> QueryParam "account" Text :> QueryParam "category" CategoryId :> QueryParam "status" Text :> Get '[HTML] (Html ())
+  , quickAdd :: mode :- "quick-add" :> Get '[HTML] (Html ())
+  , createInflow :: mode :- Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "inflow" :> ReqBody '[FormUrlEncoded] NewInflowForm :> Post '[HTML] (Html ())
+  , createSpending :: mode :- Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "spending" :> ReqBody '[FormUrlEncoded] NewSpendingForm :> Post '[HTML] (Html ())
+  , createTransfer :: mode :- Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "transfer" :> ReqBody '[FormUrlEncoded] NewTransferForm :> Post '[HTML] (Html ())
+  , toggleCleared :: mode :- Header "HX-Request" Text :> Header "HX-Current-URL" Text :> Capture "id" TransactionId :> "clear" :> Post '[HTML] (Html ())
+  , deleteTransaction :: mode :- Header "HX-Request" Text :> Header "HX-Current-URL" Text :> Capture "id" TransactionId :> "delete" :> Post '[HTML] (Html ())
+  , editInflow :: mode :- Header "HX-Request" Text :> Header "HX-Current-URL" Text :> Capture "id" TransactionId :> "edit-inflow" :> ReqBody '[FormUrlEncoded] NewInflowForm :> Post '[HTML] (Html ())
+  , editSpending :: mode :- Header "HX-Request" Text :> Header "HX-Current-URL" Text :> Capture "id" TransactionId :> "edit-spending" :> ReqBody '[FormUrlEncoded] NewSpendingForm :> Post '[HTML] (Html ())
+  , editTransfer :: mode :- Header "HX-Request" Text :> Header "HX-Current-URL" Text :> Capture "id" TransactionId :> "edit-transfer" :> ReqBody '[FormUrlEncoded] NewTransferForm :> Post '[HTML] (Html ())
   }
+  deriving stock (Generic)
 
-instance FromForm NewInflowForm where
-  fromForm :: Form -> Either Text NewInflowForm
-  fromForm f =
-    NewInflowForm
-      <$> parseUnique "inflowAccountId" f
-      <*> parseUnique "inflowDate" f
-      <*> parseUnique "inflowPayee" f
-      <*> parseUnique "inflowAmount" f
-      <*> pure (listToMaybe (lookupAll "quickAddSource" f))
+type TransactionsApi = "transactions" :> NamedRoutes TransactionsRoutes
 
--- | A manual 'FromForm' instance instead of 'Generic' deriving:
--- @lineCategoryId@/@lineAmount@ each repeat once per split line
--- ('lookupAll' collects every value under that key, in submission
--- order). @spendingQuickAddSource@: see 'NewInflowForm'.
-data NewSpendingForm = NewSpendingForm
-  { spendingAccountId :: Text
-  , spendingDate      :: Text
-  , spendingPayee     :: Text
-  , spendingLineCategoryIds :: [Text]
-  , spendingLineAmounts     :: [Text]
-  , spendingQuickAddSource  :: Maybe Text
-  }
-
-instance FromForm NewSpendingForm where
-  fromForm :: Form -> Either Text NewSpendingForm
-  fromForm f =
-    NewSpendingForm
-      <$> parseUnique "spendingAccountId" f
-      <*> parseUnique "spendingDate" f
-      <*> parseUnique "spendingPayee" f
-      <*> pure (lookupAll "lineCategoryId" f)
-      <*> pure (lookupAll "lineAmount" f)
-      <*> pure (listToMaybe (lookupAll "quickAddSource" f))
-
--- | @transferQuickAddSource@: see 'NewInflowForm'.
-data NewTransferForm = NewTransferForm
-  { transferFromAccountId :: Text
-  , transferToAccountId   :: Text
-  , transferDate          :: Text
-  , transferAmount        :: Text
-  , transferQuickAddSource :: Maybe Text
-  }
-
-instance FromForm NewTransferForm where
-  fromForm :: Form -> Either Text NewTransferForm
-  fromForm f =
-    NewTransferForm
-      <$> parseUnique "transferFromAccountId" f
-      <*> parseUnique "transferToAccountId" f
-      <*> parseUnique "transferDate" f
-      <*> parseUnique "transferAmount" f
-      <*> pure (listToMaybe (lookupAll "quickAddSource" f))
-
+-- | See 'Api.Budget.budgetServer''s own Haddock: a plain record value,
+-- no 'Servant.API.Generic.toServant' needed.
 transactionsServer :: ServerT TransactionsApi AppM
 transactionsServer =
-  listTransactionsHandler
-    :<|> quickAddHandler
-    :<|> createInflowHandler
-    :<|> createSpendingHandler
-    :<|> createTransferHandler
-    :<|> toggleClearedHandler
-    :<|> deleteTransactionHandler
-    :<|> editInflowHandler
-    :<|> editSpendingHandler
-    :<|> editTransferHandler
+  TransactionsRoutes
+    { list = listTransactionsHandler
+    , quickAdd = quickAddHandler
+    , createInflow = createInflowHandler
+    , createSpending = createSpendingHandler
+    , createTransfer = createTransferHandler
+    , toggleCleared = toggleClearedHandler
+    , deleteTransaction = deleteTransactionHandler
+    , editInflow = editInflowHandler
+    , editSpending = editSpendingHandler
+    , editTransfer = editTransferHandler
+    }
 
 -- | One pool checkout per request (Track B §1.4): 'renderFragment'
 -- folds its several reads into one 'withReadSnapshot'.
@@ -191,9 +131,9 @@ listTransactionsHandler monthParam accountParam categoryParam statusParam = do
   ym <- resolveViewedMonth monthParam
   let filters =
         TransactionFilters
-          { tfAccount = accountParam >>= parseAccountFilterText
-          , tfCategory = categoryParam
-          , tfStatus = statusParam >>= transactionStatusFromText
+          { account = accountParam >>= parseAccountFilterText
+          , category = categoryParam
+          , status = statusParam >>= transactionStatusFromText
           }
   withConnEnv (renderFragment Nothing ym filters Nothing)
 
@@ -243,9 +183,9 @@ viewedContextFromCurrentUrl currentUrl = do
       ym = fromMaybe (dayToYearMonth today) (lookupQueryText "month" queryItems >>= parseYearMonth)
       filters =
         TransactionFilters
-          { tfAccount = lookupQueryText "account" queryItems >>= parseAccountFilterText
-          , tfCategory = lookupQueryText "category" queryItems >>= parsePositiveCategoryId
-          , tfStatus = lookupQueryText "status" queryItems >>= transactionStatusFromText
+          { account = lookupQueryText "account" queryItems >>= parseAccountFilterText
+          , category = lookupQueryText "category" queryItems >>= parsePositiveCategoryId
+          , status = lookupQueryText "status" queryItems >>= transactionStatusFromText
           }
   pure (ym, filters)
 
@@ -291,10 +231,10 @@ knownAccounts aids = do
 -- check on top without a second query.
 validateInflowForm :: NewInflowForm -> ActionM ([Account], AccountId, Day, Text, Cents)
 validateInflowForm form = do
-  aid <- hoistMaybe "Unknown account." (parsePositiveAccountId (inflowAccountId form))
-  day <- hoistMaybe "Invalid date." (parseIsoDashedDate (inflowDate form))
-  amt <- hoistMaybe "Invalid amount." (parseNonZeroSignedEuros (inflowAmount form))
-  payee <- either (const (throwError "Invalid payee.")) pure (validatePayee (inflowPayee form))
+  aid <- hoistMaybe "Unknown account." (parsePositiveAccountId form.accountId)
+  day <- hoistMaybe "Invalid date." (parseIsoDashedDate form.date)
+  amt <- hoistMaybe "Invalid amount." (parseNonZeroSignedEuros form.amount)
+  payee <- either (const (throwError "Invalid payee.")) pure (validatePayee form.payee)
   accounts <- knownAccounts [aid]
   pure (accounts, aid, day, payee, amt)
 
@@ -307,7 +247,7 @@ validateInflowForm form = do
 createInflowHandler :: Maybe Text -> Maybe Text -> NewInflowForm -> AppM (Html ())
 createInflowHandler hx currentUrl form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
-  runConnMutation (renderInflowOutcome hx viewedCtx form.inflowQuickAddSource) $ do
+  runConnMutation (renderInflowOutcome hx viewedCtx form.quickAddSource) $ do
     (accounts, aid, day, payee, amt) <- validateInflowForm form
     ensure "Cannot add a transaction to an archived account." (not (maybe False isArchived (find ((== aid) . (.id)) accounts)))
     _ <- dbE domainErrorText (\conn -> Db.insertInflow conn aid day payee defaultStatus amt Nothing)
@@ -334,18 +274,18 @@ movesOntoArchivedAccount accounts aid existing =
 validateSpendingForm
   :: NewSpendingForm -> ActionM ([Account], [Category], AccountId, Day, Text, NonEmpty TransactionLine)
 validateSpendingForm form = do
-  aid <- hoistMaybe "Unknown account." (parsePositiveAccountId (spendingAccountId form))
-  day <- hoistMaybe "Invalid date." (parseIsoDashedDate (spendingDate form))
+  aid <- hoistMaybe "Unknown account." (parsePositiveAccountId form.accountId)
+  day <- hoistMaybe "Invalid date." (parseIsoDashedDate form.date)
   -- AUDIT-03.4: a crafted POST submitting unequal numbers of
   -- lineCategoryId/lineAmount fields would otherwise have 'zip'
   -- silently drop whichever trailing fields don't pair up.
-  ensure "Mismatched category/amount fields." (length (spendingLineCategoryIds form) == length (spendingLineAmounts form))
-  ensure "Too many split lines (maximum 50)." (length (spendingLineCategoryIds form) <= 50)
-  parsedLines <- hoistEither (parseSplitLines (zip (spendingLineCategoryIds form) (spendingLineAmounts form)))
+  ensure "Mismatched category/amount fields." (length form.lineCategoryIds == length form.lineAmounts)
+  ensure "Too many split lines (maximum 50)." (length form.lineCategoryIds <= 50)
+  parsedLines <- hoistEither (parseSplitLines (zip form.lineCategoryIds form.lineAmounts))
   lines' <- case parsedLines of
     [] -> throwError "A split needs at least one line."
     (line1 : restLines) -> pure (line1 :| restLines)
-  payee <- either (const (throwError "Invalid payee.")) pure (validatePayee (spendingPayee form))
+  payee <- either (const (throwError "Invalid payee.")) pure (validatePayee form.payee)
   accounts <- knownAccounts [aid]
   categories <- db Db.listCategories
   ensure "Unknown category." (all (\l -> any ((== l.categoryId) . (.id)) categories) (toList lines'))
@@ -354,7 +294,7 @@ validateSpendingForm form = do
 createSpendingHandler :: Maybe Text -> Maybe Text -> NewSpendingForm -> AppM (Html ())
 createSpendingHandler hx currentUrl form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
-  runConnMutation (renderSpendingOutcome hx viewedCtx form.spendingQuickAddSource) $ do
+  runConnMutation (renderSpendingOutcome hx viewedCtx form.quickAddSource) $ do
     (accounts, categories, aid, day, payee, lines') <- validateSpendingForm form
     ensure "Cannot add a transaction to an archived account." (not (maybe False isArchived (find ((== aid) . (.id)) accounts)))
     ensure "Cannot categorize a transaction against an archived category." (not (any (isArchivedLine categories) (toList lines')))
@@ -397,17 +337,17 @@ isArchivedLine categories l = maybe False isArchivedCategory (find ((== l.catego
 -- 'validateInflowForm'.
 validateTransferForm :: NewTransferForm -> ActionM ([Account], AccountId, AccountId, Day, Cents)
 validateTransferForm form = do
-  fromAid <- hoistMaybe "Unknown account." (parsePositiveAccountId (transferFromAccountId form))
-  toAid <- hoistMaybe "Unknown account." (parsePositiveAccountId (transferToAccountId form))
-  day <- hoistMaybe "Invalid date." (parseIsoDashedDate (transferDate form))
-  amt <- hoistMaybe "Invalid amount." (parsePositiveEuros (transferAmount form))
+  fromAid <- hoistMaybe "Unknown account." (parsePositiveAccountId form.fromAccountId)
+  toAid <- hoistMaybe "Unknown account." (parsePositiveAccountId form.toAccountId)
+  day <- hoistMaybe "Invalid date." (parseIsoDashedDate form.date)
+  amt <- hoistMaybe "Invalid amount." (parsePositiveEuros form.amount)
   accounts <- knownAccounts [fromAid, toAid]
   pure (accounts, fromAid, toAid, day, amt)
 
 createTransferHandler :: Maybe Text -> Maybe Text -> NewTransferForm -> AppM (Html ())
 createTransferHandler hx currentUrl form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
-  runConnMutation (renderOutcome hx viewedCtx form.transferQuickAddSource) $ do
+  runConnMutation (renderOutcome hx viewedCtx form.quickAddSource) $ do
     (accounts, fromAid, toAid, day, amt) <- validateTransferForm form
     ensure
       "Cannot add a transaction to an archived account."
@@ -610,7 +550,20 @@ renderFragmentWithCta hx ym filters err outcomeCta = do
         hx
         "Transactions"
         stripItems
-        (transactionsContent csrf err (triage <> cta) today ym filters accounts categories transactionsInMonth transactions)
+        ( transactionsContent
+            TransactionsPageView
+              { csrf
+              , err
+              , cta = triage <> cta
+              , today
+              , ym
+              , filters
+              , accounts
+              , categories
+              , allTxsInMonth = transactionsInMonth
+              , transactions
+              }
+        )
     )
 
 -- | Renders 'OutcomeCta' purely from the one @[MonthlyBudget]@
@@ -631,9 +584,9 @@ filterTransactions :: TransactionFilters -> [Transaction] -> [Transaction]
 filterTransactions filters = filter matches
   where
     matches tx =
-      maybe True (== tx.accountId) filters.tfAccount
-        && maybe True (hasCategoryLine tx) filters.tfCategory
-        && maybe True (== tx.status) filters.tfStatus
+      maybe True (== tx.accountId) filters.account
+        && maybe True (hasCategoryLine tx) filters.category
+        && maybe True (== tx.status) filters.status
     hasCategoryLine tx cid = case tx.categorization of
       Categorized ls -> any ((== cid) . (.categoryId)) (toList ls)
       _ -> False

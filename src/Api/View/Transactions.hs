@@ -4,8 +4,12 @@
 -- 'Api.View.Transactions.Forms' (it's reused by the edit column this
 -- module renders, but is large enough on its own to warrant its own
 -- module).
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+
 module Api.View.Transactions
   ( transactionsContent
+  , TransactionsPageView (..)
   , quickAddPanel
   , TransactionFilters (..)
   , noFilters
@@ -61,9 +65,9 @@ import Domain.Types
 -- once, not just whichever one a particular caller happens to care
 -- about.
 data TransactionFilters = TransactionFilters
-  { tfAccount  :: Maybe AccountId
-  , tfCategory :: Maybe CategoryId
-  , tfStatus   :: Maybe TransactionStatus
+  { account  :: Maybe AccountId
+  , category :: Maybe CategoryId
+  , status   :: Maybe TransactionStatus
   }
 
 -- | The plain \/transactions view, with nothing scoped down.
@@ -76,7 +80,7 @@ noFilters = TransactionFilters Nothing Nothing Nothing
 -- which parses this same shape back out of @HX-Current-URL@.
 filterQuerySuffix :: TransactionFilters -> Text
 filterQuerySuffix filters =
-  accountPart filters.tfAccount <> categoryPart filters.tfCategory <> statusPart filters.tfStatus
+  accountPart filters.account <> categoryPart filters.category <> statusPart filters.status
   where
     accountPart = maybe "" (\(AccountId i) -> "&account=" <> Text.pack (show i))
     categoryPart = maybe "" (("&category=" <>) . categoryIdText)
@@ -89,19 +93,24 @@ filterQuerySuffix filters =
 -- 'isLockedTransaction' needs to see to catch a part-reconciled
 -- transfer (AUDIT-02.4) — the same reasoning now also covers a
 -- @?category=@\/@?status=@ scope (Track UX Step UX-4).
-transactionsContent
-  :: CsrfToken
-  -> Maybe Text
-  -> Html ()
-  -> Day
-  -> YearMonth
-  -> TransactionFilters
-  -> [Account]
-  -> [Category]
-  -> [Transaction]
-  -> [Transaction]
-  -> Html ()
-transactionsContent csrf err cta today ym filters accounts categories allTxsInMonth transactions =
+-- | 'transactionsContent''s 10 arguments, bundled (MOD-3b) so its own
+-- call site in 'Api.Transactions.renderFragment' doesn't have to line
+-- up 10 positional arguments by hand.
+data TransactionsPageView = TransactionsPageView
+  { csrf           :: CsrfToken
+  , err            :: Maybe Text
+  , cta            :: Html ()
+  , today          :: Day
+  , ym             :: YearMonth
+  , filters        :: TransactionFilters
+  , accounts       :: [Account]
+  , categories     :: [Category]
+  , allTxsInMonth  :: [Transaction]
+  , transactions   :: [Transaction]
+  }
+
+transactionsContent :: TransactionsPageView -> Html ()
+transactionsContent TransactionsPageView {..} =
   div_ [id_ "transactions-content"] $ do
     errorBanner err
     cta
@@ -146,9 +155,9 @@ activeFiltersBanner ym accounts categories filters
   where
     descriptions =
       catMaybes
-        [ lookupNameOrDash (accountNameMap accounts) <$> filters.tfAccount
-        , lookupNameOrDash (categoryNameMap categories) <$> filters.tfCategory
-        , transactionStatusToText <$> filters.tfStatus
+        [ lookupNameOrDash (accountNameMap accounts) <$> filters.account
+        , lookupNameOrDash (categoryNameMap categories) <$> filters.category
+        , transactionStatusToText <$> filters.status
         ]
 
 -- | The "Daily Check-In Triage" bar (Track UX Step UX-4): a quick row

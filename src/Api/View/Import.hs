@@ -14,13 +14,11 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Lucid
 import Lucid.Base (makeAttribute)
-import Network.Wai (Request, requestHeaders)
 
 import Api.Html (csrfForm_, errorBanner, successBanner, xData_, xOn_)
 import Api.Middleware (CsrfToken)
 import Api.Money (centsToEuroText)
-import Api.Monad (AppEnv (appCsrfToken))
-import Api.View.Common (accountsStripAside, pageWithStrip, tableWrapper)
+import Api.View.Common (pageOrFragmentWithStrip, tableWrapper)
 import Db.Transaction (AccountStripItem)
 import Domain.Account (Account, isArchived, isOnBudget, sameBudgetStatus)
 import Domain.Category (Category)
@@ -42,26 +40,22 @@ import Domain.Types
 -- | Wraps @content@ as a full page (a plain, non-HTMX request — the
 -- progressive-enhancement fallback for when HTMX didn't load) or as a
 -- bare @#import-content@ fragment plus an out-of-band @#accounts-strip@
--- update (an HTMX request) — see 'Api.View.Common.pageOrFragmentWithStrip';
--- this module's own is hand-rolled rather than reusing that helper
--- because @\/import@ is a raw WAI 'Network.Wai.Application', not a
--- typed Servant handler with an @HX-Request@ 'Servant.Header'. @cta@
--- (Track UX Step UX-3) is the Payday Allocation CTA banner — empty for
--- every call but 'Api.Import.handleCommit''s own success path, see
+-- update (an HTMX request) — see 'Api.View.Common.pageOrFragmentWithStrip',
+-- which this now shares with every other page (MOD-3b; @\/import@ used
+-- to be a raw WAI 'Network.Wai.Application' with no typed @HX-Request@
+-- 'Servant.Header' of its own to hand that helper). @cta@ (Track UX Step
+-- UX-3) is the Payday Allocation CTA banner — empty for every call but
+-- 'Api.Import.handleCommit''s own success path, see
 -- 'Api.View.Common.paydayCtaIfPositive'.
-wrapPage :: AppEnv -> Request -> [AccountStripItem] -> Html () -> Maybe Text -> Maybe Text -> Html () -> Html ()
-wrapPage env req stripItems cta err successMsg content
-  | isHxRequest req = fragment <> accountsStripAside True (appCsrfToken env) stripItems
-  | otherwise = pageWithStrip (appCsrfToken env) "Import" stripItems fragment
+wrapPage :: CsrfToken -> Maybe Text -> [AccountStripItem] -> Html () -> Maybe Text -> Maybe Text -> Html () -> Html ()
+wrapPage csrf hx stripItems cta err successMsg content =
+  pageOrFragmentWithStrip csrf hx "Import" stripItems fragment
   where
     fragment = div_ [id_ "import-content"] $ do
       errorBanner err
       successBanner successMsg
       cta
       content
-
-isHxRequest :: Request -> Bool
-isHxRequest req = lookup "HX-Request" (requestHeaders req) == Just "true"
 
 -- | Only active (non-archived) accounts are offered as an import
 -- target (AUDIT-10) — an archived account is meant to be a dead end

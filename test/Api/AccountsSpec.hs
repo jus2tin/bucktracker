@@ -69,7 +69,7 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", today), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", today), ("payee", "Salary"), ("amount", "100.00")]
       response <- postHtmlForm "/accounts/1/archive" []
       liftIO (bodyContains "non-zero balance" response `shouldBe` True)
       liftIO (bodyContains "Archived" response `shouldBe` False)
@@ -83,11 +83,11 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", today), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", today), ("payee", "Salary"), ("amount", "100.00")]
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", today), ("inflowPayee", "Correction"), ("inflowAmount", "-100.00")]
+          [("accountId", "1"), ("date", today), ("payee", "Correction"), ("amount", "-100.00")]
       response <- postHtmlForm "/accounts/1/archive" []
       liftIO (bodyContains "unreconciled transactions" response `shouldBe` True)
       liftIO (bodyContains "Archived" response `shouldBe` False)
@@ -119,7 +119,7 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", today), ("inflowPayee", "Salary"), ("inflowAmount", "123.45")]
+          [("accountId", "1"), ("date", today), ("payee", "Salary"), ("amount", "123.45")]
       liftIO (bodyContains "123.45" response `shouldBe` True) -- sanity: the inflow itself was accepted
       accountsPage <- get "/accounts"
       liftIO (bodyContains "123.45" accountsPage `shouldBe` True)
@@ -131,7 +131,7 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", today), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", today), ("payee", "Salary"), ("amount", "100.00")]
       _ <- postHtmlForm "/transactions/1/clear" []
       response <- postHtmlForm "/accounts/1/reconcile" [("statementBalance", "100.00")]
       liftIO (bodyContains "reconciled" response `shouldBe` True)
@@ -145,7 +145,7 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", today), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", today), ("payee", "Salary"), ("amount", "100.00")]
       _ <- postHtmlForm "/transactions/1/clear" []
       response <- postHtmlForm "/accounts/1/reconcile" [("statementBalance", "999.00")]
       -- not "Doesn't match": Lucid HTML-escapes the apostrophe, so the
@@ -170,14 +170,14 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", today), ("inflowPayee", "Salary"), ("inflowAmount", "50.00")]
+          [("accountId", "1"), ("date", today), ("payee", "Salary"), ("amount", "50.00")]
       _ <- postHtmlForm "/transactions/1/clear" []
       _ <-
         postHtmlForm
           "/transactions/spending"
-          [ ("spendingAccountId", "1")
-          , ("spendingDate", today)
-          , ("spendingPayee", "Supermarket")
+          [ ("accountId", "1")
+          , ("date", today)
+          , ("payee", "Supermarket")
           , ("lineCategoryId", "1")
           , ("lineAmount", "80.00")
           ]
@@ -198,7 +198,7 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", today), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", today), ("payee", "Salary"), ("amount", "100.00")]
       beforeReconcile <- get "/accounts"
       liftIO (bodyContains "Never reconciled" beforeReconcile `shouldBe` True)
       _ <- postHtmlForm "/transactions/1/clear" []
@@ -213,7 +213,7 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", today), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", today), ("payee", "Salary"), ("amount", "100.00")]
       _ <- postHtmlForm "/transactions/1/clear" []
       response <-
         postHtmlFormHx "/accounts/1/reconcile" [("statementBalance", "100.00"), ("returnTo", "accounts-strip")]
@@ -227,7 +227,7 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", today), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", today), ("payee", "Salary"), ("amount", "100.00")]
       _ <- postHtmlForm "/transactions/1/clear" []
       response <-
         postHtmlFormHx "/accounts/1/reconcile" [("statementBalance", "999.00"), ("returnTo", "accounts-strip")]

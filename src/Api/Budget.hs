@@ -16,10 +16,13 @@
 -- 'Api.Categories' stays mounted separately for compatibility, see its
 -- own module header) and the payday allocation loop ("Copy Last
 -- Month"\/"Fund Recurring", 'Api.View.Budget.rtaBar'). Every mutation
--- here carries its own hidden @returnMonth@-shaped field (the exact
--- name varies per form — see each form's own Haddock) so acting on a
--- past\/future viewed month never silently jumps the page back to the
--- current one, the same convention 'NewAssignmentForm' already used.
+-- here carries its own hidden @returnMonth@ field (MOD-3b: one shared
+-- name across every form via 'DuplicateRecordFields', not a
+-- per-form-prefixed synonym) so acting on a past\/future viewed month
+-- never silently jumps the page back to the current one.
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+
 module Api.Budget
   ( BudgetApi
   , budgetServer
@@ -40,7 +43,7 @@ import Api.Error (domainErrorText)
 import Api.Form (ensure, hoistMaybe, parsePositiveCategoryGroupId, parsePositiveCategoryId)
 import Api.Monad (AppM, ConnM, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
 import Api.Money (parsePositiveEuros, parseSignedEuros)
-import Api.View.Budget (budgetContent)
+import Api.View.Budget (BudgetPageView (..), budgetContent)
 import Api.View.Common (pageOrFragmentWithStrip)
 import qualified Db.Assignment as Db
 import qualified Db.Budget as Db
@@ -53,22 +56,32 @@ import Domain.Recurring (FundMode (FundAll))
 import Domain.Types (CategoryGroupId, CategoryId, PositiveCents, YearMonth, dayToYearMonth, mkPositiveCents)
 import Web.FormUrlEncoded (FromForm)
 
-type BudgetApi =
-  "budget" :> QueryParam "month" Text :> Get '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "budget" :> "assign" :> ReqBody '[FormUrlEncoded] NewAssignmentForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "budget" :> "groups" :> ReqBody '[FormUrlEncoded] NewCategoryGroupForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "budget" :> "groups" :> Capture "id" CategoryGroupId :> "rename" :> ReqBody '[FormUrlEncoded] RenameForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "budget" :> "groups" :> Capture "id" CategoryGroupId :> "reorder" :> ReqBody '[FormUrlEncoded] ReorderForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "budget" :> "groups" :> Capture "id" CategoryGroupId :> "archive" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "budget" :> "groups" :> Capture "id" CategoryGroupId :> "unarchive" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "budget" :> "categories" :> ReqBody '[FormUrlEncoded] NewBudgetCategoryForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "budget" :> "categories" :> Capture "id" CategoryId :> "rename" :> ReqBody '[FormUrlEncoded] RenameForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "budget" :> "categories" :> Capture "id" CategoryId :> "reorder" :> ReqBody '[FormUrlEncoded] ReorderForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "budget" :> "categories" :> Capture "id" CategoryId :> "archive" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "budget" :> "categories" :> Capture "id" CategoryId :> "unarchive" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "budget" :> "copy-previous" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "budget" :> "fund-recurring" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "budget" :> "move" :> ReqBody '[FormUrlEncoded] MoveMoneyForm :> Post '[HTML] (Html ())
+-- | @NamedRoutes@ (MOD-3b): every branch below used to repeat
+-- @"budget" :>@ for itself; here it's written once, at 'BudgetApi'
+-- itself, and every field name below both documents what the branch
+-- is for and derives a safe internal route link via
+-- 'Servant.API.Generic.fieldLink' (unused today, but no longer blocked
+-- by 15 anonymous @:\<|>@ branches).
+data BudgetRoutes mode = BudgetRoutes
+  { list :: mode :- QueryParam "month" Text :> Get '[HTML] (Html ())
+  , assign :: mode :- Header "HX-Request" Text :> "assign" :> ReqBody '[FormUrlEncoded] NewAssignmentForm :> Post '[HTML] (Html ())
+  , createGroup :: mode :- Header "HX-Request" Text :> "groups" :> ReqBody '[FormUrlEncoded] NewCategoryGroupForm :> Post '[HTML] (Html ())
+  , renameGroup :: mode :- Header "HX-Request" Text :> "groups" :> Capture "id" CategoryGroupId :> "rename" :> ReqBody '[FormUrlEncoded] RenameForm :> Post '[HTML] (Html ())
+  , reorderGroup :: mode :- Header "HX-Request" Text :> "groups" :> Capture "id" CategoryGroupId :> "reorder" :> ReqBody '[FormUrlEncoded] ReorderForm :> Post '[HTML] (Html ())
+  , archiveGroup :: mode :- Header "HX-Request" Text :> "groups" :> Capture "id" CategoryGroupId :> "archive" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
+  , unarchiveGroup :: mode :- Header "HX-Request" Text :> "groups" :> Capture "id" CategoryGroupId :> "unarchive" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
+  , createCategory :: mode :- Header "HX-Request" Text :> "categories" :> ReqBody '[FormUrlEncoded] NewBudgetCategoryForm :> Post '[HTML] (Html ())
+  , renameCategory :: mode :- Header "HX-Request" Text :> "categories" :> Capture "id" CategoryId :> "rename" :> ReqBody '[FormUrlEncoded] RenameForm :> Post '[HTML] (Html ())
+  , reorderCategory :: mode :- Header "HX-Request" Text :> "categories" :> Capture "id" CategoryId :> "reorder" :> ReqBody '[FormUrlEncoded] ReorderForm :> Post '[HTML] (Html ())
+  , archiveCategory :: mode :- Header "HX-Request" Text :> "categories" :> Capture "id" CategoryId :> "archive" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
+  , unarchiveCategory :: mode :- Header "HX-Request" Text :> "categories" :> Capture "id" CategoryId :> "unarchive" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
+  , copyPrevious :: mode :- Header "HX-Request" Text :> "copy-previous" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
+  , fundRecurring :: mode :- Header "HX-Request" Text :> "fund-recurring" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
+  , moveMoney :: mode :- Header "HX-Request" Text :> "move" :> ReqBody '[FormUrlEncoded] MoveMoneyForm :> Post '[HTML] (Html ())
+  }
+  deriving stock (Generic)
+
+type BudgetApi = "budget" :> NamedRoutes BudgetRoutes
 
 -- | Field names must match the @name@ attributes of
 -- 'Api.View.Budget.assignedCell' — 'FromForm' parses by field name.
@@ -83,22 +96,22 @@ data NewAssignmentForm = NewAssignmentForm
   deriving stock (Generic)
   deriving anyclass (FromForm)
 
--- | Field names must match 'Api.View.Budget.newGroupForm' — every
--- form type below has its own, uniquely-prefixed @*ReturnMonth@ field
--- (no 'DuplicateRecordFields' in this module, see
--- 'Api.Transactions'\'s own module header for the same reasoning).
+-- | Field names must match 'Api.View.Budget.newGroupForm'. @returnMonth@
+-- (MOD-3b: shared, via 'DuplicateRecordFields', by every form below
+-- that needs one) carries whichever month the page was viewing when
+-- submitted.
 data NewCategoryGroupForm = NewCategoryGroupForm
-  { groupName        :: Text
-  , groupReturnMonth :: Text
+  { groupName  :: Text
+  , returnMonth :: Text
   }
   deriving stock (Generic)
   deriving anyclass (FromForm)
 
 -- | Field names must match 'Api.View.Budget.newCategoryForm'.
 data NewBudgetCategoryForm = NewBudgetCategoryForm
-  { newCategoryName        :: Text
-  , newCategoryGroupId     :: Text
-  , newCategoryReturnMonth :: Text
+  { newCategoryName    :: Text
+  , newCategoryGroupId :: Text
+  , returnMonth         :: Text
   }
   deriving stock (Generic)
   deriving anyclass (FromForm)
@@ -107,8 +120,8 @@ data NewBudgetCategoryForm = NewBudgetCategoryForm
 -- @budget\/categories\/:id\/rename@ — field names must match
 -- 'Api.View.Budget.renameToggle'.
 data RenameForm = RenameForm
-  { renameName       :: Text
-  , renameReturnMonth :: Text
+  { renameName  :: Text
+  , returnMonth :: Text
   }
   deriving stock (Generic)
   deriving anyclass (FromForm)
@@ -118,8 +131,8 @@ data RenameForm = RenameForm
 -- 'Api.View.Budget.reorderForm'. @reorderDirection@ is @"up"@\/@"down"@,
 -- parsed by 'parseReorderDirection'.
 data ReorderForm = ReorderForm
-  { reorderDirection   :: Text
-  , reorderReturnMonth :: Text
+  { reorderDirection :: Text
+  , returnMonth       :: Text
   }
   deriving stock (Generic)
   deriving anyclass (FromForm)
@@ -149,23 +162,30 @@ data MoveMoneyForm = MoveMoneyForm
   deriving stock (Generic)
   deriving anyclass (FromForm)
 
+-- | @ServerT BudgetApi AppM@ reduces (via 'NamedRoutes''s own
+-- 'HasServer' instance) directly to @BudgetRoutes (AsServerT AppM)@
+-- (MOD-3b) — the record itself, not a flattened @:\<|>@ chain — so
+-- this is just an ordinary record value; no 'Servant.API.Generic.toServant'
+-- needed.
 budgetServer :: ServerT BudgetApi AppM
 budgetServer =
-  listBudgetHandler
-    :<|> assignHandler
-    :<|> createCategoryGroupHandler
-    :<|> renameCategoryGroupHandler
-    :<|> reorderCategoryGroupHandler
-    :<|> archiveCategoryGroupHandler
-    :<|> unarchiveCategoryGroupHandler
-    :<|> createBudgetCategoryHandler
-    :<|> renameBudgetCategoryHandler
-    :<|> reorderBudgetCategoryHandler
-    :<|> archiveBudgetCategoryHandler
-    :<|> unarchiveBudgetCategoryHandler
-    :<|> copyPreviousHandler
-    :<|> fundRecurringHandler
-    :<|> moveMoneyHandler
+  BudgetRoutes
+    { list = listBudgetHandler
+    , assign = assignHandler
+    , createGroup = createCategoryGroupHandler
+    , renameGroup = renameCategoryGroupHandler
+    , reorderGroup = reorderCategoryGroupHandler
+    , archiveGroup = archiveCategoryGroupHandler
+    , unarchiveGroup = unarchiveCategoryGroupHandler
+    , createCategory = createBudgetCategoryHandler
+    , renameCategory = renameBudgetCategoryHandler
+    , reorderCategory = reorderBudgetCategoryHandler
+    , archiveCategory = archiveBudgetCategoryHandler
+    , unarchiveCategory = unarchiveBudgetCategoryHandler
+    , copyPrevious = copyPreviousHandler
+    , fundRecurring = fundRecurringHandler
+    , moveMoney = moveMoneyHandler
+    }
 
 -- | Exactly one pool checkout per request (Track B §1.4): every read
 -- this handler needs — resolving @?month=@ touches no database at all,
@@ -203,10 +223,10 @@ parseReorderDirection _      = Nothing
 -- thing stopping it from ever being reachable.
 assignHandler :: Maybe Text -> NewAssignmentForm -> AppM (Html ())
 assignHandler hx form = do
-  ym <- resolveViewedMonth (Just (assignMonth form))
+  ym <- resolveViewedMonth (Just form.assignMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    cid <- hoistMaybe "Unknown category." (parsePositiveCategoryId (assignCategoryId form))
-    amt <- hoistMaybe "Invalid amount." (parseSignedEuros (assignAmount form))
+    cid <- hoistMaybe "Unknown category." (parsePositiveCategoryId form.assignCategoryId)
+    amt <- hoistMaybe "Invalid amount." (parseSignedEuros form.assignAmount)
     categories <- db Db.listCategories
     cat <- hoistMaybe "Unknown category." (find ((== cid) . (.id)) categories)
     ensure "Cannot assign money to an archived category." (not (isArchivedCategory cat))
@@ -215,21 +235,21 @@ assignHandler hx form = do
 
 createCategoryGroupHandler :: Maybe Text -> NewCategoryGroupForm -> AppM (Html ())
 createCategoryGroupHandler hx form = do
-  ym <- resolveViewedMonth (Just form.groupReturnMonth)
+  ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
     _ <- dbE domainErrorText (\conn -> Db.insertCategoryGroup conn form.groupName)
     pure Nothing
 
 renameCategoryGroupHandler :: Maybe Text -> CategoryGroupId -> RenameForm -> AppM (Html ())
 renameCategoryGroupHandler hx gid form = do
-  ym <- resolveViewedMonth (Just form.renameReturnMonth)
+  ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
     _ <- dbE domainErrorText (\conn -> Db.renameCategoryGroup conn gid form.renameName)
     pure Nothing
 
 reorderCategoryGroupHandler :: Maybe Text -> CategoryGroupId -> ReorderForm -> AppM (Html ())
 reorderCategoryGroupHandler hx gid form = do
-  ym <- resolveViewedMonth (Just form.reorderReturnMonth)
+  ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
     dir <- hoistMaybe "Invalid reorder direction." (parseReorderDirection form.reorderDirection)
     db (\conn -> Db.reorderCategoryGroup conn gid dir)
@@ -255,7 +275,7 @@ unarchiveCategoryGroupHandler hx gid form = do
 
 createBudgetCategoryHandler :: Maybe Text -> NewBudgetCategoryForm -> AppM (Html ())
 createBudgetCategoryHandler hx form = do
-  ym <- resolveViewedMonth (Just form.newCategoryReturnMonth)
+  ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
     gid <- hoistMaybe "Unknown category group." (parsePositiveCategoryGroupId form.newCategoryGroupId)
     groups <- db Db.listCategoryGroups
@@ -265,14 +285,14 @@ createBudgetCategoryHandler hx form = do
 
 renameBudgetCategoryHandler :: Maybe Text -> CategoryId -> RenameForm -> AppM (Html ())
 renameBudgetCategoryHandler hx cid form = do
-  ym <- resolveViewedMonth (Just form.renameReturnMonth)
+  ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
     _ <- dbE domainErrorText (\conn -> Db.renameCategory conn cid form.renameName)
     pure Nothing
 
 reorderBudgetCategoryHandler :: Maybe Text -> CategoryId -> ReorderForm -> AppM (Html ())
 reorderBudgetCategoryHandler hx cid form = do
-  ym <- resolveViewedMonth (Just form.reorderReturnMonth)
+  ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
     dir <- hoistMaybe "Invalid reorder direction." (parseReorderDirection form.reorderDirection)
     db (\conn -> Db.reorderCategory conn cid dir)
@@ -407,5 +427,16 @@ renderFragment hx ym err successMsg = do
         hx
         "Budget"
         stripItems
-        (budgetContent csrf err successMsg ym groups categories viewedBudget.categoryMonths viewedBudget.readyToAssign)
+        ( budgetContent
+            BudgetPageView
+              { csrf
+              , err
+              , successMsg
+              , ym
+              , groups
+              , categories
+              , categoryMonths = viewedBudget.categoryMonths
+              , rta = viewedBudget.readyToAssign
+              }
+        )
     )

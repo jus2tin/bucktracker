@@ -60,11 +60,11 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", "2026-06-15"), ("inflowPayee", "June Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", "2026-06-15"), ("payee", "June Salary"), ("amount", "100.00")]
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", "2026-07-01"), ("inflowPayee", "July Salary"), ("inflowAmount", "200.00")]
+          [("accountId", "1"), ("date", "2026-07-01"), ("payee", "July Salary"), ("amount", "200.00")]
       juneView <- get "/transactions?month=2026-06"
       liftIO (bodyContains "June Salary" juneView `shouldBe` True)
       liftIO (bodyContains "July Salary" juneView `shouldBe` False)
@@ -81,7 +81,7 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", "99999999-01-01"), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", "99999999-01-01"), ("payee", "Salary"), ("amount", "100.00")]
       liftIO (bodyContains "Invalid date" response `shouldBe` True)
       liftIO (bodyContains "Salary" response `shouldBe` False)
 
@@ -93,11 +93,11 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Checking Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", day), ("payee", "Checking Salary"), ("amount", "100.00")]
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "2"), ("inflowDate", day), ("inflowPayee", "Savings Interest"), ("inflowAmount", "5.00")]
+          [("accountId", "2"), ("date", day), ("payee", "Savings Interest"), ("amount", "5.00")]
       filtered <- get "/transactions?account=1"
       liftIO (bodyContains "Checking Salary" filtered `shouldBe` True)
       liftIO (bodyContains "Savings Interest" filtered `shouldBe` False)
@@ -113,7 +113,7 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", day), ("payee", "Salary"), ("amount", "100.00")]
       liftIO (bodyContains "Checking" response `shouldBe` True)
 
   describe "fragment vs. full page (S-1 fix)" $ do
@@ -122,7 +122,7 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "999"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "1")]
+          [("accountId", "999"), ("date", day), ("payee", "Salary"), ("amount", "1")]
       liftIO (bodyContainsCI "<!doctype html" response `shouldBe` True)
       liftIO (bodyContains "<nav" response `shouldBe` True)
 
@@ -131,7 +131,7 @@ spec = withTestApp $ do
       response <-
         postHtmlFormHx
           "/transactions/inflow"
-          [("inflowAccountId", "999"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "1")]
+          [("accountId", "999"), ("date", day), ("payee", "Salary"), ("amount", "1")]
       liftIO (bodyContainsCI "<!doctype html" response `shouldBe` False)
       liftIO (bodyContains "<nav" response `shouldBe` False)
       liftIO (bodyContains "Unknown account" response `shouldBe` True)
@@ -143,7 +143,7 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "123.45")]
+          [("accountId", "1"), ("date", day), ("payee", "Salary"), ("amount", "123.45")]
       liftIO (bodyContains "Salary" response `shouldBe` True)
       liftIO (bodyContains "123.45" response `shouldBe` True)
       liftIO (bodyContains "Ready to Assign" response `shouldBe` True)
@@ -155,7 +155,7 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "123.45")]
+          [("accountId", "1"), ("date", day), ("payee", "Salary"), ("amount", "123.45")]
       liftIO (bodyContains "Payday check" response `shouldBe` True)
       liftIO (bodyContains "Allocate now" response `shouldBe` True)
       liftIO (bodyContains ("/budget?month=" <> month) response `shouldBe` True)
@@ -167,10 +167,10 @@ spec = withTestApp $ do
       response <-
         postHtmlFormHx
           "/transactions/inflow"
-          [ ("inflowAccountId", "1")
-          , ("inflowDate", day)
-          , ("inflowPayee", "Salary")
-          , ("inflowAmount", "123.45")
+          [ ("accountId", "1")
+          , ("date", day)
+          , ("payee", "Salary")
+          , ("amount", "123.45")
           , ("quickAddSource", "quick-add")
           ]
       liftIO (bodyContains "id=\"quick-add-panel\"" response `shouldBe` True)
@@ -183,7 +183,7 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "<script>alert(1)</script> & co"), ("inflowAmount", "1.00")]
+          [("accountId", "1"), ("date", day), ("payee", "<script>alert(1)</script> & co"), ("amount", "1.00")]
       liftIO (bodyContains "<script>alert(1)</script>" response `shouldBe` False)
       liftIO (bodyContains "&lt;script&gt;alert(1)&lt;/script&gt;" response `shouldBe` True)
       liftIO (bodyContains "&amp; co" response `shouldBe` True)
@@ -193,7 +193,7 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "999"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "1")]
+          [("accountId", "999"), ("date", day), ("payee", "Salary"), ("amount", "1")]
       liftIO (bodyContains "Unknown account" response `shouldBe` True)
 
     it "rejects an invalid amount with an error message, without adding a row" $ do
@@ -202,7 +202,7 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "not a number")]
+          [("accountId", "1"), ("date", day), ("payee", "Salary"), ("amount", "not a number")]
       liftIO (bodyContains "Invalid amount" response `shouldBe` True)
 
     it "accepts a negative amount, as an opening-balance correction (S-2.4 fix)" $ do
@@ -211,7 +211,7 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Correction"), ("inflowAmount", "-50.00")]
+          [("accountId", "1"), ("date", day), ("payee", "Correction"), ("amount", "-50.00")]
       liftIO (bodyContains "-50.00" response `shouldBe` True)
 
     it "rejects a zero amount" $ do
@@ -220,7 +220,7 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "0.00")]
+          [("accountId", "1"), ("date", day), ("payee", "Salary"), ("amount", "0.00")]
       liftIO (bodyContains "Invalid amount" response `shouldBe` True)
 
     it "rejects a new inflow on an archived account" $ do
@@ -230,7 +230,7 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", day), ("payee", "Salary"), ("amount", "100.00")]
       liftIO (bodyContains "archived account" response `shouldBe` True)
       liftIO (bodyContains "Salary" response `shouldBe` False)
 
@@ -254,9 +254,9 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/spending"
-          [ ("spendingAccountId", "1")
-          , ("spendingDate", day)
-          , ("spendingPayee", "Supermarket")
+          [ ("accountId", "1")
+          , ("date", day)
+          , ("payee", "Supermarket")
           , ("lineCategoryId", "1")
           , ("lineAmount", "40.00")
           , ("lineCategoryId", "2")
@@ -277,9 +277,9 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/spending"
-          [ ("spendingAccountId", "1")
-          , ("spendingDate", day)
-          , ("spendingPayee", "Supermarket")
+          [ ("accountId", "1")
+          , ("date", day)
+          , ("payee", "Supermarket")
           , ("lineCategoryId", "1")
           , ("lineAmount", "10.00")
           , ("lineCategoryId", "2")
@@ -302,9 +302,9 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/spending"
-          [ ("spendingAccountId", "1")
-          , ("spendingDate", day)
-          , ("spendingPayee", "Supermarket")
+          [ ("accountId", "1")
+          , ("date", day)
+          , ("payee", "Supermarket")
           , ("lineCategoryId", "1")
           , ("lineAmount", "30.00")
           , ("lineCategoryId", "1")
@@ -322,9 +322,9 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/spending"
-          [ ("spendingAccountId", "1")
-          , ("spendingDate", day)
-          , ("spendingPayee", "Supermarket refund")
+          [ ("accountId", "1")
+          , ("date", day)
+          , ("payee", "Supermarket refund")
           , ("lineCategoryId", "1")
           , ("lineAmount", "40.00")
           , ("lineCategoryId", "2")
@@ -393,7 +393,7 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/transfer"
-          [("transferFromAccountId", "1"), ("transferToAccountId", "2"), ("transferDate", day), ("transferAmount", "50.00")]
+          [("fromAccountId", "1"), ("toAccountId", "2"), ("date", day), ("amount", "50.00")]
       liftIO (bodyContains "Transfer: Savings" response `shouldBe` True)
       liftIO (bodyContains "Transfer: Checking" response `shouldBe` True)
 
@@ -403,7 +403,7 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/transfer"
-          [("transferFromAccountId", "1"), ("transferToAccountId", "1"), ("transferDate", day), ("transferAmount", "50.00")]
+          [("fromAccountId", "1"), ("toAccountId", "1"), ("date", day), ("amount", "50.00")]
       liftIO (bodyContains "two different accounts" response `shouldBe` True)
 
     it "rejects a transfer between an on-budget and a tracking account" $ do
@@ -413,7 +413,7 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/transfer"
-          [("transferFromAccountId", "1"), ("transferToAccountId", "2"), ("transferDate", day), ("transferAmount", "50.00")]
+          [("fromAccountId", "1"), ("toAccountId", "2"), ("date", day), ("amount", "50.00")]
       liftIO (bodyContains "tracking account" response `shouldBe` True)
 
     it "rejects a new transfer touching an archived account" $ do
@@ -424,7 +424,7 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/transfer"
-          [("transferFromAccountId", "1"), ("transferToAccountId", "2"), ("transferDate", day), ("transferAmount", "50.00")]
+          [("fromAccountId", "1"), ("toAccountId", "2"), ("date", day), ("amount", "50.00")]
       liftIO (bodyContains "archived account" response `shouldBe` True)
 
   describe "POST /transactions/:id/clear" $
@@ -434,7 +434,7 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", day), ("payee", "Salary"), ("amount", "100.00")]
       beforeToggle <- get "/transactions"
       liftIO (bodyContains "uncleared" beforeToggle `shouldBe` True)
 
@@ -453,7 +453,7 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", "2026-11-15"), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", "2026-11-15"), ("payee", "Salary"), ("amount", "100.00")]
       response <-
         postHtmlFormHxWithCurrentUrl
           "http://localhost:8080/transactions?month=2026-11&account=1"
@@ -469,7 +469,7 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", day), ("payee", "Salary"), ("amount", "100.00")]
       response <- postHtmlFormHxWithCurrentUrl "not a url" "/transactions/1/clear" []
       liftIO (bodyContains thisMonth response `shouldBe` True)
       liftIO (bodyContains "Showing:" response `shouldBe` False)
@@ -481,7 +481,7 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", day), ("payee", "Salary"), ("amount", "100.00")]
       response <- postHtmlForm "/transactions/1/delete" []
       liftIO (bodyContains "Salary" response `shouldBe` False)
 
@@ -491,7 +491,7 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", day), ("payee", "Salary"), ("amount", "100.00")]
       _ <- postHtmlForm "/transactions/1/clear" []
       _ <- postHtmlForm "/accounts/1/reconcile" [("statementBalance", "100.00")]
       response <- postHtmlForm "/transactions/1/delete" []
@@ -505,11 +505,11 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", day), ("payee", "Salary"), ("amount", "100.00")]
       response <-
         postHtmlForm
           "/transactions/1/edit-inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Corrected Salary"), ("inflowAmount", "150.00")]
+          [("accountId", "1"), ("date", day), ("payee", "Corrected Salary"), ("amount", "150.00")]
       liftIO (bodyContains "Corrected Salary" response `shouldBe` True)
       liftIO (bodyContains "150.00" response `shouldBe` True)
       liftIO (bodyContains "100.00" response `shouldBe` False)
@@ -525,9 +525,9 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/1/edit-spending"
-          [ ("spendingAccountId", "1")
-          , ("spendingDate", day)
-          , ("spendingPayee", "Corrected")
+          [ ("accountId", "1")
+          , ("date", day)
+          , ("payee", "Corrected")
           , ("lineCategoryId", "2")
           , ("lineAmount", "25.00")
           ]
@@ -544,11 +544,11 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/transfer"
-          [("transferFromAccountId", "1"), ("transferToAccountId", "2"), ("transferDate", day), ("transferAmount", "50.00")]
+          [("fromAccountId", "1"), ("toAccountId", "2"), ("date", day), ("amount", "50.00")]
       response <-
         postHtmlForm
           "/transactions/1/edit-transfer"
-          [("transferFromAccountId", "1"), ("transferToAccountId", "3"), ("transferDate", day), ("transferAmount", "75.00")]
+          [("fromAccountId", "1"), ("toAccountId", "3"), ("date", day), ("amount", "75.00")]
       liftIO (bodyContains "Transfer: Cash" response `shouldBe` True)
       liftIO (bodyContains "75.00" response `shouldBe` True)
 
@@ -561,11 +561,11 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", day), ("payee", "Salary"), ("amount", "100.00")]
       response <-
         postHtmlForm
           "/transactions/1/edit-inflow"
-          [("inflowAccountId", "2"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "2"), ("date", day), ("payee", "Salary"), ("amount", "100.00")]
       liftIO (bodyContains "archived account" response `shouldBe` True)
       liftIO (bodyContains "Old Savings" response `shouldBe` False)
 
@@ -580,9 +580,9 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/1/edit-spending"
-          [ ("spendingAccountId", "1")
-          , ("spendingDate", day)
-          , ("spendingPayee", "Corrected")
+          [ ("accountId", "1")
+          , ("date", day)
+          , ("payee", "Corrected")
           , ("lineCategoryId", "2")
           , ("lineAmount", "40.00")
           ]
@@ -598,11 +598,11 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/transfer"
-          [("transferFromAccountId", "1"), ("transferToAccountId", "2"), ("transferDate", day), ("transferAmount", "50.00")]
+          [("fromAccountId", "1"), ("toAccountId", "2"), ("date", day), ("amount", "50.00")]
       response <-
         postHtmlForm
           "/transactions/1/edit-transfer"
-          [("transferFromAccountId", "1"), ("transferToAccountId", "3"), ("transferDate", day), ("transferAmount", "50.00")]
+          [("fromAccountId", "1"), ("toAccountId", "3"), ("date", day), ("amount", "50.00")]
       liftIO (bodyContains "archived account" response `shouldBe` True)
       liftIO (bodyContains "Old Cash" response `shouldBe` False)
 
@@ -616,7 +616,7 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/1/edit-inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Hijacked"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", day), ("payee", "Hijacked"), ("amount", "100.00")]
       liftIO (bodyContains "kind of transaction" response `shouldBe` True)
       liftIO (bodyContains "-40.00" response `shouldBe` True)
       liftIO (bodyContains "Hijacked" response `shouldBe` False)
@@ -631,9 +631,9 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/spending"
-          [ ("spendingAccountId", "1")
-          , ("spendingDate", day)
-          , ("spendingPayee", "Supermarket")
+          [ ("accountId", "1")
+          , ("date", day)
+          , ("payee", "Supermarket")
           , ("lineCategoryId", "1")
           , ("lineCategoryId", "2")
           , ("lineAmount", "40.00")
@@ -651,7 +651,7 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/spending"
-          ( [("spendingAccountId", "1"), ("spendingDate", day), ("spendingPayee", "TooManyLines")]
+          ( [("accountId", "1"), ("date", day), ("payee", "TooManyLines")]
               ++ manyLines
           )
       liftIO (bodyContains "Too many split lines" response `shouldBe` True)
@@ -665,7 +665,7 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/transfer"
-          [("transferFromAccountId", "1"), ("transferToAccountId", "2"), ("transferDate", day), ("transferAmount", "50.00")]
+          [("fromAccountId", "1"), ("toAccountId", "2"), ("date", day), ("amount", "50.00")]
       _ <- postHtmlForm "/transactions/1/clear" []
       _ <- postHtmlForm "/accounts/1/reconcile" [("statementBalance", "-50.00")]
 
@@ -679,7 +679,7 @@ spec = withTestApp $ do
       editResponse <-
         postHtmlForm
           "/transactions/2/edit-transfer"
-          [("transferFromAccountId", "1"), ("transferToAccountId", "2"), ("transferDate", day), ("transferAmount", "75.00")]
+          [("fromAccountId", "1"), ("toAccountId", "2"), ("date", day), ("amount", "75.00")]
       liftIO (bodyContains "Cannot edit a reconciled transaction" editResponse `shouldBe` True)
 
   describe "payee validation (AUDIT-08)" $
@@ -689,7 +689,7 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary\tBonus"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", day), ("payee", "Salary\tBonus"), ("amount", "100.00")]
       liftIO (bodyContains "Invalid payee" response `shouldBe` True)
 
   describe "GET /transactions/quick-add (Track UX Step UX-2)" $ do
@@ -741,11 +741,11 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", day), ("payee", "Salary"), ("amount", "100.00")]
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Bonus"), ("inflowAmount", "50.00")]
+          [("accountId", "1"), ("date", day), ("payee", "Bonus"), ("amount", "50.00")]
       _ <- postHtmlForm "/transactions/1/clear" []
       filtered <- get "/transactions?status=uncleared"
       liftIO (bodyContains "Bonus" filtered `shouldBe` True)
@@ -757,7 +757,7 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", day), ("payee", "Salary"), ("amount", "100.00")]
       response <- get "/transactions?status=bogus"
       liftIO (bodyContains "Salary" response `shouldBe` True)
 
@@ -786,7 +786,7 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", day), ("payee", "Salary"), ("amount", "100.00")]
       response <- get "/transactions"
       liftIO (bodyContains "class=\"triage-bar\"" response `shouldBe` True)
       liftIO (bodyContains "1 uncleared" response `shouldBe` True)
@@ -809,7 +809,7 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", day), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", day), ("payee", "Salary"), ("amount", "100.00")]
       response <- get "/transactions"
       liftIO (bodyContains "100.00 Ready to Assign" response `shouldBe` True)
 
@@ -852,9 +852,9 @@ spec = withTestApp $ do
       response <-
         postHtmlForm
           "/transactions/1/edit-spending"
-          [ ("spendingAccountId", "1")
-          , ("spendingDate", day)
-          , ("spendingPayee", "Supermarket")
+          [ ("accountId", "1")
+          , ("date", day)
+          , ("payee", "Supermarket")
           , ("lineCategoryId", "1")
           , ("lineAmount", "90.00")
           ]
@@ -887,7 +887,7 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", "2026-06-15"), ("inflowPayee", "June Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", "2026-06-15"), ("payee", "June Salary"), ("amount", "100.00")]
       response <- get "/transactions?month=2026-06&account=1"
       liftIO (bodyContains "[Clear filters]" response `shouldBe` True)
       liftIO (bodyContains "href=\"/transactions?month=2026-06\">[Clear filters]</a>" response `shouldBe` True)
@@ -904,9 +904,9 @@ spec = withTestApp $ do
 -- | A spending form post with a single split line.
 singleLineSpending :: String -> String -> String -> String -> [(String, String)]
 singleLineSpending day accountId categoryId amount =
-  [ ("spendingAccountId", accountId)
-  , ("spendingDate", day)
-  , ("spendingPayee", "Supermarket")
+  [ ("accountId", accountId)
+  , ("date", day)
+  , ("payee", "Supermarket")
   , ("lineCategoryId", categoryId)
   , ("lineAmount", amount)
   ]

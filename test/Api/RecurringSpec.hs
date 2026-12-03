@@ -44,7 +44,7 @@ mainSpec = do
       _ <-
         postHtmlForm
           "/recurring"
-          [ ("rfName", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00")
+          [ ("name", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00")
           , ("rfCadence", "monthly"), ("rfExpectedDay", "1"), ("rfIsFixed", "true")
           ]
       response <- get "/recurring"
@@ -59,7 +59,7 @@ mainSpec = do
       createResp <-
         postHtmlForm
           "/recurring"
-          [("rfName", "Netflix"), ("rfCategoryId", "1"), ("rfAmount", "15.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "15")]
+          [("name", "Netflix"), ("rfCategoryId", "1"), ("rfAmount", "15.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "15")]
       liftIO (simpleStatus createResp `shouldBe` status303)
       afterCreate <- get "/recurring"
       liftIO (bodyContains "Netflix" afterCreate `shouldBe` True)
@@ -67,7 +67,7 @@ mainSpec = do
       editResp <-
         postHtmlForm
           "/recurring/1/edit"
-          [("rfName", "Netflix Premium"), ("rfCategoryId", "1"), ("rfAmount", "19.99"), ("rfCadence", "monthly"), ("rfExpectedDay", "15")]
+          [("name", "Netflix Premium"), ("rfCategoryId", "1"), ("rfAmount", "19.99"), ("rfCadence", "monthly"), ("rfExpectedDay", "15")]
       liftIO (simpleStatus editResp `shouldBe` status303)
       afterEdit <- get "/recurring"
       liftIO (bodyContains "Netflix Premium" afterEdit `shouldBe` True)
@@ -88,7 +88,7 @@ mainSpec = do
       response <-
         postHtmlForm
           "/recurring"
-          [("rfName", "X"), ("rfCategoryId", "999"), ("rfAmount", "10.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
+          [("name", "X"), ("rfCategoryId", "999"), ("rfAmount", "10.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
       liftIO (simpleStatus response `shouldBe` status400)
       liftIO (bodyContains "Unknown category" response `shouldBe` True)
 
@@ -98,7 +98,7 @@ mainSpec = do
       response <-
         postHtmlForm
           "/recurring/999/edit"
-          [("rfName", "X"), ("rfCategoryId", "1"), ("rfAmount", "10.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
+          [("name", "X"), ("rfCategoryId", "1"), ("rfAmount", "10.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
       liftIO (simpleStatus response `shouldBe` status404)
 
     it "rejects an invalid /recurring/fund month with a 400" $ do
@@ -113,11 +113,11 @@ mainSpec = do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", "2026-11-01"), ("inflowPayee", "Salary"), ("inflowAmount", "2000.00")]
+          [("accountId", "1"), ("date", "2026-11-01"), ("payee", "Salary"), ("amount", "2000.00")]
       _ <-
         postHtmlForm
           "/recurring"
-          [ ("rfName", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00")
+          [ ("name", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00")
           , ("rfCadence", "monthly"), ("rfExpectedDay", "1"), ("rfIsFixed", "true")
           ]
 
@@ -153,17 +153,17 @@ mainSpec = do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", "2026-11-01"), ("inflowPayee", "Salary"), ("inflowAmount", "3000.00")]
+          [("accountId", "1"), ("date", "2026-11-01"), ("payee", "Salary"), ("amount", "3000.00")]
       _ <-
         postHtmlForm
           "/recurring"
-          [ ("rfName", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00")
+          [ ("name", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00")
           , ("rfCadence", "monthly"), ("rfExpectedDay", "1"), ("rfIsFixed", "true")
           ]
       _ <-
         postHtmlForm
           "/recurring"
-          [("rfName", "Netflix"), ("rfCategoryId", "2"), ("rfAmount", "500.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
+          [("name", "Netflix"), ("rfCategoryId", "2"), ("rfAmount", "500.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
 
       fundResp <- postHtmlForm "/recurring/fund" [("frfMonth", "2026-11"), ("frfMode", "all")]
       liftIO (simpleStatus fundResp `shouldBe` status303)
@@ -184,7 +184,7 @@ mainSpec = do
       response <-
         postHtmlForm
           "/recurring"
-          [("rfName", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
+          [("name", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
       liftIO (simpleStatus response `shouldBe` status400)
       liftIO (bodyContains "archived category" response `shouldBe` True)
 
@@ -195,7 +195,7 @@ mainSpec = do
       response <-
         postHtmlForm
           "/recurring"
-          [ ("rfName", "Car Insurance"), ("rfCategoryId", "1"), ("rfAmount", "300.00")
+          [ ("name", "Car Insurance"), ("rfCategoryId", "1"), ("rfAmount", "300.00")
           , ("rfCadence", "quarterly"), ("rfExpectedDay", "1"), ("rfAnchorMonth", "2")
           ]
       liftIO (simpleStatus response `shouldBe` status303)
@@ -209,7 +209,7 @@ mainSpec = do
       response <-
         postHtmlForm
           "/recurring"
-          [ ("rfName", "Car Insurance"), ("rfCategoryId", "1"), ("rfAmount", "300.00")
+          [ ("name", "Car Insurance"), ("rfCategoryId", "1"), ("rfAmount", "300.00")
           , ("rfCadence", "quarterly"), ("rfExpectedDay", "1")
           ]
       liftIO (simpleStatus response `shouldBe` status400)
@@ -221,7 +221,7 @@ mainSpec = do
       response <-
         postHtmlForm
           "/recurring"
-          [ ("rfName", "Home Insurance"), ("rfCategoryId", "1"), ("rfAmount", "600.00")
+          [ ("name", "Home Insurance"), ("rfCategoryId", "1"), ("rfAmount", "600.00")
           , ("rfCadence", "annual"), ("rfExpectedDay", "1"), ("rfAnchorMonth", "13")
           ]
       liftIO (simpleStatus response `shouldBe` status400)
@@ -234,7 +234,7 @@ mainSpec = do
       _ <-
         postHtmlForm
           "/recurring"
-          [("rfName", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
+          [("name", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
       -- Before AUDIT-34, the category carried no balance yet so this
       -- archive used to succeed even with the rule above still
       -- targeting it (the scenario the old "(archived)" editRuleForm
@@ -254,7 +254,7 @@ mainSpec = do
       _ <-
         postHtmlForm
           "/recurring"
-          [("rfName", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
+          [("name", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
       _ <- postHtmlForm "/recurring/1/archive" []
       _ <- postHtmlForm "/categories/1/archive" []
       response <- postHtmlForm "/recurring/1/unarchive" []
@@ -276,7 +276,7 @@ mainSpec = do
       _ <-
         postHtmlForm
           "/recurring"
-          [ ("rfName", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00")
+          [ ("name", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00")
           , ("rfCadence", "monthly"), ("rfExpectedDay", "1"), ("rfIsFixed", "true")
           ]
       response <- get "/recurring"
@@ -291,7 +291,7 @@ csrfSpec =
               LBS.fromStrict
                 ( renderSimpleQuery
                     False
-                    [("rfName", "Netflix"), ("rfCategoryId", "1"), ("rfAmount", "10.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
+                    [("name", "Netflix"), ("rfCategoryId", "1"), ("rfAmount", "10.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
                 )
             req =
               defaultRequest

@@ -75,13 +75,15 @@ type RecurringApi =
 
 -- | Field names must match the @name@ attributes of
 -- 'Api.View.Recurring.newRuleForm'\/'Api.View.Recurring.editRuleForm'.
--- @rfPayeeMatch@ defaults to @rfName@ when absent or blank, so adding a
--- simple rule like "Netflix" doesn't require retyping the payee.
--- @rfIsFixed@ is a checkbox: present (any value, even "") means
--- checked, absent means unchecked — 'Maybe' 'Text' avoids a @400@ on
--- the common case of an unchecked box submitting no key at all.
+-- @rfPayeeMatch@ defaults to @name@ (MOD-3b: no longer @rfName@ — this
+-- was the only field here with no real collision to justify its own
+-- prefix) when absent or blank, so adding a simple rule like "Netflix"
+-- doesn't require retyping the payee. @rfIsFixed@ is a checkbox:
+-- present (any value, even "") means checked, absent means unchecked —
+-- 'Maybe' 'Text' avoids a @400@ on the common case of an unchecked box
+-- submitting no key at all.
 data RecurringRuleForm = RecurringRuleForm
-  { rfName        :: Text
+  { name          :: Text
   , rfPayeeMatch  :: Maybe Text
   , rfCategoryId  :: Text
   , rfAmount      :: Text
@@ -250,11 +252,11 @@ parseRecurringForm categories form = do
     first
       (const "Anchor month must be between 1 and 12 for a quarterly or annual rule.")
       (mkRecurringSchedule cadence mAnchor)
-  let payee = fromMaybe (rfName form) (nonBlank =<< rfPayeeMatch form)
+  let payee = fromMaybe (name form) (nonBlank =<< rfPayeeMatch form)
       isFixed = isJust (rfIsFixed form)
   pure
     RecurringRuleDraft
-      { name = rfName form
+      { name = name form
       , payeeMatch = payee
       , categoryId = cid
       , amount = posAmt

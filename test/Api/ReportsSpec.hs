@@ -36,11 +36,11 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", "2026-01-10"), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", "2026-01-10"), ("payee", "Salary"), ("amount", "100.00")]
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "2"), ("inflowDate", "2026-01-10"), ("inflowPayee", "Deposit"), ("inflowAmount", "50.00")]
+          [("accountId", "2"), ("date", "2026-01-10"), ("payee", "Deposit"), ("amount", "50.00")]
       response <- get "/reports?month=2026-01&range=1"
       liftIO (bodyContains "150.00" response `shouldBe` True) -- Total Net Worth
       liftIO (bodyContains "100.00" response `shouldBe` True) -- On-Budget Liquid Cash
@@ -55,7 +55,7 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", "2026-01-10"), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+          [("accountId", "1"), ("date", "2026-01-10"), ("payee", "Salary"), ("amount", "100.00")]
       _ <- postHtmlForm "/transactions/1/clear" []
       _ <- postHtmlForm "/accounts/1/reconcile" [("statementBalance", "100.00")]
 
@@ -63,10 +63,10 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/transfer"
-          [ ("transferFromAccountId", "1")
-          , ("transferToAccountId", "2")
-          , ("transferDate", "2026-02-10")
-          , ("transferAmount", "100.00")
+          [ ("fromAccountId", "1")
+          , ("toAccountId", "2")
+          , ("date", "2026-02-10")
+          , ("amount", "100.00")
           ]
       _ <- postHtmlForm "/transactions/2/clear" []
       _ <- postHtmlForm "/accounts/1/reconcile" [("statementBalance", "0.00")]
@@ -88,13 +88,13 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/spending"
-          [ ("spendingAccountId", "1"), ("spendingDate", "2026-01-10"), ("spendingPayee", "Store")
+          [ ("accountId", "1"), ("date", "2026-01-10"), ("payee", "Store")
           , ("lineCategoryId", "1"), ("lineAmount", "100.00")
           ]
       _ <-
         postHtmlForm
           "/transactions/spending"
-          [ ("spendingAccountId", "1"), ("spendingDate", "2026-01-15"), ("spendingPayee", "Refund")
+          [ ("accountId", "1"), ("date", "2026-01-15"), ("payee", "Refund")
           , ("lineCategoryId", "1"), ("lineAmount", "-40.00")
           ]
       response <- get "/reports?month=2026-01&range=1"
@@ -107,7 +107,7 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", "2026-01-05"), ("inflowPayee", "Opening Balance"), ("inflowAmount", "500.00")]
+          [("accountId", "1"), ("date", "2026-01-05"), ("payee", "Opening Balance"), ("amount", "500.00")]
       includedResponse <- get "/reports?month=2026-01&range=1"
       excludedResponse <- get "/reports?month=2026-01&range=1&excludeOpening=true"
       liftIO (bodyContains "included in Inflows below" includedResponse `shouldBe` True)
@@ -130,15 +130,15 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "1"), ("inflowDate", "2026-01-05"), ("inflowPayee", "Salary"), ("inflowAmount", "500.00")]
+          [("accountId", "1"), ("date", "2026-01-05"), ("payee", "Salary"), ("amount", "500.00")]
       _ <-
         postHtmlForm
           "/transactions/inflow"
-          [("inflowAccountId", "2"), ("inflowDate", "2026-01-05"), ("inflowPayee", "Deposit"), ("inflowAmount", "200.00")]
+          [("accountId", "2"), ("date", "2026-01-05"), ("payee", "Deposit"), ("amount", "200.00")]
       _ <-
         postHtmlForm
           "/transactions/spending"
-          [ ("spendingAccountId", "1"), ("spendingDate", "2026-01-10"), ("spendingPayee", "Store")
+          [ ("accountId", "1"), ("date", "2026-01-10"), ("payee", "Store")
           , ("lineCategoryId", "1"), ("lineAmount", "50.00")
           ]
       response <- get "/reports?month=2026-01&range=3"
