@@ -387,7 +387,7 @@ Transform Bucktracker from a collection of standalone CRUD tables into a cohesiv
 
 ---
 
-### Step UX-4 — Daily Check-In Triage, Deep-Link Activity & Contextual Overspending / Move-Money Loop
+### Step UX-4 — Daily Check-In Triage, Deep-Link Activity & Contextual Overspending / Move-Money Loop — ✅ COMPLETE (`396231c`, `af7af67`)
 
 **Locations:** `src/Domain/Error.hs`, `src/Domain/Budget.hs`, `src/Db/Assignment.hs`, `src/Api/Error.hs`, `src/Api/Budget.hs`, `src/Api/View/Budget.hs`, `src/Api/Transactions.hs`, `src/Api/View/Transactions.hs`, `src/Api/Import.hs`, `src/Api/View/Import.hs`, `test/{Domain/Budget,Db/Assignment,Api/Budget,Api/Transactions,Api/Import}Spec.hs`
 
@@ -560,9 +560,9 @@ Transform Bucktracker from a collection of standalone CRUD tables into a cohesiv
 
 ### Track UX Implementation Checklist
 
-- [ ] **Step UX-1:** `migrations/0006_ux_ordering_and_reconciled_at.sql`, `Domain.Account.lastReconciledAt`, `Domain.Category.sortOrder` / `ReorderDirection`, `Db.Category` rename/reorder, `reconcileAccountIfMatches` timestamp stamp, and `Db.Account.loadAccountsStripSnapshot`.
-- [ ] **Step UX-2:** Consolidated `<nav>` + `Tools` disclosure in `Api.Html`, persistent `<aside id="accounts-strip">` with OOB HTMX updates and inline Reconcile drawer, `GET /transactions/quick-add`, global `<dialog id="global-tx-dialog">`, and `n` keyboard shortcut.
-- [ ] **Step UX-3:** Inline category/group management on `/budget` (`POST /budget/groups*`, `/budget/categories*`), Payday Allocation Inflow CTA banner (`Allocate now →`), `copyAssignmentsFromPreviousMonth` + `setAssignmentsBatchIfActive`, `POST /budget/copy-previous`, `POST /budget/fund-recurring`, and sticky `.rta-bar` calm zero-state.
-- [ ] **Step UX-4:** Clickable `/budget` Activity links, `/transactions` `?category=`/`?status=` filters + `.triage-bar` (`uncleared`/`overspent`/`Ready to Assign`), pure `planMoveMoney` + atomic `POST /budget/move`, and contextual overspending nudge + inline `Cover` drawer.
+- [x] **Step UX-1:** `migrations/0006_ux_ordering_and_reconciled_at.sql`, `Domain.Account.lastReconciledAt`, `Domain.Category.sortOrder` / `ReorderDirection`, `Db.Category` rename/reorder, `reconcileAccountIfMatches` timestamp stamp, and `Db.Account.loadAccountsStripSnapshot`.
+- [x] **Step UX-2:** Consolidated `<nav>` + `Tools` disclosure in `Api.Html`, persistent `<aside id="accounts-strip">` with OOB HTMX updates and inline Reconcile drawer, `GET /transactions/quick-add`, global `<dialog id="global-tx-dialog">`, and `n` keyboard shortcut.
+- [x] **Step UX-3:** Inline category/group management on `/budget` (`POST /budget/groups*`, `/budget/categories*`), Payday Allocation Inflow CTA banner (`Allocate now →`), `copyAssignmentsFromPreviousMonth` + `setAssignmentsBatchIfActive`, `POST /budget/copy-previous`, `POST /budget/fund-recurring`, and sticky `.rta-bar` calm zero-state.
+- [x] **Step UX-4:** Clickable `/budget` Activity links, `/transactions` `?category=`/`?status=` filters + `.triage-bar` (`uncleared`/`overspent`/`Ready to Assign`), pure `planMoveMoney` + atomic `POST /budget/move`, and contextual overspending nudge + inline `Cover` drawer.
 - [ ] **Step UX-5:** Exact CSS design tokens/pills/sticky headers/progressive row disclosure in `static/app.css`, primary `Checking` default order, and CSP-safe `payeeCategoryMemory` (`localStorage`) in `static/app.js` + full test coverage.
 - [ ] **Step UX-6 (Architect Gate):** Adversarial audit, `ARCHITECTURE.md` / `DECISIONS.md` / `CHANGELOG.md` / `docs/onboarding/README.md` sync, handoff log, and `main` merge ahead of Track F (`/forecast`).

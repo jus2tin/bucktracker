@@ -9,6 +9,11 @@ and this project adheres to the
 ## [Unreleased]
 
 ### Added
+- **Track UX Step UX-4 — Daily Check-In Triage, Activity Deep-Links & Contextual Overspending / Move-Money Loop (`Domain.{Error,Budget}`, `Db.Assignment`, `Api.{Error,Budget,Transactions,Import}`, `Api.View.{Budget,Transactions}`, 628 tests):**
+  - Added clickable `/budget` Activity deep-links (`/transactions?category=<id>&month=YYYY-MM` when non-zero) and semantic `.avail-pill` modifiers (`avail-pos`, `avail-zero`, `avail-neg`) with an inline HTMX `Cover` drawer (`coverDrawer`) for active overspent categories.
+  - Extended `GET /transactions` with `?category=` and `?status=` filters (`TransactionFilters`, preserved across month-nav and `HX-Current-URL` re-renders while keeping `allTxsInMonth` unfiltered for `isLockedTransaction`), generalized `activeFiltersBanner`, and added `.triage-bar` (`triage-uncleared`, `triage-overspent`, `triage-rta` pills when counts are `> 0`).
+  - Added pure `Domain.Budget.planMoveMoney` (`MoveSource`, `MoveRequiresDistinctCategories`), atomic `Db.Assignment.moveAssignment`, and single-checkout `POST /budget/move` (`moveMoneyHandler`) with an allowlisted `moveReturnTo == Just "/transactions"` `303` redirect.
+  - Wired `overspendingNudgeBanner` (plain progressive-enhancement form so off-budget pages never suffer HTMX target mismatches) into `Api.Transactions` spending creates/edits and `Api.Import.handleCommit` (skipped when `imported == 0`).
 - **Track UX Step UX-3 — Inline `/budget` Category Management & Payday Allocation Loop (`Domain.Budget`, `Db.Assignment`, `Api.{Budget,Transactions,Import}`, `Api.View.{Budget,Common,Transactions,Import}`, `static/app.css`, 594 tests):**
   - Added pure `Domain.Budget.copyAssignmentsFromPreviousMonth` (idempotent, active-only, strictly positive prior assignments only) and atomic `Db.Assignment.setAssignmentsBatchIfActive` (verifying every target `CategoryId` exists and is unarchived inside one `withImmediateTransactionE`).
   - Mounted 10 budget-scoped group/category create, rename, reorder (`MoveUp`/`MoveDown`), archive, and unarchive routes on `Api.Budget` (keeping `Api.Categories` mounted for compatibility, preserving `?month=` via hidden `returnMonth` fields) alongside `<details class="manage-categories-drawer">` and progressive-disclosure `.row-actions` on `/budget`.
