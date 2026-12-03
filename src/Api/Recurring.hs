@@ -32,13 +32,14 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
+import Api.Form (parsePositiveCategoryId)
 import Api.Monad (AppM, ConnM, askCsrfToken, db, resolveViewedMonth, withConnEnv)
 import Api.Money (parsePositiveEuros)
 import Api.View.Common (pageWithStrip)
 import Api.View.Recurring (recurringContent)
 import qualified Db.Category as Db
 import qualified Db.Recurring as Db
-import qualified Db.Transaction as Db
+import Domain.Account (buildAccountsStrip)
 import Domain.Budget (budgetFor)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Recurring
@@ -48,10 +49,9 @@ import Domain.Recurring
   , isArchivedRecurringRule
   , mkRecurringSchedule
   )
-import Domain.Parse (parseStrictInt, parseStrictInt64)
+import Domain.Parse (parseStrictInt)
 import Domain.Types
-  ( CategoryId (CategoryId)
-  , RecurringCadence (CadenceMonthly)
+  ( RecurringCadence (CadenceMonthly)
   , RecurringRuleId
   , YearMonth
   , cadenceFromText
@@ -122,13 +122,16 @@ listRecurringHandler monthParam fundedParam = withConnEnv $ do
 -- | Every GET (and every error re-render) goes through this, on the one
 -- checked-out 'Db.Handle.DbConn' — same shape as
 -- 'Api.Budget.renderFragment', just always a full 'page' (no HTMX
--- fragment branch here, see the module header).
+-- fragment branch here, see the module header). @stripItems@ (MOD-3) is
+-- computed purely from this same snapshot's @(accounts, txs)@ via
+-- 'Domain.Account.buildAccountsStrip' rather than a second, redundant
+-- 'Db.Transaction.loadAccountsStripSnapshot' read.
 renderPage :: YearMonth -> Maybe Int -> Maybe Text -> ConnM (Html ())
 renderPage ym fundedParam err = do
   csrf <- askCsrfToken
-  (_accounts, _groups, categories, budgets, txs, rules) <- db (`Db.loadRecurringSnapshot` ym)
-  stripItems <- db Db.loadAccountsStripSnapshot
-  let mb = budgetFor ym budgets
+  (accounts, _groups, categories, budgets, txs, rules) <- db (`Db.loadRecurringSnapshot` ym)
+  let stripItems = buildAccountsStrip accounts txs
+      mb = budgetFor ym budgets
       rms = evaluateRecurringMonth ym rules categories mb txs
       archivedRules = filter isArchivedRecurringRule rules
   pure (pageWithStrip csrf "Recurring" stripItems (recurringContent csrf ym fundedParam err categories rms archivedRules))
@@ -230,7 +233,7 @@ parseFundMode _       = Nothing
 -- on those before ever writing.
 parseRecurringForm :: [Category] -> RecurringRuleForm -> Either Text RecurringRuleDraft
 parseRecurringForm categories form = do
-  cid <- maybe (Left "Unknown category.") Right (parseCategoryId (rfCategoryId form))
+  cid <- maybe (Left "Unknown category.") Right (parsePositiveCategoryId (rfCategoryId form))
   cat <- maybe (Left "Unknown category.") Right (find ((== cid) . (.id)) categories)
   when (isArchivedCategory cat) (Left "Cannot target an archived category.")
   amt <- maybe (Left "Invalid amount.") Right (parsePositiveEuros (rfAmount form))
@@ -262,9 +265,6 @@ parseRecurringForm categories form = do
 
 nonBlank :: Text -> Maybe Text
 nonBlank t = if Text.null (Text.strip t) then Nothing else Just t
-
-parseCategoryId :: Text -> Maybe CategoryId
-parseCategoryId t = CategoryId <$> parseStrictInt64 1 maxBound t
 
 parseDayText :: Text -> Maybe Int
 parseDayText = parseStrictInt 1 31

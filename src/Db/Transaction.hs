@@ -30,7 +30,9 @@ module Db.Transaction
   , listTransactionsForAccount
   , listTransactionsForAccountTx
   , listTransactionsInMonth
+  , listTransactionsInMonthTx
   , listAllTransactions
+  , listAllTransactionsTx
   , setTransactionCleared
   , reconcileAccount
   , reconcileAccountIfMatches
@@ -55,12 +57,12 @@ import Data.Time (Day)
 
 import qualified Db.Account as Account
 import qualified Db.Category as Category
-import Db.Handle (DbConn, unwrapDbConn)
+import Db.Handle (DbConn, unwrapDbConn, wrapDbConn)
 import qualified Db.Transaction.Edit as Edit
 import qualified Db.Transaction.Query as Query
 import Db.Transaction.Row (CorruptRow (..))
 import qualified Db.Transaction.Write as Write
-import Db.Tx (ReadTx, WriteTx, readTxConn, withReadSnapshot, writeTxConn)
+import Db.Tx (ReadTx, WriteTx, readTxConn, withReadTx, writeTxConn)
 import Domain.Account (Account, AccountStripItem (..), buildAccountsStrip)
 import Domain.Category (Category)
 import Domain.Error (DomainError)
@@ -77,27 +79,47 @@ import Domain.Types
 getTransaction :: DbConn -> TransactionId -> IO (Maybe Transaction)
 getTransaction conn = Query.getTransaction (unwrapDbConn conn)
 
+-- | MOD2-03: snapshotted via 'withReadTx' — 'Query.listTransactionsForAccount'
+-- is itself two queries (the transaction rows, then their lines), and
+-- without a shared snapshot a transaction (and its lines) deleted by a
+-- *different* connection in between those two could otherwise throw
+-- 'Db.Transaction.Row.CorruptRow'. No public, 'DbConn'-taking multi-query
+-- read in this module may skip this and run directly against a bare
+-- 'Connection' any more.
 listTransactionsForAccount :: DbConn -> AccountId -> IO [Transaction]
-listTransactionsForAccount conn = Query.listTransactionsForAccount (unwrapDbConn conn)
+listTransactionsForAccount conn aid = withReadTx (unwrapDbConn conn) (`listTransactionsForAccountTx` aid)
 
 -- | Like 'listTransactionsForAccount', but for a caller
 -- ('Db.Import.classifyDuplicates') that must run this on an already-
--- open 'ReadTx' instead of opening its own fresh, unsnapshotted
--- 'Connection' access (MOD-2): 'listTransactionsForAccount''s own two
--- queries (the transaction rows, then their lines) are exactly the
--- 'Db.Transaction.Row.CorruptRow' race this closes — a transaction (and
--- its lines) deleted by a *different* connection in between those two
--- queries would otherwise leave the second one looking for lines that
--- are already gone. Taking a 'ReadTx' makes "already inside a
+-- open 'ReadTx' instead of opening its own fresh snapshot — SQLite
+-- refuses a nested @BEGIN@. Taking a 'ReadTx' makes "already inside a
 -- snapshot" a type-level requirement instead of a caller convention.
 listTransactionsForAccountTx :: ReadTx -> AccountId -> IO [Transaction]
 listTransactionsForAccountTx tx = Query.listTransactionsForAccount (readTxConn tx)
 
+-- | MOD2-03: snapshotted via 'withReadTx', same reasoning as
+-- 'listTransactionsForAccount'.
 listTransactionsInMonth :: DbConn -> YearMonth -> IO [Transaction]
-listTransactionsInMonth conn = Query.listTransactionsInMonth (unwrapDbConn conn)
+listTransactionsInMonth conn ym = withReadTx (unwrapDbConn conn) (`listTransactionsInMonthTx` ym)
 
+-- | Like 'listTransactionsForAccountTx', for 'listTransactionsInMonth' —
+-- also used by 'loadTransactionsPage' (MOD2-03), which must run this
+-- on the 'ReadTx' it already holds open rather than nesting a second
+-- @BEGIN@.
+listTransactionsInMonthTx :: ReadTx -> YearMonth -> IO [Transaction]
+listTransactionsInMonthTx tx = Query.listTransactionsInMonth (readTxConn tx)
+
+-- | MOD2-03: snapshotted via 'withReadTx', same reasoning as
+-- 'listTransactionsForAccount'.
 listAllTransactions :: DbConn -> IO [Transaction]
-listAllTransactions conn = Query.listAllTransactions (unwrapDbConn conn)
+listAllTransactions conn = withReadTx (unwrapDbConn conn) listAllTransactionsTx
+
+-- | Like 'listTransactionsForAccountTx', for 'listAllTransactions' —
+-- also used by 'loadAccountsSnapshot'\/'loadAccountsStripSnapshot'
+-- (MOD2-03), which must run this on the 'ReadTx' they already hold
+-- open rather than nesting a second @BEGIN@.
+listAllTransactionsTx :: ReadTx -> IO [Transaction]
+listAllTransactionsTx = Query.listAllTransactions . readTxConn
 
 insertInflow
   :: DbConn -> AccountId -> Day -> Text -> TransactionStatus -> Cents -> Maybe ImportHash -> IO (Either DomainError Transaction)
@@ -186,19 +208,19 @@ updateTransfer conn = Edit.updateTransfer (unwrapDbConn conn)
 -- checks), so "Db.Account" depending back on this facade for
 -- 'listAllTransactions' would be circular.
 loadAccountsSnapshot :: DbConn -> IO ([Account], [Transaction])
-loadAccountsSnapshot conn = withReadSnapshot (unwrapDbConn conn) $ do
-  accounts <- Account.listAccounts conn
-  txs <- listAllTransactions conn
+loadAccountsSnapshot conn = withReadTx (unwrapDbConn conn) $ \tx -> do
+  accounts <- Account.listAccounts (wrapDbConn (readTxConn tx))
+  txs <- listAllTransactionsTx tx
   pure (accounts, txs)
 
 -- | 'Api.Transactions''s one read-snapshot (DECOUPLE-01): the viewed
 -- month's transactions alongside every account\/category its own
 -- pickers need, all on one consistent point-in-time view.
 loadTransactionsPage :: DbConn -> YearMonth -> IO ([Transaction], [Account], [Category])
-loadTransactionsPage conn ym = withReadSnapshot (unwrapDbConn conn) $ do
-  txs <- listTransactionsInMonth conn ym
-  accounts <- Account.listAccounts conn
-  categories <- Category.listCategories conn
+loadTransactionsPage conn ym = withReadTx (unwrapDbConn conn) $ \tx -> do
+  txs <- listTransactionsInMonthTx tx ym
+  accounts <- Account.listAccounts (wrapDbConn (readTxConn tx))
+  categories <- Category.listCategories (wrapDbConn (readTxConn tx))
   pure (txs, accounts, categories)
 
 -- | 'Domain.Account.AccountStripItem' re-exported for Track UX Step
@@ -206,9 +228,9 @@ loadTransactionsPage conn ym = withReadSnapshot (unwrapDbConn conn) $ do
 -- 'Domain.Account.buildAccountsStrip' for the actual pure computation
 -- and ordering this just loads a snapshot for.
 loadAccountsStripSnapshot :: DbConn -> IO [AccountStripItem]
-loadAccountsStripSnapshot conn = withReadSnapshot (unwrapDbConn conn) $ do
-  accounts <- Account.listAccounts conn
-  txs <- listAllTransactions conn
+loadAccountsStripSnapshot conn = withReadTx (unwrapDbConn conn) $ \tx -> do
+  accounts <- Account.listAccounts (wrapDbConn (readTxConn tx))
+  txs <- listAllTransactionsTx tx
   pure (buildAccountsStrip accounts txs)
 
 -- | 'Db.Transaction.Write.insertInflowRows', gated behind a 'WriteTx'

@@ -1,10 +1,10 @@
 module Api.AccountsSpec (spec) where
 
-import Api.Setup (bodyContains, bodyContainsCI, postHtmlFormHx, withTestApp)
+import Api.Setup (bodyContains, bodyContainsCI, localToday, postHtmlFormHx, withTestApp)
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
 import qualified Data.Text.Encoding.Error as TextEncodingError
-import Data.Time (getCurrentTime, showGregorian, utctDay)
+import Data.Time (showGregorian)
 import Network.HTTP.Types (hLocation)
 import Network.Wai.Test (SResponse (simpleBody), simpleHeaders)
 import Test.Hspec
@@ -65,7 +65,7 @@ spec = withTestApp $ do
 
     it "rejects archiving an account with a non-zero balance, without changing anything" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
-      today <- liftIO (showGregorian . utctDay <$> getCurrentTime)
+      today <- liftIO (showGregorian <$> localToday)
       _ <-
         postHtmlForm
           "/transactions/inflow"
@@ -79,7 +79,7 @@ spec = withTestApp $ do
       -- has been reconciled — archiving must not permanently hide the
       -- only way left to reconcile them (Api.Accounts.reconcileCell).
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
-      today <- liftIO (showGregorian . utctDay <$> getCurrentTime)
+      today <- liftIO (showGregorian <$> localToday)
       _ <-
         postHtmlForm
           "/transactions/inflow"
@@ -115,7 +115,7 @@ spec = withTestApp $ do
   describe "GET /accounts (balance column)" $
     it "shows an account's running balance, not just its name/type/status" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking Account"), ("accountType", "checking")]
-      today <- liftIO (showGregorian . utctDay <$> getCurrentTime)
+      today <- liftIO (showGregorian <$> localToday)
       response <-
         postHtmlForm
           "/transactions/inflow"
@@ -127,7 +127,7 @@ spec = withTestApp $ do
   describe "POST /accounts/:id/reconcile" $ do
     it "reconciles when the statement balance matches the cleared balance" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
-      today <- liftIO (showGregorian . utctDay <$> getCurrentTime)
+      today <- liftIO (showGregorian <$> localToday)
       _ <-
         postHtmlForm
           "/transactions/inflow"
@@ -141,7 +141,7 @@ spec = withTestApp $ do
 
     it "rejects a mismatched statement balance, without changing anything" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
-      today <- liftIO (showGregorian . utctDay <$> getCurrentTime)
+      today <- liftIO (showGregorian <$> localToday)
       _ <-
         postHtmlForm
           "/transactions/inflow"
@@ -166,7 +166,7 @@ spec = withTestApp $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
       _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
       _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
-      today <- liftIO (showGregorian . utctDay <$> getCurrentTime)
+      today <- liftIO (showGregorian <$> localToday)
       _ <-
         postHtmlForm
           "/transactions/inflow"
@@ -194,7 +194,7 @@ spec = withTestApp $ do
   describe "persistent Accounts Strip (Track UX Step UX-2)" $ do
     it "shows 'Never reconciled' before, and 'Reconciled <today>' after, reconciling" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
-      today <- liftIO (showGregorian . utctDay <$> getCurrentTime)
+      today <- liftIO (showGregorian <$> localToday)
       _ <-
         postHtmlForm
           "/transactions/inflow"
@@ -209,7 +209,7 @@ spec = withTestApp $ do
 
     it "reconciling via the strip's own drawer (returnTo=accounts-strip) re-renders just #accounts-strip, with no <nav> and no #accounts-content" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
-      today <- liftIO (showGregorian . utctDay <$> getCurrentTime)
+      today <- liftIO (showGregorian <$> localToday)
       _ <-
         postHtmlForm
           "/transactions/inflow"
@@ -223,7 +223,7 @@ spec = withTestApp $ do
 
     it "reconciling from the strip with a mismatched statement balance wraps its error banner *inside* <aside id=\"accounts-strip\">, as a single-root response (UX2-01)" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
-      today <- liftIO (showGregorian . utctDay <$> getCurrentTime)
+      today <- liftIO (showGregorian <$> localToday)
       _ <-
         postHtmlForm
           "/transactions/inflow"

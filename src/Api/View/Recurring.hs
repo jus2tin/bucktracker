@@ -15,6 +15,7 @@ module Api.View.Recurring
 
 import Control.Monad (unless)
 import Data.List (find)
+import Data.Map.Strict (Map)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -23,7 +24,7 @@ import Lucid
 import Api.Html (ariaLabel_, csrfForm_, errorBanner, successBanner)
 import Api.Middleware (CsrfToken)
 import Api.Money (centsToEuroText)
-import Api.View.Common (categoryIdText, kpiCard, monthNav, recurringRuleIdText)
+import Api.View.Common (categoryIdText, categoryNameMap, kpiCard, lookupNameOrDash, monthNav, recurringRuleIdText)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Recurring
   ( RecurringMonthSummary (..)
@@ -174,15 +175,17 @@ rulesTable csrf categories views =
           th_ [class_ "amount"] "Monthly Accrual"
           th_ "Status"
           th_ "Actions"
-      tbody_ (mapM_ (ruleRow csrf categories) views)
+      tbody_ (mapM_ (ruleRow csrf catMap categories) views)
+  where
+    catMap = categoryNameMap categories
 
-ruleRow :: CsrfToken -> [Category] -> RecurringRuleView -> Html ()
-ruleRow csrf categories view = tr_ $ do
+ruleRow :: CsrfToken -> Map CategoryId Text -> [Category] -> RecurringRuleView -> Html ()
+ruleRow csrf catMap categories view = tr_ $ do
   td_ $ do
     toHtml rule.name
     unless (rule.payeeMatch == rule.name) $
       div_ [class_ "rule-payee-subtitle"] (toHtml rule.payeeMatch)
-  td_ (toHtml (categoryNameFor categories rule.categoryId))
+  td_ (toHtml (lookupNameOrDash catMap rule.categoryId))
   td_ (toHtml (cadenceText rule))
   td_ [class_ "amount"] (toHtml (centsToEuroText (positiveCentsToCents rule.amount)))
   td_ [class_ "amount"] (toHtml (centsToEuroText view.monthlyAccrual))
@@ -255,12 +258,14 @@ archivedSection csrf categories archived =
             th_ "Cadence"
             th_ [class_ "amount"] "Cycle Amount"
             th_ "Actions"
-        tbody_ (mapM_ (archivedRuleRow csrf categories) archived)
+        tbody_ (mapM_ (archivedRuleRow csrf catMap) archived)
+  where
+    catMap = categoryNameMap categories
 
-archivedRuleRow :: CsrfToken -> [Category] -> RecurringRule -> Html ()
-archivedRuleRow csrf categories rule = tr_ $ do
+archivedRuleRow :: CsrfToken -> Map CategoryId Text -> RecurringRule -> Html ()
+archivedRuleRow csrf catMap rule = tr_ $ do
   td_ (toHtml rule.name)
-  td_ (toHtml (categoryNameFor categories rule.categoryId))
+  td_ (toHtml (lookupNameOrDash catMap rule.categoryId))
   td_ (toHtml (cadenceText rule))
   td_ [class_ "amount"] (toHtml (centsToEuroText (positiveCentsToCents rule.amount)))
   td_ (archiveToggleForm csrf rule)
@@ -286,6 +291,3 @@ monthAbbrev :: Int -> Text
 monthAbbrev m = fromMaybe "?" (lookup m table)
   where
     table = zip [1 .. 12] ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-
-categoryNameFor :: [Category] -> CategoryId -> Text
-categoryNameFor categories cid = maybe "—" (.name) (find ((== cid) . (.id)) categories)

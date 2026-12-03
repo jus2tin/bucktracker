@@ -15,15 +15,14 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
-import Api.Form (ensure, hoistMaybe)
+import Api.Form (ensure, hoistMaybe, parsePositiveCategoryGroupId)
 import Api.Html (pageOrFragment)
 import Api.Monad (AppM, ConnM, askCsrfToken, db, dbE, localToday, runConnMutation, withConnEnv)
 import Api.View.Categories (categoriesContent)
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
 import Domain.Error (DomainError (EmptyName))
-import Domain.Parse (parseStrictInt64)
-import Domain.Types (CategoryGroupId (CategoryGroupId), CategoryId, dayToYearMonth)
+import Domain.Types (CategoryGroupId, CategoryId, dayToYearMonth)
 import Web.FormUrlEncoded (FromForm)
 
 type CategoriesApi =
@@ -100,7 +99,7 @@ unarchiveCategoryGroupHandler hx gid = runConnMutation (renderOutcome hx) $
 
 createCategoryHandler :: Maybe Text -> NewCategoryForm -> AppM (Html ())
 createCategoryHandler hx form = runConnMutation (renderOutcome hx) $ do
-  gid <- hoistMaybe "Unknown category group." (parseCategoryGroupId (groupId form))
+  gid <- hoistMaybe "Unknown category group." (parsePositiveCategoryGroupId (groupId form))
   groups <- db Db.listCategoryGroups
   ensure "Unknown category group." (any ((== gid) . (.id)) groups)
   void (dbE categoryErrorText (\conn -> Db.insertCategory conn gid (categoryName form)))
@@ -140,8 +139,3 @@ renderFragment hx err = do
   csrf <- askCsrfToken
   (groups, categories) <- db Db.loadCategoriesSnapshot
   pure (pageOrFragment csrf hx "Categories" (categoriesContent csrf err groups categories))
-
--- | Parses a decimal id out of an HTML @\<select\>@'s value, total and
--- without 'Prelude.read' (CLAUDE.md "Total functions only").
-parseCategoryGroupId :: Text -> Maybe CategoryGroupId
-parseCategoryGroupId t = CategoryGroupId <$> parseStrictInt64 1 maxBound t

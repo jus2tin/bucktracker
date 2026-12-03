@@ -9,6 +9,7 @@ module Api.Html
   , pageShell
   , pageOrFragment
   , csrfForm_
+  , hxPostForm_
   , errorBanner
   , successBanner
   , hxPost_
@@ -27,6 +28,7 @@ module Api.Html
   , ariaLabel_
   , ariaLabelledby_
   , ariaCurrent_
+  , inputmode_
   , dataQuickAddUrl_
   , dataCloseDialog_
   ) where
@@ -222,6 +224,20 @@ successBanner (Just msg) =
     strong_ "OK: "
     toHtml msg
 
+-- | 'csrfForm_' wrapping the one attribute set almost every mutating
+-- form on this site repeats verbatim (Wave MOD-3): the same @path@
+-- for both the plain-browser POST (@method_ "post", action_ path@,
+-- the progressive-enhancement fallback) and the HTMX one
+-- (@hx-post@\/@hx-target@\/@hx-swap="outerHTML"@) — covers every
+-- mutating form whose non-JS and HTMX submissions land at the same
+-- path and swap the same target; a form with its own distinct
+-- fallback\/HTMX behavior (e.g. 'Api.View.Nudge.coverDrawer', which
+-- sometimes renders with no @hx-*@ attributes at all) still builds
+-- its own attribute list directly.
+hxPostForm_ :: CsrfToken -> Text -> Text -> Html () -> Html ()
+hxPostForm_ csrf path target =
+  csrfForm_ csrf [method_ "post", action_ path, hxPost_ path, hxTarget_ target, hxSwap_ "outerHTML"]
+
 hxPost_ :: Text -> Attribute
 hxPost_ = makeAttribute "hx-post"
 
@@ -288,6 +304,15 @@ ariaLabelledby_ = makeAttribute "aria-labelledby"
 -- helper.
 ariaCurrent_ :: Text -> Attribute
 ariaCurrent_ = makeAttribute "aria-current"
+
+-- | @inputmode="decimal"@ — not a Lucid built-in attribute helper.
+-- Paired with @type_ "text"@ (MOD-3), never @type_ "number"@, on every
+-- euro-amount input: a native @type="number"@ rejects the comma a
+-- Dutch keyboard layout types a decimal separator with, while
+-- @type="text" inputmode="decimal"@ still gets the numeric-only mobile
+-- keypad without that rejection.
+inputmode_ :: Text -> Attribute
+inputmode_ = makeAttribute "inputmode"
 
 -- | @data-quick-add-url@ on 'globalAddTxButton' — read by
 -- @static\/app.js@ instead of hardcoding @\/transactions\/quick-add@

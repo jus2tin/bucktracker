@@ -37,7 +37,7 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
-import Api.Form (ensure, hoistMaybe)
+import Api.Form (ensure, hoistMaybe, parsePositiveCategoryGroupId, parsePositiveCategoryId)
 import Api.Monad (AppM, ConnM, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
 import Api.Money (parsePositiveEuros, parseSignedEuros)
 import Api.View.Budget (budgetContent)
@@ -46,13 +46,11 @@ import qualified Db.Assignment as Db
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
 import qualified Db.Recurring as Db
-import qualified Db.Transaction as Db
+import Domain.Account (buildAccountsStrip)
 import Domain.Budget (MonthlyBudget (..), MoveSource (..), budgetFor, copyAssignmentsFromPreviousMonth)
 import Domain.Category (ReorderDirection (MoveDown, MoveUp), isArchivedCategory)
-import Domain.Error (DomainError (EmptyName))
 import Domain.Recurring (FundMode (FundAll))
-import Domain.Types (CategoryGroupId (CategoryGroupId), CategoryId (CategoryId), PositiveCents, YearMonth, dayToYearMonth, mkPositiveCents)
-import Domain.Parse (parseStrictInt64)
+import Domain.Types (CategoryGroupId, CategoryId, PositiveCents, YearMonth, dayToYearMonth, mkPositiveCents)
 import Web.FormUrlEncoded (FromForm)
 
 type BudgetApi =
@@ -190,14 +188,6 @@ renderOutcome :: Maybe Text -> YearMonth -> Either Text (Maybe Text) -> ConnM (H
 renderOutcome hx ym (Left msg) = renderFragment hx ym (Just msg) Nothing
 renderOutcome hx ym (Right successMsg) = renderFragment hx ym Nothing successMsg
 
--- | "Name must not be empty." — see 'Api.Accounts.accountErrorText'\/
--- 'Api.Categories.categoryErrorText' (same reasoning: every
--- constructor's @kind@ argument is lower-case and meant for
--- mid-sentence use, not as this message's subject).
-categoryErrorText :: DomainError -> Text
-categoryErrorText (EmptyName kind) = kind <> " must not be empty."
-categoryErrorText err = domainErrorText err
-
 -- | @"up"@\/@"down"@ — see 'ReorderForm'.
 parseReorderDirection :: Text -> Maybe ReorderDirection
 parseReorderDirection "up"   = Just MoveUp
@@ -215,7 +205,7 @@ assignHandler :: Maybe Text -> NewAssignmentForm -> AppM (Html ())
 assignHandler hx form = do
   ym <- resolveViewedMonth (Just (assignMonth form))
   runConnMutation (renderOutcome hx ym) $ do
-    cid <- hoistMaybe "Unknown category." (parseCategoryId (assignCategoryId form))
+    cid <- hoistMaybe "Unknown category." (parsePositiveCategoryId (assignCategoryId form))
     amt <- hoistMaybe "Invalid amount." (parseSignedEuros (assignAmount form))
     categories <- db Db.listCategories
     cat <- hoistMaybe "Unknown category." (find ((== cid) . (.id)) categories)
@@ -227,14 +217,14 @@ createCategoryGroupHandler :: Maybe Text -> NewCategoryGroupForm -> AppM (Html (
 createCategoryGroupHandler hx form = do
   ym <- resolveViewedMonth (Just form.groupReturnMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    _ <- dbE categoryErrorText (\conn -> Db.insertCategoryGroup conn form.groupName)
+    _ <- dbE domainErrorText (\conn -> Db.insertCategoryGroup conn form.groupName)
     pure Nothing
 
 renameCategoryGroupHandler :: Maybe Text -> CategoryGroupId -> RenameForm -> AppM (Html ())
 renameCategoryGroupHandler hx gid form = do
   ym <- resolveViewedMonth (Just form.renameReturnMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    _ <- dbE categoryErrorText (\conn -> Db.renameCategoryGroup conn gid form.renameName)
+    _ <- dbE domainErrorText (\conn -> Db.renameCategoryGroup conn gid form.renameName)
     pure Nothing
 
 reorderCategoryGroupHandler :: Maybe Text -> CategoryGroupId -> ReorderForm -> AppM (Html ())
@@ -253,7 +243,7 @@ archiveCategoryGroupHandler :: Maybe Text -> CategoryGroupId -> MonthContextForm
 archiveCategoryGroupHandler hx gid form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    _ <- dbE categoryErrorText (`Db.archiveCategoryGroupIfEmpty` gid)
+    _ <- dbE domainErrorText (`Db.archiveCategoryGroupIfEmpty` gid)
     pure Nothing
 
 unarchiveCategoryGroupHandler :: Maybe Text -> CategoryGroupId -> MonthContextForm -> AppM (Html ())
@@ -267,17 +257,17 @@ createBudgetCategoryHandler :: Maybe Text -> NewBudgetCategoryForm -> AppM (Html
 createBudgetCategoryHandler hx form = do
   ym <- resolveViewedMonth (Just form.newCategoryReturnMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    gid <- hoistMaybe "Unknown category group." (parseCategoryGroupId form.newCategoryGroupId)
+    gid <- hoistMaybe "Unknown category group." (parsePositiveCategoryGroupId form.newCategoryGroupId)
     groups <- db Db.listCategoryGroups
     ensure "Unknown category group." (any ((== gid) . (.id)) groups)
-    _ <- dbE categoryErrorText (\conn -> Db.insertCategory conn gid form.newCategoryName)
+    _ <- dbE domainErrorText (\conn -> Db.insertCategory conn gid form.newCategoryName)
     pure Nothing
 
 renameBudgetCategoryHandler :: Maybe Text -> CategoryId -> RenameForm -> AppM (Html ())
 renameBudgetCategoryHandler hx cid form = do
   ym <- resolveViewedMonth (Just form.renameReturnMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    _ <- dbE categoryErrorText (\conn -> Db.renameCategory conn cid form.renameName)
+    _ <- dbE domainErrorText (\conn -> Db.renameCategory conn cid form.renameName)
     pure Nothing
 
 reorderBudgetCategoryHandler :: Maybe Text -> CategoryId -> ReorderForm -> AppM (Html ())
@@ -297,7 +287,7 @@ archiveBudgetCategoryHandler hx cid form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
     today <- localToday
-    _ <- dbE categoryErrorText (\conn -> Db.archiveCategoryIfClean conn (dayToYearMonth today) cid)
+    _ <- dbE domainErrorText (\conn -> Db.archiveCategoryIfClean conn (dayToYearMonth today) cid)
     pure Nothing
 
 unarchiveBudgetCategoryHandler :: Maybe Text -> CategoryId -> MonthContextForm -> AppM (Html ())
@@ -337,7 +327,7 @@ fundRecurringHandler hx form = do
 -- 'Domain.Budget.MoveSource'.
 parseMoveSource :: Text -> Maybe MoveSource
 parseMoveSource "rta" = Just MoveFromReadyToAssign
-parseMoveSource t = MoveFromCategory <$> (Text.stripPrefix "category:" t >>= parseCategoryId)
+parseMoveSource t = MoveFromCategory <$> (Text.stripPrefix "category:" t >>= parsePositiveCategoryId)
 
 -- | Parses\/validates every field of a 'MoveMoneyForm' in one place
 -- (Track UX Step UX-4) — a plain 'Either' chain, same shape as
@@ -347,7 +337,7 @@ parseMoveSource t = MoveFromCategory <$> (Text.stripPrefix "category:" t >>= par
 validateMoveForm :: MoveMoneyForm -> Either Text (MoveSource, CategoryId, PositiveCents)
 validateMoveForm form = do
   source <- maybe (Left "Invalid move source.") Right (parseMoveSource form.moveFrom)
-  targetCid <- maybe (Left "Unknown category.") Right (parseCategoryId form.moveToCategoryId)
+  targetCid <- maybe (Left "Unknown category.") Right (parsePositiveCategoryId form.moveToCategoryId)
   amt <- maybe (Left "Invalid amount.") Right (parsePositiveEuros form.moveAmount)
   posAmt <- first domainErrorText (mkPositiveCents amt)
   pure (source, targetCid, posAmt)
@@ -402,14 +392,15 @@ moveMoneyHandler hx form = do
 -- wraps its several reads in one read snapshot (Track B §1.4) so they
 -- all see the same point-in-time view of the ledger, instead of each
 -- potentially racing a write landing on a different connection in
--- between; the Accounts Strip's own snapshot is a second, separate
--- read against that same checked-out connection.
+-- between; @stripItems@ (MOD-3) is computed purely from that same
+-- @(accounts, txs)@ via 'Domain.Account.buildAccountsStrip' rather than
+-- a second, redundant 'Db.Transaction.loadAccountsStripSnapshot' read.
 renderFragment :: Maybe Text -> YearMonth -> Maybe Text -> Maybe Text -> ConnM (Html ())
 renderFragment hx ym err successMsg = do
   csrf <- askCsrfToken
-  (_accounts, groups, categories, budgets, _txs) <- db (`Db.loadBudgetHistory` ym)
-  stripItems <- db Db.loadAccountsStripSnapshot
-  let viewedBudget = budgetFor ym budgets
+  (accounts, groups, categories, budgets, txs) <- db (`Db.loadBudgetHistory` ym)
+  let stripItems = buildAccountsStrip accounts txs
+      viewedBudget = budgetFor ym budgets
   pure
     ( pageOrFragmentWithStrip
         csrf
@@ -418,11 +409,3 @@ renderFragment hx ym err successMsg = do
         stripItems
         (budgetContent csrf err successMsg ym groups categories viewedBudget.categoryMonths viewedBudget.readyToAssign)
     )
-
--- | Parses a decimal id out of an HTML @\<select\>@'s value, total and
--- without 'Prelude.read' (CLAUDE.md "Total functions only").
-parseCategoryId :: Text -> Maybe CategoryId
-parseCategoryId t = CategoryId <$> parseStrictInt64 1 maxBound t
-
-parseCategoryGroupId :: Text -> Maybe CategoryGroupId
-parseCategoryGroupId t = CategoryGroupId <$> parseStrictInt64 1 maxBound t

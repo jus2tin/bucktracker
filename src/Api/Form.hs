@@ -10,18 +10,20 @@ module Api.Form
     hoistMaybe
   , hoistEither
   , ensure
-  , hoistDb
+
+    -- * Positive-id form-field parsers
+  , parsePositiveAccountId
+  , parsePositiveCategoryId
+  , parsePositiveCategoryGroupId
+  , parsePositiveTransactionId
   ) where
 
 import Control.Monad (unless)
 import Control.Monad.Except (MonadError, throwError)
-import Control.Monad.IO.Class (MonadIO, liftIO)
-import Data.Bifunctor (first)
 import Data.Int (Int64)
 import Data.Text (Text)
 import Web.HttpApiData (FromHttpApiData (parseUrlPiece), ToHttpApiData (toUrlPiece))
 
-import Domain.Error (DomainError)
 import Domain.Parse (parseStrictInt64)
 import Domain.Types
   ( AccountId (AccountId)
@@ -55,15 +57,6 @@ hoistEither = either throwError pure
 -- 'hoistMaybe'.
 ensure :: MonadError e m => e -> Bool -> m ()
 ensure e cond = unless cond (throwError e)
-
--- | Lifts a 'Db.*' mutation/query returning @IO (Either DomainError a)@
--- into any @MonadError Text@ stack (e.g. 'Api.Monad.ActionM' or
--- @ExceptT Text IO@), mapping 'DomainError' via @toText@
--- ('Api.Error.domainErrorText', or a route-specific override) —
--- shared by every 'Api.*' handler module in place of its own local
--- @hoistDb@ duplicate (MTL-01).
-hoistDb :: (MonadIO m, MonadError Text m) => (DomainError -> Text) -> IO (Either DomainError a) -> m a
-hoistDb toText action = liftIO action >>= hoistEither . first toText
 
 -- * 'Web.HttpApiData' instances for Domain ids and 'YearMonth'.
 --
@@ -114,3 +107,29 @@ instance ToHttpApiData YearMonth where
 -- | Shared by every id instance above.
 parseInt64Piece :: Text -> Either Text Int64
 parseInt64Piece t = maybe (Left "invalid id") Right (parseStrictInt64 minBound maxBound t)
+
+-- * Positive-id form-field parsers.
+--
+-- Every id a handler re-parses out of a plain POST-body form field
+-- (an HTML @\<select\>@'s value, a hidden input) rather than off a
+-- 'Servant.Capture'd route segment (see the 'FromHttpApiData'
+-- instances above for that) — total and without 'Prelude.read'
+-- (CLAUDE.md "Total functions only"). Unlike 'parseInt64Piece', these
+-- reject zero and negative values outright: a form field naming an
+-- id is never legitimately non-positive, so there's no reason to let
+-- one reach a handler's own lookup just to fail "not found" there
+-- instead of here. Previously duplicated once per handler module
+-- ('Api.Budget', 'Api.Categories', 'Api.Import', 'Api.Recurring',
+-- 'Api.Transactions').
+
+parsePositiveAccountId :: Text -> Maybe AccountId
+parsePositiveAccountId t = AccountId <$> parseStrictInt64 1 maxBound t
+
+parsePositiveCategoryId :: Text -> Maybe CategoryId
+parsePositiveCategoryId t = CategoryId <$> parseStrictInt64 1 maxBound t
+
+parsePositiveCategoryGroupId :: Text -> Maybe CategoryGroupId
+parsePositiveCategoryGroupId t = CategoryGroupId <$> parseStrictInt64 1 maxBound t
+
+parsePositiveTransactionId :: Text -> Maybe TransactionId
+parsePositiveTransactionId t = TransactionId <$> parseStrictInt64 1 maxBound t

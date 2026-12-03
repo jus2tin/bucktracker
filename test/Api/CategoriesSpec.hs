@@ -1,31 +1,23 @@
 module Api.CategoriesSpec (spec) where
 
-import Api.Setup (bodyContains, bodyContainsCI, postHtmlFormHx, withTestApp)
+import Api.Setup (bodyContains, bodyContainsCI, localThisMonth, postHtmlFormHx, withTestApp)
+import qualified Data.Text as Text
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
-import Data.Time (getCurrentTime, toGregorian, utctDay)
+import Domain.Types (nextYearMonth, yearMonthToText)
 import Network.Wai.Test (SResponse (simpleBody))
 import Test.Hspec
 import Test.Hspec.Wai
 
 -- | "YYYY-MM" for right now — see 'Api.BudgetSpec.thisMonth'.
 thisMonth :: IO String
-thisMonth = do
-  (y, m, _) <- toGregorian . utctDay <$> getCurrentTime
-  pure (show y <> "-" <> pad2 m)
-  where
-    pad2 n = let s = show n in if n < 10 then "0" <> s else s
+thisMonth = Text.unpack . yearMonthToText <$> localThisMonth
 
 -- | "YYYY-MM" for the month after this one — for AUDIT-04's "a category
 -- with nothing available now, but money already assigned next month"
 -- scenario.
 nextMonth :: IO String
-nextMonth = do
-  (y, m, _) <- toGregorian . utctDay <$> getCurrentTime
-  let (y', m') = if m == 12 then (y + 1, 1) else (y, m + 1)
-  pure (show y' <> "-" <> pad2 m')
-  where
-    pad2 n = let s = show n in if n < 10 then "0" <> s else s
+nextMonth = Text.unpack . yearMonthToText . nextYearMonth <$> localThisMonth
 
 spec :: Spec
 spec = withTestApp $ do

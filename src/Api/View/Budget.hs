@@ -7,13 +7,12 @@
 -- replacing the old, static @.rta-banner@.
 module Api.View.Budget
   ( budgetContent
-  , overspendingNudgeBanner
   ) where
 
 import Control.Monad (unless)
 import Data.List (find)
+import Data.Map.Strict (Map)
 import Data.Text (Text)
-import qualified Data.Text as Text
 import Lucid
 import Lucid.Base (makeAttribute)
 
@@ -23,6 +22,7 @@ import Api.Html
   , errorBanner
   , hxConfirm_
   , hxPost_
+  , hxPostForm_
   , hxSwap_
   , hxTarget_
   , successBanner
@@ -35,8 +35,9 @@ import Api.Html
   )
 import Api.Middleware (CsrfToken)
 import Api.Money (centsToEuroText)
-import Api.View.Common (categoryGroupIdText, categoryIdText, monthNav)
-import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available)
+import Api.View.Common (categoryGroupIdText, categoryIdText, categoryNameMap, groupNameMap, lookupNameOrDash, monthNav)
+import Api.View.Nudge (coverDrawer)
+import Domain.Budget (CategoryMonth (..), available)
 import Domain.Category
   ( Category
   , CategoryGroup
@@ -93,21 +94,15 @@ rtaBar csrf ym rta
 
 copyPreviousForm :: CsrfToken -> YearMonth -> Html ()
 copyPreviousForm csrf ym =
-  csrfForm_
-    csrf
-    [method_ "post", action_ "/budget/copy-previous", hxPost_ "/budget/copy-previous", hxTarget_ "#budget-content", hxSwap_ "outerHTML"]
-    $ do
-      input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
-      button_ [type_ "submit", class_ "secondary outline btn-sm"] "Copy Last Month"
+  hxPostForm_ csrf "/budget/copy-previous" "#budget-content" $ do
+    input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
+    button_ [type_ "submit", class_ "secondary outline btn-sm"] "Copy Last Month"
 
 fundRecurringForm :: CsrfToken -> YearMonth -> Html ()
 fundRecurringForm csrf ym =
-  csrfForm_
-    csrf
-    [method_ "post", action_ "/budget/fund-recurring", hxPost_ "/budget/fund-recurring", hxTarget_ "#budget-content", hxSwap_ "outerHTML"]
-    $ do
-      input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
-      button_ [type_ "submit", class_ "secondary outline btn-sm"] "Fund Recurring"
+  hxPostForm_ csrf "/budget/fund-recurring" "#budget-content" $ do
+    input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
+    button_ [type_ "submit", class_ "secondary outline btn-sm"] "Fund Recurring"
 
 -- | Folds category\/group management directly into @\/budget@ (Track
 -- UX Step UX-3): collapsed by default so it never competes with the
@@ -124,7 +119,7 @@ manageCategoriesDrawer csrf ym groups categories =
 
 newGroupForm :: CsrfToken -> YearMonth -> Html ()
 newGroupForm csrf ym =
-  csrfForm_ csrf [method_ "post", action_ "/budget/groups", hxPost_ "/budget/groups", hxTarget_ "#budget-content", hxSwap_ "outerHTML"] $
+  hxPostForm_ csrf "/budget/groups" "#budget-content" $
     div_ [class_ "form-grid"] $ do
       input_ [type_ "text", name_ "groupName", placeholder_ "New group name"]
       input_ [type_ "hidden", name_ "groupReturnMonth", value_ (yearMonthToText ym)]
@@ -132,7 +127,7 @@ newGroupForm csrf ym =
 
 newCategoryForm :: CsrfToken -> YearMonth -> [CategoryGroup] -> Html ()
 newCategoryForm csrf ym groups =
-  csrfForm_ csrf [method_ "post", action_ "/budget/categories", hxPost_ "/budget/categories", hxTarget_ "#budget-content", hxSwap_ "outerHTML"] $
+  hxPostForm_ csrf "/budget/categories" "#budget-content" $
     div_ [class_ "form-grid"] $ do
       input_ [type_ "text", name_ "newCategoryName", placeholder_ "New category name"]
       select_ [name_ "newCategoryGroupId"] (mapM_ groupOption (filter (not . isArchivedGroup) groups))
@@ -148,10 +143,11 @@ archivedSection csrf ym groups categories
   | otherwise = div_ [class_ "archived-categories"] $ do
       p_ [class_ "archived-categories-label"] "Archived groups & categories"
       mapM_ (archivedGroupRow csrf ym) archivedGroups
-      mapM_ (archivedCategoryRow csrf ym groups) archivedCats
+      mapM_ (archivedCategoryRow csrf ym groupMap) archivedCats
   where
     archivedGroups = filter isArchivedGroup groups
     archivedCats = filter isArchivedCategory categories
+    groupMap = groupNameMap groups
 
 archivedGroupRow :: CsrfToken -> YearMonth -> CategoryGroup -> Html ()
 archivedGroupRow csrf ym cg = div_ [class_ "archived-row"] $ do
@@ -161,26 +157,21 @@ archivedGroupRow csrf ym cg = div_ [class_ "archived-row"] $ do
 unarchiveGroupForm :: CsrfToken -> YearMonth -> CategoryGroupId -> Html ()
 unarchiveGroupForm csrf ym gid =
   let routePath = "/budget/groups/" <> categoryGroupIdText gid <> "/unarchive"
-  in csrfForm_ csrf [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#budget-content", hxSwap_ "outerHTML"] $ do
+  in hxPostForm_ csrf routePath "#budget-content" $ do
        input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
        button_ [type_ "submit", class_ "secondary outline btn-sm"] "Unarchive"
 
-archivedCategoryRow :: CsrfToken -> YearMonth -> [CategoryGroup] -> Category -> Html ()
-archivedCategoryRow csrf ym groups cat = div_ [class_ "archived-row"] $ do
-  span_ (toHtml (cat.name <> " (" <> groupNameFor groups cat.groupId <> ")"))
+archivedCategoryRow :: CsrfToken -> YearMonth -> Map CategoryGroupId Text -> Category -> Html ()
+archivedCategoryRow csrf ym groupMap cat = div_ [class_ "archived-row"] $ do
+  span_ (toHtml (cat.name <> " (" <> lookupNameOrDash groupMap cat.groupId <> ")"))
   unarchiveCategoryForm csrf ym cat.id
 
 unarchiveCategoryForm :: CsrfToken -> YearMonth -> CategoryId -> Html ()
 unarchiveCategoryForm csrf ym cid =
   let routePath = "/budget/categories/" <> categoryIdText cid <> "/unarchive"
-  in csrfForm_ csrf [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#budget-content", hxSwap_ "outerHTML"] $ do
+  in hxPostForm_ csrf routePath "#budget-content" $ do
        input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
        button_ [type_ "submit", class_ "secondary outline btn-sm"] "Unarchive"
-
-groupNameFor :: [CategoryGroup] -> CategoryGroupId -> Text
-groupNameFor groups gid = case filter ((== gid) . (.id)) groups of
-  (cg : _) -> cg.name
-  []       -> "—"
 
 -- | Categories are grouped visually under their 'CategoryGroup'
 -- heading instead of repeating the group name as a flat column. An
@@ -204,6 +195,7 @@ budgetTable csrf ym groups categories categoryMonths rta =
           th_ [class_ "actions-col"] ""
       tbody_ (mapM_ groupSection visibleGroups)
   where
+    catNameMap = categoryNameMap categories
     visibleGroups =
       [ (g, visibleRows)
       | g <- groups
@@ -218,7 +210,7 @@ budgetTable csrf ym groups categories categoryMonths rta =
       tr_ [class_ "group-header"] $ do
         th_ [colspan_ "5"] (toHtml g.name)
         th_ (groupRowActions csrf ym g)
-      mapM_ (categoryMonthRow csrf ym categories rta categoryMonths) rows
+      mapM_ (categoryMonthRow csrf ym catNameMap categories rta categoryMonths) rows
 
 isVisible :: [Category] -> CategoryMonth -> Bool
 isVisible categories cm = not (archived && allZero)
@@ -244,7 +236,7 @@ renameGroupToggle csrf ym g =
   details_ [class_ "rename-toggle"] $ do
     summary_ [role_ "button", class_ "secondary outline btn-sm"] "Rename"
     let routePath = "/budget/groups/" <> categoryGroupIdText g.id <> "/rename"
-    csrfForm_ csrf [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#budget-content", hxSwap_ "outerHTML"] $ do
+    hxPostForm_ csrf routePath "#budget-content" $ do
       input_ [type_ "hidden", name_ "renameReturnMonth", value_ (yearMonthToText ym)]
       input_ [type_ "text", name_ "renameName", value_ g.name]
       button_ [type_ "submit", class_ "btn-sm"] "Save"
@@ -252,7 +244,7 @@ renameGroupToggle csrf ym g =
 reorderGroupButton :: CsrfToken -> YearMonth -> CategoryGroupId -> ReorderDirection -> Text -> Html ()
 reorderGroupButton csrf ym gid dir label =
   let routePath = "/budget/groups/" <> categoryGroupIdText gid <> "/reorder"
-  in csrfForm_ csrf [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#budget-content", hxSwap_ "outerHTML"] $ do
+  in hxPostForm_ csrf routePath "#budget-content" $ do
        input_ [type_ "hidden", name_ "reorderReturnMonth", value_ (yearMonthToText ym)]
        input_ [type_ "hidden", name_ "reorderDirection", value_ (reorderDirectionText dir)]
        button_ [type_ "submit", class_ "secondary outline btn-sm"] (toHtml label)
@@ -277,9 +269,9 @@ reorderDirectionText :: ReorderDirection -> Text
 reorderDirectionText MoveUp   = "up"
 reorderDirectionText MoveDown = "down"
 
-categoryMonthRow :: CsrfToken -> YearMonth -> [Category] -> Cents -> [CategoryMonth] -> CategoryMonth -> Html ()
-categoryMonthRow csrf ym categories rta categoryMonths cm = tr_ $ do
-  td_ (toHtml (categoryNameFor categories cm.categoryId))
+categoryMonthRow :: CsrfToken -> YearMonth -> Map CategoryId Text -> [Category] -> Cents -> [CategoryMonth] -> CategoryMonth -> Html ()
+categoryMonthRow csrf ym catNameMap categories rta categoryMonths cm = tr_ $ do
+  td_ (toHtml (lookupNameOrDash catNameMap cm.categoryId))
   td_ [class_ "amount"] (toHtml (centsToEuroText cm.carriedIn))
   td_ [class_ "amount"] (assignedCell csrf ym cm)
   td_ [class_ "amount"] (activityCell ym cm)
@@ -318,89 +310,6 @@ availableCell csrf ym categories rta categoryMonths cm
     avail = available cm
     archived = maybe False isArchivedCategory (find ((== cm.categoryId) . (.id)) categories)
 
--- | The Contextual Overspending Nudge banner (Track UX Step UX-4,
--- 'Api.Transactions.overspendingNudgeFor'\/'Api.Import.handleCommit'):
--- one @div.banner.warning@ per already-overspent category in
--- @overspent@ (worst shortfall first — see the callers' own
--- 'Data.List.sortOn'), each with an inline 'coverDrawer'. @returnTo@
--- is threaded straight into that drawer's hidden @moveReturnTo@ field
--- (see 'Api.Budget.moveMoneyHandler') so the one-click fix lands back
--- on whichever page actually showed this banner.
---
--- This banner is rendered on @\/transactions@, its quick-add dialog,
--- and @\/import@ — none of which have a @#budget-content@ element in
--- their DOM (UX4-01) — so its own 'coverDrawer' is always the plain,
--- non-HTMX form: a real browser POST, never an @hx-post@ targeting a
--- swap target that only exists on \/budget. See 'coverDrawer''s own
--- Haddock.
-overspendingNudgeBanner :: CsrfToken -> YearMonth -> Text -> [Category] -> MonthlyBudget -> [(Category, Cents)] -> Html ()
-overspendingNudgeBanner csrf ym returnTo categories mb = mapM_ oneBanner
-  where
-    oneBanner (cat, avail) =
-      div_ [class_ "banner warning", role_ "status"] $ do
-        p_ (toHtml (cat.name <> " is overspent by " <> centsToEuroText (negateCents avail)))
-        coverDrawer False csrf ym returnTo categories mb.readyToAssign mb.categoryMonths cat.id (negateCents avail)
-
--- | "Cover from another category" (Track UX Step UX-4): a collapsed
--- @\<details\>@ so it never competes with the figure it sits beside,
--- opening onto a small form posting straight to @POST \/budget\/move@
--- — pre-filled with @amt@ (the exact shortfall) and @targetCid@,
--- offering every source 'moveFromOptions' lists. @returnTo@, when
--- non-empty, becomes the hidden @moveReturnTo@ field
--- ('Api.Budget.moveMoneyHandler''s allowlisted redirect target); left
--- empty for the \/budget page's own inline trigger, which just wants
--- @#budget-content@ re-rendered in place.
---
--- @useHx@ (UX4-01) is 'True' only for that one \/budget inline trigger
--- ('availableCell'): @#budget-content@, the only @hx-target@ this form
--- could ever swap into, exists only on \/budget itself. Every other
--- call site ('overspendingNudgeBanner', reachable from \/transactions,
--- its quick-add dialog, and \/import) instead renders a plain
--- progressive-enhancement form with no @hx-*@ attributes at all: a
--- real browser POST to @\/budget\/move@ either follows its @303@
--- redirect straight back to \/transactions (when @moveReturnTo@ is
--- that allowlisted target) or lands on a full \/budget page — never an
--- HTMX swap into a target\/page that was never there.
-coverDrawer :: Bool -> CsrfToken -> YearMonth -> Text -> [Category] -> Cents -> [CategoryMonth] -> CategoryId -> Cents -> Html ()
-coverDrawer useHx csrf ym returnTo categories rta categoryMonths targetCid amt =
-  details_ [class_ "cover-drawer"] $ do
-    summary_ [role_ "button", class_ "secondary outline btn-sm"] "Cover from another category"
-    csrfForm_ csrf formAttrs $ do
-      input_ [type_ "hidden", name_ "moveToCategoryId", value_ (categoryIdText targetCid)]
-      input_ [type_ "hidden", name_ "moveMonth", value_ (yearMonthToText ym)]
-      unless (Text.null returnTo) (input_ [type_ "hidden", name_ "moveReturnTo", value_ returnTo])
-      select_ [name_ "moveFrom"] (moveFromOptions rta categories categoryMonths targetCid)
-      input_ [type_ "text", name_ "moveAmount", value_ (centsToEuroText amt)]
-      button_ [type_ "submit", class_ "btn-sm"] "Move"
-  where
-    formAttrs
-      | useHx = [method_ "post", action_ "/budget/move", hxPost_ "/budget/move", hxTarget_ "#budget-content", hxSwap_ "outerHTML"]
-      | otherwise = [method_ "post", action_ "/budget/move"]
-
--- | Every "move money from" choice 'coverDrawer' offers: Ready to
--- Assign itself, plus every active category (other than the target)
--- that currently has a positive 'available' balance to give up —
--- never the target category itself (see 'Domain.Budget.planMoveMoney',
--- which rejects that as 'Domain.Error.MoveRequiresDistinctCategories').
-moveFromOptions :: Cents -> [Category] -> [CategoryMonth] -> CategoryId -> Html ()
-moveFromOptions rta categories categoryMonths targetCid = do
-  option_ [value_ "rta"] (toHtml ("Ready to Assign (" <> centsToEuroText rta <> ")"))
-  mapM_ categoryOption eligible
-  where
-    eligible =
-      [ cat
-      | cat <- categories
-      , cat.id /= targetCid
-      , not (isArchivedCategory cat)
-      , availableFor cat.id > zeroCents
-      ]
-    availableFor cid = maybe zeroCents available (find ((== cid) . (.categoryId)) categoryMonths)
-    categoryOption :: Category -> Html ()
-    categoryOption cat =
-      option_
-        [value_ ("category:" <> categoryIdText cat.id)]
-        (toHtml (cat.name <> " (" <> centsToEuroText (availableFor cat.id) <> " available)"))
-
 -- | Rename\/reorder\/archive, only for an active category — same
 -- reasoning as 'groupRowActions'.
 categoryRowActions :: CsrfToken -> YearMonth -> [Category] -> CategoryId -> Html ()
@@ -419,7 +328,7 @@ renameCategoryToggle csrf ym cat =
   details_ [class_ "rename-toggle"] $ do
     summary_ [role_ "button", class_ "secondary outline btn-sm"] "Rename"
     let routePath = "/budget/categories/" <> categoryIdText cat.id <> "/rename"
-    csrfForm_ csrf [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#budget-content", hxSwap_ "outerHTML"] $ do
+    hxPostForm_ csrf routePath "#budget-content" $ do
       input_ [type_ "hidden", name_ "renameReturnMonth", value_ (yearMonthToText ym)]
       input_ [type_ "text", name_ "renameName", value_ cat.name]
       button_ [type_ "submit", class_ "btn-sm"] "Save"
@@ -427,7 +336,7 @@ renameCategoryToggle csrf ym cat =
 reorderCategoryButton :: CsrfToken -> YearMonth -> CategoryId -> ReorderDirection -> Text -> Html ()
 reorderCategoryButton csrf ym cid dir label =
   let routePath = "/budget/categories/" <> categoryIdText cid <> "/reorder"
-  in csrfForm_ csrf [method_ "post", action_ routePath, hxPost_ routePath, hxTarget_ "#budget-content", hxSwap_ "outerHTML"] $ do
+  in hxPostForm_ csrf routePath "#budget-content" $ do
        input_ [type_ "hidden", name_ "reorderReturnMonth", value_ (yearMonthToText ym)]
        input_ [type_ "hidden", name_ "reorderDirection", value_ (reorderDirectionText dir)]
        button_ [type_ "submit", class_ "secondary outline btn-sm"] (toHtml label)
@@ -510,8 +419,3 @@ assignedCell csrf ym cm =
 -- | @data-initial-value@ — see the AUDIT-06.1 note on 'assignedCell'.
 dataInitialValue_ :: Text -> Attribute
 dataInitialValue_ = makeAttribute "data-initial-value"
-
-categoryNameFor :: [Category] -> CategoryId -> Text
-categoryNameFor categories cid = case filter ((== cid) . (.id)) categories of
-  (c : _) -> c.name
-  []      -> "—"

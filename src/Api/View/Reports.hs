@@ -4,7 +4,7 @@ module Api.View.Reports
   ( reportsContent
   ) where
 
-import Data.List (find)
+import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Lucid
@@ -29,7 +29,7 @@ import Api.Svg
   , y2_
   , y_
   )
-import Api.View.Common (kpiCard)
+import Api.View.Common (categoryNameMap, groupNameMap, kpiCard, lookupNameOrDash)
 import Control.Monad (unless)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -240,13 +240,15 @@ spendingSection :: [Category] -> [CategoryGroup] -> YearMonth -> [GroupSpending]
 spendingSection categories groups ym breakdown
   | null visibleGroups = p_ (toHtml ("No categorized spending in " <> yearMonthToText ym <> "."))
   | otherwise = do
-      spendingBar groups visibleGroups
-      mapM_ (groupDetails categories groups) visibleGroups
+      spendingBar groupMap visibleGroups
+      mapM_ (groupDetails catMap groupMap) visibleGroups
   where
     visibleGroups = filter (not . null . (.categories)) breakdown
+    catMap = categoryNameMap categories
+    groupMap = groupNameMap groups
 
-spendingBar :: [CategoryGroup] -> [GroupSpending] -> Html ()
-spendingBar groups visibleGroups =
+spendingBar :: Map CategoryGroupId Text -> [GroupSpending] -> Html ()
+spendingBar groupMap visibleGroups =
   figure_ $
     svg_
       [viewBox_ 0 0 1000 32, class_ "chart-spend-bar", role_ "img", ariaLabelledBy_ "spend-bar-title"]
@@ -258,12 +260,12 @@ spendingBar groups visibleGroups =
     offsets = scanl (+) 0 (map shareWidth visibleGroups)
     segmentFor (idx, g, xOff) =
       g_ [] $ do
-        title_ (toHtml (groupNameFor groups g.groupId <> ": " <> basisPointsToPercentText g.shareBp))
+        title_ (toHtml (lookupNameOrDash groupMap g.groupId <> ": " <> basisPointsToPercentText g.shareBp))
         rect_ [x_ xOff, y_ 0, pxWidth_ (shareWidth g), pxHeight_ 32, class_ (paletteClass idx)]
     paletteClass idx = "chart-spend-" <> Text.pack (show (idx `mod` 6))
 
-groupDetails :: [Category] -> [CategoryGroup] -> GroupSpending -> Html ()
-groupDetails categories groups g = details_ [open_ ""] $ do
+groupDetails :: Map CategoryId Text -> Map CategoryGroupId Text -> GroupSpending -> Html ()
+groupDetails catMap groupMap g = details_ [open_ ""] $ do
   summary_ (toHtml summaryText)
   div_ [class_ "table-wrapper", tabindex_ "0", role_ "region", ariaLabel_ "Category breakdown"] $
     table_ $ do
@@ -275,15 +277,15 @@ groupDetails categories groups g = details_ [open_ ""] $ do
           th_ [class_ "amount"] "Net Spent"
           th_ [class_ "amount"] "% Share"
           th_ ""
-      tbody_ (mapM_ (categoryRow categories) g.categories)
+      tbody_ (mapM_ (categoryRow catMap) g.categories)
   where
     summaryText =
-      groupNameFor groups g.groupId <> ": " <> centsToEuroText g.netSpent
+      lookupNameOrDash groupMap g.groupId <> ": " <> centsToEuroText g.netSpent
         <> " (" <> basisPointsToPercentText g.shareBp <> ")"
 
-categoryRow :: [Category] -> CategorySpending -> Html ()
-categoryRow categories cs = tr_ $ do
-  td_ (toHtml (categoryNameFor categories cs.categoryId))
+categoryRow :: Map CategoryId Text -> CategorySpending -> Html ()
+categoryRow catMap cs = tr_ $ do
+  td_ (toHtml (lookupNameOrDash catMap cs.categoryId))
   td_ [class_ "amount"] (toHtml (centsToEuroText cs.grossOutflow))
   td_ [class_ "amount"] (toHtml (centsToEuroText cs.refunds))
   td_ [class_ "amount"] (toHtml (centsToEuroText cs.netSpent))
@@ -332,12 +334,6 @@ cashFlowRow cf = tr_ $ do
     (rateText, rateClass) = case cf.savingsRateBp of
       Nothing -> ("—", "")
       Just bp -> (basisPointsToPercentText bp, if basisPointsValue bp >= 0 then "savings-rate positive" else "savings-rate negative")
-
-groupNameFor :: [CategoryGroup] -> CategoryGroupId -> Text
-groupNameFor groups gid = maybe "—" (.name) (find ((== gid) . (.id)) groups)
-
-categoryNameFor :: [Category] -> CategoryId -> Text
-categoryNameFor categories cid = maybe "—" (.name) (find ((== cid) . (.id)) categories)
 
 pxWidth_ :: Integer -> Attribute
 pxWidth_ = width_ . Text.pack . show

@@ -31,9 +31,9 @@ module Api.Transactions
 import Control.Monad (join, void)
 import Control.Monad.IO.Class (MonadIO)
 import qualified Data.ByteString as BS
-import Data.List (find, nub, sortOn)
+import Data.List (find)
 import Data.List.NonEmpty (NonEmpty ((:|)), toList)
-import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
@@ -45,7 +45,7 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
-import Api.Form (ensure, hoistEither, hoistMaybe)
+import Api.Form (ensure, hoistEither, hoistMaybe, parsePositiveAccountId, parsePositiveCategoryId)
 import Api.Middleware (CsrfToken)
 import Api.Monad (ActionM, AppM, ConnM, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
 import Api.Money (parseNonZeroSignedEuros, parsePositiveEuros)
@@ -53,14 +53,15 @@ import qualified Db.Account as Db
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
 import qualified Db.Transaction as Db
-import Api.View.Budget (overspendingNudgeBanner)
-import Api.View.Common (accountsStripAside, pageOrFragmentWithStrip, paydayCtaIfPositive)
+import Api.Nudge (overspendingBannerFor)
+import Api.View.Common (accountsStripAside, pageOrFragmentWithStrip)
+import Api.View.Nudge (paydayCtaIfPositive)
 import Api.View.Transactions (TransactionFilters (..), quickAddPanel, transactionsContent, triageBar)
-import Domain.Account (Account, isArchived)
+import Domain.Account (Account, buildAccountsStrip, isArchived)
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (..))
-import Domain.Parse (parseIsoDashedDate, parseStrictInt64)
+import Domain.Parse (parseIsoDashedDate)
 import Domain.Transaction
   ( Categorization (Categorized, TransferLeg)
   , Transaction
@@ -68,8 +69,8 @@ import Domain.Transaction
   )
 import Domain.Validation (validatePayee)
 import Domain.Types
-  ( AccountId (AccountId)
-  , CategoryId (CategoryId)
+  ( AccountId
+  , CategoryId
   , Cents
   , TransactionId
   , TransactionStatus (Uncleared)
@@ -202,7 +203,7 @@ listTransactionsHandler monthParam accountParam categoryParam statusParam = do
 parseAccountFilterText :: Text -> Maybe AccountId
 parseAccountFilterText t
   | Text.null (Text.strip t) = Nothing
-  | otherwise = parseAccountId t
+  | otherwise = parsePositiveAccountId t
 
 -- | Every mutating handler's single entry point (AUDIT-27) — same
 -- shape as 'Api.Accounts.renderOutcome'/'Api.Categories.renderOutcome':
@@ -243,7 +244,7 @@ viewedContextFromCurrentUrl currentUrl = do
       filters =
         TransactionFilters
           { tfAccount = lookupQueryText "account" queryItems >>= parseAccountFilterText
-          , tfCategory = lookupQueryText "category" queryItems >>= parseCategoryId
+          , tfCategory = lookupQueryText "category" queryItems >>= parsePositiveCategoryId
           , tfStatus = lookupQueryText "status" queryItems >>= transactionStatusFromText
           }
   pure (ym, filters)
@@ -290,7 +291,7 @@ knownAccounts aids = do
 -- check on top without a second query.
 validateInflowForm :: NewInflowForm -> ActionM ([Account], AccountId, Day, Text, Cents)
 validateInflowForm form = do
-  aid <- hoistMaybe "Unknown account." (parseAccountId (inflowAccountId form))
+  aid <- hoistMaybe "Unknown account." (parsePositiveAccountId (inflowAccountId form))
   day <- hoistMaybe "Invalid date." (parseIsoDashedDate (inflowDate form))
   amt <- hoistMaybe "Invalid amount." (parseNonZeroSignedEuros (inflowAmount form))
   payee <- either (const (throwError "Invalid payee.")) pure (validatePayee (inflowPayee form))
@@ -333,7 +334,7 @@ movesOntoArchivedAccount accounts aid existing =
 validateSpendingForm
   :: NewSpendingForm -> ActionM ([Account], [Category], AccountId, Day, Text, NonEmpty TransactionLine)
 validateSpendingForm form = do
-  aid <- hoistMaybe "Unknown account." (parseAccountId (spendingAccountId form))
+  aid <- hoistMaybe "Unknown account." (parsePositiveAccountId (spendingAccountId form))
   day <- hoistMaybe "Invalid date." (parseIsoDashedDate (spendingDate form))
   -- AUDIT-03.4: a crafted POST submitting unequal numbers of
   -- lineCategoryId/lineAmount fields would otherwise have 'zip'
@@ -396,8 +397,8 @@ isArchivedLine categories l = maybe False isArchivedCategory (find ((== l.catego
 -- 'validateInflowForm'.
 validateTransferForm :: NewTransferForm -> ActionM ([Account], AccountId, AccountId, Day, Cents)
 validateTransferForm form = do
-  fromAid <- hoistMaybe "Unknown account." (parseAccountId (transferFromAccountId form))
-  toAid <- hoistMaybe "Unknown account." (parseAccountId (transferToAccountId form))
+  fromAid <- hoistMaybe "Unknown account." (parsePositiveAccountId (transferFromAccountId form))
+  toAid <- hoistMaybe "Unknown account." (parsePositiveAccountId (transferToAccountId form))
   day <- hoistMaybe "Invalid date." (parseIsoDashedDate (transferDate form))
   amt <- hoistMaybe "Invalid amount." (parsePositiveEuros (transferAmount form))
   accounts <- knownAccounts [fromAid, toAid]
@@ -535,18 +536,7 @@ overspendingNudgeFor :: Day -> NonEmpty CategoryId -> ConnM (Html ())
 overspendingNudgeFor day touchedCids = do
   csrf <- askCsrfToken
   (_, _, categories, budgets, _) <- db (`Db.loadBudgetHistory` ym)
-  let viewedBudget = budgetFor ym budgets
-      overspent =
-        sortOn
-          snd
-          [ (cat, available cm)
-          | cid <- nub (toList touchedCids)
-          , cat <- mapMaybe (\c -> if c.id == cid then Just c else Nothing) categories
-          , not (isArchivedCategory cat)
-          , cm <- mapMaybe (\m -> if m.categoryId == cid then Just m else Nothing) viewedBudget.categoryMonths
-          , available cm < zeroCents
-          ]
-  pure (overspendingNudgeBanner csrf ym "/transactions" categories viewedBudget overspent)
+  pure (overspendingBannerFor csrf "/transactions" (toList touchedCids) categories budgets ym)
   where
     ym = dayToYearMonth day
 
@@ -555,11 +545,17 @@ overspendingNudgeFor day touchedCids = do
 -- one checked-out 'Db.Handle.DbConn' — a plain request gets a full page
 -- back, an HTMX request gets just the @#transactions-content@ fragment
 -- plus an out-of-band @#accounts-strip@ update (see
--- 'Api.View.Common.pageOrFragmentWithStrip'). Every read here shares
--- one read snapshot per 'db' call
--- ('Db.Transaction.loadTransactionsPage'\/'loadAccountsStripSnapshot',
--- Track B §1.4/DECOUPLE-01), both against the one connection
--- 'Api.Monad.withConnEnv' already checked out for this request.
+-- 'Api.View.Common.pageOrFragmentWithStrip'). One read snapshot per
+-- request (Track B §1.4/DECOUPLE-01, MOD-3): 'renderFragmentWithCta'
+-- folds what used to be three separate reads
+-- ('Db.Transaction.loadTransactionsPage', 'loadAccountsStripSnapshot',
+-- 'Db.Budget.loadBudgetHistory') into that one single
+-- 'Db.Budget.loadBudgetHistory' call — it already carries every
+-- account, category, and the *whole* transaction history (needed for
+-- the rollover fold anyway), from which both @transactionsInMonth@
+-- ('txsInYearMonth') and @stripItems@
+-- ('Domain.Account.buildAccountsStrip') are now derived purely, in
+-- memory, rather than re-querying the database for either.
 renderFragment :: Maybe Text -> YearMonth -> TransactionFilters -> Maybe Text -> ConnM (Html ())
 renderFragment hx ym filters err = renderFragmentWithCta hx ym filters err NoOutcomeCta
 
@@ -593,10 +589,10 @@ renderFragmentWithCta :: Maybe Text -> YearMonth -> TransactionFilters -> Maybe 
 renderFragmentWithCta hx ym filters err outcomeCta = do
   csrf <- askCsrfToken
   today <- localToday
-  (transactionsInMonth, accounts, categories) <- db (`Db.loadTransactionsPage` ym)
-  stripItems <- db Db.loadAccountsStripSnapshot
-  (_, _, _, budgets, _) <- db (`Db.loadBudgetHistory` ym)
-  let viewedBudget = budgetFor ym budgets
+  (accounts, _groups, categories, budgets, allTxs) <- db (`Db.loadBudgetHistory` ym)
+  let stripItems = buildAccountsStrip accounts allTxs
+      transactionsInMonth = txsInYearMonth ym allTxs
+      viewedBudget = budgetFor ym budgets
       transactions = filterTransactions filters transactionsInMonth
       unclearedCount = length (filter ((== Uncleared) . (.status)) transactionsInMonth)
       overspentCount =
@@ -623,20 +619,7 @@ outcomeCtaHtml :: CsrfToken -> [Category] -> [MonthlyBudget] -> OutcomeCta -> Ht
 outcomeCtaHtml _ _ _ NoOutcomeCta = mempty
 outcomeCtaHtml _ _ budgets (PaydayCtaFor day) = paydayCtaIfPositive (dayToYearMonth day) budgets
 outcomeCtaHtml csrf categories budgets (SpendingNudgeFor day touchedCids) =
-  overspendingNudgeBanner csrf dayYm "/transactions" categories dayBudget overspent
-  where
-    dayYm = dayToYearMonth day
-    dayBudget = budgetFor dayYm budgets
-    overspent =
-      sortOn
-        snd
-        [ (cat, available cm)
-        | cid <- nub (toList touchedCids)
-        , cat <- mapMaybe (\c -> if c.id == cid then Just c else Nothing) categories
-        , not (isArchivedCategory cat)
-        , cm <- mapMaybe (\m -> if m.categoryId == cid then Just m else Nothing) dayBudget.categoryMonths
-        , available cm < zeroCents
-        ]
+  overspendingBannerFor csrf "/transactions" (toList touchedCids) categories budgets (dayToYearMonth day)
 
 -- | Narrows @transactionsInMonth@ to the rows actually rendered —
 -- @allTxsInMonth@ itself must stay unfiltered (see
@@ -655,6 +638,15 @@ filterTransactions filters = filter matches
       Categorized ls -> any ((== cid) . (.categoryId)) (toList ls)
       _ -> False
 
+-- | Narrows an already-loaded transaction history down to one month
+-- (MOD-3) — lets 'renderFragmentWithCta' derive @transactionsInMonth@
+-- purely from the one 'Db.Budget.loadBudgetHistory' snapshot it already
+-- needs for the rollover fold, instead of a second,
+-- 'Db.Transaction.listTransactionsInMonth' database read for the same
+-- month.
+txsInYearMonth :: YearMonth -> [Transaction] -> [Transaction]
+txsInYearMonth ym = filter ((== ym) . dayToYearMonth . (.date))
+
 -- | Renders the global @+Transaction@ dialog's quick-add panel on its
 -- own (Track UX Step UX-2) — unlike 'renderFragment', this never falls
 -- back to a full page: the dialog that hosts it can only ever be
@@ -672,9 +664,9 @@ renderQuickAddPanelWithCta :: Maybe Text -> Maybe Text -> Html () -> ConnM (Html
 renderQuickAddPanelWithCta err successMsg cta = do
   csrf <- askCsrfToken
   today <- localToday
-  accounts <- db Db.listAccounts
+  (accounts, txs) <- db Db.loadAccountsSnapshot
   categories <- db Db.listCategories
-  stripItems <- db Db.loadAccountsStripSnapshot
+  let stripItems = buildAccountsStrip accounts txs
   pure (quickAddPanel csrf err successMsg cta today accounts categories <> accountsStripAside True csrf stripItems)
 
 -- | @GET \/transactions\/quick-add@ (Track UX Step UX-2): the global
@@ -691,20 +683,12 @@ quickAddHandler = withConnEnv $ do
   categories <- db Db.listCategories
   pure (quickAddPanel csrf Nothing Nothing mempty today accounts categories)
 
--- | Parses a decimal id out of an HTML @\<select\>@'s value, total and
--- without 'Prelude.read'.
-parseAccountId :: Text -> Maybe AccountId
-parseAccountId t = AccountId <$> parseStrictInt64 1 maxBound t
-
-parseCategoryId :: Text -> Maybe CategoryId
-parseCategoryId t = CategoryId <$> parseStrictInt64 1 maxBound t
-
 -- | Parses every (category, amount) pair the split editor submitted;
 -- the amount is *signed* (a negative line is a refund/credit).
 parseSplitLines :: [(Text, Text)] -> Either Text [TransactionLine]
 parseSplitLines = traverse parseOneLine
   where
-    parseOneLine (catText, amtText) = case parseCategoryId catText of
+    parseOneLine (catText, amtText) = case parsePositiveCategoryId catText of
       Nothing -> Left "Unknown category."
       Just cid -> case parseNonZeroSignedEuros amtText of
         Nothing -> Left "Invalid amount."

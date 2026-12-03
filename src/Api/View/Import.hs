@@ -20,7 +20,7 @@ import Api.Html (csrfForm_, errorBanner, successBanner, xData_, xOn_)
 import Api.Middleware (CsrfToken)
 import Api.Money (centsToEuroText)
 import Api.Monad (AppEnv (appCsrfToken))
-import Api.View.Common (accountsStripAside, pageWithStrip)
+import Api.View.Common (accountsStripAside, pageWithStrip, tableWrapper)
 import Db.Transaction (AccountStripItem)
 import Domain.Account (Account, isArchived, isOnBudget, sameBudgetStatus)
 import Domain.Category (Category)
@@ -99,7 +99,7 @@ previewTable csrf targetAccount otherAccounts categories classified =
   csrfForm_ csrf [method_ "post", action_ "/import/commit", xData_ "importPreview()"] $ do
     input_ [type_ "hidden", name_ "targetAccountId", value_ (idText targetAccount.id)]
     input_ [type_ "hidden", name_ "rowCount", value_ (Text.pack (show (length submittable)))]
-    div_ [class_ "table-wrapper"] $
+    tableWrapper "Import preview" $
       table_ $ do
         thead_ $
           tr_ $ do

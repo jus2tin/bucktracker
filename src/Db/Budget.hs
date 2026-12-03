@@ -27,8 +27,8 @@ import Db.Account (listAccounts)
 import Db.Assignment (listAllAssignments)
 import Db.Category (archiveCategory, hasActiveRecurringRules, listCategories, listCategoryGroups)
 import Db.Handle (DbConn, unwrapDbConn, wrapDbConn)
-import Db.Transaction (listAllTransactions)
-import Db.Tx (ReadTx, readTxConn, withImmediateTransactionE, withReadSnapshot, withReadTx)
+import Db.Transaction (listAllTransactionsTx)
+import Db.Tx (ReadTx, readTxConn, withReadTx, withWriteTxE, writeTxAsReadTx, writeTxConn)
 import Domain.Account (Account)
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, monthsThrough, rolloverMonths)
 import Domain.Category (Category, CategoryGroup)
@@ -61,7 +61,7 @@ loadBudgetHistoryTx tx ym = do
   groups <- listCategoryGroups conn
   categories <- listCategories conn
   assignments <- listAllAssignments conn
-  txs <- listAllTransactions conn
+  txs <- listAllTransactionsTx tx
   let categoryIds = map (.id) categories
       months = monthsThrough ym assignments txs
       budgets = rolloverMonths accounts categoryIds months assignments txs
@@ -86,11 +86,12 @@ loadBudgetHistoryTx tx ym = do
 -- 'Db.Account.archiveAccountIfClean' falls through to a no-op on an
 -- unknown 'Domain.Types.AccountId' too, without a separate check.
 archiveCategoryIfClean :: DbConn -> YearMonth -> CategoryId -> IO (Either DomainError ())
-archiveCategoryIfClean conn ym cid = withImmediateTransactionE (unwrapDbConn conn) $ do
+archiveCategoryIfClean dbConn ym cid = withWriteTxE (unwrapDbConn dbConn) $ \tx -> do
+  let conn = wrapDbConn (writeTxConn tx)
   accounts <- liftIO (listAccounts conn)
   categories <- liftIO (listCategories conn)
   assignments <- liftIO (listAllAssignments conn)
-  txs <- liftIO (listAllTransactions conn)
+  txs <- liftIO (listAllTransactionsTx (writeTxAsReadTx tx))
   let categoryIds = map (.id) categories
       months = monthsThrough ym assignments txs
       budgets = rolloverMonths accounts categoryIds months assignments txs
@@ -106,9 +107,10 @@ archiveCategoryIfClean conn ym cid = withImmediateTransactionE (unwrapDbConn con
 -- 'Db.Tx.withReadSnapshot' — 'Domain.Report''s builders then fold these
 -- four lists however each chart needs, entirely in pure code.
 loadReportsSnapshot :: DbConn -> IO ([Account], [CategoryGroup], [Category], [Transaction])
-loadReportsSnapshot conn = withReadSnapshot (unwrapDbConn conn) $ do
+loadReportsSnapshot dbConn = withReadTx (unwrapDbConn dbConn) $ \tx -> do
+  let conn = wrapDbConn (readTxConn tx)
   accounts <- listAccounts conn
   groups <- listCategoryGroups conn
   categories <- listCategories conn
-  txs <- listAllTransactions conn
+  txs <- listAllTransactionsTx tx
   pure (accounts, groups, categories, txs)

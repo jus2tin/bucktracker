@@ -1,0 +1,138 @@
+-- | Lucid rendering for the two cross-page nudge\/CTA banners (Track
+-- UX Steps UX-3\/UX-4), extracted out of 'Api.View.Common'\/
+-- 'Api.View.Budget' (Wave MOD-3) so 'Api.Nudge' — shared by
+-- 'Api.Transactions' and 'Api.Import' — has one place to render into,
+-- instead of each page module owning its own copy.
+module Api.View.Nudge
+  ( -- * Payday Allocation CTA (Track UX Step UX-3)
+    paydayCtaIfPositive
+  , paydayCtaBanner
+
+    -- * Contextual Overspending Nudge (Track UX Step UX-4)
+  , overspendingNudgeBanner
+  , coverDrawer
+  ) where
+
+import Control.Monad (unless)
+import Data.List (find)
+import Data.Text (Text)
+import qualified Data.Text as Text
+import Lucid
+
+import Api.Html (csrfForm_, hxPost_, hxSwap_, hxTarget_)
+import Api.Middleware (CsrfToken)
+import Api.Money (centsToEuroText)
+import Api.View.Common (categoryIdText)
+import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
+import Domain.Category (Category, isArchivedCategory)
+import Domain.Types (Cents, CategoryId, YearMonth, negateCents, yearMonthToText, zeroCents)
+
+-- * Payday Allocation CTA (Track UX Step UX-3)
+
+-- | 'paydayCtaBanner' for @ym@'s own Ready to Assign, taken out of an
+-- already-folded 'MonthlyBudget' history ('Db.Budget.loadBudgetHistory'),
+-- or nothing at all once Ready to Assign isn't actually positive —
+-- shared by 'Api.Transactions.createInflowHandler' (after adding a new
+-- inflow) and 'Api.Import.handleCommit' (after a commit that landed at
+-- least one row with inflow impact), so a fresh payday\/windfall is
+-- never shown as a dead end: there's always a link straight to the one
+-- place that money still needs to go.
+paydayCtaIfPositive :: YearMonth -> [MonthlyBudget] -> Html ()
+paydayCtaIfPositive ym budgets
+  | rta > zeroCents = paydayCtaBanner rta ym
+  | otherwise = mempty
+  where
+    rta = (budgetFor ym budgets).readyToAssign
+
+-- | "Payday check: €X Ready to Assign — Allocate now →", linking
+-- straight to @ym@'s own @\/budget@ view — see 'paydayCtaIfPositive'.
+paydayCtaBanner :: Cents -> YearMonth -> Html ()
+paydayCtaBanner rta ym =
+  div_ [class_ "banner action", role_ "status"] $ do
+    strong_ "Payday check: "
+    toHtml (centsToEuroText rta <> " Ready to Assign — ")
+    a_ [href_ ("/budget?month=" <> yearMonthToText ym)] "Allocate now →"
+
+-- * Contextual Overspending Nudge (Track UX Step UX-4)
+
+-- | One @div.banner.warning@ per already-overspent category in
+-- @overspent@ (worst shortfall first — see 'Api.Nudge.overspentAmong'),
+-- each with an inline 'coverDrawer'. @returnTo@ is threaded straight
+-- into that drawer's hidden @moveReturnTo@ field (see
+-- 'Api.Budget.moveMoneyHandler') so the one-click fix lands back on
+-- whichever page actually showed this banner.
+--
+-- This banner is rendered on @\/transactions@, its quick-add dialog,
+-- and @\/import@ — none of which have a @#budget-content@ element in
+-- their DOM (UX4-01) — so its own 'coverDrawer' is always the plain,
+-- non-HTMX form: a real browser POST, never an @hx-post@ targeting a
+-- swap target that only exists on \/budget. See 'coverDrawer''s own
+-- Haddock.
+overspendingNudgeBanner :: CsrfToken -> YearMonth -> Text -> [Category] -> MonthlyBudget -> [(Category, Cents)] -> Html ()
+overspendingNudgeBanner csrf ym returnTo categories mb = mapM_ oneBanner
+  where
+    oneBanner (cat, avail) =
+      div_ [class_ "banner warning", role_ "status"] $ do
+        p_ (toHtml (cat.name <> " is overspent by " <> centsToEuroText (negateCents avail)))
+        coverDrawer False csrf ym returnTo categories mb.readyToAssign mb.categoryMonths cat.id (negateCents avail)
+
+-- | "Cover from another category" (Track UX Step UX-4): a collapsed
+-- @\<details\>@ so it never competes with the figure it sits beside,
+-- opening onto a small form posting straight to @POST \/budget\/move@
+-- — pre-filled with @amt@ (the exact shortfall) and @targetCid@,
+-- offering every source 'moveFromOptions' lists. @returnTo@, when
+-- non-empty, becomes the hidden @moveReturnTo@ field
+-- ('Api.Budget.moveMoneyHandler''s allowlisted redirect target); left
+-- empty for the \/budget page's own inline trigger, which just wants
+-- @#budget-content@ re-rendered in place.
+--
+-- @useHx@ (UX4-01) is 'True' only for that one \/budget inline trigger
+-- ('Api.View.Budget.availableCell'): @#budget-content@, the only
+-- @hx-target@ this form could ever swap into, exists only on \/budget
+-- itself. Every other call site ('overspendingNudgeBanner', reachable
+-- from \/transactions, its quick-add dialog, and \/import) instead
+-- renders a plain progressive-enhancement form with no @hx-*@
+-- attributes at all: a real browser POST to @\/budget\/move@ either
+-- follows its @303@ redirect straight back to \/transactions (when
+-- @moveReturnTo@ is that allowlisted target) or lands on a full
+-- \/budget page — never an HTMX swap into a target\/page that was
+-- never there.
+coverDrawer :: Bool -> CsrfToken -> YearMonth -> Text -> [Category] -> Cents -> [CategoryMonth] -> CategoryId -> Cents -> Html ()
+coverDrawer useHx csrf ym returnTo categories rta categoryMonths targetCid amt =
+  details_ [class_ "cover-drawer"] $ do
+    summary_ [role_ "button", class_ "secondary outline btn-sm"] "Cover from another category"
+    csrfForm_ csrf formAttrs $ do
+      input_ [type_ "hidden", name_ "moveToCategoryId", value_ (categoryIdText targetCid)]
+      input_ [type_ "hidden", name_ "moveMonth", value_ (yearMonthToText ym)]
+      unless (Text.null returnTo) (input_ [type_ "hidden", name_ "moveReturnTo", value_ returnTo])
+      select_ [name_ "moveFrom"] (moveFromOptions rta categories categoryMonths targetCid)
+      input_ [type_ "text", name_ "moveAmount", value_ (centsToEuroText amt)]
+      button_ [type_ "submit", class_ "btn-sm"] "Move"
+  where
+    formAttrs
+      | useHx = [method_ "post", action_ "/budget/move", hxPost_ "/budget/move", hxTarget_ "#budget-content", hxSwap_ "outerHTML"]
+      | otherwise = [method_ "post", action_ "/budget/move"]
+
+-- | Every "move money from" choice 'coverDrawer' offers: Ready to
+-- Assign itself, plus every active category (other than the target)
+-- that currently has a positive 'available' balance to give up —
+-- never the target category itself (see 'Domain.Budget.planMoveMoney',
+-- which rejects that as 'Domain.Error.MoveRequiresDistinctCategories').
+moveFromOptions :: Cents -> [Category] -> [CategoryMonth] -> CategoryId -> Html ()
+moveFromOptions rta categories categoryMonths targetCid = do
+  option_ [value_ "rta"] (toHtml ("Ready to Assign (" <> centsToEuroText rta <> ")"))
+  mapM_ categoryOption eligible
+  where
+    eligible =
+      [ cat
+      | cat <- categories
+      , cat.id /= targetCid
+      , not (isArchivedCategory cat)
+      , availableFor cat.id > zeroCents
+      ]
+    availableFor cid = maybe zeroCents available (find ((== cid) . (.categoryId)) categoryMonths)
+    categoryOption :: Category -> Html ()
+    categoryOption cat =
+      option_
+        [value_ ("category:" <> categoryIdText cat.id)]
+        (toHtml (cat.name <> " (" <> centsToEuroText (availableFor cat.id) <> " available)"))

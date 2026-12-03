@@ -1,10 +1,11 @@
 module Api.BudgetSpec (spec) where
 
-import Api.Setup (bodyContains, bodyContainsCI, postHtmlFormHx, withTestApp)
+import Api.Setup (bodyContains, bodyContainsCI, localThisMonth, postHtmlFormHx, withTestApp)
+import qualified Data.Text as Text
 import qualified Data.Text.Encoding.Error as TextEncodingError
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
-import Data.Time (getCurrentTime, toGregorian, utctDay)
+import Domain.Types (yearMonthToText)
 import Network.HTTP.Types (hLocation, status200, status303)
 import Network.Wai.Test (SResponse, simpleBody, simpleHeaders, simpleStatus)
 import Test.Hspec
@@ -16,11 +17,7 @@ import Test.Hspec.Wai
 -- @GET \/budget@ later in the same test seeing the same month's
 -- assignment, since that defaults to today's local month too.
 thisMonth :: IO String
-thisMonth = do
-  (y, m, _) <- toGregorian . utctDay <$> getCurrentTime
-  pure (show y <> "-" <> pad2 m)
-  where
-    pad2 n = let s = show n in if n < 10 then "0" <> s else s
+thisMonth = Text.unpack . yearMonthToText <$> localThisMonth
 
 spec :: Spec
 spec = withTestApp $ do

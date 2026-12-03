@@ -37,9 +37,12 @@ module Api.Setup
   , postHtmlFormHx
   , bodyContains
   , bodyContainsCI
+  , localToday
+  , localThisMonth
   ) where
 
 import Api (application)
+import qualified Api.Monad as Monad
 import Api.Middleware (CsrfToken (unCsrfToken), generateCsrfToken)
 import Api.Monad (AppEnv (AppEnv))
 import Control.Applicative ((<|>))
@@ -48,6 +51,7 @@ import qualified Data.Vault.Lazy as Vault
 import Data.Bifunctor (bimap)
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as LBS
+import Data.Time (Day)
 import qualified Data.Text.Encoding as TextEncoding
 import qualified Data.Text.Encoding.Error as TextEncodingError
 import qualified Data.Text.Lazy as TL
@@ -55,6 +59,7 @@ import qualified Data.Text.Lazy.Encoding as TLE
 import Db.Backup (mkSerializedBackupAction)
 import Db.Handle (wrapDbPool)
 import Db.Pool (closePool, createPool)
+import Domain.Types (YearMonth, dayToYearMonth)
 import Network.HTTP.Types (hContentType, hCookie, methodPost)
 import Network.HTTP.Types.URI (renderSimpleQuery)
 import Network.Wai (Application, Middleware, requestHeaderHost, requestHeaders)
@@ -64,6 +69,22 @@ import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec (Spec, SpecWith, around)
 import Test.Hspec.Wai (WaiSession, request)
+
+-- | The app's own "today" ('Api.Monad.localToday' — local time, not
+-- UTC), shared by every spec that needs to post a hidden
+-- @...Month@/@...Date@ field matching whatever the server itself
+-- would render as today's date/month — replaces each spec computing
+-- its own, separate @utctDay \<$\> getCurrentTime@ (AUDIT-26-style
+-- dedup, Wave MOD-3): a test built against UTC's own idea of "today"
+-- can disagree with the server's local one right around local
+-- midnight, which 'Api.Monad.localToday' never does since it's the
+-- exact function the app itself calls.
+localToday :: IO Day
+localToday = Monad.localToday
+
+-- | 'localToday', folded into its own 'YearMonth' — see 'localToday'.
+localThisMonth :: IO YearMonth
+localThisMonth = dayToYearMonth <$> localToday
 
 -- | Matches the @Host@/@Origin@ allowlist every test request needs to
 -- pass (Track B §2.3) — fixed, not read from 'Config', since tests
