@@ -25,6 +25,7 @@ module Db.Tx
   , withReadTx
   , withWriteTx
   , withWriteTxE
+  , writeTxAsReadTx
   ) where
 
 import Control.Exception (mask)
@@ -113,3 +114,12 @@ withWriteTx conn action = withImmediateTransaction conn (action (WriteTx conn))
 
 withWriteTxE :: Connection -> (WriteTx -> ExceptT e IO a) -> IO (Either e a)
 withWriteTxE conn action = withImmediateTransactionE conn (action (WriteTx conn))
+
+-- | A write transaction's own snapshot is, a fortiori, also a valid
+-- read snapshot (MOD-2): lets a 'ReadTx'-taking Tier-1 read run from
+-- inside a composition that already holds a 'WriteTx', instead of that
+-- composition needing a second, nested @BEGIN@ (which SQLite refuses
+-- outright) just to read something under its own, already-open write
+-- lock.
+writeTxAsReadTx :: WriteTx -> ReadTx
+writeTxAsReadTx (WriteTx conn) = ReadTx conn

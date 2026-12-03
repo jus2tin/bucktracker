@@ -22,7 +22,7 @@ import Control.Monad (when)
 import Data.Pool (Pool, defaultPoolConfig, destroyAllResources, newPool, setNumStripes, withResource)
 import Data.Text (Text)
 import Database.SQLite.Simple (Connection, Only, close, execute_, open, query_)
-import Db.Backup (BackupError, createTimestampedBackup)
+import Db.Backup (BackupError, createTimestampedBackup, onlineStepPages, onlineYieldMicros)
 import Db.Migrations (hasPendingUpgrade, runMigrations)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.FilePath (takeDirectory)
@@ -71,7 +71,7 @@ createPool dbPath = do
       when (dbPath /= ":memory:") $ do
         pending <- hasPendingUpgrade conn
         when pending $ do
-          backupResult <- createTimestampedBackup conn dbPath "pre-migration" 10
+          backupResult <- createTimestampedBackup conn onlineStepPages onlineYieldMicros dbPath "pre-migration" 10
           either (throwIO . PreMigrationBackupFailed) (const (pure ())) backupResult
       runMigrations conn
 

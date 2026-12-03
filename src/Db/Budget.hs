@@ -13,6 +13,7 @@
 -- every one of this module's own imports.
 module Db.Budget
   ( loadBudgetHistory
+  , loadBudgetHistoryTx
   , archiveCategoryIfClean
   , loadReportsSnapshot
   ) where
@@ -25,9 +26,9 @@ import Data.List (find)
 import Db.Account (listAccounts)
 import Db.Assignment (listAllAssignments)
 import Db.Category (archiveCategory, hasActiveRecurringRules, listCategories, listCategoryGroups)
-import Db.Handle (DbConn, unwrapDbConn)
+import Db.Handle (DbConn, unwrapDbConn, wrapDbConn)
 import Db.Transaction (listAllTransactions)
-import Db.Tx (withImmediateTransactionE, withReadSnapshot)
+import Db.Tx (ReadTx, readTxConn, withImmediateTransactionE, withReadSnapshot, withReadTx)
 import Domain.Account (Account)
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, monthsThrough, rolloverMonths)
 import Domain.Category (Category, CategoryGroup)
@@ -44,7 +45,18 @@ import Domain.Types (CategoryId, YearMonth, zeroCents)
 -- view of the ledger.
 loadBudgetHistory
   :: DbConn -> YearMonth -> IO ([Account], [CategoryGroup], [Category], [MonthlyBudget], [Transaction])
-loadBudgetHistory conn ym = withReadSnapshot (unwrapDbConn conn) $ do
+loadBudgetHistory conn ym = withReadTx (unwrapDbConn conn) (`loadBudgetHistoryTx` ym)
+
+-- | 'loadBudgetHistory''s body, without its own 'withReadTx' (MOD-2):
+-- for a caller ('Db.Recurring.loadRecurringSnapshot') that needs this
+-- same five-table read sharing *its own* already-open snapshot instead
+-- of nesting a second one — SQLite refuses a @BEGIN@ inside an already
+-- open transaction, so 'loadBudgetHistory' itself (which opens its
+-- own) is unusable there.
+loadBudgetHistoryTx
+  :: ReadTx -> YearMonth -> IO ([Account], [CategoryGroup], [Category], [MonthlyBudget], [Transaction])
+loadBudgetHistoryTx tx ym = do
+  let conn = wrapDbConn (readTxConn tx)
   accounts <- listAccounts conn
   groups <- listCategoryGroups conn
   categories <- listCategories conn

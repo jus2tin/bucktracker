@@ -10,10 +10,14 @@
 {-# OPTIONS_GHC -Wno-orphans #-}
 module Db.Field
   ( yearMonthField
+  , TextEnum (..)
+  , AsTextEnum (..)
   ) where
 
+import Data.Int (Int64)
+import Data.Proxy (Proxy (Proxy))
 import qualified Data.Text as Text
-import Data.Typeable (Typeable)
+import Data.Typeable (Typeable, typeRep)
 import Database.SQLite.Simple (SQLData (SQLText), field)
 import Database.SQLite.Simple.FromField
   ( Field
@@ -27,61 +31,56 @@ import Database.SQLite.Simple.Ok (Ok (Errors, Ok))
 import Database.SQLite.Simple.ToField (ToField (..))
 import Domain.Types
 
--- * IDs and money amounts: simple newtype wrappers around an already-supported type.
+-- * IDs and money amounts: plain newtypes over an already-supported
+-- type (MOD-2 — one 'DerivingVia' clause per type, via that
+-- underlying type's own 'FromField'/'ToField', replacing 16 manual,
+-- hand-unwrapping instances; 'Coercible' needs no exported
+-- constructor, so this works for 'Cents' exactly as it did when that
+-- instance unwrapped it via 'centsValue'\/'cents'). 'Iban' is the one
+-- invariant-bearing exception deliberately left out of this sweep
+-- below: its 'FromField' must re-validate via 'mkIban', which a blind
+-- coercion can't do.
 
-instance ToField AccountId where
-  toField (AccountId i) = toField i
+deriving via Int64 instance ToField AccountId
+deriving via Int64 instance FromField AccountId
 
-instance FromField AccountId where
-  fromField f = AccountId <$> fromField f
+deriving via Int64 instance ToField CategoryGroupId
+deriving via Int64 instance FromField CategoryGroupId
 
-instance ToField CategoryGroupId where
-  toField (CategoryGroupId i) = toField i
+deriving via Int64 instance ToField CategoryId
+deriving via Int64 instance FromField CategoryId
 
-instance FromField CategoryGroupId where
-  fromField f = CategoryGroupId <$> fromField f
+deriving via Int64 instance ToField TransactionId
+deriving via Int64 instance FromField TransactionId
 
-instance ToField CategoryId where
-  toField (CategoryId i) = toField i
+deriving via Int64 instance ToField TransferId
+deriving via Int64 instance FromField TransferId
 
-instance FromField CategoryId where
-  fromField f = CategoryId <$> fromField f
+deriving via Int64 instance ToField RecurringRuleId
+deriving via Int64 instance FromField RecurringRuleId
 
-instance ToField TransactionId where
-  toField (TransactionId i) = toField i
-
-instance FromField TransactionId where
-  fromField f = TransactionId <$> fromField f
-
-instance ToField TransferId where
-  toField (TransferId i) = toField i
-
-instance FromField TransferId where
-  fromField f = TransferId <$> fromField f
-
-instance ToField ImportHash where
-  toField (ImportHash t) = toField t
-
-instance FromField ImportHash where
-  fromField f = ImportHash <$> fromField f
-
-instance ToField RecurringRuleId where
-  toField (RecurringRuleId i) = toField i
-
-instance FromField RecurringRuleId where
-  fromField f = RecurringRuleId <$> fromField f
-
+-- 'Cents' is the one simple-newtype exception left as a manual
+-- instance: its constructor is deliberately unexported
+-- (CLAUDE.md "Invariant Encapsulation"), and 'DerivingVia' needs the
+-- coercion between a newtype and its representation to be visible
+-- where it's used — which, for an abstract newtype, it structurally
+-- can't be from outside its own defining module. 'cents'\/'centsValue'
+-- are already its sanctioned public conversion, so this still goes
+-- through no fewer safeguards than any other caller does.
 instance ToField Cents where
   toField = toField . centsValue
 
 instance FromField Cents where
   fromField f = cents <$> fromField f
 
+deriving via Text.Text instance ToField ImportHash
+deriving via Text.Text instance FromField ImportHash
+
 instance ToField Iban where
   toField = toField . ibanToText
 
 -- | Re-validates on the way back out of storage (AUDIT-29) — same
--- defense-in-depth stance as 'parseTextField' below: the column is
+-- defense-in-depth stance as 'AsTextEnum' below: the column is
 -- already normalized at write time (via 'mkIban'), so this never
 -- actually fails against application-written data, but a row written
 -- by anything else never gets to masquerade as a well-formed 'Iban'.
@@ -95,34 +94,50 @@ instance FromField Iban where
 -- * Enums, as TEXT (readable in a DB browser, and the SQL CHECK
 -- constraints in the migrations pin down the same valid values). The
 -- text <-> value mapping itself lives in Domain.Types (canonical, also
--- used by the Api layer for form values) — this is just the connection
--- to FromField/ToField.
+-- used by the Api layer for form values); 'TextEnum' (MOD-2) is just
+-- that mapping lifted to a class, so 'AsTextEnum' can give every
+-- instance of it the exact same 'FromField'\/'ToField' behaviour via
+-- one shared 'DerivingVia' clause per type, instead of three
+-- hand-written copies of 'parseTextField' this replaces.
+class Typeable a => TextEnum a where
+  textEnumToText :: a -> Text.Text
+  textEnumFromText :: Text.Text -> Maybe a
 
-instance ToField AccountType where
-  toField = SQLText . accountTypeToText
+-- | A 'DerivingVia' target, never a value anyone constructs directly:
+-- "any 'TextEnum' instance stores and reads back as its own
+-- 'textEnumToText'\/'textEnumFromText' mapping, over a TEXT column".
+newtype AsTextEnum a = AsTextEnum a
 
-instance FromField AccountType where
-  fromField = parseTextField "AccountType" accountTypeFromText
+instance TextEnum a => ToField (AsTextEnum a) where
+  toField (AsTextEnum v) = SQLText (textEnumToText v)
 
-instance ToField TransactionStatus where
-  toField = SQLText . transactionStatusToText
+instance TextEnum a => FromField (AsTextEnum a) where
+  fromField f = case fieldData f of
+    SQLText t -> case textEnumFromText t of
+      Just v -> Ok (AsTextEnum v)
+      Nothing -> returnError ConversionFailed f ("unknown " ++ show (typeRep (Proxy @a)) ++ ": " ++ Text.unpack t)
+    _ -> returnError Incompatible f ("expected a text column for " ++ show (typeRep (Proxy @a)))
 
-instance FromField TransactionStatus where
-  fromField = parseTextField "TransactionStatus" transactionStatusFromText
+instance TextEnum AccountType where
+  textEnumToText = accountTypeToText
+  textEnumFromText = accountTypeFromText
 
-instance ToField RecurringCadence where
-  toField = SQLText . cadenceToText
+instance TextEnum TransactionStatus where
+  textEnumToText = transactionStatusToText
+  textEnumFromText = transactionStatusFromText
 
-instance FromField RecurringCadence where
-  fromField = parseTextField "RecurringCadence" cadenceFromText
+instance TextEnum RecurringCadence where
+  textEnumToText = cadenceToText
+  textEnumFromText = cadenceFromText
 
--- | Shared helper for "TEXT column with a fixed set of valid values".
-parseTextField :: Typeable a => String -> (Text.Text -> Maybe a) -> Field -> Ok a
-parseTextField typeName fromText f = case fieldData f of
-  SQLText t -> case fromText t of
-    Just v  -> Ok v
-    Nothing -> returnError ConversionFailed f ("unknown " ++ typeName ++ ": " ++ Text.unpack t)
-  _ -> returnError Incompatible f ("expected a text column for " ++ typeName)
+deriving via AsTextEnum AccountType instance ToField AccountType
+deriving via AsTextEnum AccountType instance FromField AccountType
+
+deriving via AsTextEnum TransactionStatus instance ToField TransactionStatus
+deriving via AsTextEnum TransactionStatus instance FromField TransactionStatus
+
+deriving via AsTextEnum RecurringCadence instance ToField RecurringCadence
+deriving via AsTextEnum RecurringCadence instance FromField RecurringCadence
 
 -- 'Day' and 'UTCTime' already have a 'FromField'/'ToField' in
 -- sqlite-simple itself (as TEXT, "YYYY-MM-DD" resp. ISO8601-ish, so

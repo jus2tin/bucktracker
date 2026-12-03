@@ -4,6 +4,7 @@
 -- against what's already in @transactions@ for the target account.
 module Db.Import
   ( classifyDuplicates
+  , classifyDuplicatesTx
   , CommitAction (..)
   , CommitRowInput (..)
   , commitImportBatch
@@ -11,28 +12,26 @@ module Db.Import
   , preparePreview
   ) where
 
+import Control.Monad (foldM, unless)
 import Control.Monad.Except (ExceptT (ExceptT), throwError)
 import Control.Monad.IO.Class (liftIO)
-import Data.List (find)
+import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty ((:|)))
-import Data.Maybe (listToMaybe)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (listToMaybe, maybeToList)
+import qualified Data.Set as Set
 import Data.Text (Text)
-import Data.Time (Day, diffDays)
-import Database.SQLite.Simple (Only, query)
+import Data.Time (Day, addDays)
+import Database.SQLite.Simple (Connection, Only (Only), query)
 import qualified Db.Account as Account
 import Db.Category (listCategories)
-import Db.Handle (DbConn, unwrapDbConn)
-import Db.Transaction
-  ( attachImportHash
-  , insertInflowInTx
-  , insertSpendingInTx
-  , insertTransferWithHashesInTx
-  , listTransactionsForAccount
-  )
-import Db.Tx (withImmediateTransactionE, withReadSnapshot)
+import Db.Handle (DbConn, unwrapDbConn, wrapDbConn)
+import qualified Db.Transaction as Transaction
+import Db.Tx (ReadTx, WriteTx, readTxConn, withReadTx, withWriteTxE, writeTxConn)
 import Domain.Account (Account)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (ArchivedCategory))
+import Domain.Id (IdSet, fromListIdSet, memberIdSet)
 import Domain.Import (DuplicateStatus (..), ImportedRow (..))
 import Domain.Transaction (Transaction, TransactionLine (TransactionLine), transactionAmount)
 import Domain.Types
@@ -59,20 +58,55 @@ import Domain.Types
 --   manual-entry soft match) — the UI defaults this to unchecked
 --   (skip) rather than silently importing a probable re-entry.
 -- * 'NewEntry' — neither of the above.
+--
+-- 'classifyDuplicates' opens its own 'withReadTx' snapshot, for
+-- existing callers (and tests) that just have a 'DbConn' and don't
+-- already hold one open; 'classifyDuplicatesTx' (MOD-2) is the actual,
+-- non-self-wrapping core, for a caller ('preparePreview') that must
+-- run this on a snapshot it already has open instead of nesting a
+-- second one — SQLite refuses a nested @BEGIN@. Either way, its own
+-- read — 'Db.Transaction.listTransactionsForAccountTx' — is itself two
+-- queries (transaction rows, then their lines), and without a shared
+-- snapshot a transaction (and its lines) deleted by a *different*
+-- connection in between those two could otherwise throw
+-- 'Db.Transaction.Row.CorruptRow'.
 classifyDuplicates :: DbConn -> AccountId -> [ImportedRow] -> IO [(ImportedRow, DuplicateStatus)]
-classifyDuplicates conn aid rows = do
-  existing <- listTransactionsForAccount conn aid
-  pure (map (classifyOne existing) rows)
+classifyDuplicates dbConn aid rows = withReadTx (unwrapDbConn dbConn) (\tx -> classifyDuplicatesTx tx aid rows)
 
-classifyOne :: [Transaction] -> ImportedRow -> (ImportedRow, DuplicateStatus)
-classifyOne existing row
-  | any (hashMatches row.importHash) existing = (row, ExactDuplicate)
-  | otherwise = case possibleMatch existing row of
+classifyDuplicatesTx :: ReadTx -> AccountId -> [ImportedRow] -> IO [(ImportedRow, DuplicateStatus)]
+classifyDuplicatesTx tx aid rows = do
+  existing <- Transaction.listTransactionsForAccountTx tx aid
+  let index = buildDupIndex existing
+  pure (map (classifyOne index) rows)
+
+-- | Every existing transaction's 'ImportHash' and @(date, amount)@,
+-- indexed once per 'classifyDuplicates' call (MOD-2) instead of the
+-- @O(existing × rows)@ pair of linear scans ('any'\/'listToMaybe' over
+-- the whole @existing@ list, once per imported row) this replaces:
+-- @O((existing + rows) log existing)@ overall, each imported row now
+-- a handful of 'Set.member'\/'Map.lookup' probes instead of a full
+-- scan.
+data DupIndex = DupIndex
+  { diHashes      :: Set.Set ImportHash
+  , diByDayAmount :: Map.Map (Day, Cents) [(TransactionId, Day, Text)]
+  }
+
+buildDupIndex :: [Transaction] -> DupIndex
+buildDupIndex txs =
+  DupIndex
+    { diHashes = Set.fromList [h | tx <- txs, h <- maybeToList tx.importHash]
+    , diByDayAmount =
+        Map.fromListWith
+          (flip (++))
+          [((tx.date, transactionAmount tx), [(tx.id, tx.date, tx.payee)]) | tx <- txs]
+    }
+
+classifyOne :: DupIndex -> ImportedRow -> (ImportedRow, DuplicateStatus)
+classifyOne index row
+  | Set.member row.importHash (diHashes index) = (row, ExactDuplicate)
+  | otherwise = case possibleMatch index row of
       Just (tid, day, payee) -> (row, PossibleDuplicate tid day payee)
       Nothing -> (row, NewEntry)
-
-hashMatches :: ImportHash -> Transaction -> Bool
-hashMatches h tx = tx.importHash == Just h
 
 -- | §4.2's internal-transfer dedup rule folds naturally into this
 -- same amount-\/date-based soft match: once Checking's import creates
@@ -84,15 +118,25 @@ hashMatches h tx = tx.importHash == Just h
 -- step uses that id to attach the new hash to the *existing* leg
 -- ('Db.Transaction.attachImportHash') instead of inserting a second
 -- transfer pair, rather than this module needing a second,
--- transfer-specific lookup.
-possibleMatch :: [Transaction] -> ImportedRow -> Maybe (TransactionId, Day, Text)
-possibleMatch txs row =
+-- transfer-specific lookup. Probes every day in the +\/- 2 day window
+-- at @row@'s own amount (five 'Map.lookup's, same window the original
+-- per-row scan checked), then — since each day's own bucket is already
+-- in ascending-'TransactionId' order ('buildDupIndex''s 'flip (++)')
+-- and a 'Data.List.sortOn' is stable — sorts the merged candidates by
+-- date so the earliest-dated match wins, exactly matching what a
+-- single linear scan over the already date\/id-ordered @existing@ list
+-- would have returned first.
+possibleMatch :: DupIndex -> ImportedRow -> Maybe (TransactionId, Day, Text)
+possibleMatch index row =
   listToMaybe
-    [ (tx.id, tx.date, tx.payee)
-    | tx <- txs
-    , transactionAmount tx == row.amount
-    , abs (diffDays tx.date row.bookingDate) <= 2
-    ]
+    ( sortOn
+        (\(_, day, _) -> day)
+        ( concat
+            [ Map.findWithDefault [] (addDays offset row.bookingDate, row.amount) (diByDayAmount index)
+            | offset <- [-2 .. 2]
+            ]
+        )
+    )
 
 -- | @GET \/import@'s own read: just the account list, for the "target
 -- account" picker (DECOUPLE-01).
@@ -103,12 +147,12 @@ loadImportContext = Account.listAccounts
 -- already been parsed (DECOUPLE-01): classifies every row against the
 -- target account's existing transactions, and fetches the active
 -- category list the preview table's per-row picker offers — both on
--- one 'Db.Tx.withReadSnapshot' (Carbon's Level 1 audit), so neither can
+-- one 'Db.Tx.withReadTx' (Carbon's Level 1 audit), so neither can
 -- see a write (e.g. a category archived) land in between them.
 preparePreview :: DbConn -> AccountId -> [ImportedRow] -> IO ([Category], [(ImportedRow, DuplicateStatus)])
-preparePreview conn aid rows = withReadSnapshot (unwrapDbConn conn) $ do
-  classified <- classifyDuplicates conn aid rows
-  categories <- filter (not . isArchivedCategory) <$> listCategories conn
+preparePreview dbConn aid rows = withReadTx (unwrapDbConn dbConn) $ \tx -> do
+  classified <- classifyDuplicatesTx tx aid rows
+  categories <- filter (not . isArchivedCategory) <$> listCategories (wrapDbConn (readTxConn tx))
   pure (categories, classified)
 
 -- * Committing a batch (AUDIT-10)
@@ -138,72 +182,102 @@ data CommitRowInput = CommitRowInput
   , criAction :: CommitAction
   } deriving stock (Eq, Show)
 
--- | The whole @POST \/import\/commit@ batch, in one
--- 'Db.Tx.withImmediateTransactionE' (AUDIT-10) — not one transaction
--- per row, so a mid-batch failure can't leave a half-imported
--- statement, and two concurrent/duplicate submissions of the same
--- file can't race each other row by row. Idempotent: a row whose
--- @(account_id, import_hash)@ already exists is silently skipped
--- (counted, not retried or errored) rather than throwing
--- @SQLITE_CONSTRAINT_UNIQUE@ against the partial unique index — the
--- same outcome a second, accidental double-click on "Import selected
--- rows" should always have. Any other 'DomainError' (AUDIT-23 — e.g. a
--- category archived, or an account archived, concurrently with this
--- very commit) now rolls back the *entire* batch instead of silently
--- discarding just that one row's write via @isRight@: "Api.Import"
--- surfaces the failure as a @400@, with nothing imported, rather than
--- a cheerful "N row(s) imported" that quietly undercounts. Returns
--- @(importedCount, skippedCount)@ on success.
+-- | The whole @POST \/import\/commit@ batch, in one 'Db.Tx.withWriteTxE'
+-- (AUDIT-10) — not one transaction per row, so a mid-batch failure
+-- can't leave a half-imported statement, and two concurrent/duplicate
+-- submissions of the same file can't race each other row by row.
+-- @targetAccountId@ is validated active exactly once for the whole
+-- batch (MOD-2 — previously implicit, re-derived nowhere; every raw
+-- row insert below trusts this one check instead of each
+-- re-validating it), and the active category set plus every already-
+-- imported 'ImportHash' on this account are both fetched once up
+-- front rather than once per row ('commitOneRow' folds its own newly-
+-- inserted hashes into that same set as it goes, so a duplicate row
+-- *within* this very batch is still caught without a fresh @SELECT@).
+-- Idempotent: a row whose @(account_id, import_hash)@ already exists
+-- is silently skipped (counted, not retried or errored) rather than
+-- throwing @SQLITE_CONSTRAINT_UNIQUE@ against the partial unique index
+-- — the same outcome a second, accidental double-click on "Import
+-- selected rows" should always have. Any other 'DomainError' (AUDIT-23
+-- — e.g. a category archived, or an account archived, concurrently
+-- with this very commit) now rolls back the *entire* batch instead of
+-- silently discarding just that one row's write via @isRight@:
+-- "Api.Import" surfaces the failure as a @400@, with nothing imported,
+-- rather than a cheerful "N row(s) imported" that quietly undercounts.
+-- Returns @(importedCount, skippedCount)@ on success.
 commitImportBatch :: DbConn -> AccountId -> [CommitRowInput] -> IO (Either DomainError (Int, Int))
-commitImportBatch conn targetAccountId rows = withImmediateTransactionE (unwrapDbConn conn) $ do
-  categories <- liftIO (listCategories conn)
-  written <- traverse (commitOneRow conn targetAccountId categories) rows
-  let imported = length (filter id written)
+commitImportBatch dbConn targetAccountId rows = withWriteTxE (unwrapDbConn dbConn) $ \tx -> do
+  _ <- Transaction.requireActiveAccountTx tx targetAccountId
+  categories <- liftIO (listCategories (wrapDbConn (writeTxConn tx)))
+  let activeCategoryIds = fromListIdSet [c.id | c <- categories, not (isArchivedCategory c)]
+  existingHashes <- liftIO (fetchExistingHashes (writeTxConn tx) targetAccountId)
+  (imported, _) <- foldM (commitOneRow tx targetAccountId activeCategoryIds) (0, existingHashes) rows
   pure (imported, length rows - imported)
 
--- | Re-checks the target category's existence\/archived status against
--- a fresh, in-transaction read (AUDIT-23) — "Api.Import"'s own
--- @resolveCommitRow@ already checked this against a *pre*-transaction
--- snapshot of @categories@, which a concurrent archive landing between
--- that check and this commit (or between two rows of the same large
--- batch) could since have invalidated.
-commitOneRow :: DbConn -> AccountId -> [Category] -> CommitRowInput -> ExceptT DomainError IO Bool
-commitOneRow conn targetAccountId categories row = do
-  alreadyImported <- liftIO (transactionExistsWithHash conn targetAccountId (criHash row))
-  if alreadyImported
-    then pure False
-    else case criAction row of
-      CommitInflow ->
-        True <$ ExceptT (insertInflowInTx conn targetAccountId (criDay row) (criPayee row) Cleared (criAmount row) (Just (criHash row)))
+fetchExistingHashes :: Connection -> AccountId -> IO (Set.Set ImportHash)
+fetchExistingHashes conn aid = do
+  rows <-
+    query conn "SELECT import_hash FROM transactions WHERE account_id = ? AND import_hash IS NOT NULL" (Only aid)
+      :: IO [Only ImportHash]
+  pure (Set.fromList [h | Only h <- rows])
+
+-- | Folded (via 'foldM') over 'commitImportBatch''s @rows@, threading
+-- the running imported count and 'ImportHash' set through — the
+-- 'Domain.Error.ArchivedCategory' check for 'CommitCategory' is now a
+-- pure 'memberIdSet' probe against the once-fetched active set
+-- (MOD-2), rather than 'commitImportBatch''s old per-row,
+-- freshly-re-fetched 'Db.Category.listCategories' read.
+commitOneRow
+  :: WriteTx
+  -> AccountId
+  -> IdSet CategoryId
+  -> (Int, Set.Set ImportHash)
+  -> CommitRowInput
+  -> ExceptT DomainError IO (Int, Set.Set ImportHash)
+commitOneRow tx targetAccountId activeCategoryIds (imported, hashes) row
+  | Set.member (criHash row) hashes = pure (imported, hashes)
+  | otherwise = case criAction row of
+      CommitInflow -> do
+        _ <-
+          liftIO
+            ( Transaction.insertInflowRowsTx
+                tx targetAccountId (criDay row) (criPayee row) Cleared (criAmount row) (Just (criHash row))
+            )
+        pure (imported + 1, Set.insert (criHash row) hashes)
       CommitCategory cid -> do
-        case find ((== cid) . (.id)) categories of
-          Just cat | not (isArchivedCategory cat) -> pure ()
-          _ -> throwError ArchivedCategory
-        True
-          <$ ExceptT
-            ( insertSpendingInTx
-                conn
-                targetAccountId
-                (criDay row)
-                (criPayee row)
-                Cleared
-                (TransactionLine cid (criAmount row) :| [])
+        unless (memberIdSet cid activeCategoryIds) (throwError ArchivedCategory)
+        _ <-
+          liftIO
+            ( Transaction.insertSpendingRowsTx
+                tx targetAccountId (criDay row) (criPayee row) Cleared (TransactionLine cid (criAmount row) :| [])
                 (Just (criHash row))
             )
-      CommitTransfer _otherAccountId (Just existingLegId) -> liftIO (attachImportHash conn targetAccountId existingLegId (criHash row))
+        pure (imported + 1, Set.insert (criHash row) hashes)
+      CommitTransfer _otherAccountId (Just existingLegId) -> do
+        changed <-
+          liftIO (Transaction.attachImportHash (wrapDbConn (writeTxConn tx)) targetAccountId existingLegId (criHash row))
+        pure
+          ( if changed then imported + 1 else imported
+          , if changed then Set.insert (criHash row) hashes else hashes
+          )
       CommitTransfer otherAccountId Nothing ->
         -- Direction, and which leg gets the hash, both follow the
         -- *sign* of this row's own amount on targetAccountId: negative
         -- means targetAccountId is the "from" (losing) side, positive
         -- means it's the "to" (receiving) side (AUDIT-09) — never the
-        -- other way around, and never independently chosen.
-        let (fromAccountId, toAccountId, transferAmount, hashes)
+        -- other way around, and never independently chosen. Still
+        -- goes through the fully-validated 'Transaction.insertTransferWithHashesInTx'
+        -- (unlike 'CommitInflow'\/'CommitCategory' above): @otherAccountId@
+        -- varies per row and was never covered by the one,
+        -- whole-batch @targetAccountId@ check.
+        let (fromAccountId, toAccountId, transferAmount, legHashes)
               | criAmount row < zeroCents =
                   (targetAccountId, otherAccountId, negateCents (criAmount row), (Just (criHash row), Nothing))
               | otherwise = (otherAccountId, targetAccountId, criAmount row, (Nothing, Just (criHash row)))
-        in True <$ ExceptT (insertTransferWithHashesInTx conn (fromAccountId, toAccountId) (criDay row) Cleared transferAmount hashes)
-
-transactionExistsWithHash :: DbConn -> AccountId -> ImportHash -> IO Bool
-transactionExistsWithHash conn aid hash = do
-  rows <- query (unwrapDbConn conn) "SELECT 1 FROM transactions WHERE account_id = ? AND import_hash = ? LIMIT 1" (aid, hash) :: IO [Only Int]
-  pure (not (null rows))
+        in do
+             _ <-
+               ExceptT
+                 ( Transaction.insertTransferWithHashesInTx
+                     (wrapDbConn (writeTxConn tx)) (fromAccountId, toAccountId) (criDay row) Cleared transferAmount legHashes
+                 )
+             pure (imported + 1, Set.insert (criHash row) hashes)

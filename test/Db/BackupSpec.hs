@@ -11,6 +11,8 @@ import Db.Backup
   , backupTo
   , checkIntegrity
   , createTimestampedBackup
+  , offlineStepPages
+  , offlineYieldMicros
   )
 import Db.Handle (wrapDbConn)
 import Db.Setup (expectRight, withTestDb)
@@ -34,7 +36,7 @@ spec = do
       it "copies the current database to another file" $ \conn -> do
         acc <- insertAccount (wrapDbConn conn) "Checking Account" Checking "" >>= expectRight
         withTempFile $ \destPath -> do
-          result <- backupTo conn ":memory:" destPath
+          result <- backupTo conn offlineStepPages offlineYieldMicros ":memory:" destPath
           result `shouldBe` Right ()
           bracket (open destPath) close $ \destConn -> do
             found <- getAccount (wrapDbConn destConn) acc.id
@@ -42,7 +44,7 @@ spec = do
 
       it "checkIntegrity reports Right () on a freshly-made backup" $ \conn ->
         withTempFile $ \destPath -> do
-          _ <- backupTo conn ":memory:" destPath >>= expectRight
+          _ <- backupTo conn offlineStepPages offlineYieldMicros ":memory:" destPath >>= expectRight
           bracket (open destPath) close $ \destConn ->
             checkIntegrity destConn `shouldReturn` Right ()
 
@@ -52,7 +54,7 @@ spec = do
         hClose handle
         removeFileIfExists path
         let nestedDestPath = path </> "nested" </> "backup.db"
-        result <- backupTo conn ":memory:" nestedDestPath
+        result <- backupTo conn offlineStepPages offlineYieldMicros ":memory:" nestedDestPath
         result `shouldBe` Right ()
         exists <- doesFileExist nestedDestPath
         exists `shouldBe` True
@@ -68,7 +70,8 @@ spec = do
         -- keepCount high enough that pruning never kicks in here — this
         -- is purely about 'uniqueBackupPath' never handing out the same
         -- name twice.
-        results <- mapM (const (createTimestampedBackup conn sourceDbPath "manual" 10)) [1 :: Int, 2, 3, 4]
+        results <-
+          mapM (const (createTimestampedBackup conn offlineStepPages offlineYieldMicros sourceDbPath "manual" 10)) [1 :: Int, 2, 3, 4]
         paths <- mapM expectRight results
         length (unique paths) `shouldBe` 4 -- every call got its own, distinct file
         existsFlags <- mapM doesFileExist paths
@@ -82,7 +85,8 @@ spec = do
         hClose handle
         let backupsDir = tmpDir </> "backups"
         removeDirIfExists backupsDir
-        results <- mapM (const (createTimestampedBackup conn sourceDbPath "manual" 2)) [1 :: Int, 2, 3, 4]
+        results <-
+          mapM (const (createTimestampedBackup conn offlineStepPages offlineYieldMicros sourceDbPath "manual" 2)) [1 :: Int, 2, 3, 4]
         mapM_ expectRight results
         remaining <- listDirectory backupsDir
         length (filter ("manual-" `isPrefixOf`) remaining) `shouldBe` 2 -- pruned down to keepCount
@@ -96,7 +100,7 @@ spec = do
       hClose handle
       removeFileIfExists path
       bracket (open path) close $ \conn -> do
-        result <- backupTo conn path path
+        result <- backupTo conn offlineStepPages offlineYieldMicros path path
         result `shouldBe` Left BackupDestinationMatchesSource
       removeFileIfExists path
       removeFileIfExists (path <> "-wal")
@@ -109,7 +113,7 @@ spec = do
       removeFileIfExists path
       let differentCasePath = map flipCase path
       bracket (open path) close $ \conn -> do
-        result <- backupTo conn path differentCasePath
+        result <- backupTo conn offlineStepPages offlineYieldMicros path differentCasePath
         result `shouldBe` Left BackupDestinationMatchesSource
       removeFileIfExists path
       removeFileIfExists (path <> "-wal")
@@ -130,8 +134,8 @@ spec = do
       -- guarantees distinctness; this proves two real 'backupTo' runs
       -- against the very same destPath both complete as fully-verified
       -- backups, neither ever touching the other's staging file.
-      result1 <- bracket (open ":memory:") close (\c -> backupTo c ":memory:" destPath)
-      result2 <- bracket (open ":memory:") close (\c -> backupTo c ":memory:" destPath)
+      result1 <- bracket (open ":memory:") close (\c -> backupTo c offlineStepPages offlineYieldMicros ":memory:" destPath)
+      result2 <- bracket (open ":memory:") close (\c -> backupTo c offlineStepPages offlineYieldMicros ":memory:" destPath)
       result1 `shouldBe` Right ()
       result2 `shouldBe` Right ()
       bracket (open destPath) close $ \destConn ->

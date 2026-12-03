@@ -9,10 +9,10 @@ import Data.Maybe (isJust)
 import Data.Time (fromGregorian)
 import Database.SQLite.Simple (execute_, open)
 import Db.Account (archiveAccount, getAccount, insertAccount)
-import Db.Backup (checkIntegrity, createTimestampedBackup)
+import Db.Backup (checkIntegrity, createTimestampedBackup, offlineStepPages, offlineYieldMicros)
 import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
 import Db.Handle (wrapDbConn)
-import Db.Import (CommitAction (CommitCategory), CommitRowInput (..), commitImportBatch)
+import Db.Import (CommitAction (CommitCategory), CommitRowInput (..), classifyDuplicates, commitImportBatch)
 import Db.Pool (closePool, createPool, withConnection)
 import Db.Setup (expectRight, withTestDbConn)
 import Db.Transaction
@@ -47,6 +47,7 @@ import Domain.Error
       , UnknownAccountId
       )
   )
+import Domain.Import (ImportedRow (..))
 import Domain.Transaction
   ( Categorization (Categorized, Inflow)
   , Transaction
@@ -673,7 +674,7 @@ walConcurrencySpec =
               backupLoop :: Int -> IO ()
               backupLoop n = replicateM_ n $
                 withConnection pool $ \conn ->
-                  void (createTimestampedBackup conn (dir </> "test.db") "concurrency-test" 5)
+                  void (createTimestampedBackup conn offlineStepPages offlineYieldMicros (dir </> "test.db") "concurrency-test" 5)
 
           let commitOneRow :: Int -> CommitRowInput
               commitOneRow n =
@@ -688,9 +689,40 @@ walConcurrencySpec =
               commitLoop n = forM_ [1 .. n] $ \i ->
                 withConnection pool (\conn -> commitImportBatch (wrapDbConn conn) importAcc.id [commitOneRow i]) >>= expectRight
 
+              -- 'Db.Import.classifyDuplicates' probing @importAcc@
+              -- itself while 'commitLoop' concurrently writes new rows
+              -- into that very account (MOD-2): this is exactly the
+              -- 'Db.Transaction.listTransactionsForAccountTx' race its
+              -- own shared 'Db.Tx.ReadTx' snapshot exists to close — a
+              -- transaction (and its lines) read mid-write by a
+              -- *different* connection must never surface as a
+              -- 'Db.Transaction.Row.CorruptRow'. Running clean to
+              -- completion (no exception out of 'concurrently_') is
+              -- itself the assertion; the final 'checkIntegrity' below
+              -- additionally covers a torn read\/write underneath it.
+              classifyLoop :: Int -> IO ()
+              classifyLoop n = replicateM_ n $
+                withConnection pool $ \conn ->
+                  void
+                    ( classifyDuplicates
+                        (wrapDbConn conn)
+                        importAcc.id
+                        [ ImportedRow
+                            { bookingDate = fromGregorian 2026 1 15
+                            , valueDate = fromGregorian 2026 1 15
+                            , amount = cents (-340)
+                            , suggestedPayee = "Probe"
+                            , counterpartyIban = Nothing
+                            , remittance = "Probe remittance"
+                            , bankTxCode = Nothing
+                            , importHash = ImportHash "wal-contention-probe"
+                            }
+                        ]
+                    )
+
           concurrently_
             (concurrently_ (void (editLoop seedTx 10)) (reconcileLoop 10))
-            (concurrently_ (commitLoop 10) (backupLoop 5))
+            (concurrently_ (concurrently_ (commitLoop 10) (classifyLoop 10)) (backupLoop 5))
 
           integrityResult <- withConnection pool checkIntegrity
           integrityResult `shouldBe` Right ()

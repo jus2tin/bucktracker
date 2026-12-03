@@ -27,7 +27,6 @@ import Control.Monad.IO.Class (liftIO)
 import Data.List (findIndex)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
-import Data.Time (getCurrentTime)
 import Database.SQLite.Simple
   ( Connection
   , FromRow (..)
@@ -42,6 +41,7 @@ import Database.SQLite.Simple
 import Database.SQLite.Simple.ToField (ToField)
 import Db.Field ()
 import Db.Handle (DbConn, unwrapDbConn)
+import Db.Sql (archiveById, unarchiveById)
 import Db.Tx (withImmediateTransaction, withImmediateTransactionE, withReadSnapshot)
 import Domain.Category
   ( Category
@@ -137,9 +137,8 @@ reorderCategoryGroup dbConn gid dir = withImmediateTransaction conn $ do
 
 -- | Idempotent (@AND archived_at IS NULL@) — see 'Db.Account.archiveAccount'.
 archiveCategoryGroup :: DbConn -> CategoryGroupId -> IO ()
-archiveCategoryGroup dbConn gid = do
-  now <- getCurrentTime
-  execute (unwrapDbConn dbConn) "UPDATE category_groups SET archived_at = ? WHERE id = ? AND archived_at IS NULL" (now, gid)
+archiveCategoryGroup dbConn =
+  archiveById (unwrapDbConn dbConn) "UPDATE category_groups SET archived_at = ? WHERE id = ? AND archived_at IS NULL"
 
 -- | Like 'archiveCategoryGroup', but atomically (AUDIT-22) rejects
 -- archiving a group that still has active (non-archived) categories in
@@ -162,8 +161,8 @@ archiveCategoryGroupIfEmpty dbConn gid = withImmediateTransactionE (unwrapDbConn
 
 -- | The undo for 'archiveCategoryGroup' — see 'Db.Account.unarchiveAccount'.
 unarchiveCategoryGroup :: DbConn -> CategoryGroupId -> IO ()
-unarchiveCategoryGroup dbConn gid =
-  execute (unwrapDbConn dbConn) "UPDATE category_groups SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL" (Only gid)
+unarchiveCategoryGroup dbConn =
+  unarchiveById (unwrapDbConn dbConn) "UPDATE category_groups SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL"
 
 -- | Rejects a category aimed at a missing or already-archived group
 -- (both as 'Domain.Error.ArchivedCategoryGroup' — the Api layer's own
@@ -205,9 +204,8 @@ listCategoriesInGroup dbConn gid =
 
 -- | Idempotent (@AND archived_at IS NULL@) — see 'Db.Account.archiveAccount'.
 archiveCategory :: DbConn -> CategoryId -> IO ()
-archiveCategory dbConn cid = do
-  now <- getCurrentTime
-  execute (unwrapDbConn dbConn) "UPDATE categories SET archived_at = ? WHERE id = ? AND archived_at IS NULL" (now, cid)
+archiveCategory dbConn =
+  archiveById (unwrapDbConn dbConn) "UPDATE categories SET archived_at = ? WHERE id = ? AND archived_at IS NULL"
 
 -- | Renames a category in place — see 'renameCategoryGroup'.
 renameCategory :: DbConn -> CategoryId -> Text -> IO (Either DomainError ())
@@ -259,8 +257,8 @@ hasActiveRecurringRules dbConn cid = do
 
 -- | The undo for 'archiveCategory' — see 'Db.Account.unarchiveAccount'.
 unarchiveCategory :: DbConn -> CategoryId -> IO ()
-unarchiveCategory dbConn cid =
-  execute (unwrapDbConn dbConn) "UPDATE categories SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL" (Only cid)
+unarchiveCategory dbConn =
+  unarchiveById (unwrapDbConn dbConn) "UPDATE categories SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL"
 
 -- | 'Api.Categories''s one read-snapshot (DECOUPLE-01): both lists on
 -- one consistent point-in-time view of the ledger, instead of two

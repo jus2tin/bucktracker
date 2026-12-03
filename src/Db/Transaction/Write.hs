@@ -21,16 +21,16 @@ module Db.Transaction.Write
   , requireActiveCategoryUnless
   ) where
 
-import Control.Monad (forM_, unless, when)
+import Control.Monad (unless, when)
 import Control.Monad.Except (ExceptT, runExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.List.NonEmpty (NonEmpty, toList)
-import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Time (Day, getCurrentTime)
-import Database.SQLite.Simple (Connection, Only (Only), changes, execute, lastInsertRowId, query)
+import Database.SQLite.Simple (Connection, Only (Only), changes, execute, executeMany, lastInsertRowId)
 import Db.Account (getAccount)
 import Db.Handle (wrapDbConn)
+import qualified Db.Sql as Sql
 import Db.Tx (withImmediateTransactionE)
 import Domain.Account (Account, isArchived, isOnBudget, sameBudgetStatus)
 import Domain.Error (DomainError (..))
@@ -206,11 +206,10 @@ insertSpendingRows conn accId day payee status lines' importHash = do
       \VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?)"
     (accId, day, payee, status, "categorized" :: Text, importHash)
   txId' <- TransactionId <$> lastInsertRowId conn
-  forM_ (toList lines') $ \line ->
-    execute
-      conn
-      "INSERT INTO transaction_lines (transaction_id, category_id, amount) VALUES (?, ?, ?)"
-      (txId', line.categoryId, line.amount)
+  executeMany
+    conn
+    "INSERT INTO transaction_lines (transaction_id, category_id, amount) VALUES (?, ?, ?)"
+    [(txId', line.categoryId, line.amount) | line <- toList lines']
   pure (mkSpendingTransaction txId' accId day payee status lines' importHash)
 
 -- | The two legs of a transfer, with a caller-chosen 'ImportHash' per
@@ -377,11 +376,7 @@ requireActiveAccountUnless alreadyOnThisAccount conn aid
 -- in-transaction read rather than a pre-fetched, unlocked @[Category]@
 -- snapshot taken at the Api layer.
 requireActiveCategory :: Connection -> CategoryId -> ExceptT DomainError IO ()
-requireActiveCategory conn cid = do
-  rows <- liftIO (query conn "SELECT archived_at FROM categories WHERE id = ?" (Only cid) :: IO [Only (Maybe Text)])
-  case rows of
-    [] -> throwError ArchivedCategory
-    (Only archivedAt : _) -> when (isJust archivedAt) (throwError ArchivedCategory)
+requireActiveCategory = Sql.requireActiveCategory
 
 -- | Like 'requireActiveCategoryUnless' is to 'requireActiveAccountUnless'
 -- — a no-op when @alreadyOnThisLine@ (this category was already one of
