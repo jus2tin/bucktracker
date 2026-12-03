@@ -459,7 +459,7 @@ Transform Bucktracker from a collection of standalone CRUD tables into a cohesiv
 
 ---
 
-### Step UX-5 — Ergonomic Ledger CSS Design Tokens & CSP-Safe Smart Form Defaults
+### Step UX-5 — Ergonomic Ledger CSS Design Tokens & CSP-Safe Smart Form Defaults — ✅ COMPLETE (`88d4e9f`)
 
 **Locations:** `static/app.css`, `static/app.js`, `src/Api/View/Transactions/Forms.hs`, `test/Api/{Budget,Transactions,Security}Spec.hs`
 
@@ -564,5 +564,5 @@ Transform Bucktracker from a collection of standalone CRUD tables into a cohesiv
 - [x] **Step UX-2:** Consolidated `<nav>` + `Tools` disclosure in `Api.Html`, persistent `<aside id="accounts-strip">` with OOB HTMX updates and inline Reconcile drawer, `GET /transactions/quick-add`, global `<dialog id="global-tx-dialog">`, and `n` keyboard shortcut.
 - [x] **Step UX-3:** Inline category/group management on `/budget` (`POST /budget/groups*`, `/budget/categories*`), Payday Allocation Inflow CTA banner (`Allocate now →`), `copyAssignmentsFromPreviousMonth` + `setAssignmentsBatchIfActive`, `POST /budget/copy-previous`, `POST /budget/fund-recurring`, and sticky `.rta-bar` calm zero-state.
 - [x] **Step UX-4:** Clickable `/budget` Activity links, `/transactions` `?category=`/`?status=` filters + `.triage-bar` (`uncleared`/`overspent`/`Ready to Assign`), pure `planMoveMoney` + atomic `POST /budget/move`, and contextual overspending nudge + inline `Cover` drawer.
-- [ ] **Step UX-5:** Exact CSS design tokens/pills/sticky headers/progressive row disclosure in `static/app.css`, primary `Checking` default order, and CSP-safe `payeeCategoryMemory` (`localStorage`) in `static/app.js` + full test coverage.
-- [ ] **Step UX-6 (Architect Gate):** Adversarial audit, `ARCHITECTURE.md` / `DECISIONS.md` / `CHANGELOG.md` / `docs/onboarding/README.md` sync, handoff log, and `main` merge ahead of Track F (`/forecast`).
+- [x] **Step UX-5:** Exact CSS design tokens/pills/sticky headers/progressive row disclosure in `static/app.css`, primary `Checking` default order, and CSP-safe `payeeCategoryMemory` (`localStorage`) in `static/app.js` + full test coverage.
+- [x] **Step UX-6 (Architect Gate):** Adversarial audit, `ARCHITECTURE.md` / `DECISIONS.md` / `CHANGELOG.md` / `docs/onboarding/README.md` sync, handoff log, and `main` merge ahead of Track F (`/forecast`).

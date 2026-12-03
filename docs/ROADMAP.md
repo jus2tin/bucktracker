@@ -12,7 +12,7 @@ This document is the single source of truth for **what is active right now, what
 
 ```mermaid
 flowchart TD
-    UX["1. Finish Track UX (Step UX-5 + UX4-03/05/06 + UX-6 Gate)"]
+    UX["1. Track UX Complete (Steps UX-1..UX-6)"]
     MOD["2. Codebase Modernization & UX Pipeline (MOD-1..MOD-4: GHC 9.10, ReadTx/WriteTx, Idiomorph, esbuild, ⌘K)"]
     PROF["3. Profiling & 10-Year Stress Benchmarks (tasty-bench, -eventlog, QueryPlanSpec)"]
     TF["4. Track F: Projections & Saved Scenarios (/forecast)"]
@@ -40,8 +40,8 @@ flowchart TD
 
 | # | Track / Milestone | Status | Primary Spec / Ticket Sheet | Key Outcomes |
 |---:|---|---|---|---|
-| **1** | **Track UX (`Step UX-5` + `UX4-03/05/06`)** | 🟡 **Next Up** (`Step UX-5`) | [`phases/phase-02-hardening-and-forecasting.md`](phases/phase-02-hardening-and-forecasting.md)<br>+ [`reviews/2026-12-02-ux4-inflight-pre-audit.md`](reviews/2026-12-02-ux4-inflight-pre-audit.md) | CSS design tokens/pills/sticky headers/progressive row disclosure (`static/app.css`), primary `Checking` default order, CSP-safe `payeeCategoryMemory` (`static/app.js`), plus folded pre-audit fixes (`UX4-03` single-snapshot budget loads, `UX4-05` month-preserving `[Clear filters]`, `UX4-06` `Db.Assignment` `requireActiveCategory` dedup). |
-| **2** | **Codebase Modernization (`MOD-1`..`MOD-4`)** | ⏳ Queued Next | [`phases/codebase-modernization-spec.md`](phases/codebase-modernization-spec.md) | GHC 9.10 extensions (`BlockArguments`, `LambdaCase`, `StandaloneDeriving`, `RecordWildCards`), algebraic `Domain` (`jordanSplit`, packed `YearMonth`, `IdMap`), two-tier `ReadTx`/`WriteTx` `Db` (fixing `CorruptRow` race), typed `Api.Import`, `esbuild`+TypeScript, `Idiomorph`, `popover`s & `⌘K` palette. |
+| **1** | **Track UX (`Steps UX-1`..`UX-6`)** | ✅ **Complete** | [`phases/phase-02-hardening-and-forecasting.md`](phases/phase-02-hardening-and-forecasting.md)<br>+ [`handoffs/2026-12-03-track-ux-redesign.md`](handoffs/2026-12-03-track-ux-redesign.md) | Consolidated `<nav>`, persistent `#accounts-strip`, global `+ Transaction` modal, inline `/budget` category CRUD, Payday/Overspending loops, triage bar, CSS design tokens/pills, Checking-first defaults, and CSP-safe `payeeCategoryMemory` (`632` passing tests). |
+| **2** | **Codebase Modernization (`MOD-1`..`MOD-4`)** | 🟡 **Next Up** | [`phases/codebase-modernization-spec.md`](phases/codebase-modernization-spec.md) | GHC 9.10 extensions (`BlockArguments`, `LambdaCase`, `StandaloneDeriving`, `RecordWildCards`), algebraic `Domain` (`jordanSplit`, packed `YearMonth`, `IdMap`), two-tier `ReadTx`/`WriteTx` `Db` (fixing `CorruptRow` race), typed `Api.Import`, `esbuild`+TypeScript, `Idiomorph`, `popover`s & `⌘K` palette. |
 | **3** | **Profiling & Stress Benchmarks** | ⏳ Queued | [`phases/profiling-and-benchmarks-spec.md`](phases/profiling-and-benchmarks-spec.md) | `-eventlog` + `-A32m`, `tasty-bench` (1y/5y/10y `50k` txs), automated `EXPLAIN QUERY PLAN` spec, `BUCKTRACKER_SQL_TRACE_MS`. |
 | **4** | **Track F — Future Projections (`/forecast`)** | ⏳ Queued | [`phases/track-f-projections-spec.md`](phases/track-f-projections-spec.md) | `3m..24m` runway + `5y..20y` net-worth compounding, named scenarios, emergency runway KPI, continuation SVG chart. |
 | **5** | **Track G — Search, Payee Rules & EU Imports** | ⏳ Queued | [`phases/track-g-daily-driver-polish-spec.md`](phases/track-g-daily-driver-polish-spec.md) | Multi-facet `/transactions` search + pagination, `payee_rules` auto-categorization, ING/Rabobank/Bunq/YNAB CSV & CAMT.053 pack. |
@@ -62,4 +62,4 @@ flowchart TD
 - **Track D** — Zero-JS inline SVG Net-Worth, Spending & Cash-Flow `/reports`
 - **Track E** — Recurring obligations, sinking-fund accruals & one-click *"Fund Recurring"* (`/recurring`)
 - **Hardening Waves 1–3 (`AUDIT-16`..`AUDIT-35`), Storage Decoupling Level 1 & MTL `Has*` Pattern** — `OverloadedRecordDot` encapsulation, overflow-safe parsers, `safe-exceptions`, `Api.View.*` split, opaque `Db.Handle`, `ConnM`/`ActionM`
-- **Track UX (`Steps UX-1`..`UX-4`)** — `sort_order` & `last_reconciled_at`, consolidated `<nav>`, persistent `#accounts-strip`, global `+ Transaction` modal, inline `/budget` category CRUD, Payday Allocation loop, daily check-in triage bar, clickable Activity deep-links, pure `planMoveMoney` + atomic `POST /budget/move`, and contextual overspending nudges (`628` passing tests)
+- **Track UX (`Steps UX-1`..`UX-6`)** — `sort_order` & `last_reconciled_at`, consolidated `<nav>`, persistent `#accounts-strip`, global `+ Transaction` modal, inline `/budget` category CRUD, Payday/Overspending loops, daily check-in triage bar, clickable Activity deep-links, pure `planMoveMoney` + atomic `POST /budget/move`, CSS design tokens/pills/sticky headers/progressive disclosure, Checking-first defaults, and CSP-safe `payeeCategoryMemory` (`632` passing tests)
