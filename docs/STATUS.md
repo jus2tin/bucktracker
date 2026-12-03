@@ -5,12 +5,12 @@
 
 ## Where We Are Right Now
 
-- **`main`:** Full **Track UX (`Steps UX-1`..`UX-6`)** shipped (`632` passing tests, `0` warnings under `-Werror`, `0` HLint hints).
-- **Next Up (`MOD-1`..`MOD-4`):** **Codebase Modernization & UX Pipeline** — GHC 9.10 extensions, algebraic `Domain`, `ReadTx`/`WriteTx` `Db` fix, typed `Api.Import`, `esbuild` + TypeScript, `Idiomorph`, `popover`s, and `⌘K` command palette ([`codebase-modernization-spec.md`](phases/codebase-modernization-spec.md)).
+- **`main`:** Track UX (`Steps UX-1`..`UX-6`) and **Codebase Modernization Wave `MOD-1`** shipped (`663` passing tests, `0` warnings under `-Werror`, `0` HLint hints).
+- **Next Up (`MOD-2`):** Two-tier `ReadTx`/`WriteTx` `Db` enforcement (closing the `CorruptRow` race), shared `Db.Sql` + `StandaloneDeriving` `Db.Field`, batch SQL (`executeMany`), and `optparse-applicative` CLI ([`codebase-modernization-spec.md`](phases/codebase-modernization-spec.md)).
 
 ## Immediate Next Steps (In Order)
 
-1. **Codebase Modernization (`MOD-1`..`MOD-4`):** GHC 9.10 extensions, algebraic `Domain`, `ReadTx`/`WriteTx` `Db` fix, `esbuild` + TypeScript + `Idiomorph` + `⌘K` ([`codebase-modernization-spec.md`](phases/codebase-modernization-spec.md)).
+1. **Codebase Modernization (`MOD-2`..`MOD-4`):** Two-tier `ReadTx`/`WriteTx` `Db` (`MOD-2`) → Servant `NamedRoutes` & typed `Api.Import` (`MOD-3`) → `esbuild` + TypeScript + `Idiomorph` + `⌘K` (`MOD-4`) ([`codebase-modernization-spec.md`](phases/codebase-modernization-spec.md)).
 2. **Profiling & Benchmarks:** `-eventlog`, `tasty-bench` 10-year (`50k` txs) suite, `EXPLAIN QUERY PLAN` gate ([`profiling-and-benchmarks-spec.md`](phases/profiling-and-benchmarks-spec.md)).
 3. **Track F (`/forecast`)** → **Track G (`payee_rules`, search, EU imports)** → **Settings, Rollover Algebra & Goals** → **GDPR Archive (`--export-archive`)**.
 4. **SQLite v1 Schema Squash** ([`schema-squash-v1-spec.md`](phases/schema-squash-v1-spec.md)) — right before importing your real personal ledger.
