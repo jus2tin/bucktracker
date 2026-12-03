@@ -33,6 +33,7 @@ import Api.View.Accounts (accountsContent)
 import Api.View.Common (accountsStripAsideWithBanner, pageOrFragmentWithStrip)
 import qualified Db.Account as Db
 import qualified Db.Transaction as Db
+import Domain.Account (buildAccountsStrip)
 import Domain.Error (DomainError (EmptyName))
 import Domain.Types (AccountId, accountTypeFromText, mkIban)
 import System.FilePath (takeFileName)
@@ -224,17 +225,18 @@ createBackupHandler hx = do
 -- strip, with any banner rendered *inside* it via
 -- 'Api.View.Common.accountsStripAsideWithBanner' (UX2-01) rather than
 -- as a sibling the one @\<aside\>@ swap would otherwise leave stacked
--- above it on every subsequent reconcile. Every read here shares one
--- read snapshot per 'db' call
--- ('Db.Transaction.loadAccountsSnapshot'\/'loadAccountsStripSnapshot',
--- Track B §1.4/DECOUPLE-01), both against the one connection
--- 'withConnEnv' already checked out for this request.
+-- above it on every subsequent reconcile. One read snapshot per
+-- request ('Db.Transaction.loadAccountsSnapshot', Track B §1.4/
+-- DECOUPLE-01/MOD-3): @stripItems@ is now computed purely from that
+-- same @(accounts, txs)@ via 'Domain.Account.buildAccountsStrip'
+-- instead of a second, redundant 'Db.Transaction.loadAccountsStripSnapshot'
+-- read against the same connection.
 renderFragment :: Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> ConnM (Html ())
 renderFragment hx returnToSel err successMsg = do
   csrf <- askCsrfToken
   canBackUp <- isJust <$> askCreateBackup
   (accounts, txs) <- db Db.loadAccountsSnapshot
-  stripItems <- db Db.loadAccountsStripSnapshot
+  let stripItems = buildAccountsStrip accounts txs
   pure $ case (hx, returnToSel) of
     (Just "true", Just "accounts-strip") ->
       accountsStripAsideWithBanner False csrf err successMsg stripItems

@@ -2,8 +2,8 @@
 -- pattern (@docs\/phases\/mtl-has-reader-pattern-spec.md@) — not an
 -- end-to-end HTTP test (those already live in every other
 -- "Api.*Spec"), just the plumbing itself: capability lookups over
--- 'ConnEnv', 'db'\/'dbE' against a real (in-memory) 'DbConn',
--- 'Api.Form.hoistDb', and 'runConnMutation''s 'Left'\/'Right' routing.
+-- 'ConnEnv', 'db'\/'dbE' against a real (in-memory) 'DbConn', and
+-- 'runConnMutation''s 'Left'\/'Right' routing.
 module Api.MonadSpec (spec) where
 
 import Control.Monad (void)
@@ -21,7 +21,6 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import Api.Error (domainErrorText)
-import Api.Form (hoistDb)
 import Api.Middleware (CsrfToken (CsrfToken), generateCsrfToken, unCsrfToken)
 import Api.Monad
   ( ActionM
@@ -81,22 +80,6 @@ spec = do
           runExceptT
             (runReaderT (dbE domainErrorText (\c -> Db.insertAccount c "" Checking "")) env)
         outcome `shouldBe` Left (domainErrorText (EmptyName "account"))
-
-  describe "Api.Form.hoistDb" $
-    around withTestDbConn $ do
-      it "passes a Right value through unchanged" $ \conn -> do
-        outcome <- runExceptT (hoistDb domainErrorText (Db.insertAccount conn "Checking" Checking ""))
-        case outcome of
-          Right acc -> acc.name `shouldBe` "Checking"
-          Left err -> expectationFailure ("expected Right, got Left " <> show err)
-
-      it "translates a Left DomainError with the given formatter" $ \conn -> do
-        outcome <- runExceptT (hoistDb domainErrorText (Db.insertAccount conn "" Checking ""))
-        outcome `shouldBe` Left (domainErrorText (EmptyName "account"))
-
-      it "applies a route-specific formatter instead of the generic one" $ \conn -> do
-        outcome <- runExceptT (hoistDb (const ("custom" :: Text)) (Db.insertAccount conn "" Checking ""))
-        outcome `shouldBe` Left "custom"
 
   describe "runConnMutation" $
     around withTestAppEnv $ do

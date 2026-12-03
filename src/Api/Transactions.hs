@@ -56,7 +56,7 @@ import qualified Db.Transaction as Db
 import Api.View.Budget (overspendingNudgeBanner)
 import Api.View.Common (accountsStripAside, pageOrFragmentWithStrip, paydayCtaIfPositive)
 import Api.View.Transactions (TransactionFilters (..), quickAddPanel, transactionsContent, triageBar)
-import Domain.Account (Account, isArchived)
+import Domain.Account (Account, buildAccountsStrip, isArchived)
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (..))
@@ -555,11 +555,17 @@ overspendingNudgeFor day touchedCids = do
 -- one checked-out 'Db.Handle.DbConn' — a plain request gets a full page
 -- back, an HTMX request gets just the @#transactions-content@ fragment
 -- plus an out-of-band @#accounts-strip@ update (see
--- 'Api.View.Common.pageOrFragmentWithStrip'). Every read here shares
--- one read snapshot per 'db' call
--- ('Db.Transaction.loadTransactionsPage'\/'loadAccountsStripSnapshot',
--- Track B §1.4/DECOUPLE-01), both against the one connection
--- 'Api.Monad.withConnEnv' already checked out for this request.
+-- 'Api.View.Common.pageOrFragmentWithStrip'). One read snapshot per
+-- request (Track B §1.4/DECOUPLE-01, MOD-3): 'renderFragmentWithCta'
+-- folds what used to be three separate reads
+-- ('Db.Transaction.loadTransactionsPage', 'loadAccountsStripSnapshot',
+-- 'Db.Budget.loadBudgetHistory') into that one single
+-- 'Db.Budget.loadBudgetHistory' call — it already carries every
+-- account, category, and the *whole* transaction history (needed for
+-- the rollover fold anyway), from which both @transactionsInMonth@
+-- ('txsInYearMonth') and @stripItems@
+-- ('Domain.Account.buildAccountsStrip') are now derived purely, in
+-- memory, rather than re-querying the database for either.
 renderFragment :: Maybe Text -> YearMonth -> TransactionFilters -> Maybe Text -> ConnM (Html ())
 renderFragment hx ym filters err = renderFragmentWithCta hx ym filters err NoOutcomeCta
 
@@ -593,10 +599,10 @@ renderFragmentWithCta :: Maybe Text -> YearMonth -> TransactionFilters -> Maybe 
 renderFragmentWithCta hx ym filters err outcomeCta = do
   csrf <- askCsrfToken
   today <- localToday
-  (transactionsInMonth, accounts, categories) <- db (`Db.loadTransactionsPage` ym)
-  stripItems <- db Db.loadAccountsStripSnapshot
-  (_, _, _, budgets, _) <- db (`Db.loadBudgetHistory` ym)
-  let viewedBudget = budgetFor ym budgets
+  (accounts, _groups, categories, budgets, allTxs) <- db (`Db.loadBudgetHistory` ym)
+  let stripItems = buildAccountsStrip accounts allTxs
+      transactionsInMonth = txsInYearMonth ym allTxs
+      viewedBudget = budgetFor ym budgets
       transactions = filterTransactions filters transactionsInMonth
       unclearedCount = length (filter ((== Uncleared) . (.status)) transactionsInMonth)
       overspentCount =
@@ -655,6 +661,15 @@ filterTransactions filters = filter matches
       Categorized ls -> any ((== cid) . (.categoryId)) (toList ls)
       _ -> False
 
+-- | Narrows an already-loaded transaction history down to one month
+-- (MOD-3) — lets 'renderFragmentWithCta' derive @transactionsInMonth@
+-- purely from the one 'Db.Budget.loadBudgetHistory' snapshot it already
+-- needs for the rollover fold, instead of a second,
+-- 'Db.Transaction.listTransactionsInMonth' database read for the same
+-- month.
+txsInYearMonth :: YearMonth -> [Transaction] -> [Transaction]
+txsInYearMonth ym = filter ((== ym) . dayToYearMonth . (.date))
+
 -- | Renders the global @+Transaction@ dialog's quick-add panel on its
 -- own (Track UX Step UX-2) — unlike 'renderFragment', this never falls
 -- back to a full page: the dialog that hosts it can only ever be
@@ -672,9 +687,9 @@ renderQuickAddPanelWithCta :: Maybe Text -> Maybe Text -> Html () -> ConnM (Html
 renderQuickAddPanelWithCta err successMsg cta = do
   csrf <- askCsrfToken
   today <- localToday
-  accounts <- db Db.listAccounts
+  (accounts, txs) <- db Db.loadAccountsSnapshot
   categories <- db Db.listCategories
-  stripItems <- db Db.loadAccountsStripSnapshot
+  let stripItems = buildAccountsStrip accounts txs
   pure (quickAddPanel csrf err successMsg cta today accounts categories <> accountsStripAside True csrf stripItems)
 
 -- | @GET \/transactions\/quick-add@ (Track UX Step UX-2): the global
