@@ -25,7 +25,7 @@ import Data.Time (Day)
 import Lucid
 import Lucid.Base (makeAttribute)
 
-import Api.Html (csrfForm_, hxPost_, hxSwap_, hxTarget_, xData_, xModel_, xOn_, xRef_, xText_)
+import Api.Html (csrfForm_, hxPost_, hxSwap_, hxTarget_, inputmode_, xData_, xModel_, xOn_, xRef_, xText_)
 import Api.Middleware (CsrfToken)
 import Api.Money (centsToEuroText)
 import Api.View.Common (accountIdText, categoryIdText, transactionIdText)
@@ -345,7 +345,7 @@ newTransferForm csrf isQuickAdd today accounts =
           accountSelect "transferFromAccountId" False Nothing accounts
           accountSelect "transferToAccountId" False Nothing accounts
           input_ [type_ "date", name_ "transferDate", value_ (dayText today)]
-          input_ [type_ "number", step_ "0.01", min_ "0", name_ "transferAmount", placeholder_ "0.00"]
+          input_ [type_ "text", inputmode_ "decimal", name_ "transferAmount", placeholder_ "0.00"]
         button_ [type_ "submit"] "Add transfer"
 
 -- | The same shape as 'newTransferForm', pre-filled and pointed at
@@ -364,7 +364,7 @@ editTransferForm csrf accounts tx counterpartAcc legAmount =
         accountSelect "transferFromAccountId" False (Just fromAccId) accounts
         accountSelect "transferToAccountId" False (Just toAccId) accounts
         input_ [type_ "date", name_ "transferDate", value_ (dayText tx.date)]
-        input_ [type_ "number", step_ "0.01", min_ "0", name_ "transferAmount", value_ (centsToEuroText absAmount)]
+        input_ [type_ "text", inputmode_ "decimal", name_ "transferAmount", value_ (centsToEuroText absAmount)]
       button_ [type_ "submit"] "Save"
   where
     routePath = "/transactions/" <> transactionIdText tx.id <> "/edit-transfer"

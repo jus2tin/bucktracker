@@ -27,6 +27,7 @@ module Api.Html
   , ariaLabel_
   , ariaLabelledby_
   , ariaCurrent_
+  , inputmode_
   , dataQuickAddUrl_
   , dataCloseDialog_
   ) where
@@ -288,6 +289,15 @@ ariaLabelledby_ = makeAttribute "aria-labelledby"
 -- helper.
 ariaCurrent_ :: Text -> Attribute
 ariaCurrent_ = makeAttribute "aria-current"
+
+-- | @inputmode="decimal"@ — not a Lucid built-in attribute helper.
+-- Paired with @type_ "text"@ (MOD-3), never @type_ "number"@, on every
+-- euro-amount input: a native @type="number"@ rejects the comma a
+-- Dutch keyboard layout types a decimal separator with, while
+-- @type="text" inputmode="decimal"@ still gets the numeric-only mobile
+-- keypad without that rejection.
+inputmode_ :: Text -> Attribute
+inputmode_ = makeAttribute "inputmode"
 
 -- | @data-quick-add-url@ on 'globalAddTxButton' — read by
 -- @static\/app.js@ instead of hardcoding @\/transactions\/quick-add@
