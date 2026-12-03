@@ -41,7 +41,8 @@ import qualified Data.ByteString.Lazy as LBS
 import qualified Data.ByteString.Lazy.Char8 as LBS8
 import Data.Either (lefts)
 import Data.Int (Int64)
-import Data.List (find)
+import Data.List (find, nub, sortOn)
+import Data.Maybe (mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
@@ -79,9 +80,11 @@ import qualified Db.Transaction as Db
 import Db.Import (CommitAction (..), CommitRowInput (..), loadImportContext, preparePreview, commitImportBatch)
 import Db.Handle (DbConn, withDbConn)
 import Db.Transaction (AccountStripItem)
+import Api.View.Budget (overspendingNudgeBanner)
 import Api.View.Common (paydayCtaIfPositive)
 import Api.View.Import (previewTable, uploadForm, wrapPage)
 import Domain.Account (Account, isArchived, sameBudgetStatus)
+import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Import
   ( ImportParseError (..)
@@ -99,6 +102,7 @@ import Domain.Types
   , CategoryId (CategoryId)
   , ImportHash (ImportHash)
   , TransactionId (TransactionId)
+  , YearMonth
   , dayToYearMonth
   , ibanToText
   , zeroCents
@@ -321,13 +325,18 @@ commitSteps env req conn accounts categories stripItems = do
       cta <- case qualifyingDays of
         [] -> pure mempty
         (d : ds) -> liftIO (paydayCtaFor conn (foldl' max d ds))
+      -- Track UX Step UX-4's Contextual Overspending Nudge: grouped by
+      -- affected month, since one statement can span more than one
+      -- (each committed row's own 'Domain.Types.YearMonth' is just
+      -- 'dayToYearMonth' of its own date).
+      nudge <- liftIO (overspendingNudgeForTouched env conn (touchedCategoriesByMonth inputs))
       pure
         ( htmlResponse
             ( wrapPage
                 env
                 req
                 freshStripItems
-                cta
+                (cta <> nudge)
                 Nothing
                 (Just (summaryText imported skipped))
                 (uploadForm (appCsrfToken env) accounts Nothing)
@@ -357,6 +366,41 @@ paydayCtaFor conn day = do
   pure (paydayCtaIfPositive ym budgets)
   where
     ym = dayToYearMonth day
+
+-- | Every month a committed 'CommitCategory' row touched, paired with
+-- the (deduplicated) 'CategoryId's it touched in that month —
+-- 'overspendingNudgeForTouched''s own grouping key.
+touchedCategoriesByMonth :: [CommitRowInput] -> [(YearMonth, [CategoryId])]
+touchedCategoriesByMonth inputs =
+  [ (ym, nub [cid | (m, cid) <- touchedRows, m == ym])
+  | ym <- nub (map fst touchedRows)
+  ]
+  where
+    touchedRows = [(dayToYearMonth row.criDay, cid) | row <- inputs, CommitCategory cid <- [row.criAction]]
+
+-- | The Contextual Overspending Nudge (Track UX Step UX-4,
+-- 'Api.Transactions.overspendingNudgeFor') for an import commit: one
+-- banner per still-active, now-overspent touched category, grouped by
+-- month and worst shortfall first, exactly like the register's own
+-- version — just driven by 'commitImportBatch''s own just-written
+-- rows instead of one freshly-submitted split.
+overspendingNudgeForTouched :: AppEnv -> DbConn -> [(YearMonth, [CategoryId])] -> IO (Html ())
+overspendingNudgeForTouched env conn touched = mconcat <$> mapM nudgeForMonth touched
+  where
+    nudgeForMonth (ym, cids) = do
+      (_, _, categories, budgets, _) <- Db.loadBudgetHistory conn ym
+      let viewedBudget = budgetFor ym budgets
+          overspent =
+            sortOn
+              snd
+              [ (cat, available cm)
+              | cid <- cids
+              , cat <- mapMaybe (\c -> if c.id == cid then Just c else Nothing) categories
+              , not (isArchivedCategory cat)
+              , cm <- mapMaybe (\m -> if m.categoryId == cid then Just m else Nothing) viewedBudget.categoryMonths
+              , available cm < zeroCents
+              ]
+      pure (overspendingNudgeBanner (appCsrfToken env) ym "" categories viewedBudget overspent)
 
 summaryText :: Int -> Int -> Text
 summaryText imported 0 = Text.pack (show imported) <> " row(s) imported."

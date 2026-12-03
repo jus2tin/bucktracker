@@ -142,4 +142,10 @@ data DomainError
     -- separate, unlocked pool checkouts — DECISIONS.md §11, AUDIT-04;
     -- same reasoning as 'AccountHasNonZeroBalance').
     CategoryHasNonZeroBalance
+  | -- | 'Domain.Budget.planMoveMoney' rejected a
+    -- 'Domain.Budget.MoveFromCategory' whose source category is the
+    -- same as its target (Track UX Step UX-4's move-money loop) —
+    -- moving money from a category to itself is a no-op at best and a
+    -- confusing way to lose track of an assignment at worst.
+    MoveRequiresDistinctCategories
   deriving stock (Eq, Show)

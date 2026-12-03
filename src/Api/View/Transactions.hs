@@ -7,7 +7,10 @@
 module Api.View.Transactions
   ( transactionsContent
   , quickAddPanel
-  , accountFilterBanner
+  , TransactionFilters (..)
+  , noFilters
+  , activeFiltersBanner
+  , triageBar
   , transactionsTable
   , transactionRow
   , statusBadge
@@ -18,8 +21,9 @@ module Api.View.Transactions
   , isLockedTransaction
   ) where
 
-import Control.Monad (unless)
+import Control.Monad (unless, when)
 import Data.List.NonEmpty (NonEmpty ((:|)), toList)
+import Data.Maybe (catMaybes)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (Day)
@@ -28,7 +32,7 @@ import Lucid
 import Api.Html (csrfForm_, errorBanner, hxConfirm_, hxPost_, hxSwap_, hxTarget_, successBanner)
 import Api.Middleware (CsrfToken)
 import Api.Money (centsToEuroText)
-import Api.View.Common (accountNameMap, categoryNameMap, lookupNameOrDash, monthNavWithSuffix, tableWrapper, transactionIdText)
+import Api.View.Common (accountNameMap, categoryIdText, categoryNameMap, lookupNameOrDash, monthNavWithSuffix, tableWrapper, transactionIdText)
 import Api.View.Transactions.Forms (newInflowForm, newSpendingForm, newTransferForm, editInflowForm, editSpendingForm, editTransferForm)
 import Domain.Account (Account)
 import Domain.Category (Category)
@@ -40,43 +44,73 @@ import Domain.Transaction
   )
 import Domain.Types
   ( AccountId (AccountId)
+  , Cents
+  , CategoryId
   , TransactionStatus (Reconciled, Uncleared)
   , YearMonth
   , transactionStatusToText
+  , yearMonthToText
+  , zeroCents
   )
 
--- | @allTxsInMonth@ is deliberately *not* narrowed by @accountFilter@
+-- | The three independent "scoped view" filters \/transactions supports
+-- (Track UX Step UX-4) — bundled together since they always travel as
+-- one unit: every mutation's re-render, every triage-bar link, and
+-- every month-nav\/pagination link all need to preserve all three at
+-- once, not just whichever one a particular caller happens to care
+-- about.
+data TransactionFilters = TransactionFilters
+  { tfAccount  :: Maybe AccountId
+  , tfCategory :: Maybe CategoryId
+  , tfStatus   :: Maybe TransactionStatus
+  }
+
+-- | The plain \/transactions view, with nothing scoped down.
+noFilters :: TransactionFilters
+noFilters = TransactionFilters Nothing Nothing Nothing
+
+-- | The @&account=\/&category=\/&status=@ suffix every month-nav and
+-- triage-bar link must carry to keep whichever filters are active
+-- active after navigating — see 'Api.Transactions.viewedContextFromCurrentUrl',
+-- which parses this same shape back out of @HX-Current-URL@.
+filterQuerySuffix :: TransactionFilters -> Text
+filterQuerySuffix filters =
+  accountPart filters.tfAccount <> categoryPart filters.tfCategory <> statusPart filters.tfStatus
+  where
+    accountPart = maybe "" (\(AccountId i) -> "&account=" <> Text.pack (show i))
+    categoryPart = maybe "" (("&category=" <>) . categoryIdText)
+    statusPart = maybe "" (("&status=" <>) . transactionStatusToText)
+
+-- | @allTxsInMonth@ is deliberately *not* narrowed by any filter
 -- (unlike @transactions@, the rows actually rendered): a transfer's two
 -- legs share the same date, so both are always in the same month, but
 -- filtering to one account would otherwise drop the very row
 -- 'isLockedTransaction' needs to see to catch a part-reconciled
--- transfer (AUDIT-02.4).
+-- transfer (AUDIT-02.4) — the same reasoning now also covers a
+-- @?category=@\/@?status=@ scope (Track UX Step UX-4).
 transactionsContent
   :: CsrfToken
   -> Maybe Text
   -> Html ()
   -> Day
   -> YearMonth
-  -> Maybe AccountId
+  -> TransactionFilters
   -> [Account]
   -> [Category]
   -> [Transaction]
   -> [Transaction]
   -> Html ()
-transactionsContent csrf err cta today ym accountFilter accounts categories allTxsInMonth transactions =
+transactionsContent csrf err cta today ym filters accounts categories allTxsInMonth transactions =
   div_ [id_ "transactions-content"] $ do
     errorBanner err
     cta
-    monthNavWithSuffix "/transactions" (accountQuerySuffix accountFilter) ym
-    accountFilterBanner accounts accountFilter
+    monthNavWithSuffix "/transactions" (filterQuerySuffix filters) ym
+    activeFiltersBanner accounts categories filters
     div_ [class_ "entry-toolbar"] $ do
       newSpendingForm csrf False today accounts categories
       newInflowForm csrf False today accounts
       newTransferForm csrf False today accounts
     transactionsTable csrf accounts categories allTxsInMonth transactions
-  where
-    accountQuerySuffix Nothing = ""
-    accountQuerySuffix (Just (AccountId i)) = "&account=" <> Text.pack (show i)
 
 -- | The global @+Transaction@ dialog's body (@GET \/transactions\/quick-add@,
 -- Track UX Step UX-2) — the same three entry forms as 'transactionsContent''s
@@ -94,14 +128,46 @@ quickAddPanel csrf err successMsg cta today accounts categories =
     newInflowForm csrf True today accounts
     newTransferForm csrf True today accounts
 
--- | "Showing: <account> [show all accounts]", only when a @?account=@
--- filter is active.
-accountFilterBanner :: [Account] -> Maybe AccountId -> Html ()
-accountFilterBanner _ Nothing = mempty
-accountFilterBanner accounts (Just aid) =
-  p_ $ do
-    toHtml ("Showing: " <> lookupNameOrDash (accountNameMap accounts) aid <> " ")
-    a_ [href_ "/transactions"] "[show all accounts]"
+-- | "Showing: <account>, <category>, <status> [Clear filters]"
+-- (Track UX Step UX-4 — generalizes the old account-only
+-- @accountFilterBanner@), rendered only when at least one of the three
+-- scoping filters is active.
+activeFiltersBanner :: [Account] -> [Category] -> TransactionFilters -> Html ()
+activeFiltersBanner accounts categories filters
+  | null descriptions = mempty
+  | otherwise =
+      p_ $ do
+        toHtml ("Showing: " <> Text.intercalate ", " descriptions <> " ")
+        a_ [href_ "/transactions"] "[Clear filters]"
+  where
+    descriptions =
+      catMaybes
+        [ lookupNameOrDash (accountNameMap accounts) <$> filters.tfAccount
+        , lookupNameOrDash (categoryNameMap categories) <$> filters.tfCategory
+        , transactionStatusToText <$> filters.tfStatus
+        ]
+
+-- | The "Daily Check-In Triage" bar (Track UX Step UX-4): a quick row
+-- of actionable links near the top of \/transactions, rendered only
+-- when at least one count is actually actionable — a clean, fully
+-- allocated month shows nothing extra here.
+triageBar :: Int -> Int -> Cents -> YearMonth -> Html ()
+triageBar unclearedCount overspentCount rta ym
+  | unclearedCount <= 0 && overspentCount <= 0 && rta <= zeroCents = mempty
+  | otherwise =
+      div_ [class_ "triage-bar"] $ do
+        when
+          (unclearedCount > 0)
+          (triagePill ("/transactions?status=uncleared&month=" <> yearMonthToText ym) (Text.pack (show unclearedCount) <> " uncleared"))
+        when
+          (overspentCount > 0)
+          (triagePill ("/budget?month=" <> yearMonthToText ym) (Text.pack (show overspentCount) <> " overspent"))
+        when
+          (rta > zeroCents)
+          (triagePill ("/budget?month=" <> yearMonthToText ym) (centsToEuroText rta <> " Ready to Assign"))
+
+triagePill :: Text -> Text -> Html ()
+triagePill href label = a_ [class_ "triage-pill", href_ href] (toHtml label)
 
 transactionsTable :: CsrfToken -> [Account] -> [Category] -> [Transaction] -> [Transaction] -> Html ()
 transactionsTable csrf accounts categories allTxsInMonth transactions =

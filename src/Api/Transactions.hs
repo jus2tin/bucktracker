@@ -31,9 +31,9 @@ module Api.Transactions
 import Control.Monad (join, void)
 import Control.Monad.IO.Class (MonadIO)
 import qualified Data.ByteString as BS
-import Data.List (find)
+import Data.List (find, nub, sortOn)
 import Data.List.NonEmpty (NonEmpty ((:|)), toList)
-import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
@@ -52,9 +52,11 @@ import qualified Db.Account as Db
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
 import qualified Db.Transaction as Db
+import Api.View.Budget (overspendingNudgeBanner)
 import Api.View.Common (accountsStripAside, pageOrFragmentWithStrip, paydayCtaIfPositive)
-import Api.View.Transactions (quickAddPanel, transactionsContent)
+import Api.View.Transactions (TransactionFilters (..), quickAddPanel, transactionsContent, triageBar)
 import Domain.Account (Account, isArchived)
+import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (..))
 import Domain.Parse (parseIsoDashedDate, parseStrictInt64)
@@ -74,11 +76,18 @@ import Domain.Types
   , dayToYearMonth
   , negateCents
   , parseYearMonth
+  , transactionStatusFromText
+  , zeroCents
   )
 import Web.FormUrlEncoded (Form, FromForm (fromForm), lookupAll, parseUnique)
 
 type TransactionsApi =
-  "transactions" :> QueryParam "month" Text :> QueryParam "account" Text :> Get '[HTML] (Html ())
+  "transactions"
+    :> QueryParam "month" Text
+    :> QueryParam "account" Text
+    :> QueryParam "category" CategoryId
+    :> QueryParam "status" Text
+    :> Get '[HTML] (Html ())
     :<|> "transactions" :> "quick-add" :> Get '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "transactions" :> "inflow" :> ReqBody '[FormUrlEncoded] NewInflowForm :> Post '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "transactions" :> "spending" :> ReqBody '[FormUrlEncoded] NewSpendingForm :> Post '[HTML] (Html ())
@@ -175,11 +184,16 @@ transactionsServer =
 
 -- | One pool checkout per request (Track B §1.4): 'renderFragment'
 -- folds its several reads into one 'withReadSnapshot'.
-listTransactionsHandler :: Maybe Text -> Maybe Text -> AppM (Html ())
-listTransactionsHandler monthParam accountParam = do
+listTransactionsHandler :: Maybe Text -> Maybe Text -> Maybe CategoryId -> Maybe Text -> AppM (Html ())
+listTransactionsHandler monthParam accountParam categoryParam statusParam = do
   ym <- resolveViewedMonth monthParam
-  let accountFilter = accountParam >>= parseAccountFilterText
-  withConnEnv (renderFragment Nothing ym accountFilter Nothing)
+  let filters =
+        TransactionFilters
+          { tfAccount = accountParam >>= parseAccountFilterText
+          , tfCategory = categoryParam
+          , tfStatus = statusParam >>= transactionStatusFromText
+          }
+  withConnEnv (renderFragment Nothing ym filters Nothing)
 
 -- | @""@ (no @?account=@, or the "clear filter" link) means "no
 -- filter" — a bad id is treated the same way, since this only ever
@@ -203,7 +217,7 @@ parseAccountFilterText t
 -- 'viewedContextFromCurrentUrl'), so re-rendering after the mutation
 -- lands back on that same view instead of always snapping to today's
 -- month.
-renderOutcome :: Maybe Text -> (YearMonth, Maybe AccountId) -> Maybe Text -> Either Text () -> ConnM (Html ())
+renderOutcome :: Maybe Text -> (YearMonth, TransactionFilters) -> Maybe Text -> Either Text () -> ConnM (Html ())
 renderOutcome hx viewedCtx qas (Left msg) = withError hx viewedCtx qas msg
 renderOutcome hx viewedCtx qas (Right ()) = renderDefault hx viewedCtx qas
 
@@ -218,14 +232,20 @@ renderOutcome hx viewedCtx qas (Right ()) = renderDefault hx viewedCtx qas
 -- (no @HX-Current-URL@ at all, since there's no HTMX request to carry
 -- one). Malformed, absent, or query-less URLs all fall back the same
 -- way 'resolveViewedMonth'\/'parseAccountFilterText' already do on
--- their own.
-viewedContextFromCurrentUrl :: MonadIO m => Maybe Text -> m (YearMonth, Maybe AccountId)
+-- their own. Extended in Track UX Step UX-4 to also preserve
+-- @&category=@\/@&status=@ the same way @&account=@ already was.
+viewedContextFromCurrentUrl :: MonadIO m => Maybe Text -> m (YearMonth, TransactionFilters)
 viewedContextFromCurrentUrl currentUrl = do
   today <- localToday
   let queryItems = maybe [] (parseQuery . TextEncoding.encodeUtf8 . queryTextOf) currentUrl
       ym = fromMaybe (dayToYearMonth today) (lookupQueryText "month" queryItems >>= parseYearMonth)
-      accountFilter = lookupQueryText "account" queryItems >>= parseAccountFilterText
-  pure (ym, accountFilter)
+      filters =
+        TransactionFilters
+          { tfAccount = lookupQueryText "account" queryItems >>= parseAccountFilterText
+          , tfCategory = lookupQueryText "category" queryItems >>= parseCategoryId
+          , tfStatus = lookupQueryText "status" queryItems >>= transactionStatusFromText
+          }
+  pure (ym, filters)
 
 -- | The @?...@ query-string suffix of a full URL (e.g.
 -- @"http://localhost:8080/transactions?month=2026-11&account=1"@),
@@ -332,23 +352,25 @@ validateSpendingForm form = do
 createSpendingHandler :: Maybe Text -> Maybe Text -> NewSpendingForm -> AppM (Html ())
 createSpendingHandler hx currentUrl form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
-  runConnMutation (renderOutcome hx viewedCtx form.spendingQuickAddSource) $ do
+  runConnMutation (renderSpendingOutcome hx viewedCtx form.spendingQuickAddSource) $ do
     (accounts, categories, aid, day, payee, lines') <- validateSpendingForm form
     ensure "Cannot add a transaction to an archived account." (not (maybe False isArchived (find ((== aid) . (.id)) accounts)))
     ensure "Cannot categorize a transaction against an archived category." (not (any (isArchivedLine categories) (toList lines')))
-    void (dbE domainErrorText (\conn -> Db.insertSpending conn aid day payee defaultStatus lines' Nothing))
+    _ <- dbE domainErrorText (\conn -> Db.insertSpending conn aid day payee defaultStatus lines' Nothing)
+    pure (day, fmap (.categoryId) lines')
 
 editSpendingHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewSpendingForm -> AppM (Html ())
 editSpendingHandler hx currentUrl txId' form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
-  runConnMutation (renderOutcome hx viewedCtx Nothing) $ do
+  runConnMutation (renderSpendingOutcome hx viewedCtx Nothing) $ do
     (accounts, categories, aid, day, payee, lines') <- validateSpendingForm form
     existing <- db (`Db.getTransaction` txId')
     ensure "Cannot move a transaction onto an archived account." (not (maybe False (movesOntoArchivedAccount accounts aid) existing))
     ensure
       "Cannot categorize a transaction against a newly chosen archived category."
       (not (maybe False (movesOntoArchivedCategory categories lines') existing))
-    void (dbE (reconciledErrorText "edit") (\conn -> Db.updateSpending conn txId' aid day payee lines'))
+    _ <- dbE (reconciledErrorText "edit") (\conn -> Db.updateSpending conn txId' aid day payee lines')
+    pure (day, fmap (.categoryId) lines')
 
 -- | Same reasoning as 'movesOntoArchivedAccount', but per split line's
 -- category.
@@ -436,14 +458,14 @@ defaultStatus = Uncleared
 -- submission (@qas = Just "quick-add"@) re-renders just
 -- @#quick-add-panel@; everything else re-renders @viewedCtx@'s own
 -- month\/account filter (see 'renderOutcome'), via 'renderFragment'.
-withError :: Maybe Text -> (YearMonth, Maybe AccountId) -> Maybe Text -> Text -> ConnM (Html ())
+withError :: Maybe Text -> (YearMonth, TransactionFilters) -> Maybe Text -> Text -> ConnM (Html ())
 withError _ _ (Just "quick-add") msg = renderQuickAddPanel (Just msg) Nothing
-withError hx (ym, accountFilter) _ msg = renderFragment hx ym accountFilter (Just msg)
+withError hx (ym, filters) _ msg = renderFragment hx ym filters (Just msg)
 
 -- | Every mutating handler's success path — see 'withError'.
-renderDefault :: Maybe Text -> (YearMonth, Maybe AccountId) -> Maybe Text -> ConnM (Html ())
+renderDefault :: Maybe Text -> (YearMonth, TransactionFilters) -> Maybe Text -> ConnM (Html ())
 renderDefault _ _ (Just "quick-add") = renderQuickAddPanel Nothing (Just "Transaction added.")
-renderDefault hx (ym, accountFilter) _ = renderFragment hx ym accountFilter Nothing
+renderDefault hx (ym, filters) _ = renderFragment hx ym filters Nothing
 
 -- | 'createInflowHandler''s own single entry point (Track UX Step
 -- UX-3) — like 'renderOutcome', but the success case carries the
@@ -455,13 +477,13 @@ renderDefault hx (ym, accountFilter) _ = renderFragment hx ym accountFilter Noth
 -- month\/account filter (see 'renderOutcome'\/'viewedContextFromCurrentUrl'),
 -- with the CTA folded in alongside it; the quick-add panel path has no
 -- month\/account filter of its own to preserve.
-renderInflowOutcome :: Maybe Text -> (YearMonth, Maybe AccountId) -> Maybe Text -> Either Text Day -> ConnM (Html ())
+renderInflowOutcome :: Maybe Text -> (YearMonth, TransactionFilters) -> Maybe Text -> Either Text Day -> ConnM (Html ())
 renderInflowOutcome hx viewedCtx qas (Left msg) = withError hx viewedCtx qas msg
-renderInflowOutcome hx (ym, accountFilter) qas (Right day) = do
+renderInflowOutcome hx (ym, filters) qas (Right day) = do
   cta <- paydayCtaFor day
   case qas of
     Just "quick-add" -> renderQuickAddPanelWithCta Nothing (Just "Transaction added.") cta
-    _ -> renderFragmentWithCta hx ym accountFilter Nothing cta
+    _ -> renderFragmentWithCta hx ym filters Nothing cta
 
 -- | The Payday Allocation CTA (Track UX Step UX-3) for whichever month
 -- @day@ falls in — empty when that month's Ready to Assign isn't
@@ -470,6 +492,48 @@ paydayCtaFor :: Day -> ConnM (Html ())
 paydayCtaFor day = do
   (_, _, _, budgets, _) <- db (`Db.loadBudgetHistory` dayToYearMonth day)
   pure (paydayCtaIfPositive (dayToYearMonth day) budgets)
+
+-- | 'createSpendingHandler'\/'editSpendingHandler''s own entry point
+-- (Track UX Step UX-4's Contextual Overspending Nudge) — like
+-- 'renderInflowOutcome', but carries the write's own 'Day' plus every
+-- 'CategoryId' it touched through to the re-render, so
+-- 'overspendingNudgeFor' can check *those* categories specifically
+-- (not every category in the budget) for a now-negative balance.
+renderSpendingOutcome
+  :: Maybe Text -> (YearMonth, TransactionFilters) -> Maybe Text -> Either Text (Day, NonEmpty CategoryId) -> ConnM (Html ())
+renderSpendingOutcome hx viewedCtx qas (Left msg) = withError hx viewedCtx qas msg
+renderSpendingOutcome hx (ym, filters) qas (Right (day, touchedCids)) = do
+  nudge <- overspendingNudgeFor day touchedCids
+  case qas of
+    Just "quick-add" -> renderQuickAddPanelWithCta Nothing (Just "Transaction added.") nudge
+    _ -> renderFragmentWithCta hx ym filters Nothing nudge
+
+-- | The Contextual Overspending Nudge (Track UX Step UX-4): for each of
+-- @touchedCids@ that's still active and now has a negative
+-- 'Domain.Budget.available' balance in @day@'s own month, one
+-- "<Category> is overspent by €X" banner with an inline "Cover from
+-- another category" drawer — worst shortfall first (a plain ascending
+-- 'sortOn' over 'Domain.Budget.available' already puts the most
+-- negative, i.e. the largest overspend, first). 'nub' guards against a
+-- split that categorizes the same category twice in one submission.
+overspendingNudgeFor :: Day -> NonEmpty CategoryId -> ConnM (Html ())
+overspendingNudgeFor day touchedCids = do
+  csrf <- askCsrfToken
+  (_, _, categories, budgets, _) <- db (`Db.loadBudgetHistory` ym)
+  let viewedBudget = budgetFor ym budgets
+      overspent =
+        sortOn
+          snd
+          [ (cat, available cm)
+          | cid <- nub (toList touchedCids)
+          , cat <- mapMaybe (\c -> if c.id == cid then Just c else Nothing) categories
+          , not (isArchivedCategory cat)
+          , cm <- mapMaybe (\m -> if m.categoryId == cid then Just m else Nothing) viewedBudget.categoryMonths
+          , available cm < zeroCents
+          ]
+  pure (overspendingNudgeBanner csrf ym "/transactions" categories viewedBudget overspent)
+  where
+    ym = dayToYearMonth day
 
 -- | Renders the register, for both a freshly-viewed @?month=@/
 -- @?account=@ and a mutation's default-view re-render, always on the
@@ -481,27 +545,59 @@ paydayCtaFor day = do
 -- ('Db.Transaction.loadTransactionsPage'\/'loadAccountsStripSnapshot',
 -- Track B §1.4/DECOUPLE-01), both against the one connection
 -- 'Api.Monad.withConnEnv' already checked out for this request.
-renderFragment :: Maybe Text -> YearMonth -> Maybe AccountId -> Maybe Text -> ConnM (Html ())
-renderFragment hx ym accountFilter err = renderFragmentWithCta hx ym accountFilter err mempty
+renderFragment :: Maybe Text -> YearMonth -> TransactionFilters -> Maybe Text -> ConnM (Html ())
+renderFragment hx ym filters err = renderFragmentWithCta hx ym filters err mempty
 
--- | Like 'renderFragment', with an extra slot for 'paydayCtaFor''s CTA
--- banner, rendered inside @#transactions-content@ itself (never as a
--- sibling of it — see 'Api.View.Transactions.transactionsContent').
-renderFragmentWithCta :: Maybe Text -> YearMonth -> Maybe AccountId -> Maybe Text -> Html () -> ConnM (Html ())
-renderFragmentWithCta hx ym accountFilter err cta = do
+-- | Like 'renderFragment', with an extra slot for a CTA\/nudge banner
+-- ('paydayCtaFor' or 'overspendingNudgeFor'), rendered inside
+-- @#transactions-content@ itself (never as a sibling of it — see
+-- 'Api.View.Transactions.transactionsContent'), right after the
+-- Step UX-4 triage bar — also computed here on *every* render (not
+-- just a mutation's), from the same 'Db.Budget.loadBudgetHistory' read
+-- 'Api.View.Common.paydayCtaIfPositive' already needed.
+renderFragmentWithCta :: Maybe Text -> YearMonth -> TransactionFilters -> Maybe Text -> Html () -> ConnM (Html ())
+renderFragmentWithCta hx ym filters err cta = do
   csrf <- askCsrfToken
   today <- localToday
   (transactionsInMonth, accounts, categories) <- db (`Db.loadTransactionsPage` ym)
   stripItems <- db Db.loadAccountsStripSnapshot
-  let transactions = maybe transactionsInMonth (\aid -> filter ((== aid) . (.accountId)) transactionsInMonth) accountFilter
+  (_, _, _, budgets, _) <- db (`Db.loadBudgetHistory` ym)
+  let viewedBudget = budgetFor ym budgets
+      transactions = filterTransactions filters transactionsInMonth
+      unclearedCount = length (filter ((== Uncleared) . (.status)) transactionsInMonth)
+      overspentCount =
+        length
+          [ cm
+          | cm <- viewedBudget.categoryMonths
+          , available cm < zeroCents
+          , maybe False (not . isArchivedCategory) (find ((== cm.categoryId) . (.id)) categories)
+          ]
+      triage = triageBar unclearedCount overspentCount viewedBudget.readyToAssign ym
   pure
     ( pageOrFragmentWithStrip
         csrf
         hx
         "Transactions"
         stripItems
-        (transactionsContent csrf err cta today ym accountFilter accounts categories transactionsInMonth transactions)
+        (transactionsContent csrf err (triage <> cta) today ym filters accounts categories transactionsInMonth transactions)
     )
+
+-- | Narrows @transactionsInMonth@ to the rows actually rendered —
+-- @allTxsInMonth@ itself must stay unfiltered (see
+-- 'Api.View.Transactions.transactionsContent''s own note, AUDIT-02.4).
+-- A category filter matches any line of a 'Categorized' transaction
+-- (never an 'Domain.Transaction.Inflow'\/'Domain.Transaction.TransferLeg',
+-- neither of which carries one at all).
+filterTransactions :: TransactionFilters -> [Transaction] -> [Transaction]
+filterTransactions filters = filter matches
+  where
+    matches tx =
+      maybe True (== tx.accountId) filters.tfAccount
+        && maybe True (hasCategoryLine tx) filters.tfCategory
+        && maybe True (== tx.status) filters.tfStatus
+    hasCategoryLine tx cid = case tx.categorization of
+      Categorized ls -> any ((== cid) . (.categoryId)) (toList ls)
+      _ -> False
 
 -- | Renders the global @+Transaction@ dialog's quick-add panel on its
 -- own (Track UX Step UX-2) — unlike 'renderFragment', this never falls

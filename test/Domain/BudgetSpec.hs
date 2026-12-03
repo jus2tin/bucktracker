@@ -1,11 +1,13 @@
 module Domain.BudgetSpec (spec) where
 
+import Data.List (find)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as Map
 import Data.Time (UTCTime (UTCTime), fromGregorian)
 import Domain.Account (mkAccount)
 import Domain.Budget
 import Domain.Category (mkCategory, unsafeReconstructCategory)
+import Domain.Error (DomainError (MoveRequiresDistinctCategories))
 import Domain.Gen
 import Domain.Transaction (Transaction, TransactionLine (..), mkSpendingTransaction, transactionAmount, unsafeReconstructTransaction)
 import Domain.Types
@@ -164,3 +166,83 @@ spec = do
               prevAssignment = Assignment cat.id (prevYearMonth february) (cents 5000)
           in copyAssignmentsFromPreviousMonth february [cat] [alreadyAssigned, prevAssignment] `shouldBe` Map.empty
         _ -> expectationFailure "mkCategory/mkYearMonth should succeed for valid input"
+
+  describe "planMoveMoney (Track UX Step UX-4's move-money loop)" $ do
+    it "rejects moving a category to itself" $
+      forAll genWorld $ \w ->
+        forAll (elements w.wCategories) $ \cat ->
+          forAll genPositiveCents $ \amt ->
+            planMoveMoney (MoveFromCategory cat.id) cat.id amt (worldBudget w) === Left MoveRequiresDistinctCategories
+
+    it "MoveFromReadyToAssign only ever raises the target category's own assigned amount by amt" $
+      forAll genWorld $ \w ->
+        forAll (elements w.wCategories) $ \targetCat ->
+          forAll genPositiveCents $ \amt ->
+            planMoveMoney MoveFromReadyToAssign targetCat.id amt (worldBudget w)
+              === Right [(targetCat.id, assignedIn w targetCat.id <> positiveCentsToCents amt)]
+
+    it "MoveFromCategory moves amt directly between the two categories (total assigned, and so Ready to Assign, unchanged)" $
+      forAll genWorld $ \w ->
+        length w.wCategories >= 2 ==>
+          forAll (elements w.wCategories) $ \srcCat ->
+            forAll (elements (filter ((/= srcCat.id) . (.id)) w.wCategories)) $ \targetCat ->
+              forAll genPositiveCents $ \amt ->
+                planMoveMoney (MoveFromCategory srcCat.id) targetCat.id amt (worldBudget w)
+                  === Right
+                        [ (srcCat.id, assignedIn w srcCat.id <> negateCents (positiveCentsToCents amt))
+                        , (targetCat.id, assignedIn w targetCat.id <> positiveCentsToCents amt)
+                        ]
+
+    it "keeps invariant 1 (budgetBalancesAccounts) once a successful MoveFromReadyToAssign is applied" $
+      forAll genWorld $ \w ->
+        forAll (elements w.wCategories) $ \targetCat ->
+          forAll genPositiveCents $ \amt ->
+            case planMoveMoney MoveFromReadyToAssign targetCat.id amt (worldBudget w) of
+              Left _ -> property False -- unreachable: MoveFromReadyToAssign never fails
+              Right plan -> property (worldBalances (applyPlan w plan))
+
+    it "keeps invariant 1 (budgetBalancesAccounts) once a successful MoveFromCategory is applied" $
+      forAll genWorld $ \w ->
+        length w.wCategories >= 2 ==>
+          forAll (elements w.wCategories) $ \srcCat ->
+            forAll (elements (filter ((/= srcCat.id) . (.id)) w.wCategories)) $ \targetCat ->
+              forAll genPositiveCents $ \amt ->
+                case planMoveMoney (MoveFromCategory srcCat.id) targetCat.id amt (worldBudget w) of
+                  Left _ -> property False -- unreachable: srcCat and targetCat are distinct
+                  Right plan -> property (worldBalances (applyPlan w plan))
+
+-- | The 'MonthlyBudget' a 'World' already represents, re-derived the
+-- same way 'budgetBalancesAccounts'' own test above does — the exact
+-- shape 'planMoveMoney' expects as its "current state" argument.
+worldBudget :: World -> MonthlyBudget
+worldBudget w =
+  MonthlyBudget
+    w.wMonth
+    [buildCategoryMonth w.wAccounts c.id w.wMonth zeroCents w.wAssignments w.wTransactions | c <- w.wCategories]
+    (readyToAssign zeroCents w.wAccounts w.wMonth w.wAssignments w.wTransactions)
+
+-- | A category's current-month assigned amount within @w@ — 'zeroCents'
+-- for one with no assignment row at all.
+assignedIn :: World -> CategoryId -> Cents
+assignedIn w cid = case find ((== cid) . (.categoryId)) (worldBudget w).categoryMonths of
+  Just cm -> cm.assigned
+  Nothing -> zeroCents
+
+-- | Replaces (never appends to) @w@'s own this-month assignment row for
+-- every category 'planMoveMoney''s @plan@ names, then re-checks
+-- invariant 1 over the result — see 'worldBalances'.
+applyPlan :: World -> [(CategoryId, Cents)] -> World
+applyPlan w plan =
+  w {wAssignments = [a | a <- w.wAssignments, a.month /= w.wMonth || notElem a.categoryId planCids] ++ newRows}
+  where
+    planCids = map fst plan
+    newRows = [Assignment cid w.wMonth amt | (cid, amt) <- plan]
+
+-- | Invariant 1 (the ledger balances), re-derived straight from
+-- whichever 'World' is passed in — the same check the top-level
+-- @budgetBalancesAccounts@ @describe@ block runs, factored out so
+-- 'planMoveMoney''s own properties can run it again after applying a
+-- plan.
+worldBalances :: World -> Bool
+worldBalances w =
+  budgetBalancesAccounts w.wAccounts (worldBudget w).categoryMonths (worldBudget w).readyToAssign w.wTransactions

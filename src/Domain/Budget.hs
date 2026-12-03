@@ -26,6 +26,8 @@ module Domain.Budget
   , monthsThrough
   , budgetFor
   , copyAssignmentsFromPreviousMonth
+  , MoveSource (..)
+  , planMoveMoney
   ) where
 
 import Data.List (find)
@@ -35,6 +37,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Domain.Account (Account, isOnBudget)
 import Domain.Category (Category, isArchivedCategory)
+import Domain.Error (DomainError (MoveRequiresDistinctCategories))
 import Domain.Transaction
   ( Categorization (..)
   , Transaction
@@ -45,11 +48,13 @@ import Domain.Types
   ( AccountId
   , Cents
   , CategoryId
+  , PositiveCents
   , TransactionStatus (Uncleared)
   , YearMonth
   , dayToYearMonth
   , negateCents
   , nextYearMonth
+  , positiveCentsToCents
   , prevYearMonth
   , zeroCents
   )
@@ -362,3 +367,40 @@ copyAssignmentsFromPreviousMonth ym categories assignments =
     ]
   where
     assignedIn month' cid = mconcat [a.amount | a <- assignments, a.categoryId == cid, a.month == month']
+
+-- | Where "Cover from another category" (Track UX Step UX-4's
+-- move-money loop) pulls @amt@ from — either straight out of Ready to
+-- Assign, or out of another category's own current-month assignment.
+data MoveSource
+  = MoveFromReadyToAssign
+  | MoveFromCategory CategoryId
+  deriving stock (Eq, Show)
+
+-- | The pure plan behind one "move money" action: which
+-- @(CategoryId, newAssignedAmount)@ pairs 'Db.Assignment.moveAssignment'
+-- needs to write to move @amt@ from @source@ into @targetCid@, read
+-- against @mb@'s already-folded 'MonthlyBudget' (so a category with no
+-- assignment row yet reads as 'zeroCents', never a lookup failure).
+--
+-- * @MoveFromReadyToAssign@: only @targetCid@'s own assigned amount
+--   goes up by @amt@ — Ready to Assign isn't a stored value anywhere
+--   (it's derived from 'assignedTotal', see 'readyToAssign'), so
+--   raising one category's assignment is already the whole effect;
+--   no second pair to write.
+-- * @MoveFromCategory srcCid@: @srcCid@'s assignment goes down by
+--   @amt@ and @targetCid@'s goes up by the same @amt@, so the total
+--   assigned across both — and therefore Ready to Assign — is
+--   unchanged. Rejected with 'MoveRequiresDistinctCategories' when
+--   @srcCid == targetCid@: moving a category's money to itself is a
+--   no-op at best and a confusing way to corrupt the plan (the two
+--   pairs below would otherwise both target the same id) at worst.
+planMoveMoney
+  :: MoveSource -> CategoryId -> PositiveCents -> MonthlyBudget -> Either DomainError [(CategoryId, Cents)]
+planMoveMoney source targetCid amt mb = case source of
+  MoveFromCategory srcCid | srcCid == targetCid -> Left MoveRequiresDistinctCategories
+  MoveFromReadyToAssign -> Right [(targetCid, assignedFor targetCid <> amtCents)]
+  MoveFromCategory srcCid ->
+    Right [(srcCid, assignedFor srcCid <> negateCents amtCents), (targetCid, assignedFor targetCid <> amtCents)]
+  where
+    amtCents = positiveCentsToCents amt
+    assignedFor cid = maybe zeroCents (.assigned) (find ((== cid) . (.categoryId)) mb.categoryMonths)

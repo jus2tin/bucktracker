@@ -1,11 +1,11 @@
 module Db.AssignmentSpec (spec) where
 
-import Db.Assignment (listAssignmentsForMonth, setAssignment, setAssignmentIfActive, setAssignmentsBatchIfActive)
+import Db.Assignment (listAssignmentsForMonth, moveAssignment, setAssignment, setAssignmentIfActive, setAssignmentsBatchIfActive)
 import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
 import Db.Setup (expectRight, withTestDbConn)
-import Domain.Budget (Assignment (..))
-import Domain.Error (DomainError (ArchivedCategory))
-import Domain.Types (CategoryId (CategoryId), cents, mkYearMonth)
+import Domain.Budget (Assignment (..), MoveSource (..))
+import Domain.Error (DomainError (ArchivedCategory, MoveRequiresDistinctCategories))
+import Domain.Types (CategoryId (CategoryId), cents, mkPositiveCents, mkYearMonth)
 import Test.Hspec
 
 spec :: Spec
@@ -89,3 +89,71 @@ spec = around withTestDbConn $
         result `shouldBe` Left ArchivedCategory
         results <- listAssignmentsForMonth conn january
         results `shouldBe` []
+
+    describe "moveAssignment (Track UX Step UX-4: the move-money loop)" $ do
+      it "moves funds directly between two categories, atomically" $ \conn -> do
+        group <- insertCategoryGroup conn "Fixed Costs" >>= expectRight
+        rent <- insertCategory conn group.id "Rent" >>= expectRight
+        groceries <- insertCategory conn group.id "Groceries" >>= expectRight
+        january <- expectRight (mkYearMonth 2026 1)
+        setAssignment conn rent.id january (cents 90000)
+        amt <- expectRight (mkPositiveCents (cents 20000))
+        result <- moveAssignment conn january (MoveFromCategory rent.id) groceries.id amt
+        result `shouldBe` Right ()
+        results <- listAssignmentsForMonth conn january
+        let amountsByCategory = map (\a -> (a.categoryId, a.amount)) results
+        lookup rent.id amountsByCategory `shouldBe` Just (cents 70000)
+        lookup groceries.id amountsByCategory `shouldBe` Just (cents 20000)
+
+      it "moves funds straight out of Ready to Assign, raising only the target's own assignment" $ \conn -> do
+        group <- insertCategoryGroup conn "Fixed Costs" >>= expectRight
+        groceries <- insertCategory conn group.id "Groceries" >>= expectRight
+        january <- expectRight (mkYearMonth 2026 1)
+        amt <- expectRight (mkPositiveCents (cents 5000))
+        result <- moveAssignment conn january MoveFromReadyToAssign groceries.id amt
+        result `shouldBe` Right ()
+        results <- listAssignmentsForMonth conn january
+        map (.amount) results `shouldBe` [cents 5000]
+
+      it "rejects moving a category to itself, without writing anything" $ \conn -> do
+        group <- insertCategoryGroup conn "Fixed Costs" >>= expectRight
+        rent <- insertCategory conn group.id "Rent" >>= expectRight
+        january <- expectRight (mkYearMonth 2026 1)
+        setAssignment conn rent.id january (cents 90000)
+        amt <- expectRight (mkPositiveCents (cents 1000))
+        result <- moveAssignment conn january (MoveFromCategory rent.id) rent.id amt
+        result `shouldBe` Left MoveRequiresDistinctCategories
+        results <- listAssignmentsForMonth conn january
+        map (.amount) results `shouldBe` [cents 90000]
+
+      it "rolls back completely if the target category is archived, leaving the source untouched" $ \conn -> do
+        group <- insertCategoryGroup conn "Fixed Costs" >>= expectRight
+        rent <- insertCategory conn group.id "Rent" >>= expectRight
+        groceries <- insertCategory conn group.id "Groceries" >>= expectRight
+        archiveCategory conn groceries.id
+        january <- expectRight (mkYearMonth 2026 1)
+        setAssignment conn rent.id january (cents 90000)
+        amt <- expectRight (mkPositiveCents (cents 1000))
+        result <- moveAssignment conn january (MoveFromCategory rent.id) groceries.id amt
+        result `shouldBe` Left ArchivedCategory
+        results <- listAssignmentsForMonth conn january
+        map (.amount) results `shouldBe` [cents 90000]
+
+      it "rolls back completely if the source category is archived, leaving the target untouched" $ \conn -> do
+        group <- insertCategoryGroup conn "Fixed Costs" >>= expectRight
+        rent <- insertCategory conn group.id "Rent" >>= expectRight
+        groceries <- insertCategory conn group.id "Groceries" >>= expectRight
+        archiveCategory conn rent.id
+        january <- expectRight (mkYearMonth 2026 1)
+        setAssignment conn groceries.id january (cents 30000)
+        amt <- expectRight (mkPositiveCents (cents 1000))
+        result <- moveAssignment conn january (MoveFromCategory rent.id) groceries.id amt
+        result `shouldBe` Left ArchivedCategory
+        results <- listAssignmentsForMonth conn january
+        map (.amount) results `shouldBe` [cents 30000]
+
+      it "rejects a target category that doesn't exist at all" $ \conn -> do
+        january <- expectRight (mkYearMonth 2026 1)
+        amt <- expectRight (mkPositiveCents (cents 1000))
+        result <- moveAssignment conn january MoveFromReadyToAssign (CategoryId 999999) amt
+        result `shouldBe` Left ArchivedCategory

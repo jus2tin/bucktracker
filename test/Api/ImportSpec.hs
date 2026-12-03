@@ -277,6 +277,33 @@ spec = describe "Api.Import (Track C §4.2)" $ do
         bodyContains "Allocate now" resp `shouldBe` True
         bodyContains "/budget?month=2026-11" resp `shouldBe` True
 
+  describe "POST /import/commit Contextual Overspending Nudge (Track UX Step UX-4)" $
+    it "shows an overspending nudge banner with an inline Cover drawer when a committed categorized row overspends a category" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        _ <- createCategoryGroup app csrf "Everyday"
+        _ <- createCategory app csrf "Groceries" "1"
+        resp <-
+          srequest'
+            app
+            ( commitRequest
+                [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf]
+                [ ("targetAccountId", "1")
+                , ("rowCount", "1")
+                , ("row0_selected", "on")
+                , ("row0_date", "2026-11-15")
+                , ("row0_amount", "-40.00")
+                , ("row0_payee", "Groceries Shop")
+                , ("row0_hash", "overspend-hash")
+                , ("row0_action", "category:1")
+                , ("row0_existingId", "")
+                ]
+            )
+        simpleStatus resp `shouldBe` status200
+        bodyContains "class=\"banner warning\"" resp `shouldBe` True
+        bodyContains "Groceries is overspent by 40.00" resp `shouldBe` True
+        bodyContains "class=\"cover-drawer\"" resp `shouldBe` True
+
   describe "POST /import/commit server-side validation (AUDIT-10)" $ do
     it "rejects a rowCount above the 5000-row cap without looping or crashing" $
       withRawTestApp $ \(csrf, app) -> do
