@@ -82,6 +82,11 @@ pageShell manifest (CsrfToken tok) title stripHtml content = doctypehtml_ $ do
     -- (Track B §2.4).
     meta_ [name_ "csrf-token", content_ tok]
     title_ (toHtml title)
+    link_
+      [ rel_ "icon"
+      , type_ "image/svg+xml"
+      , href_ "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦌</text></svg>"
+      ]
     link_ [rel_ "stylesheet", href_ (asset "/static/pico.min.css")]
     link_ [rel_ "stylesheet", href_ (asset "/static/app.min.css")]
     script_ [defer_ "", src_ (asset "/static/htmx.min.js")] ("" :: Text)
