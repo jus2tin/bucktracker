@@ -6,11 +6,11 @@
 ## Where We Are Right Now
 
 - **`main`:** Track UX (`Steps UX-1`..`UX-6`) and **Codebase Modernization Waves `MOD-1`, `MOD-2` (`MOD2-01`..`04`), `MOD-3a`, & `MOD-3b`** shipped (`681` passing tests, `0` warnings under `-Werror`, `0` HLint hints).
-- **Next Up (`MOD-4`):** `esbuild` + `lightningcss` TypeScript/CSS asset pipeline, HTMX `Idiomorph` DOM morphing, native HTML `popover` action menus, global `⌘K` command palette, content-hashed asset URLs, and `gzip` middleware ([`codebase-modernization-spec.md`](phases/codebase-modernization-spec.md)).
+- **Next Up (`MOD-4`):** Two-part frontend & UX wave ([`mod-4-frontend-pipeline-and-ux-spec.md`](phases/mod-4-frontend-pipeline-and-ux-spec.md)): **`MOD-4a`** (live JS/CSS bug fixes, vendored `Idiomorph` morphing, `AssetManifest` content-hashed caching, `gzip`) → **`MOD-4b`** (`esbuild` + `lightningcss` TS/CSS pipeline, native `popover="auto"` action menus, `⌘K` command palette).
 
 ## Immediate Next Steps (In Order)
 
-1. **Codebase Modernization (`MOD-4`):** `esbuild` + TypeScript + `Idiomorph` + native `popover`s + `⌘K` palette ([`codebase-modernization-spec.md`](phases/codebase-modernization-spec.md) §5).
+1. **Codebase Modernization (`MOD-4a` → `MOD-4b`):** Turnkey spec at [`mod-4-frontend-pipeline-and-ux-spec.md`](phases/mod-4-frontend-pipeline-and-ux-spec.md).
 2. **Profiling & Benchmarks:** `-eventlog`, `tasty-bench` 10-year (`50k` txs) suite, `EXPLAIN QUERY PLAN` gate ([`profiling-and-benchmarks-spec.md`](phases/profiling-and-benchmarks-spec.md)).
 3. **Track F (`/forecast`)** → **Track G (`payee_rules`, search, EU imports)** → **Settings, Rollover Algebra & Goals** → **GDPR Archive (`--export-archive`)**.
 4. **SQLite v1 Schema Squash** ([`schema-squash-v1-spec.md`](phases/schema-squash-v1-spec.md)) — right before importing your real personal ledger.
