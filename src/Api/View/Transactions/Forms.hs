@@ -90,7 +90,7 @@ accountOption selected acc =
 
 -- | @data-archived-extra@ marks an archived category's @\<option\>@
 -- (AUDIT-06.2): when the split editor's @addLine()@ clones the last
--- row (@static/app.js@), it strips any option carrying this attribute
+-- row (@static/app.min.js@), it strips any option carrying this attribute
 -- from the clone, so a *new* split line never silently inherits a
 -- since-archived category just because it happened to be the last
 -- row's current selection.
@@ -163,7 +163,7 @@ drawerGroupName True  = name_ "quick-add-drawer"
 drawerGroupName False = name_ "entry-drawer"
 
 -- | Wrapped in @\<details\>@ (id @new-inflow-details@, targeted by the
--- @i@ keyboard shortcut in @static/app.js@) rather than a
+-- @i@ keyboard shortcut in @static/app.min.js@) rather than a
 -- @\<dialog\>@: plain, native, no JS needed for open/close, no focus-
 -- trap to get wrong.
 newInflowForm :: CsrfToken -> Bool -> Day -> [Account] -> Html ()
@@ -196,7 +196,7 @@ editInflowForm csrf accounts tx amt =
 
 -- | The split editor: starts with one line, grows/shrinks via plain
 -- DOM cloning in the Alpine @splitEditor@ component
--- (@static/app.js@). Every line's two inputs share the same @name@
+-- (@static/app.min.js@). Every line's two inputs share the same @name@
 -- attributes (@lineCategoryId@\/@lineAmount@) regardless of how many
 -- lines exist — 'lookupAll' on the server collects all of them. The
 -- "Receipt total" field is never submitted (no @name@ attribute): it

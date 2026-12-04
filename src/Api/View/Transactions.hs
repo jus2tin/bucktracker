@@ -287,7 +287,7 @@ isLockedTransaction allTxsInMonth tx
 -- emits right after this one, so toggling this never changes the
 -- row's column widths) that reveals that companion row purely via the
 -- @tr.tx-row:has(details.edit-toggle[open]) + tr.tx-edit-row@ CSS rule
--- (@static/app.css@) — the plan's "inline row" alternative to a
+-- (@static/app.min.css@) — the plan's "inline row" alternative to a
 -- @\<dialog\>@ (Track A Step 5), same reasoning as the entry drawers in
 -- Step 4. Nothing renders here once 'isLockedTransaction': there's
 -- nothing a submit could do but fail server-side anyway (see

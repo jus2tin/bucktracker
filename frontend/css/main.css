@@ -1,0 +1,11 @@
+/* Bucktracker's own static CSS (AUDIT-07, modularized MOD-4b): only
+   what Pico CSS doesn't already style for us. Bundled by lightningcss
+   into static/app.min.css, served from /static (not an inline
+   <style> in Api.Html.pageShell) so a strict `style-src 'self'` CSP
+   can allow it. */
+@import "tokens.css";
+@import "themes.css";
+@import "layout.css";
+@import "budget.css";
+@import "transactions.css";
+@import "charts.css";

@@ -87,12 +87,12 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
 
     it "never sets bt_csrf on a static asset" $
       withRawTestApp $ \(_, app) -> do
-        resp <- get1 app "/static/app.js" [hostHeader "localhost:8080"]
+        resp <- get1 app "/static/app.min.js" [hostHeader "localhost:8080"]
         setCookieOf resp `shouldBe` Nothing
 
-    it "sends Cache-Control: no-cache on /static/* so a rebuilt app.js/app.css is never served stale out of a browser's own heuristic cache (fix/ux2-pico-and-cache)" $
+    it "sends Cache-Control: no-cache on /static/* so a rebuilt app.min.js/app.min.css is never served stale out of a browser's own heuristic cache (fix/ux2-pico-and-cache)" $
       withRawTestApp $ \(_, app) -> do
-        resp <- get1 app "/static/app.js" [hostHeader "localhost:8080"]
+        resp <- get1 app "/static/app.min.js" [hostHeader "localhost:8080"]
         lookup "Cache-Control" (simpleHeaders resp) `shouldBe` Just "no-cache"
 
     it "renders the _csrf hidden field on /accounts forms" $
@@ -108,6 +108,20 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
         bodyContains "global-add-tx-btn" resp `shouldBe` True
         bodyContains "onclick=" resp `shouldBe` False
         bodyContains "style=" resp `shouldBe` False
+
+  describe "Command Palette markup (MOD-4b §3.3, MOD4B-02)" $
+    it "GET /budget (full page) renders the #cmd-palette shell and the MOD-4b asset bundle exactly once" $
+      withRawTestApp $ \(_, app) -> do
+        resp <- get1 app "/budget" [hostHeader "localhost:8080"]
+        simpleStatus resp `shouldBe` status200
+        bodyContains "id=\"cmd-palette\"" resp `shouldBe` True
+        bodyContains "closedby=\"any\"" resp `shouldBe` True
+        bodyContains "id=\"cmd-palette-input\"" resp `shouldBe` True
+        bodyContains "id=\"cmd-palette-results\"" resp `shouldBe` True
+        bodyContains "id=\"cmd-palette-btn\"" resp `shouldBe` True
+        bodyContains "/static/app.min.js" resp `shouldBe` True
+        bodyContains "/static/app.min.css" resp `shouldBe` True
+        countOccurrences "id=\"cmd-palette\"" resp `shouldBe` 1
 
   describe "strict CSP compliance across every main page (Track UX Step UX-5, MOD-4a)" $
     it "renders every main page with zero inline style, zero inline event handlers, zero inline <script>, and zero interpolated x-data=\"{...\" literals" $
@@ -260,7 +274,7 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
       withRawTestApp $ \(_, app) -> do
         checkSecurityHeaders app (mkRequest methodGet "/budget" [hostHeader "localhost:8080"]) status200
         checkSecurityHeaders app (mkRequest methodGet "/" [hostHeader "localhost:8080"]) status303
-        checkSecurityHeaders app (mkRequest methodGet "/static/app.js" [hostHeader "localhost:8080"]) status200
+        checkSecurityHeaders app (mkRequest methodGet "/static/app.min.js" [hostHeader "localhost:8080"]) status200
         checkSecurityHeaders app (mkRequest methodGet "/budget" []) status403
 
 checkSecurityHeaders :: Application -> Request -> Status -> IO ()
@@ -325,13 +339,19 @@ setCookieOf = lookup "Set-Cookie" . simpleHeaders
 -- otherwise block outright: an inline @style="..."@ attribute, an
 -- inline @on*="..."@ event handler, a @\<script\>@ tag with literal JS
 -- content rather than just a @src="..."@ reference (every real one
--- here, 'Api.Html.page''s own @htmx.min.js@\/@app.js@\/
+-- here, 'Api.Html.page''s own @htmx.min.js@\/@app.min.js@\/
 -- @alpine-csp.min.js@, is @\<script defer src="..."\>\</script\>@ with
 -- an empty body), and an 'Api.Html.xData_' expression built by
 -- interpolating a dynamic value into an object literal
 -- (AUDIT-06.1\/the CSP Alpine build can't evaluate one of those at
 -- all) rather than calling a pre-registered @Alpine.data(...)@
 -- factory.
+-- | How many times @needle@ occurs in @resp@'s body — e.g. confirming
+-- @#cmd-palette@ (MOD4B-02) is mounted exactly once, never duplicated
+-- by a stray fragment re-render.
+countOccurrences :: String -> SResponse -> Int
+countOccurrences needle = fromIntegral . TL.count (TL.pack needle) . TLE.decodeUtf8With TextEncodingError.lenientDecode . simpleBody
+
 assertCspClean :: SResponse -> IO ()
 assertCspClean resp = do
   bodyContains "style=\"" resp `shouldBe` False

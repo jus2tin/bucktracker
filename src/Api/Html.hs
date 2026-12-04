@@ -1,9 +1,13 @@
 -- | Shared page layout and small HTMX/Alpine attribute helpers.
 --
 -- Server-rendered semantic HTML: Pico CSS for styling, HTMX for
--- interactivity, Alpine.js for ephemeral local UI state — all vendored,
--- pinned, zero build step, served from @\/static\/*@ (DECISIONS.md §12,
--- ARCHITECTURE.md "Static assets"). No npm/JS build step anywhere.
+-- interactivity, Alpine.js for ephemeral local UI state, served from
+-- @\/static\/*@ (DECISIONS.md §12, ARCHITECTURE.md "Static assets").
+-- @app.min.js@\/@app.min.css@ are MOD-4b's own committed esbuild\/
+-- lightningcss build output (source: @frontend\/ts\/**@\/@frontend\/css\/**@,
+-- built via @npm run build@ — see @test\/Api\/AssetsSpec.hs@'s
+-- Node-free staleness gate) — @stack build@\/@stack test@ themselves
+-- still need zero Node at build or test time.
 module Api.Html
   ( page
   , pageShell
@@ -32,6 +36,8 @@ module Api.Html
   , inputmode_
   , dataQuickAddUrl_
   , dataCloseDialog_
+  , popovertarget_
+  , popover_
   ) where
 
 import Data.Text (Text)
@@ -69,22 +75,23 @@ pageShell manifest (CsrfToken tok) title stripHtml content = doctypehtml_ $ do
     -- Disables HTMX's own boot-time inline <style> injection
     -- (AUDIT-07): a strict `style-src 'self'` CSP (Track B) would
     -- otherwise block it. The indicator styles it would have added live
-    -- in /static/app.css instead.
+    -- in /static/app.min.css instead.
     meta_ [name_ "htmx-config", content_ "{\"includeIndicatorStyles\":false}"]
-    -- Read by static/app.js's htmx:configRequest listener and sent back
-    -- as the X-CSRF-Token header on every HTMX request (Track B §2.4).
+    -- Read by frontend/ts/main.ts's htmx:configRequest listener and
+    -- sent back as the X-CSRF-Token header on every HTMX request
+    -- (Track B §2.4).
     meta_ [name_ "csrf-token", content_ tok]
     title_ (toHtml title)
     link_ [rel_ "stylesheet", href_ (asset "/static/pico.min.css")]
-    link_ [rel_ "stylesheet", href_ (asset "/static/app.css")]
+    link_ [rel_ "stylesheet", href_ (asset "/static/app.min.css")]
     script_ [defer_ "", src_ (asset "/static/htmx.min.js")] ("" :: Text)
-    -- app.js registers Alpine.data components via an 'alpine:init'
-    -- listener — it must execute, and so register that listener,
-    -- *before* alpine-csp.min.js runs (which dispatches 'alpine:init'
-    -- and scans the DOM as soon as it loads). Deferred scripts run in
-    -- document order, so this ordering — not load-completion order —
-    -- is what guarantees that.
-    script_ [defer_ "", src_ (asset "/static/app.js")] ("" :: Text)
+    -- frontend/ts/main.ts registers Alpine.data components via an
+    -- 'alpine:init' listener — it must execute, and so register that
+    -- listener, *before* alpine-csp.min.js runs (which dispatches
+    -- 'alpine:init' and scans the DOM as soon as it loads). Deferred
+    -- scripts run in document order, so this ordering — not
+    -- load-completion order — is what guarantees that.
+    script_ [defer_ "", src_ (asset "/static/app.min.js")] ("" :: Text)
     -- The official, pinned "morph" HTMX extension (MOD-4a, Idiomorph
     -- 0.8.0 — vendored, zero eval/new Function on the code path this
     -- app's own hx-swap="morph:outerHTML" usage ever reaches; its one
@@ -110,17 +117,19 @@ pageShell manifest (CsrfToken tok) title stripHtml content = doctypehtml_ $ do
           li_ (topNavLink title "Transactions" "/transactions")
           li_ (topNavLink title "Reports" "/reports")
           li_ (navMoreMenu title)
+          li_ commandPaletteButton
           li_ globalAddTxButton
     stripHtml
     main_ [class_ "container"] content
     globalTxDialog
+    commandPaletteDialog
   where
     asset = assetUrl manifest
 
 -- | One top-level nav link, marked @aria-current="page"@ when @title@
 -- (the page currently being rendered, see 'pageShell') is this link's
 -- own — both the WCAG-recommended way to tell the active page apart
--- and the hook @static/app.css@'s @header nav a[aria-current="page"]@
+-- and the hook @static/app.min.css@'s @header nav a[aria-current="page"]@
 -- rule styles.
 topNavLink :: Text -> Text -> Text -> Html ()
 topNavLink currentTitle label href
@@ -201,6 +210,41 @@ globalTxDialog =
           "✕"
       div_ [id_ "global-tx-body"] mempty
 
+-- | The ⌘K\/Ctrl+K command palette's own nav trigger (MOD-4b §3.3,
+-- @frontend\/ts\/command-palette.ts@): a subtle, always-present way in
+-- besides the keyboard shortcut itself, for anyone who didn't already
+-- know it exists.
+commandPaletteButton :: Html ()
+commandPaletteButton =
+  button_
+    [type_ "button", id_ "cmd-palette-btn", class_ "secondary outline btn-sm", ariaLabel_ "Command palette"]
+    ("Search " <> kbd_ "⌘K")
+
+-- | Empty results list, filled in and filtered live by
+-- @frontend\/ts\/command-palette.ts@ — never server-rendered, since
+-- its own index (routes, this page's Accounts Strip entries, which
+-- quick-action buttons/forms happen to exist on this exact page) is
+-- read straight back out of the DOM\/this page's own request context
+-- at open time, not something worth a server round-trip to assemble.
+-- Same @dialog > article@ shape as 'globalTxDialog' (and the same
+-- @closedby="any"@ \/ JS backdrop-click fallback reasoning), so Pico
+-- styles it as a centered modal card too.
+commandPaletteDialog :: Html ()
+commandPaletteDialog =
+  termWith
+    "dialog"
+    [id_ "cmd-palette", class_ "cmd-palette", ariaLabelledby_ "cmd-palette-title", makeAttribute "closedby" "any"]
+    $ article_ $ do
+      header_ $ do
+        strong_ [id_ "cmd-palette-title"] "Jump to..."
+        input_
+          [ type_ "search"
+          , id_ "cmd-palette-input"
+          , placeholder_ "Jump to page, account, or action..."
+          , autocomplete_ "off"
+          ]
+      ul_ [id_ "cmd-palette-results", role_ "listbox"] mempty
+
 -- | Wraps @content@ in 'page' unless this came from an HTMX request
 -- (the @HX-Request: true@ header; Servant hands this back as
 -- 'Nothing' when the header is absent). A plain browser POST — HTMX
@@ -218,7 +262,7 @@ pageOrFragment manifest csrf _             title content = page manifest csrf ti
 -- | Every mutating @POST \<form\>@ in Bucktracker goes through
 -- 'csrfForm_' rather than bare 'Lucid.form_' so non-JS
 -- progressive-enhancement submissions carry @_csrf@ automatically
--- (Track B §2.4) — the HTMX path instead relies on @static/app.js@'s
+-- (Track B §2.4) — the HTMX path instead relies on @static/app.min.js@'s
 -- @htmx:configRequest@ listener sending @X-CSRF-Token@.
 csrfForm_ :: CsrfToken -> [Attribute] -> Html () -> Html ()
 csrfForm_ (CsrfToken tok) attrs inner =
@@ -353,8 +397,21 @@ dataQuickAddUrl_ :: Text -> Attribute
 dataQuickAddUrl_ = makeAttribute "data-quick-add-url"
 
 -- | @data-close-dialog="<dialog id>"@ on a @\<button\>@ inside any
--- @\<dialog\>@ — read by @static\/app.js@'s one delegated click
--- listener to close that exact dialog, instead of each dialog needing
--- its own inline handler.
+-- @\<dialog\>@ — read by @frontend\/ts\/shortcuts.ts@'s one delegated
+-- click listener to close that exact dialog, instead of each dialog
+-- needing its own inline handler.
 dataCloseDialog_ :: Text -> Attribute
 dataCloseDialog_ = makeAttribute "data-close-dialog"
+
+-- | @popovertarget="<id>"@ on a @\<button\>@ (MOD-4b §3.2) — pairs
+-- with a @\<div popover="auto" id="<id>"\>@ elsewhere on the page
+-- ('popover_'): clicking the button natively toggles that div's
+-- top-layer visibility, with light-dismiss\/@Escape@ both handled by
+-- the browser itself, zero JS required either way.
+popovertarget_ :: Text -> Attribute
+popovertarget_ = makeAttribute "popovertarget"
+
+-- | @popover="auto"@ on the element a 'popovertarget_' button opens —
+-- see that function's own comment.
+popover_ :: Text -> Attribute
+popover_ = makeAttribute "popover"

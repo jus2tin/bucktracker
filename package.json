@@ -1,0 +1,20 @@
+{
+  "name": "bucktracker-frontend",
+  "private": true,
+  "description": "Zero-runtime-dependency build pipeline for Bucktracker's static/app.min.{js,css} (MOD-4b) — nothing here ships to the server; stack build/test never touch Node.",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build:js": "esbuild frontend/ts/main.ts --bundle --minify --format=iife --target=es2022 --outfile=static/app.min.js",
+    "build:css": "lightningcss --bundle --minify --targets \">= 0.5%\" frontend/css/main.css -o static/app.min.css",
+    "build": "npm run typecheck && npm run build:js && npm run build:css && node frontend/stamp.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "lightningcss-cli": "^1.33.0",
+    "typescript": "^7.0.2"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "lightningcss-cli@1.33.0": true
+  }
+}

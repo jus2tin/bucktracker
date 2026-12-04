@@ -1,9 +1,10 @@
 module Api.StaticSpec (spec) where
 
 import qualified Data.ByteString.Char8 as BS8
+import qualified Data.ByteString.Lazy.Char8 as LBS8
 import Data.List (isInfixOf)
 import Network.HTTP.Types (hContentType, status200, status404)
-import Network.Wai.Test (SResponse (simpleHeaders, simpleStatus))
+import Network.Wai.Test (SResponse (simpleBody, simpleHeaders, simpleStatus))
 import Api.Setup (withTestApp)
 import Test.Hspec
 import Test.Hspec.Wai
@@ -28,9 +29,20 @@ spec = withTestApp $ do
       liftIO (simpleStatus response `shouldBe` status200)
       liftIO (contentTypeContains "javascript" response `shouldBe` True)
 
-  describe "GET /static/app.js" $
-    it "serves our own static JS file" $
-      get "/static/app.js" `shouldRespondWith` 200
+  describe "GET /static/app.min.js" $ do
+    it "serves our own built static JS bundle (MOD-4b)" $
+      get "/static/app.min.js" `shouldRespondWith` 200
+
+    it "contains zero eval(, new Function, or innerHTML (MOD4B-02, strict CSP / safe-DOM invariant)" $ do
+      response <- get "/static/app.min.js"
+      let body = LBS8.unpack (simpleBody response)
+      liftIO ("eval(" `isInfixOf` body `shouldBe` False)
+      liftIO ("new Function" `isInfixOf` body `shouldBe` False)
+      liftIO ("innerHTML" `isInfixOf` body `shouldBe` False)
+
+  describe "GET /static/app.min.css" $
+    it "serves our own built static CSS bundle (MOD-4b)" $
+      get "/static/app.min.css" `shouldRespondWith` 200
 
   describe "GET /static/does-not-exist.js" $
     it "404s on an unknown static asset, rather than falling back to a page" $
@@ -38,17 +50,17 @@ spec = withTestApp $ do
 
   describe "staticCacheMiddleware (MOD-4a)" $ do
     it "sends an immutable, year-long Cache-Control for a ?v=<hash> request" $ do
-      response <- get "/static/app.js?v=deadbeef"
+      response <- get "/static/app.min.js?v=deadbeef"
       liftIO (simpleStatus response `shouldBe` status200)
       liftIO (lookup "Cache-Control" (simpleHeaders response) `shouldBe` Just "public, max-age=31536000, immutable")
 
     it "still sends no-cache for the bare path with no ?v= at all" $ do
-      response <- get "/static/app.js"
+      response <- get "/static/app.min.js"
       liftIO (simpleStatus response `shouldBe` status200)
       liftIO (lookup "Cache-Control" (simpleHeaders response) `shouldBe` Just "no-cache")
 
     it "treats an empty ?v= the same as no ?v= at all (no-cache, not immutable)" $ do
-      response <- get "/static/app.js?v="
+      response <- get "/static/app.min.js?v="
       liftIO (simpleStatus response `shouldBe` status200)
       liftIO (lookup "Cache-Control" (simpleHeaders response) `shouldBe` Just "no-cache")
 
