@@ -114,7 +114,7 @@ Add styling for the 4 existing HTML classes/elements that currently have no dedi
      - `"typecheck": "tsc --noEmit"`
      - `"build:js": "esbuild frontend/ts/main.ts --bundle --minify --format=iife --target=es2022 --outfile=static/app.min.js"`
      - `"build:css": "lightningcss --bundle --minify --targets '>= 0.5%' frontend/css/main.css -o static/app.min.css"`
-     - `"build": "npm run build:js && npm run build:css && node frontend/stamp.mjs"` (where `frontend/stamp.mjs` writes `static/frontend.sha256` per item 5 below)
+     - `"build": "npm run typecheck && npm run build:js && npm run build:css && node frontend/stamp.mjs"` (`esbuild` strips types without type-checking, so `"build"` must gate on `tsc --noEmit` before emitting or stamping `static/frontend.sha256` per item 4 below)
    - Add `tsconfig.json` with `"strict": true`, `"noImplicitAny": true`, `"noEmit": true`, `"target": "ES2022"`, `"moduleResolution": "Bundler"`.
 2. **Modular Sources (`frontend/ts/*`, `frontend/css/*`):**
    - Split `static/app.js` cleanly into typed modules under `frontend/ts/`:
@@ -179,6 +179,23 @@ Convert in-cell table/strip disclosures from `<details>` to native HTML `popover
 - [ ] `.cover-drawer`, `.rename-toggle`, and `.strip-reconcile-drawer` use native `popover="auto"` with unique deterministic IDs.
 - [ ] `#cmd-palette` (`⌘K` / `Ctrl+K`) opens, filters routes/accounts/actions using safe DOM construction (`textContent`), and navigates/executes cleanly via keyboard.
 - [ ] `stack test --fast --ghc-options="-Werror"` and `hlint src/ app/ test/` pass with `0` warnings / `0` hints (including strict-CSP checks across all routes).
+
+### 3.5 Spec-First Concrete Assertions & Mutation Spot-Check (`MOD-4b`)
+
+Claude must implement tests covering these exact concrete positive and negative assertions (rather than superficial `200`/`isRight` checks) and follow the Red-Green + mutation spot-check protocol in `CLAUDE.md`:
+
+1. **Canonical Frontend Hash & Staleness Gate (`test/Api/AssetsSpec.hs`):**
+   - *Positive:* Recomputing the canonical SHA-256 (`posixPath <> "\0" <> decimalByteLength <> "\0" <> lfNormalizedBytes <> "\0"`) over `package.json`, `package-lock.json`, and `frontend/{ts,css}/**` matches `static/frontend.sha256`, and both `static/app.min.js` and `static/app.min.css` exist and are non-empty.
+   - *Negative / Cross-OS Normalization:* Pure unit assertions verify (a) Windows `\` paths normalize identically to POSIX `/`, (b) `\r\n` hashes identically to `\n`, and (c) `\0` length-framing prevents boundary collisions (e.g. `("a", "bc")` vs. `("ab", "c")`).
+   - *Negative / Stale Stamp:* Running the staleness verifier against a temporary directory whose source file changed after stamping fails with a `Left` containing `"run npm run build"`.
+2. **Native `popover="auto"` Disclosures (`test/Api/BudgetSpec.hs`, `test/Api/TransactionsSpec.hs`, `test/Api/AccountsSpec.hs`):**
+   - *Positive:* `/budget` renders `popovertarget="rename-group-<id>"` + `id="rename-group-<id>" popover="auto"`, `popovertarget="rename-cat-<id>"` + `id="rename-cat-<id>" popover="auto"`, and `popovertarget="strip-reconcile-<id>"` + `id="strip-reconcile-<id>" popover="auto"`; overspent nudges render `popovertarget="cover-cat-<id>"` + `id="cover-cat-<id>" popover="auto"`.
+   - *Negative:* Legacy `<details class="cover-drawer"`, `<details class="rename-toggle"`, and `<details class="strip-reconcile-drawer"` no longer appear on `/budget`, `/transactions`, or `#accounts-strip`.
+3. **Global `⌘K` Command Palette & Strict CSP (`test/Api/SecuritySpec.hs`, `test/Api/StaticSpec.hs`):**
+   - *Positive:* Full-page `GET /budget` contains `id="cmd-palette"`, `closedby="any"`, `id="cmd-palette-input"`, `id="cmd-palette-results"`, `id="cmd-palette-btn"`, and `<script>` / `<link>` tags pointing to `/static/app.min.js` and `/static/app.min.css`.
+   - *Negative:* HTMX fragment responses (`HX-Request: true` on `/budget` or `/transactions`) do **not** contain a second `id="cmd-palette"` or `<nav>`; `static/app.min.js` contains zero `eval(` / `new Function` / `innerHTML`; and all routes still pass `assertCspClean`.
+4. **Required Post-Implementation Mutation Spot-Check:**
+   - Before declaring `MOD-4b` complete, temporarily append a comment to a `frontend/ts/*.ts` file without running `npm run build`, run `stack test` to confirm the `static/frontend.sha256` staleness test fails loudly, revert the temporary edit, and include the check in your status update.
 
 ---
 

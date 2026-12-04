@@ -56,6 +56,10 @@ This firewall eliminates duplicate token spend, prevents merge/working-tree coll
    - Maintain reproducible CI pipelines, keep `.hlint.yaml`'s `arguments:` mirrored with `package.yaml`'s `default-extensions` whenever Claude flags an extension change, and keep operator backup/restore/integrity procedures current with runtime behavior.
 5. **Non-Interference Discipline:**
    - When inspecting the workspace while Claude has uncommitted edits, use read-only file inspection and `git --no-optional-locks` commands. Never stage, stash, reset, or commit unless explicitly instructed by the Product Owner.
+6. **Empirical Testing & Spec-First Discipline (Mandatory):**
+   - **Spec-First Concrete Assertions (`docs/phases/*`):** Every phase spec must define concrete test cases upfront — exact inputs, expected persisted DB state / rendered HTML / HTTP status & header outcomes, and explicit **negative cases** (invalid inputs, unauthorized/CSRF failures, boundary values such as zero/negative cents, and missing DOM/CSS hooks) — so Claude implements against pre-committed assertions rather than inventing tests after the code is written.
+   - **Red-Green & Mutation Audit Verification:** Verify that Claude's bug-fix and new-invariant status reports include actual Red-Green failing `stack test` output captured *before* applying the fix (a test that passed before the fix is invalid) and at least one post-implementation temporary mutation spot-check confirming `stack test` fails loudly before reverting.
+   - **Review Gate for Tautological Tests (`docs/reviews/*`):** Every adversarial review must explicitly audit new tests and flag any test that mocks the behavior under test, asserts only superficial success (`isRight` / `200`) without verifying persisted state or rendered invariants, or duplicates implementation logic into the assertion.
 
 ---
 

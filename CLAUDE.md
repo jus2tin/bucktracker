@@ -51,6 +51,10 @@ Bucktracker uses an explicit two-model workflow: **Claude (Developer)** writes a
 
 ## Execution, Build & Token Hygiene
 - **Direct spec/ticket execution:** Execute assigned `docs/phases/*` steps and `docs/reviews/*` `AUDIT-NN` tickets directly into atomic commits.
+- **Empirical Testing Discipline (Mandatory):**
+  - **Red-Green Proof Before Fixes & New Invariants:** For every bug fix or new invariant, write the regression/invariant test *first* against the unpatched code, run `stack test`, and include the actual failing test output in your status report before applying the fix. A test that passes before the fix is invalid and must be rewritten.
+  - **Implement Against Spec-First Assertions:** Implement tests directly against the concrete positive and negative test cases defined in `docs/phases/*` (exact inputs, persisted DB state, rendered HTML/DOM hooks, HTTP status/headers, invalid/CSRF/boundary rejections). Never mock the behavior under test, assert only superficial `isRight`/`200` without verifying outcomes, or duplicate implementation logic into the assertion.
+  - **Post-Implementation Mutation Spot-Check:** Before declaring a wave complete, run at least one temporary mutation check on a critical invariant (e.g., breaking a ledger check, omitting a CSS/DOM hook, or leaving `static/frontend.sha256` stale), run `stack test` to confirm it fails loudly, revert the mutation cleanly, and report what was checked.
 - **Single-pass test & lint verification (mandatory pre-commit gate):** Before every commit, run `stack test --fast --ghc-options="-Werror" --test-arguments="--format=progress"` **and** `hlint src/ app/ test/` (zero warnings, matching `.github/workflows/ci.yml`). Never run `stack build` separately beforehand (`stack test` already builds library, executable, and tests). Switch to `--format=specdoc` or `-m "<pattern>"` only when diagnosing a failure.
 - **Formatter (optional):** `ormolu --mode inplace src/`.
 - **Targeted reads:** Use `offset`/`limit` line ranges on large modules rather than re-reading whole files repeatedly.
