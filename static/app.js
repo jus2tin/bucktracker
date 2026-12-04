@@ -103,6 +103,23 @@ document.addEventListener('alpine:init', () => {
     init() {
       this.value = this.$el.dataset.initialValue;
       this.displayValue = this.$el.dataset.initialValue;
+      // Idiomorph patches this exact <form> in place on a
+      // morph:outerHTML swap (e.g. POST /budget/assign, Copy Last
+      // Month, Fund Recurring, Cover) instead of replacing it, so
+      // init() never runs again when that mutation updates
+      // data-initial-value server-side (MOD4A-01) — without this,
+      // displayValue/value stay frozen at whatever they were before
+      // the morph. Observing the attribute directly keeps both in
+      // step with every such morph, not just the first page load.
+      this.observer = new MutationObserver(() => {
+        this.displayValue = this.$el.dataset.initialValue;
+        if (!this.editing) this.value = this.displayValue;
+      });
+      this.observer.observe(this.$el, { attributes: true, attributeFilter: ['data-initial-value'] });
+    },
+
+    destroy() {
+      this.observer.disconnect();
     },
 
     get notEditing() {
@@ -147,10 +164,11 @@ document.addEventListener('alpine:init', () => {
     },
 
     // Row-to-row keyboard progression across every inline-assign cell
-    // in the same table (MOD-4a) — dispatched by the Enter-key's own
-    // keydown.enter.prevent on this exact input, so it never also
-    // fires a native form-level Enter submit. Clicking the next row's
-    // own display span re-enters that row's *own* Alpine scope
+    // in the same table (MOD-4a) — dispatched by this exact input's
+    // own keydown.arrow-down.prevent/keydown.arrow-up.prevent (Enter
+    // instead dispatches submitEdit()), so an arrow key never also
+    // moves a native text-cursor or scrolls the page. Clicking the
+    // next row's own display span re-enters that row's *own* Alpine scope
     // (startEdit() there already focuses its input on $nextTick),
     // rather than reaching into another component's private state
     // directly.
@@ -237,20 +255,24 @@ document.addEventListener('alpine:init', () => {
     statementBalance: '',
     differenceLabel: '',
 
-    init() {
-      this.clearedCents = Number.parseInt(this.$el.dataset.clearedCents, 10) || 0;
-    },
-
     recalc() {
+      // Read directly off the element every call, never cached in
+      // init() (MOD4A-02) — an OOB morph:outerHTML swap of
+      // #accounts-strip (clearing/unclearing a transaction,
+      // reconciling an account) patches this exact
+      // <form x-data="reconcileCalc()">'s own data-cleared-cents in
+      // place without re-running init(), so a cached value would go
+      // stale the moment that happens.
+      const clearedCents = Number.parseInt(this.$el.dataset.clearedCents, 10) || 0;
       const statementCents = parseEuroCents(this.statementBalance);
       if (statementCents === null) {
         this.differenceLabel = '';
         return;
       }
-      const difference = this.clearedCents - statementCents;
+      const difference = clearedCents - statementCents;
       const matchMarker = difference === 0 ? ' ✓' : '';
       this.differenceLabel =
-        'Cleared ' + formatEuroCents(this.clearedCents) +
+        'Cleared ' + formatEuroCents(clearedCents) +
         ' - Statement ' + formatEuroCents(statementCents) +
         ' = Difference ' + formatEuroCents(difference) + matchMarker;
     },

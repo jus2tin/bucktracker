@@ -37,6 +37,7 @@ import Network.HTTP.Types
   , methodHead
   , status403
   , status413
+  , statusIsSuccessful
   )
 import Network.HTTP.Types.URI (parseSimpleQuery)
 import Network.Wai
@@ -51,6 +52,7 @@ import Network.Wai
   , requestHeaders
   , requestMethod
   , responseLBS
+  , responseStatus
   , setRequestBodyChunks
   , vault
   )
@@ -382,13 +384,16 @@ constTimeEq a b
 -- gets @"no-cache"@ (never @"no-store"@): @ETag@\/@304@ conditional
 -- revalidation keeps working, it just can never skip that round trip
 -- and serve a stale copy straight out of the browser's own heuristic
--- cache.
+-- cache. @immutable@ additionally requires the response itself to be a
+-- @2xx@ (MOD4A-03) — a stale\/mistyped @?v=@ against a since-renamed
+-- or removed asset 404s, and a 404 must stay revalidatable, never
+-- cached for a year as if it were the real file.
 staticCacheMiddleware :: Middleware
 staticCacheMiddleware app req respond = app req (respond . addCacheHeader)
   where
-    addCacheHeader = mapResponseHeaders (("Cache-Control", cacheControlValue) :)
-    cacheControlValue
-      | hasVersionQuery = "public, max-age=31536000, immutable"
+    addCacheHeader resp = mapResponseHeaders (("Cache-Control", cacheControlValue resp) :) resp
+    cacheControlValue resp
+      | hasVersionQuery && statusIsSuccessful (responseStatus resp) = "public, max-age=31536000, immutable"
       | otherwise = "no-cache"
     hasVersionQuery = any isNonEmptyVersionParam (queryString req)
     isNonEmptyVersionParam ("v", Just v) = not (BS.null v)
