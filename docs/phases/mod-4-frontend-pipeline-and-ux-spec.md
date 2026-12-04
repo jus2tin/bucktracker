@@ -114,7 +114,7 @@ Add styling for the 4 existing HTML classes/elements that currently have no dedi
      - `"typecheck": "tsc --noEmit"`
      - `"build:js": "esbuild frontend/ts/main.ts --bundle --minify --format=iife --target=es2022 --outfile=static/app.min.js"`
      - `"build:css": "lightningcss --bundle --minify --targets '>= 0.5%' frontend/css/main.css -o static/app.min.css"`
-     - `"build": "npm run build:js && npm run build:css"`
+     - `"build": "npm run build:js && npm run build:css && node frontend/stamp.mjs"` (where `frontend/stamp.mjs` writes `static/frontend.sha256` per item 5 below)
    - Add `tsconfig.json` with `"strict": true`, `"noImplicitAny": true`, `"noEmit": true`, `"target": "ES2022"`, `"moduleResolution": "Bundler"`.
 2. **Modular Sources (`frontend/ts/*`, `frontend/css/*`):**
    - Split `static/app.js` cleanly into typed modules under `frontend/ts/`:
@@ -134,7 +134,15 @@ Add styling for the 4 existing HTML classes/elements that currently have no dedi
    - Update `Api.Html.pageShell` to load `/static/app.min.css` and `/static/app.min.js` (keeping `static/app.css` and `static/app.js` removed or retained cleanly with `AssetManifest` picking `app.min.{css,js}` — do not serve duplicate unminified files).
    - `stack build`, `stack test`, and `.github/workflows/ci.yml` Haskell jobs must continue to work with **zero** Node dependency at runtime or test time.
    - Add an optional `frontend-check` job in `.github/workflows/ci.yml` (Carbon syncs or reviews) if desired, or verify `npm run typecheck && npm run build` locally before commit.
-4. **Strict CSP Invariant:**
+4. **Node-Free `stack test` Bundle Staleness Gate (`static/frontend.sha256`):**
+   - `npm run build` (via `frontend/stamp.mjs`) computes a canonical SHA-256 digest and writes the lowercase hex string (plus trailing `\n`) to `static/frontend.sha256` (committed alongside `static/app.min.js` and `static/app.min.css`).
+   - **Canonical Hash Input:** Collect `package.json`, `package-lock.json` (if present), and all files under `frontend/ts/**/*.ts` and `frontend/css/**/*.css` (plus `frontend/stamp.mjs` if included in the script). Normalize every relative path to **POSIX forward slashes (`/`)** regardless of OS, sort paths lexicographically (ASCII byte order), normalize `\r\n` → `\n` on text contents, and feed each entry into SHA-256 with unambiguous length framing:
+     ```
+     posixPath <> "\0" <> decimalByteLength <> "\0" <> normalizedBytes <> "\0"
+     ```
+     Including `package.json` and `package-lock.json` ensures `esbuild`/`lightningcss` upgrades or build-flag edits automatically invalidate the stamp too.
+   - **Pure Haskell Verification (`test/Api/AssetsSpec.hs`):** Add an Hspec check (using `cryptohash-sha256` + `base16-bytestring`, zero Node required) that recomputes the exact same canonical SHA-256 and asserts equality with `static/frontend.sha256` (and checks that `static/app.min.js` / `static/app.min.css` exist and are non-empty). Any stale edit to `frontend/` or `package*.json` without `npm run build` fails `stack test` immediately with a clear `"Frontend bundle is stale — run npm run build"` failure message.
+5. **Strict CSP Invariant:**
    - Compiled `static/app.min.js` and `static/app.min.css` must contain **zero** `eval`, `new Function`, inline `<style>`, or inline `style=` manipulation (`script-src 'self'; style-src 'self'`).
 
 ### 3.2 Native HTML `popover="auto"` Action Disclosures
@@ -166,7 +174,8 @@ Convert in-cell table/strip disclosures from `<details>` to native HTML `popover
 
 ### 3.4 `MOD-4b` Acceptance Criteria
 
-- [ ] `npm run typecheck` (`tsc --noEmit`) and `npm run build` succeed cleanly; `static/app.min.js` and `static/app.min.css` are committed and served via `AssetManifest`.
+- [ ] `npm run typecheck` (`tsc --noEmit`) and `npm run build` succeed cleanly; `static/app.min.js`, `static/app.min.css`, and `static/frontend.sha256` are committed and served via `AssetManifest`.
+- [ ] Pure Haskell staleness check in `test/Api/AssetsSpec.hs` verifies `static/frontend.sha256` matches the canonical SHA-256 of `package.json`, `package-lock.json`, and `frontend/{ts,css}/**` (POSIX `/` paths, `\r\n` → `\n`, length-framed with `\0`).
 - [ ] `.cover-drawer`, `.rename-toggle`, and `.strip-reconcile-drawer` use native `popover="auto"` with unique deterministic IDs.
 - [ ] `#cmd-palette` (`⌘K` / `Ctrl+K`) opens, filters routes/accounts/actions using safe DOM construction (`textContent`), and navigates/executes cleanly via keyboard.
 - [ ] `stack test --fast --ghc-options="-Werror"` and `hlint src/ app/ test/` pass with `0` warnings / `0` hints (including strict-CSP checks across all routes).
