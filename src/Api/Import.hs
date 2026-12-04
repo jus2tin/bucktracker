@@ -152,7 +152,10 @@ instance
       bodyCheck () = withRequest $ \req -> do
         parsed <- liftIO (extractMultipart vaultKey opts req)
         case parsed of
-          Just result@(_, files) | length files <= maxFilesInt -> pure result
+          Just result@(_, files)
+            | length files <= maxFilesInt
+            , all (\(_, f) -> LBS.length (fileContent f) <= maxFileBytes) files ->
+                pure result
           _ ->
             delayedFailFatal
               err400
@@ -181,8 +184,8 @@ importShowFormHandler :: AppM (Html ())
 importShowFormHandler = do
   csrf <- askCsrfToken
   withConn $ \conn -> do
-    accounts <- loadImportContext conn
-    stripItems <- Db.loadAccountsStripSnapshot conn
+    (accounts, txs) <- Db.loadAccountsSnapshot conn
+    let stripItems = buildAccountsStrip accounts txs
     pure (wrapPage csrf Nothing stripItems mempty Nothing Nothing (uploadForm csrf accounts Nothing))
 
 parseStatement :: LBS.ByteString -> Either ImportParseError ParsedStatement
@@ -333,7 +336,7 @@ commitSteps csrf hx (params, _files) = do
             (ctaHtml <> nudgeHtml)
             Nothing
             (Just (summaryText imported skipped))
-            (uploadForm csrf accounts Nothing)
+            (uploadForm csrf freshAccounts Nothing)
         )
 
 -- | Whether a committed row raises Ready to Assign once written — a
