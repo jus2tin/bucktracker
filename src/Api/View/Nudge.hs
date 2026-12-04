@@ -87,9 +87,17 @@ overspendingNudgeBanner csrf ym returnTo categories mb = mapM_ oneBanner
 -- hidden @moveReturnTo@ field ('Api.Budget.moveMoneyHandler''s
 -- allowlisted redirect target); left empty for the \/budget page's
 -- own inline trigger, which just wants @#budget-content@ re-rendered
--- in place. @popoverId@ is deterministic (@"cover-cat-\<targetCid\>"@)
--- since 'targetCid' already uniquely identifies the one row this
--- could ever render on.
+-- in place. @popoverId@ is deterministic (@"cover-cat-\<targetCid\>-\<ym\>"@)
+-- — @ym@ is part of it (MOD4B-01), not just @targetCid@, because a
+-- single \/import commit can span several months
+-- ('Api.Import.touchedCategoriesByMonth'\/'Api.Import.nudgeBannerForTouchedMonth')
+-- and render one 'overspendingNudgeBanner' per touched month: were
+-- two of those months to overspend the very same category, their two
+-- @coverDrawer@s would otherwise share one @id@, and this button's
+-- @popovertarget@ on the second month's banner would open — via
+-- @getElementById@ — the *first* month's popover, submitting its
+-- stale @moveMonth@\/@moveAmount@ instead of the one actually
+-- clicked.
 --
 -- @useHx@ (UX4-01) is 'True' only for that one \/budget inline trigger
 -- ('Api.View.Budget.availableCell'): @#budget-content@, the only
@@ -114,7 +122,7 @@ coverDrawer useHx csrf ym returnTo categories rta categoryMonths targetCid amt =
       input_ [type_ "text", name_ "moveAmount", value_ (centsToEuroText amt)]
       button_ [type_ "submit", class_ "btn-sm"] "Move"
   where
-    popoverId = "cover-cat-" <> categoryIdText targetCid
+    popoverId = "cover-cat-" <> categoryIdText targetCid <> "-" <> yearMonthToText ym
     formAttrs
       | useHx = [method_ "post", action_ "/budget/move", hxPost_ "/budget/move", hxTarget_ "#budget-content", hxSwap_ "morph:outerHTML"]
       | otherwise = [method_ "post", action_ "/budget/move"]

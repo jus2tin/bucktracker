@@ -48,6 +48,15 @@ spec = withTestApp $ do
       liftIO (bodyContains "/static/pico.min.css" response `shouldBe` True)
       liftIO (bodyContainsCI "<!doctype html" response `shouldBe` True)
 
+    it "renders #accounts-strip's Reconcile disclosure as a native popover, not a legacy <details> (MOD4B-02)" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      response <- get "/transactions"
+      liftIO (bodyContains "popovertarget=\"strip-reconcile-1\"" response `shouldBe` True)
+      liftIO (bodyContains "id=\"strip-reconcile-1\" popover=\"auto\"" response `shouldBe` True)
+      liftIO (bodyContains "<details class=\"strip-reconcile-drawer\"" response `shouldBe` False)
+      liftIO (bodyContains "<details class=\"cover-drawer\"" response `shouldBe` False)
+      liftIO (bodyContains "<details class=\"rename-toggle\"" response `shouldBe` False)
+
   describe "month navigation" $ do
     it "shows the viewed month and links to the previous/next ones" $ do
       response <- get "/transactions?month=2026-06"
@@ -720,6 +729,10 @@ spec = withTestApp $ do
       response <- postHtmlFormHx "/transactions/spending" (singleLineSpending day "1" "1" "12.34")
       liftIO (bodyContains "id=\"accounts-strip\"" response `shouldBe` True)
       liftIO (bodyContains "hx-swap-oob=\"morph:outerHTML\"" response `shouldBe` True)
+      -- MOD4B-02: #cmd-palette lives in pageShell alongside <nav>,
+      -- never in an HTMX fragment response.
+      liftIO (bodyContains "id=\"cmd-palette\"" response `shouldBe` False)
+      liftIO (bodyContains "<nav" response `shouldBe` False)
 
   describe "category/status filtering (Track UX Step UX-4)" $ do
     it "?category=<id> only shows transactions with a matching split line" $ do

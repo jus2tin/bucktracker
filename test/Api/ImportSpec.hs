@@ -340,6 +340,49 @@ spec = describe "Api.Import (Track C §4.2)" $ do
         bodyContains "action=\"/budget/move\"" resp `shouldBe` True
         bodyContains "hx-post=\"/budget/move\"" resp `shouldBe` False
 
+    it "gives each month's Cover popover a distinct id when one commit overspends the same category in two months (MOD4B-01)" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        _ <- createCategoryGroup app csrf "Everyday"
+        _ <- createCategory app csrf "Groceries" "1"
+        resp <-
+          srequest'
+            app
+            ( commitRequest
+                [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf]
+                [ ("targetAccountId", "1")
+                , ("rowCount", "2")
+                , ("row0_selected", "on")
+                , ("row0_date", "2026-10-15")
+                , ("row0_amount", "-40.00")
+                , ("row0_payee", "Groceries Shop")
+                , ("row0_hash", "overspend-oct-hash")
+                , ("row0_action", "category:1")
+                , ("row0_existingId", "")
+                , ("row1_selected", "on")
+                , ("row1_date", "2026-11-15")
+                , ("row1_amount", "-50.00")
+                , ("row1_payee", "Groceries Shop")
+                , ("row1_hash", "overspend-nov-hash")
+                , ("row1_action", "category:1")
+                , ("row1_existingId", "")
+                ]
+            )
+        simpleStatus resp `shouldBe` status200
+        -- Both months overspend the same category (id 1) in one commit
+        -- (Api.Import.touchedCategoriesByMonth groups rows by month, so
+        -- commitSteps renders one overspendingNudgeBanner -> coverDrawer
+        -- per month). Each month's popover needs its own id: a shared
+        -- "cover-cat-1" would mean the second month's
+        -- popovertarget="cover-cat-1" opens the FIRST month's popover
+        -- (document.getElementById resolves to whichever one is first in
+        -- the DOM), submitting that popover's stale moveMonth/moveAmount
+        -- instead of the one the user actually clicked.
+        bodyContains "id=\"cover-cat-1-2026-10\"" resp `shouldBe` True
+        bodyContains "id=\"cover-cat-1-2026-11\"" resp `shouldBe` True
+        bodyContains "popovertarget=\"cover-cat-1-2026-10\"" resp `shouldBe` True
+        bodyContains "popovertarget=\"cover-cat-1-2026-11\"" resp `shouldBe` True
+
     it "shows no nudge when every row in the commit was a skipped duplicate (UX4-05)" $
       withRawTestApp $ \(csrf, app) -> do
         _ <- createAccount app csrf

@@ -109,6 +109,20 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
         bodyContains "onclick=" resp `shouldBe` False
         bodyContains "style=" resp `shouldBe` False
 
+  describe "Command Palette markup (MOD-4b §3.3, MOD4B-02)" $
+    it "GET /budget (full page) renders the #cmd-palette shell and the MOD-4b asset bundle exactly once" $
+      withRawTestApp $ \(_, app) -> do
+        resp <- get1 app "/budget" [hostHeader "localhost:8080"]
+        simpleStatus resp `shouldBe` status200
+        bodyContains "id=\"cmd-palette\"" resp `shouldBe` True
+        bodyContains "closedby=\"any\"" resp `shouldBe` True
+        bodyContains "id=\"cmd-palette-input\"" resp `shouldBe` True
+        bodyContains "id=\"cmd-palette-results\"" resp `shouldBe` True
+        bodyContains "id=\"cmd-palette-btn\"" resp `shouldBe` True
+        bodyContains "/static/app.min.js" resp `shouldBe` True
+        bodyContains "/static/app.min.css" resp `shouldBe` True
+        countOccurrences "id=\"cmd-palette\"" resp `shouldBe` 1
+
   describe "strict CSP compliance across every main page (Track UX Step UX-5, MOD-4a)" $
     it "renders every main page with zero inline style, zero inline event handlers, zero inline <script>, and zero interpolated x-data=\"{...\" literals" $
       withRawTestApp $ \(_, app) ->
@@ -332,6 +346,12 @@ setCookieOf = lookup "Set-Cookie" . simpleHeaders
 -- (AUDIT-06.1\/the CSP Alpine build can't evaluate one of those at
 -- all) rather than calling a pre-registered @Alpine.data(...)@
 -- factory.
+-- | How many times @needle@ occurs in @resp@'s body — e.g. confirming
+-- @#cmd-palette@ (MOD4B-02) is mounted exactly once, never duplicated
+-- by a stray fragment re-render.
+countOccurrences :: String -> SResponse -> Int
+countOccurrences needle = fromIntegral . TL.count (TL.pack needle) . TLE.decodeUtf8With TextEncodingError.lenientDecode . simpleBody
+
 assertCspClean :: SResponse -> IO ()
 assertCspClean resp = do
   bodyContains "style=\"" resp `shouldBe` False

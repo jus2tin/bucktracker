@@ -1,9 +1,10 @@
 module Api.StaticSpec (spec) where
 
 import qualified Data.ByteString.Char8 as BS8
+import qualified Data.ByteString.Lazy.Char8 as LBS8
 import Data.List (isInfixOf)
 import Network.HTTP.Types (hContentType, status200, status404)
-import Network.Wai.Test (SResponse (simpleHeaders, simpleStatus))
+import Network.Wai.Test (SResponse (simpleBody, simpleHeaders, simpleStatus))
 import Api.Setup (withTestApp)
 import Test.Hspec
 import Test.Hspec.Wai
@@ -28,9 +29,16 @@ spec = withTestApp $ do
       liftIO (simpleStatus response `shouldBe` status200)
       liftIO (contentTypeContains "javascript" response `shouldBe` True)
 
-  describe "GET /static/app.min.js" $
+  describe "GET /static/app.min.js" $ do
     it "serves our own built static JS bundle (MOD-4b)" $
       get "/static/app.min.js" `shouldRespondWith` 200
+
+    it "contains zero eval(, new Function, or innerHTML (MOD4B-02, strict CSP / safe-DOM invariant)" $ do
+      response <- get "/static/app.min.js"
+      let body = LBS8.unpack (simpleBody response)
+      liftIO ("eval(" `isInfixOf` body `shouldBe` False)
+      liftIO ("new Function" `isInfixOf` body `shouldBe` False)
+      liftIO ("innerHTML" `isInfixOf` body `shouldBe` False)
 
   describe "GET /static/app.min.css" $
     it "serves our own built static CSS bundle (MOD-4b)" $

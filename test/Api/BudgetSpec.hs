@@ -44,6 +44,11 @@ spec = withTestApp $ do
       liftIO (bodyContainsCI "<!doctype html" response `shouldBe` False)
       liftIO (bodyContains "<nav" response `shouldBe` False)
       liftIO (bodyContains "Unknown category" response `shouldBe` True)
+      -- MOD4B-02: the command palette dialog lives in Api.Html.pageShell
+      -- alongside <nav>, never in a bare #budget-content fragment -
+      -- a duplicate #cmd-palette would mean a second dialog mounted on
+      -- every HTMX swap.
+      liftIO (bodyContains "id=\"cmd-palette\"" response `shouldBe` False)
 
   describe "POST /budget/assign" $ do
     it "assigns money to a category and shows it in the table" $ do
@@ -238,6 +243,19 @@ spec = withTestApp $ do
       liftIO (bodyContains "Supermarket" response `shouldBe` True)
       liftIO (bodyContains "Groceries" response `shouldBe` False)
 
+    it "renders the rename-group/rename-category disclosures as native popovers, not legacy <details> (MOD4B-02)" $ do
+      month <- liftIO thisMonth
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", month)]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("returnMonth", month)]
+      response <- get "/budget"
+      liftIO (bodyContains "popovertarget=\"rename-group-1\"" response `shouldBe` True)
+      liftIO (bodyContains "id=\"rename-group-1\" popover=\"auto\"" response `shouldBe` True)
+      liftIO (bodyContains "popovertarget=\"rename-cat-1\"" response `shouldBe` True)
+      liftIO (bodyContains "id=\"rename-cat-1\" popover=\"auto\"" response `shouldBe` True)
+      liftIO (bodyContains "<details class=\"rename-toggle\"" response `shouldBe` False)
+      liftIO (bodyContains "<details class=\"cover-drawer\"" response `shouldBe` False)
+      liftIO (bodyContains "<details class=\"strip-reconcile-drawer\"" response `shouldBe` False)
+
     it "POST /budget/groups/:id/reorder (up/down) swaps sort_order with the active sibling" $ do
       month <- liftIO thisMonth
       _ <- postHtmlForm "/budget/groups" [("groupName", "Group A"), ("returnMonth", month)]
@@ -373,6 +391,12 @@ spec = withTestApp $ do
       -- coverDrawer is still allowed to use hx-post, since
       -- #budget-content (its swap target) actually exists here.
       liftIO (bodyContains "hx-post=\"/budget/move\"" response `shouldBe` True)
+      -- MOD4B-01/MOD4B-02: a native popover="auto" with a
+      -- deterministic, month-qualified id - never the old
+      -- <details class="cover-drawer">.
+      liftIO (bodyContains ("popovertarget=\"cover-cat-1-" <> month <> "\"") response `shouldBe` True)
+      liftIO (bodyContains ("id=\"cover-cat-1-" <> month <> "\" popover=\"auto\"") response `shouldBe` True)
+      liftIO (bodyContains "<details class=\"cover-drawer\"" response `shouldBe` False)
 
     it "marks a positive Available balance avail-pos and an exactly-zero one avail-zero" $ do
       _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
