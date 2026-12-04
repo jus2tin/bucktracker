@@ -5,10 +5,14 @@
 module Api.AssetsSpec (spec) where
 
 import Api.Assets (assetUrl, emptyAssetManifest, loadAssetManifest)
+import Control.Monad (unless)
+import Data.List (isSuffixOf, sort)
 import qualified Data.ByteString as BS
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as TextEncoding
+import qualified Data.Text.IO as TextIO
 import Domain.Import (sha256Hex)
-import System.Directory (createDirectory)
+import System.Directory (createDirectory, doesDirectoryExist, doesFileExist, listDirectory)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -67,3 +71,83 @@ spec = describe "Api.Assets (MOD-4a content-hashed static URLs)" $ do
     it "degrades to emptyAssetManifest for a staticDir that doesn't exist, rather than crashing" $ do
       manifest <- loadAssetManifest "/this/path/definitely/does/not/exist/bucktracker"
       assetUrl manifest "/static/app.css" `shouldBe` "/static/app.css"
+
+  -- * Node-free frontend bundle staleness gate (MOD-4b section 3.1 item 4)
+  describe "static/frontend.sha256 (MOD-4b Node-free staleness gate)" $
+    -- Every string a failure could print here (this description, the
+    -- expectationFailure message below) is kept plain ASCII on
+    -- purpose: hspec's own failure reporter writes straight to
+    -- stdout, which on this project's Windows CI/dev shells is not
+    -- guaranteed to be UTF-8 (app/Main.hs's own hSetEncoding only
+    -- covers the server executable, never the test binary) - a
+    -- non-ASCII failure message would otherwise crash the test
+    -- runner itself (commitBuffer: invalid argument) instead of
+    -- reporting the real failure.
+    it "matches the canonical SHA-256 of package.json/package-lock.json/frontend/ts+css/** - run npm run build if this fails" $ do
+      actual <- canonicalFrontendDigest
+      stamped <- Text.strip <$> TextIO.readFile "static/frontend.sha256"
+      unless (actual == stamped) $
+        expectationFailure
+          ( "Frontend bundle is stale - run npm run build (stamped "
+              <> Text.unpack stamped
+              <> ", computed "
+              <> Text.unpack actual
+              <> ")"
+          )
+      jsBytes <- BS.readFile "static/app.min.js"
+      cssBytes <- BS.readFile "static/app.min.css"
+      BS.null jsBytes `shouldBe` False
+      BS.null cssBytes `shouldBe` False
+
+-- | Every path 'canonicalFrontendDigest' hashes, and the order it
+-- hashes them in, must exactly mirror @frontend\/stamp.mjs@'s own
+-- @collectInputPaths@ — kept in sync by hand; a drift between the two
+-- is exactly what the test above exists to catch (just from the wrong
+-- side: a passing @npm run build@ whose Haskell twin no longer agrees
+-- with it).
+frontendInputPaths :: IO [FilePath]
+frontendInputPaths = do
+  tsFiles <- filter (".ts" `isSuffixOf`) <$> listFilesRecursive "frontend/ts"
+  cssFiles <- filter (".css" `isSuffixOf`) <$> listFilesRecursive "frontend/css"
+  hasLock <- doesFileExist "package-lock.json"
+  pure (["package.json", "frontend/stamp.mjs"] <> tsFiles <> cssFiles <> ["package-lock.json" | hasLock])
+
+listFilesRecursive :: FilePath -> IO [FilePath]
+listFilesRecursive dir = do
+  entries <- listDirectory dir
+  fmap concat (mapM step entries)
+  where
+    step entry = do
+      let full = dir </> entry
+      isDir <- doesDirectoryExist full
+      if isDir then listFilesRecursive full else pure [full]
+
+-- | Windows' own native @\\@ separators, normalized to the POSIX @\/@
+-- 'frontend\/stamp.mjs' itself always hashes — the one thing that
+-- would otherwise make this digest OS-dependent.
+toPosixPath :: FilePath -> Text.Text
+toPosixPath = Text.pack . map (\c -> if c == '\\' then '/' else c)
+
+-- | @\\r\\n@ → @\\n@ on a file's own text contents — the other half of
+-- keeping this digest OS-independent (a checkout with Git's
+-- @core.autocrlf@ on must hash identically to one without it).
+normalizeNewlines :: Text.Text -> Text.Text
+normalizeNewlines = Text.replace "\r\n" "\n"
+
+-- | One SHA-256 over every canonical input, each framed as
+-- @posixPath <> "\\0" <> decimalByteLength <> "\\0" <> normalizedBytes
+-- <> "\\0"@ (MOD-4b §3.1 item 4) — unambiguous length framing, so
+-- nothing a path or a file's own bytes could ever contain is
+-- mistakable for the boundary between entries.
+canonicalFrontendDigest :: IO Text.Text
+canonicalFrontendDigest = do
+  paths <- frontendInputPaths
+  let posixPaths = sort (map toPosixPath paths)
+  framed <- mapM frameEntry posixPaths
+  pure (sha256Hex (BS.concat framed))
+  where
+    frameEntry posixPath = do
+      raw <- BS.readFile (Text.unpack posixPath)
+      let normalized = TextEncoding.encodeUtf8 (normalizeNewlines (TextEncoding.decodeUtf8 raw))
+          lengthBytes = TextEncoding.encodeUtf8 (Text.pack (show (BS.length normalized)))
+      pure (BS.concat [TextEncoding.encodeUtf8 posixPath, "\0", lengthBytes, "\0", normalized, "\0"])

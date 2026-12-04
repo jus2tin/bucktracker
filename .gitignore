@@ -24,6 +24,11 @@ cabal.project.local~
 .HTF/
 .ghc.environment.*
 
+# Node (MOD-4b frontend build pipeline, frontend/ + package.json) —
+# node_modules is never committed; static/app.min.{js,css} and
+# static/frontend.sha256 (its own build *output*) are, deliberately.
+node_modules/
+
 # Editor / tooling
 .vscode/
 .idea/

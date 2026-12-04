@@ -29,6 +29,8 @@ import Api.Html
   , hxPostForm_
   , hxSwap_
   , hxTarget_
+  , popover_
+  , popovertarget_
   , successBanner
   , xData_
   , xModel_
@@ -241,14 +243,16 @@ groupRowActions csrf ym g
       archiveGroupButton csrf ym g.id
 
 renameGroupToggle :: CsrfToken -> YearMonth -> CategoryGroup -> Html ()
-renameGroupToggle csrf ym g =
-  details_ [class_ "rename-toggle"] $ do
-    summary_ [role_ "button", class_ "secondary outline btn-sm"] "Rename"
+renameGroupToggle csrf ym g = do
+  button_ [type_ "button", class_ "secondary outline btn-sm", popovertarget_ popoverId] "Rename"
+  div_ [id_ popoverId, popover_ "auto", class_ "rename-popover"] $ do
     let routePath = "/budget/groups/" <> categoryGroupIdText g.id <> "/rename"
     hxPostForm_ csrf routePath "#budget-content" $ do
       input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
       input_ [type_ "text", name_ "renameName", value_ g.name]
       button_ [type_ "submit", class_ "btn-sm"] "Save"
+  where
+    popoverId = "rename-group-" <> categoryGroupIdText g.id
 
 reorderGroupButton :: CsrfToken -> YearMonth -> CategoryGroupId -> ReorderDirection -> Text -> Html ()
 reorderGroupButton csrf ym gid dir label =
@@ -333,14 +337,16 @@ categoryRowActions csrf ym categories cid = case find ((== cid) . (.id)) categor
         archiveCategoryButton csrf ym cid
 
 renameCategoryToggle :: CsrfToken -> YearMonth -> Category -> Html ()
-renameCategoryToggle csrf ym cat =
-  details_ [class_ "rename-toggle"] $ do
-    summary_ [role_ "button", class_ "secondary outline btn-sm"] "Rename"
+renameCategoryToggle csrf ym cat = do
+  button_ [type_ "button", class_ "secondary outline btn-sm", popovertarget_ popoverId] "Rename"
+  div_ [id_ popoverId, popover_ "auto", class_ "rename-popover"] $ do
     let routePath = "/budget/categories/" <> categoryIdText cat.id <> "/rename"
     hxPostForm_ csrf routePath "#budget-content" $ do
       input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
       input_ [type_ "text", name_ "renameName", value_ cat.name]
       button_ [type_ "submit", class_ "btn-sm"] "Save"
+  where
+    popoverId = "rename-cat-" <> categoryIdText cat.id
 
 reorderCategoryButton :: CsrfToken -> YearMonth -> CategoryId -> ReorderDirection -> Text -> Html ()
 reorderCategoryButton csrf ym cid dir label =
@@ -368,7 +374,7 @@ archiveCategoryButton csrf ym cid =
 
 -- | Inline click-to-edit "Assigned" amount (replacing the old detached
 -- top-of-page assignment form): the Alpine @inlineAssign@ component
--- (@static/app.js@) shows the current value as plain text, reveals an
+-- (@static/app.min.js@) shows the current value as plain text, reveals an
 -- editable input on click, submits on Enter or on blur (MOD-4a:
 -- @handleBlur@ calls the same @submitEdit@ Enter does, which itself
 -- now skips the POST entirely when the value never actually changed),

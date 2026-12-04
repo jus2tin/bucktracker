@@ -27,12 +27,13 @@ data-files:
     migrations/0004_recurring_rules.sql
     migrations/0005_schema_check_constraints.sql
     migrations/0006_ux_ordering_and_reconciled_at.sql
-    static/app.css
+    static/app.min.css
     static/pico.min.css
     static/alpine-csp.min.js
-    static/app.js
+    static/app.min.js
     static/htmx.min.js
     static/idiomorph-ext.min.js
+    static/frontend.sha256
 
 source-repository head
   type: git

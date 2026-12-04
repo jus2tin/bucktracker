@@ -1,0 +1,16 @@
+/* Step UX-5's own color tokens (MOD-4b split of static/app.css): the
+   Available pills' three states (avail-pos/-zero/-neg,
+   Api.View.Budget.availableCell) and the one non-Pico warning color
+   .banner.warning needs (Pico has no semantic "warning" tone of its
+   own between its ins/del colors). light-dark() picks the right
+   warning shade for whichever of Pico's light/dark themes is active
+   without a separate prefers-color-scheme block. */
+:root {
+  --bt-avail-pos: var(--pico-ins-color);
+  --bt-avail-pos-bg: color-mix(in oklab, var(--pico-ins-color) 16%, transparent);
+  --bt-avail-zero: var(--pico-muted-color);
+  --bt-avail-zero-bg: color-mix(in oklab, var(--pico-muted-color) 14%, transparent);
+  --bt-avail-neg: var(--pico-del-color);
+  --bt-avail-neg-bg: color-mix(in oklab, var(--pico-del-color) 18%, transparent);
+  --bt-warn-color: light-dark(#9a5b00, #f0b44c);
+}

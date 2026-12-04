@@ -367,7 +367,7 @@ spec = withTestApp $ do
           ]
       response <- get "/budget"
       liftIO (bodyContains "avail-pill avail-neg" response `shouldBe` True)
-      liftIO (bodyContains "class=\"cover-drawer\"" response `shouldBe` True)
+      liftIO (bodyContains "class=\"cover-popover\"" response `shouldBe` True)
       liftIO (bodyContains "Ready to Assign (0.00)" response `shouldBe` True)
       -- UX4-01: this inline /budget trigger is the one place
       -- coverDrawer is still allowed to use hx-post, since

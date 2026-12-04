@@ -1,0 +1,8 @@
+/* Structural design tokens (MOD-4b split of static/app.css) — spacing
+   and surface tokens that don't vary between Pico's light/dark theme.
+   Color tokens that do (the Available pills, the one non-Pico warning
+   tone) live in themes.css instead. */
+:root {
+  --bt-row-pad-y: 0.4rem;
+  --bt-sticky-bg: var(--pico-background-color);
+}

@@ -58,6 +58,8 @@ import Api.Html
   , hxSwapOob_
   , hxTarget_
   , pageShell
+  , popover_
+  , popovertarget_
   , successBanner
   , xData_
   , xModel_
@@ -236,10 +238,12 @@ stripChip csrf item = div_ [class_ "strip-acc account-chip"] $ do
     toHtml (reconciledStatusText item.account.lastReconciledAt)
     when (item.unclearedCount > 0) $
       span_ [class_ "strip-uncleared-badge"] (toHtml (" " <> Text.pack (show item.unclearedCount) <> " uncleared"))
-  unless (Account.isArchived item.account) $
-    details_ [class_ "strip-reconcile-drawer"] $ do
-      summary_ [role_ "button", class_ "secondary outline btn-sm"] "Reconcile"
+  unless (Account.isArchived item.account) $ do
+    button_ [type_ "button", class_ "secondary outline btn-sm", popovertarget_ popoverId] "Reconcile"
+    div_ [id_ popoverId, popover_ "auto", class_ "strip-reconcile-popover"] $
       reconcileForm csrf "#accounts-strip" "accounts-strip" item.clearedBalance item.account
+  where
+    popoverId = "strip-reconcile-" <> accountIdText item.account.id
 
 -- | "Reconciled YYYY-MM-DD", or "Never reconciled" — see
 -- 'Domain.Account.Account''s @lastReconciledAt@ field.

@@ -1,0 +1,390 @@
+/* Shared page chrome (MOD-4b split of static/app.css): nav, banners,
+   dialogs, the persistent Accounts Strip, native popovers, and the
+   ⌘K command palette — everything that isn't specific to one page's
+   own content (see budget.css/transactions.css/charts.css for that). */
+
+/* HTMX's own boot-time indicator styles, normally injected as an
+   inline <style> (includeIndicatorStyles: true) — also blocked by a
+   strict style-src; disabled via <meta name="htmx-config"> in
+   Api.Html.pageShell, and replaced here. */
+.htmx-indicator { opacity: 0; }
+.htmx-request .htmx-indicator, .htmx-request.htmx-indicator {
+  opacity: 1;
+  transition: opacity 200ms ease-in;
+}
+
+/* For any future x-cloak use: hides an Alpine-bound element until
+   Alpine has initialized it, instead of flashing its pre-init state. */
+[x-cloak] { display: none !important; }
+
+/* Accessible, theme-aware status banners (replacing a hardcoded red/
+   green that fails contrast on Pico's dark background and relies on
+   color alone, Api.Html.errorBanner/successBanner). */
+.banner {
+  padding: 0.65rem 1rem;
+  border-radius: var(--pico-border-radius);
+  border: 1px solid var(--pico-muted-border-color);
+  border-inline-start-width: 0.25rem;
+  background-color: var(--pico-card-background-color);
+  margin-block-end: var(--pico-spacing);
+}
+.banner.error {
+  color: var(--pico-del-color);
+  border-color: var(--pico-form-element-invalid-border-color);
+  border-inline-start-color: var(--pico-del-color);
+}
+.banner.success {
+  color: var(--pico-ins-color);
+  border-color: var(--pico-form-element-valid-border-color);
+  border-inline-start-color: var(--pico-ins-color);
+}
+/* Payday Allocation CTA (Api.View.Common.paydayCtaBanner, Track UX
+   Step UX-3) — an informational nudge, not an error/success outcome,
+   so it keeps the primary color instead of either of those. */
+.banner.action {
+  color: var(--pico-primary);
+  border-inline-start-color: var(--pico-primary);
+}
+/* The Contextual Overspending Nudge (Track UX Step UX-4,
+   Api.View.Budget.overspendingNudgeBanner) — a warning, not an
+   error/success/action: nothing failed, but it's worth a glance. */
+.banner.warning {
+  color: var(--bt-warn-color);
+  border-inline-start-color: var(--bt-warn-color);
+}
+
+/* Horizontal month navigation bar on /budget and /transactions. Kept
+   as a <ul> (never a <nav>), since fragment-vs-page tests check for
+   the absence of a second <nav>. */
+ul.month-nav {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  list-style: none;
+  padding: 0;
+  margin-block: 0 var(--pico-spacing);
+}
+ul.month-nav > li {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+ul.month-nav > li:nth-child(2) {
+  font-weight: 700;
+  font-size: 1.05rem;
+  font-variant-numeric: tabular-nums;
+  min-inline-size: 5.5rem;
+  text-align: center;
+}
+ul.month-nav a {
+  display: inline-block;
+  padding: 0.3rem 0.75rem;
+  border: 1px solid var(--pico-secondary-border);
+  border-radius: var(--pico-border-radius);
+  color: var(--pico-secondary);
+  text-decoration: none;
+  font-size: 0.875rem;
+}
+ul.month-nav a:hover {
+  border-color: var(--pico-secondary-hover-border);
+  color: var(--pico-secondary-hover);
+  background-color: var(--pico-card-background-color);
+}
+
+/* Right-aligned numeric columns, with tabular figures so amounts
+   don't jitter horizontally as digits change — shared by /budget and
+   /transactions' own tables. */
+.amount {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Tighter row density and a sticky header on /budget's and
+   /transactions' own main tables (Step UX-5) — table.ledger-table on
+   both (Api.View.Budget.budgetTable, Api.View.Transactions
+   .transactionsTable). Sits inside .table-wrapper's own
+   overflow-x: auto, which is what makes "sticky to the wrapper's own
+   scroll, not the whole page" the right mental model here: real
+   page-level stickiness while scrolling the *page* past a tall table
+   would need the wrapper itself removed or made non-scrolling, which
+   isn't this ticket's scope. */
+table.ledger-table th,
+table.ledger-table td {
+  padding-block: var(--bt-row-pad-y);
+}
+table.ledger-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background-color: var(--bt-sticky-bg);
+}
+
+/* Lets a wide table scroll horizontally by keyboard or touch, instead
+   of overflowing the page, on narrow windows. */
+.table-wrapper {
+  overflow-x: auto;
+  max-inline-size: 100%;
+  margin-block-end: var(--pico-spacing);
+}
+
+/* Compact row action buttons & destructive styling — shared by every
+   page with per-row controls. */
+.btn-sm,
+details.edit-toggle > summary[role="button"].btn-sm {
+  padding: 0.25rem 0.6rem;
+  font-size: 0.8125rem;
+  line-height: 1.2;
+  inline-size: auto;
+  margin: 0;
+}
+.btn-danger {
+  --pico-color: var(--pico-del-color);
+  --pico-border-color: var(--pico-del-color);
+  color: var(--pico-del-color);
+  border-color: var(--pico-del-color);
+}
+.btn-danger:hover,
+.btn-danger:focus {
+  background-color: color-mix(in oklab, var(--pico-del-color) 14%, transparent);
+  color: var(--pico-del-color);
+  border-color: var(--pico-del-color);
+}
+td form {
+  margin: 0;
+  display: inline-block;
+}
+
+/* Consolidated <nav>'s "Tools" disclosure menu and the global
+   "+ Transaction" button (Api.Html.pageShell, Track UX Step UX-2). */
+details.nav-more {
+  display: inline-block;
+  margin: 0;
+}
+details.nav-more > summary {
+  inline-size: auto;
+}
+/* The Tools menu's own dropdown panel (Api.Html.navMoreMenu's
+   <ul>) — Pico CSS v2's .dropdown class already floats it; this just
+   makes sure it reads as a distinct surface against whatever's behind
+   it, consistent with every other floating/sticky surface here. */
+.nav-more > ul {
+  background-color: var(--pico-card-background-color);
+  border: 1px solid var(--pico-muted-border-color);
+}
+
+/* Active-page indicator in the top-level/Tools nav
+   (Api.Html.topNavLink/navMoreMenu/toolsNavLink) — aria-current="page"
+   is the WCAG-recommended hook; nav-more-active mirrors it on the
+   whole Tools menu when the active page is collapsed inside it. */
+header nav a[aria-current="page"],
+header nav details.nav-more.nav-more-active > summary {
+  font-weight: 700;
+  color: var(--pico-primary);
+  text-decoration: underline;
+  text-underline-offset: 0.3rem;
+  text-decoration-thickness: 2px;
+}
+.nav-add-tx {
+  inline-size: auto;
+  margin: 0;
+  padding: 0.35rem 0.85rem;
+  white-space: nowrap;
+}
+
+/* Persistent Accounts Strip (Api.View.Common.accountsStripAside) — an
+   <aside>, never a second <nav> (fragment-vs-page tests tell the two
+   apart by that element's absence). The <aside> itself stays
+   full-bleed (its background/border span the full viewport width, the
+   usual look for a sticky bar); the inner .container is what aligns
+   its actual content with <nav>/<main>'s own inset margins. Renders
+   with zero children (see Api.View.Common.accountsStripAsideWithBanner)
+   until there's at least one account — this rule only ever applies
+   once that inner .container actually exists. */
+#accounts-strip {
+  margin-block-end: var(--pico-spacing);
+  background-color: var(--pico-card-background-color);
+  border-block-end: 1px solid var(--pico-muted-border-color);
+}
+#accounts-strip > .container {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.25rem;
+  padding-block: 0.6rem;
+}
+.strip-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+.strip-group-label {
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--pico-muted-color);
+}
+.strip-acc {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+/* Step UX-5's own name for this same chip (.strip-acc already carries
+   it above — both classes sit on the one element, see
+   Api.View.Common.stripChip) — a light compact-card treatment so each
+   account reads as its own distinct chip inside the strip, instead of
+   floating directly on its background. */
+.account-chip {
+  padding: 0.3rem 0.6rem;
+  border-radius: var(--pico-border-radius);
+  background-color: var(--pico-card-background-color);
+}
+.strip-acc-balance {
+  font-variant-numeric: tabular-nums;
+}
+.strip-acc-link {
+  display: inline-flex;
+  gap: 0.4rem;
+  text-decoration: none;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.strip-acc-meta {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--pico-muted-color);
+  white-space: nowrap;
+}
+.strip-uncleared-badge {
+  color: var(--pico-primary);
+}
+
+/* Global "+ Transaction" dialog (Api.Html.globalTxDialog, Track UX
+   Step UX-2) — Pico v2 styles a <dialog> as a centered modal card only
+   when its content sits inside a direct <article> child
+   (dialog > article); without it, <dialog> renders as a bare, unstyled
+   box with no backdrop. Just enough here on top of that to position
+   the card's own header/close button. */
+dialog.quick-tx-dialog > article > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-block-end: var(--pico-spacing);
+}
+.close-dialog {
+  inline-size: auto;
+  margin: 0;
+  padding: 0.2rem 0.6rem;
+  background: none;
+  border: none;
+  font-size: 1.1rem;
+  line-height: 1;
+  color: var(--pico-muted-color);
+}
+.close-dialog:hover,
+.close-dialog:focus {
+  color: var(--pico-color);
+  background: none;
+}
+
+/* Native popover="auto" action disclosures (MOD-4b §3.2, replacing
+   .cover-drawer/.rename-toggle/.strip-reconcile-drawer's old
+   <details>-based versions): a top-layer element by definition never
+   affects the layout of the column/row it's anchored to, which is the
+   whole point of the move — unlike a <details>, opening one of these
+   can never inflate a numeric table cell's column width.
+
+   Chrome's CSS Anchor Positioning gives a popover shown via its own
+   popovertarget relationship an *implicit* anchor to the button that
+   opened it (no anchor-name/position-anchor wiring needed) — so
+   position-area alone is enough to park it just under that button.
+   Elsewhere (no Anchor Positioning support yet), position-area is
+   simply ignored and the UA's own default popover placement applies
+   instead: still fully functional (opens, focuses, light-dismisses),
+   just not anchored to the trigger — the same progressive-enhancement
+   shape as every other native API this app already leans on. */
+[popover] {
+  position: fixed;
+  position-area: bottom span-left;
+  margin-block-start: 0.35rem;
+  padding: 0.75rem;
+  border: 1px solid var(--pico-muted-border-color);
+  border-radius: var(--pico-border-radius);
+  background-color: var(--pico-card-background-color);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  min-inline-size: 14rem;
+}
+.cover-popover > form,
+.rename-popover > form,
+.strip-reconcile-popover > form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+}
+.rename-popover input[type="text"] {
+  inline-size: 10rem;
+  margin: 0;
+  padding: 0.2rem 0.45rem;
+  height: auto;
+}
+
+/* Global ⌘K / Ctrl+K command palette (Api.Html's <dialog
+   id="cmd-palette">, MOD-4b §3.3 — frontend/ts/command-palette.ts
+   owns its behavior). Same dialog > article card shape as
+   dialog.quick-tx-dialog above, reused rather than duplicated. */
+#cmd-palette-btn kbd {
+  margin-inline-start: 0.35rem;
+}
+dialog.cmd-palette {
+  inline-size: min(34rem, 92vw);
+}
+dialog.cmd-palette > article {
+  padding: 0;
+  overflow: hidden;
+}
+dialog.cmd-palette > article > header {
+  padding: 0.75rem 1rem;
+  margin: 0;
+  border-block-end: 1px solid var(--pico-muted-border-color);
+}
+#cmd-palette-input {
+  margin: 0;
+}
+#cmd-palette-results {
+  list-style: none;
+  margin: 0;
+  padding: 0.35rem;
+  max-block-size: 60vh;
+  overflow-y: auto;
+}
+#cmd-palette-results > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: var(--pico-border-radius);
+  cursor: pointer;
+}
+#cmd-palette-results > li.cmd-palette-active {
+  background-color: color-mix(in oklab, var(--pico-primary) 14%, transparent);
+}
+.cmd-palette-hint {
+  font-size: 0.78rem;
+  color: var(--pico-muted-color);
+  white-space: nowrap;
+}
+
+/* Inline reconcile row on /accounts and the persistent Accounts Strip
+   (Api.View.Common.reconcileForm). */
+.reconcile-inline {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.reconcile-inline input {
+  margin-block-end: 0;
+}

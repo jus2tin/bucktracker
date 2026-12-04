@@ -1,0 +1,135 @@
+/* /budget-specific styling (MOD-4b split of static/app.css). */
+
+/* Sticky Ready to Assign bar on /budget (Api.View.Budget.rtaBar, Track
+   UX Step UX-3) — replaces the old, static .rta-banner. Color/border
+   vary by state (positive/zero/overassigned) so the state reads at a
+   glance without relying on color alone (WCAG 1.4.1). */
+.rta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.6rem 1rem;
+  border: 1px solid var(--pico-muted-border-color);
+  border-inline-start-width: 0.25rem;
+  border-radius: var(--pico-border-radius);
+  background-color: var(--bt-sticky-bg);
+  margin-block-end: var(--pico-spacing);
+  font-variant-numeric: tabular-nums;
+  /* Step UX-5: stays visible above a long /budget table as it scrolls,
+     same reasoning as table.ledger-table's own sticky thead th
+     (layout.css) — one above the other (z-index 3 vs. 2), since the
+     table's sticky header scrolls in underneath it. */
+  position: sticky;
+  top: 0;
+  z-index: 3;
+}
+.rta-bar-label {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.rta-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+.rta-positive {
+  border-inline-start-color: var(--pico-primary);
+}
+.rta-zero {
+  border-inline-start-color: var(--pico-ins-color);
+}
+.rta-overassigned {
+  border-inline-start-color: var(--pico-del-color);
+  color: var(--pico-del-color);
+}
+
+/* Inline category/group management drawer on /budget (Track UX Step
+   UX-3) — collapsed by default, same shape as the /transactions entry
+   drawers. */
+details.manage-categories-drawer {
+  margin-block-end: var(--pico-spacing);
+}
+.archived-categories {
+  margin-block-start: 0.75rem;
+}
+.archived-categories-label {
+  font-size: 0.82rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--pico-muted-color);
+  margin-block-end: 0.4rem;
+}
+.archived-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.3rem 0;
+  border-block-end: 1px solid var(--pico-muted-border-color);
+}
+
+/* Category-group section headings on /budget. */
+.group-header th {
+  background-color: var(--pico-card-sectioning-background-color);
+  font-size: 0.82rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--pico-muted-color);
+}
+
+/* The /budget "Available" column's three states (Track UX Step UX-4/
+   UX-5, Api.View.Budget.availableCell) — a pill instead of plain text
+   so positive/zero/negative read at a glance, not just by (easy to
+   miss, and WCAG 1.4.1-unfriendly on its own) color alone. */
+.avail-pill {
+  display: inline-block;
+  padding: 0.12rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.avail-pos {
+  color: var(--bt-avail-pos);
+  background-color: var(--bt-avail-pos-bg);
+}
+.avail-zero {
+  color: var(--bt-avail-zero);
+  background-color: var(--bt-avail-zero-bg);
+}
+.avail-neg {
+  color: var(--bt-avail-neg);
+  background-color: var(--bt-avail-neg-bg);
+}
+
+/* Inline click-to-edit "Assigned" cell on /budget
+   (Api.Budget.assignedCell). */
+.inline-assign-display {
+  cursor: pointer;
+  border-block-end: 1px dashed var(--pico-muted-color);
+  padding: 0.1rem 0.25rem;
+}
+.inline-assign-input {
+  inline-size: 7rem;
+  text-align: right;
+  padding: 0.2rem 0.45rem;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  height: auto;
+}
+
+/* Clickable, non-zero "Activity" deep-link to /transactions?category=
+   ...&month=... (Api.View.Budget) — reads as a link (underline only
+   on hover/focus, to stay quiet in a dense numeric column) while
+   keeping the column's own tabular-number alignment. */
+.activity-link {
+  color: inherit;
+  text-decoration: none;
+  font-variant-numeric: tabular-nums;
+}
+.activity-link:hover,
+.activity-link:focus {
+  text-decoration: underline;
+}

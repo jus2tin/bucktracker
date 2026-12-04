@@ -19,7 +19,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Lucid
 
-import Api.Html (csrfForm_, hxPost_, hxSwap_, hxTarget_)
+import Api.Html (csrfForm_, hxPost_, hxSwap_, hxTarget_, popover_, popovertarget_)
 import Api.Middleware (CsrfToken)
 import Api.Money (centsToEuroText)
 import Api.View.Common (categoryIdText)
@@ -76,15 +76,20 @@ overspendingNudgeBanner csrf ym returnTo categories mb = mapM_ oneBanner
         p_ (toHtml (cat.name <> " is overspent by " <> centsToEuroText (negateCents avail)))
         coverDrawer False csrf ym returnTo categories mb.readyToAssign mb.categoryMonths cat.id (negateCents avail)
 
--- | "Cover from another category" (Track UX Step UX-4): a collapsed
--- @\<details\>@ so it never competes with the figure it sits beside,
--- opening onto a small form posting straight to @POST \/budget\/move@
--- — pre-filled with @amt@ (the exact shortfall) and @targetCid@,
--- offering every source 'moveFromOptions' lists. @returnTo@, when
--- non-empty, becomes the hidden @moveReturnTo@ field
--- ('Api.Budget.moveMoneyHandler''s allowlisted redirect target); left
--- empty for the \/budget page's own inline trigger, which just wants
--- @#budget-content@ re-rendered in place.
+-- | "Cover from another category" (Track UX Step UX-4): a native
+-- @popover="auto"@ (MOD-4b §3.2, replacing the old collapsed
+-- @\<details\>@) so it never competes with the figure it sits beside,
+-- and — being a top-layer element — can never inflate the numeric
+-- column it's anchored to just by opening. Opens onto a small form
+-- posting straight to @POST \/budget\/move@ — pre-filled with @amt@
+-- (the exact shortfall) and @targetCid@, offering every source
+-- 'moveFromOptions' lists. @returnTo@, when non-empty, becomes the
+-- hidden @moveReturnTo@ field ('Api.Budget.moveMoneyHandler''s
+-- allowlisted redirect target); left empty for the \/budget page's
+-- own inline trigger, which just wants @#budget-content@ re-rendered
+-- in place. @popoverId@ is deterministic (@"cover-cat-\<targetCid\>"@)
+-- since 'targetCid' already uniquely identifies the one row this
+-- could ever render on.
 --
 -- @useHx@ (UX4-01) is 'True' only for that one \/budget inline trigger
 -- ('Api.View.Budget.availableCell'): @#budget-content@, the only
@@ -98,9 +103,9 @@ overspendingNudgeBanner csrf ym returnTo categories mb = mapM_ oneBanner
 -- \/budget page — never an HTMX swap into a target\/page that was
 -- never there.
 coverDrawer :: Bool -> CsrfToken -> YearMonth -> Text -> [Category] -> Cents -> [CategoryMonth] -> CategoryId -> Cents -> Html ()
-coverDrawer useHx csrf ym returnTo categories rta categoryMonths targetCid amt =
-  details_ [class_ "cover-drawer"] $ do
-    summary_ [role_ "button", class_ "secondary outline btn-sm"] "Cover from another category"
+coverDrawer useHx csrf ym returnTo categories rta categoryMonths targetCid amt = do
+  button_ [type_ "button", class_ "secondary outline btn-sm", popovertarget_ popoverId] "Cover from another category"
+  div_ [id_ popoverId, popover_ "auto", class_ "cover-popover"] $
     csrfForm_ csrf formAttrs $ do
       input_ [type_ "hidden", name_ "moveToCategoryId", value_ (categoryIdText targetCid)]
       input_ [type_ "hidden", name_ "moveMonth", value_ (yearMonthToText ym)]
@@ -109,6 +114,7 @@ coverDrawer useHx csrf ym returnTo categories rta categoryMonths targetCid amt =
       input_ [type_ "text", name_ "moveAmount", value_ (centsToEuroText amt)]
       button_ [type_ "submit", class_ "btn-sm"] "Move"
   where
+    popoverId = "cover-cat-" <> categoryIdText targetCid
     formAttrs
       | useHx = [method_ "post", action_ "/budget/move", hxPost_ "/budget/move", hxTarget_ "#budget-content", hxSwap_ "morph:outerHTML"]
       | otherwise = [method_ "post", action_ "/budget/move"]

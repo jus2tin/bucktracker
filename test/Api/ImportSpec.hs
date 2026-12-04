@@ -332,7 +332,7 @@ spec = describe "Api.Import (Track C §4.2)" $ do
         simpleStatus resp `shouldBe` status200
         bodyContains "class=\"banner warning\"" resp `shouldBe` True
         bodyContains "Groceries is overspent by 40.00" resp `shouldBe` True
-        bodyContains "class=\"cover-drawer\"" resp `shouldBe` True
+        bodyContains "class=\"cover-popover\"" resp `shouldBe` True
         -- UX4-01: /import has no #budget-content element either — this
         -- drawer must be a plain, non-HTMX fallback form (a real
         -- browser POST landing on a full /budget page), never an

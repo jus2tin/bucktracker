@@ -1,0 +1,237 @@
+/* /transactions-specific styling (MOD-4b split of static/app.css),
+   plus the closely-related Import Preview table's own duplicate-row
+   treatment. */
+
+/* Horizontal quick-entry toolbar on /transactions (New Expense / New
+   Inflow / New Transfer), replacing three full-width stacked
+   accordions. */
+.entry-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: flex-start;
+  margin-block-end: var(--pico-spacing);
+}
+details.entry-drawer {
+  margin: 0;
+}
+details.entry-drawer[open] {
+  flex: 1 1 100%;
+}
+details.entry-drawer > summary[role="button"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  inline-size: auto;
+  margin: 0;
+  padding: 0.4rem 0.85rem;
+  font-size: 0.875rem;
+}
+details.entry-drawer > summary::after,
+details.edit-toggle > summary::after {
+  float: none;
+  display: inline-block;
+  margin-inline-start: 0.2rem;
+}
+details.entry-drawer > form {
+  margin-block: 0.6rem 0;
+  padding: 1rem;
+  background-color: var(--pico-card-background-color);
+  border: 1px solid var(--pico-muted-border-color);
+  border-radius: var(--pico-border-radius);
+}
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.75rem;
+  align-items: end;
+  margin-block-end: 0.75rem;
+}
+.form-grid input,
+.form-grid select,
+.form-grid button,
+.split-line input,
+.split-line select,
+.split-line button {
+  margin-block-end: 0;
+}
+.split-line {
+  display: grid;
+  grid-template-columns: minmax(10rem, 1fr) 11rem auto;
+  gap: 0.5rem;
+  align-items: center;
+  margin-block-end: 0.5rem;
+}
+
+/* Consolidated trailing actions column on /transactions, and the
+   full-width sub-row edit panel it reveals purely via CSS. */
+tr.tx-edit-row {
+  display: none;
+}
+tr.tx-row:has(details.edit-toggle[open]) + tr.tx-edit-row {
+  display: table-row;
+}
+.edit-panel {
+  padding: 0.9rem 1rem;
+  background-color: var(--pico-card-background-color);
+  border: 1px solid var(--pico-muted-border-color);
+  border-radius: var(--pico-border-radius);
+}
+.edit-panel form {
+  display: block;
+  margin: 0;
+}
+.actions-col,
+.actions-cell {
+  text-align: right;
+  white-space: nowrap;
+}
+.row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.35rem;
+}
+/* Progressive disclosure (Step UX-5): a row's own trailing actions
+   stay faint until that row (or one of its own controls) actually has
+   attention — :focus-within/:hover cover mouse & keyboard, :has(details
+   [open]) keeps a row's actions visible while its own edit-toggle
+   panel is open (not just while the cursor happens to still be over
+   the row), and the touch/no-hover media query keeps them always at
+   full opacity for a touchscreen, which has no hover state to reveal
+   them with at all. */
+tr .row-actions {
+  opacity: 0.25;
+  transition: opacity 120ms ease;
+}
+tr:hover .row-actions,
+tr:focus-within .row-actions,
+tr:has(details[open]) .row-actions {
+  opacity: 1;
+}
+@media (hover: none) {
+  tr .row-actions {
+    opacity: 1;
+  }
+}
+details.edit-toggle {
+  display: inline-block;
+  margin: 0;
+}
+
+/* Edit > disclosure button polish: unreset the <details>/<summary> chrome,
+   cap Pico's 1.5rem ::after chevron box to fit .btn-sm, and stop the
+   mouse-click :focus ring from double-framing the button (see
+   docs/phases/track-c-abn-amro-import-spec.md §4.3). */
+details.entry-drawer,
+details.edit-toggle {
+  border: 0;
+  outline: 0;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+}
+details.edit-toggle > summary[role="button"].btn-sm {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem 0.6rem;
+  font-size: 0.8125rem;
+  line-height: 1.2;
+  inline-size: auto;
+  margin: 0;
+}
+details.edit-toggle > summary[role="button"]::after {
+  width: 0.85em;
+  height: 0.85em;
+  flex-shrink: 0;
+  margin-inline-start: 0.1rem;
+  background-position: center;
+  background-size: 0.85em auto;
+}
+details.edit-toggle > summary[role="button"]:focus:not(:focus-visible),
+details.entry-drawer > summary[role="button"]:focus:not(:focus-visible) {
+  --pico-box-shadow: none;
+  box-shadow: none;
+}
+details.edit-toggle > summary[role="button"].outline.secondary:focus:not(:focus-visible):not(:hover),
+details.entry-drawer > summary[role="button"].outline.secondary:focus:not(:focus-visible):not(:hover) {
+  --pico-color: var(--pico-secondary);
+  --pico-border-color: var(--pico-secondary);
+}
+details.entry-drawer > summary[role="button"].outline:not(.secondary):focus:not(:focus-visible):not(:hover) {
+  --pico-color: var(--pico-primary);
+  --pico-border-color: var(--pico-primary);
+}
+details.edit-toggle > summary[role="button"]:focus-visible,
+details.entry-drawer > summary[role="button"]:focus-visible {
+  --pico-box-shadow: none;
+  box-shadow: none;
+  outline: 2px solid CanvasText;
+  outline-offset: 2px;
+}
+
+/* The "Daily Check-In Triage" bar on /transactions (Track UX Step
+   UX-4, Api.View.Transactions.triageBar/triagePill) — a row of
+   actionable pill links, styled distinctly per modifier
+   (triage-uncleared/-overspent/-rta) so each reads as its own kind of
+   thing rather than three identical gray chips. */
+.triage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block-end: var(--pico-spacing);
+}
+.triage-pill {
+  display: inline-block;
+  padding: 0.25rem 0.65rem;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-decoration: none;
+  font-variant-numeric: tabular-nums;
+}
+.triage-uncleared {
+  color: var(--pico-primary);
+  background-color: color-mix(in oklab, var(--pico-primary) 14%, transparent);
+}
+.triage-overspent {
+  color: var(--bt-avail-neg);
+  background-color: var(--bt-avail-neg-bg);
+}
+.triage-rta {
+  color: var(--bt-avail-pos);
+  background-color: var(--bt-avail-pos-bg);
+}
+
+/* Transaction clear/reconcile status pill (Api.View.Transactions
+   .statusBadge) — three states, distinguished by more than color
+   alone (WCAG 1.4.1): uncleared leans on Pico's primary, cleared on
+   its "ins" tone, reconciled on muted (already settled, nothing left
+   to watch). */
+.status-badge {
+  display: inline-block;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.status-uncleared {
+  background-color: color-mix(in oklab, var(--pico-primary) 16%, transparent);
+  color: var(--pico-primary);
+}
+.status-cleared {
+  background-color: var(--bt-avail-pos-bg);
+  color: var(--bt-avail-pos);
+}
+.status-reconciled {
+  background-color: color-mix(in oklab, var(--pico-muted-color) 16%, transparent);
+  color: var(--pico-muted-color);
+}
+
+/* Already-imported duplicate rows in the Import Preview table
+   (Api.View.Import.previewTable) — recede visually below the
+   actionable, still-selectable rows above them. */
+.import-row-duplicate {
+  opacity: 0.58;
+}
