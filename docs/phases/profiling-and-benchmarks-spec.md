@@ -96,15 +96,23 @@ Generate reproducible (`mkStdGen 42`, zero QuickCheck randomness jitter) multi-y
 - **Large (10 years):** 12 accounts, 12 groups, 50 categories, 6,000 assignments, **50,000 transactions** (~68,000 lines).
 
 ### 4.2 Benchmark Targets & Performance Budgets (`package.yaml` `benchmarks:`)
-Add a `benchmarks: bucktracker-bench:` section in `package.yaml` (`main: Main.hs`, `source-dirs: bench`, `ghc-options: [-threaded, -rtsopts, '"-with-rtsopts=-N -T -A32m -qn4"']`, `dependencies: [bucktracker, tasty-bench, deepseq, random, temporary, sqlite-simple, time, containers, bytestring, lucid]` — zero new library or executable dependencies!):
+Add a `benchmarks: bucktracker-bench:` section in `package.yaml` (`main: Main.hs`, `source-dirs: bench`, `ghc-options: [-threaded, -rtsopts, '"-with-rtsopts=-N -T -A32m -qn4"']`, `dependencies: [bucktracker, tasty-bench, deepseq, random, temporary, sqlite-simple, time, containers, bytestring, lucid, wai, wai-extra, http-types, vault]` — zero new library or executable dependencies!):
 1. **Pure Domain Benchmarks (In-Memory `[Transaction]`):**
    - `Domain.Budget.rolloverMonths` (1y / 5y / 10y): target **< 8 ms** and **< 12 MiB** allocated at 50,000 transactions.
    - `Domain.Report.buildNetWorthSeries` + `buildSpendingBreakdown` + `buildCashFlowSeries` (10y): target **< 6 ms** at 50,000 transactions.
    - `Domain.Import.Camt053.parseCamt053` & `AbnTab.parseAbnTab` (500-entry synthetic statement): target **< 4 ms**.
-2. **End-to-End SQLite WAL Snapshot Benchmarks (Temp File DB):**
+2. **End-to-End SQLite WAL Snapshot + HTTP/Lucid/`gzip` Benchmarks (Temp File DB):**
    - `Db.Budget.loadBudgetHistory` + Lucid `budgetContent` render at 50,000 transactions (measured and reported as current baseline).
+   - **End-to-End WAI `Api.application` (`GET /budget` & `GET /reports` with `Accept-Encoding: gzip` at 15k/50k transactions):** times full SQLite query plans, category/recurring evaluation, Lucid HTML serialization, and `gzip` compression, forcing the complete compressed response body (`LBS.length` via `nfIO`) and reporting payload byte sizes alongside latency.
    - `Db.Import.commitImportBatch` (500-row batch commit): target **< 25 ms**.
    - `Db.Import.classifyDuplicates` (500 rows against 50,000 existing rows): target **< 10 ms**.
+
+### 4.3 Benchmark Honesty & Anti-Gaming Guardrails
+1. **Pinned Realistic Scale:** Always benchmark against the fixed 1y (`2k`), 5y (`15k`), and 10y (`50k` transactions, 30–50 categories + recurring rules) datasets in `BenchWorld.hs` — never 10-row toy SQLite DBs where $O(n^2)$ queries hide.
+2. **Full-Stack HTTP + Lucid + `gzip` Coverage:** Never benchmark pure domain folds alone; keep the end-to-end `Api.application` (`GET /budget` / `GET /reports`, `Accept-Encoding: gzip`) benchmarks in `bench/Main.hs` so SQLite plans, Lucid rendering, and `gzip` payload size stay covered.
+3. **Prevent Dead-Code Elimination & CAF Memoization:** Force every benchmark result with `nf` / `nfIO` (evaluating `NFData` or strict `Int64`/`BS.ByteString` byte lengths — never bare `whnf` on lazy lists or unrendered `Html ()` thunks) and pass inputs as arguments (`nf f input`, never closed-over top-level CAFs).
+4. **Optimization PR Gate (`GEMINI.md` §6 / `CLAUDE.md`):** Any optimization PR is rejected unless both `stack test --fast --ghc-options="-Werror"` passes (all sealed smart-constructor invariants and exact integer-cent math preserved) and `stack bench` demonstrates a statistically significant improvement (no trading correctness or clarity for ~2% noise).
+5. **No Cargo-Cult Pragmas (`-ddump-simpl` / `+RTS -T` Allocated Bytes):** Every new performance pragma (`INLINE`, `INLINABLE`, `SPECIALIZE`, `UNPACK`) must be justified with either `-ddump-simpl` (GHC Core showing the intended unboxing/specialization/inlining) or concrete `tasty-bench` allocation metrics (`+RTS -T` allocated bytes, not wall-clock nanoseconds alone). Any pragma that does not measurably cut heap allocations or runtime on the benchmark must be rejected/removed.
 
 ---
 

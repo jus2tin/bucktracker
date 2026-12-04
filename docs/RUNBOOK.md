@@ -176,3 +176,20 @@ To verify that register, import-dedup, and split-line queries hit covering/compo
 ```powershell
 sqlite3 "$env:APPDATA\bucktracker\bucktracker.db" "EXPLAIN QUERY PLAN SELECT id, account_id, date FROM transactions WHERE account_id = 1 ORDER BY date DESC, id DESC;"
 ```
+- Automated regression checks for all 6 hot-path queries live in `test/Db/QueryPlanSpec.hs` (run automatically on every `stack test`).
+
+### 5.3 Opt-In Slow-Query Tracing (`BUCKTRACKER_SQL_TRACE_MS`)
+To log slow SQL statement templates to `stderr` in local development (defaults to unset/off with zero overhead; **never** logs bind parameter values or PII):
+```powershell
+$env:BUCKTRACKER_SQL_TRACE_MS = "5"
+stack run
+```
+
+### 5.4 Running the 10-Year Synthetic Benchmarks (`stack bench`)
+`bucktracker-bench` (`bench/Main.hs`) prints Unicode units (`μs`) via `tasty-bench`. On Windows, ensure your console codepage/output encoding is UTF-8 first so Stack's output relay never crashes on `μ`:
+```powershell
+chcp 65001
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+stack bench
+```
+*(To capture a GHC eventlog from the server executable: `stack exec bucktracker-exe -- +RTS -l -RTS` writes `bucktracker-exe.eventlog` with `Infra.Trace.withSpanIO` DB markers for ThreadScope / `eventlog2html`.)*
