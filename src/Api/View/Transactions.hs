@@ -258,7 +258,7 @@ clearButton csrf tx
              , class_ "secondary outline btn-sm"
              , hxPost_ routePath
              , hxTarget_ "#transactions-content"
-             , hxSwap_ "outerHTML"
+             , hxSwap_ "morph:outerHTML"
              ]
              (if tx.status == Uncleared then "Clear" else "Unclear")
 
@@ -314,7 +314,7 @@ deleteButton csrf allTxsInMonth tx
              , class_ "outline btn-sm btn-danger"
              , hxPost_ routePath
              , hxTarget_ "#transactions-content"
-             , hxSwap_ "outerHTML"
+             , hxSwap_ "morph:outerHTML"
              , hxConfirm_ "Delete this transaction? This cannot be undone."
              ]
              "Delete"

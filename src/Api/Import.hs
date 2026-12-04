@@ -70,10 +70,11 @@ import Servant hiding (Param)
 import Servant.HTML.Lucid (HTML)
 import Servant.Server.Internal (DelayedIO, addBodyCheck, delayedFailFatal, withRequest)
 
+import Api.Assets (AssetManifest)
 import Api.Error (domainErrorText)
 import Api.Form (hoistMaybe, parsePositiveAccountId)
 import Api.Import.Form (invalidRowsMessage, lookupAccount, lookupParam, parseIntParam, resolveCommitRow)
-import Api.Monad (AppM, askCsrfToken, localToday, withConn)
+import Api.Monad (AppM, askAssetManifest, askCsrfToken, localToday, withConn)
 import Api.Nudge (overspendingBannerFor)
 import Api.View.Nudge (paydayCtaIfPositive)
 import Api.View.Import (previewTable, uploadForm, wrapPage)
@@ -183,10 +184,11 @@ extractMultipart key opts req = case Vault.lookup key (vault req) of
 importShowFormHandler :: AppM (Html ())
 importShowFormHandler = do
   csrf <- askCsrfToken
+  manifest <- askAssetManifest
   withConn $ \conn -> do
     (accounts, txs) <- Db.loadAccountsSnapshot conn
     let stripItems = buildAccountsStrip accounts txs
-    pure (wrapPage csrf Nothing stripItems mempty Nothing Nothing (uploadForm csrf accounts Nothing))
+    pure (wrapPage manifest csrf Nothing stripItems mempty Nothing Nothing (uploadForm csrf accounts Nothing))
 
 parseStatement :: LBS.ByteString -> Either ImportParseError ParsedStatement
 parseStatement bytes
@@ -219,17 +221,18 @@ ibanConflict acc stmt = do
 importPreviewHandler :: Maybe Text -> ([Param], [File LBS.ByteString]) -> AppM (Html ())
 importPreviewHandler hx multipart = do
   csrf <- askCsrfToken
-  either id id <$> runExceptT (previewSteps csrf hx multipart)
+  manifest <- askAssetManifest
+  either id id <$> runExceptT (previewSteps manifest csrf hx multipart)
 
 -- | 'importPreviewHandler''s body, as a flat early-exit chain — see the
 -- module header. Never writes anything (the module header's own
 -- "stateless... preview, never writes"), so @stripItems@ fetched once
 -- up front stays accurate for every branch here.
-previewSteps :: CsrfToken -> Maybe Text -> ([Param], [File LBS.ByteString]) -> ExceptT (Html ()) AppM (Html ())
-previewSteps csrf hx (params, files) = do
+previewSteps :: AssetManifest -> CsrfToken -> Maybe Text -> ([Param], [File LBS.ByteString]) -> ExceptT (Html ()) AppM (Html ())
+previewSteps manifest csrf hx (params, files) = do
   (accounts, stripItems) <- lift (withConn (\conn -> (,) <$> loadImportContext conn <*> Db.loadAccountsStripSnapshot conn))
-  let errorForm msg = wrapPage csrf hx stripItems mempty msg Nothing (uploadForm csrf accounts Nothing)
-      reparseErrorPage parseErr = wrapPage csrf hx stripItems mempty Nothing Nothing (uploadForm csrf accounts (Just parseErr))
+  let errorForm msg = wrapPage manifest csrf hx stripItems mempty msg Nothing (uploadForm csrf accounts Nothing)
+      reparseErrorPage parseErr = wrapPage manifest csrf hx stripItems mempty Nothing Nothing (uploadForm csrf accounts (Just parseErr))
   aid <- hoistMaybe (errorForm (Just "Choose a target account.")) (lookupParam "targetAccountId" params >>= parsePositiveAccountId)
   acc <- hoistMaybe (errorForm (Just "Choose a target account.")) (lookupAccount aid accounts)
   when (isArchived acc) (throwError (errorForm (Just "This account is archived and can no longer receive imports.")))
@@ -239,14 +242,15 @@ previewSteps csrf hx (params, files) = do
     Just msg -> throwError (errorForm (Just msg))
     Nothing -> do
       (categories, classified) <- lift (withConn (\conn -> preparePreview conn aid stmt.rows))
-      pure (wrapPage csrf hx stripItems mempty Nothing Nothing (previewTable csrf acc accounts categories classified))
+      pure (wrapPage manifest csrf hx stripItems mempty Nothing Nothing (previewTable csrf acc accounts categories classified))
 
 -- * POST /import/commit
 
 importCommitHandler :: Maybe Text -> ([Param], [File LBS.ByteString]) -> AppM (Html ())
 importCommitHandler hx multipart = do
   csrf <- askCsrfToken
-  outcome <- runExceptT (commitSteps csrf hx multipart)
+  manifest <- askAssetManifest
+  outcome <- runExceptT (commitSteps manifest csrf hx multipart)
   case outcome of
     Right html -> pure html
     Left (200, html) -> pure html
@@ -272,11 +276,11 @@ importCommitHandler hx multipart = do
 -- already need, MOD-3b — matching 'Api.Transactions') after
 -- 'commitImportBatch' actually runs, since that's the one path here
 -- that changes account balances.
-commitSteps :: CsrfToken -> Maybe Text -> ([Param], [File LBS.ByteString]) -> ExceptT (Int, Html ()) AppM (Html ())
-commitSteps csrf hx (params, _files) = do
+commitSteps :: AssetManifest -> CsrfToken -> Maybe Text -> ([Param], [File LBS.ByteString]) -> ExceptT (Int, Html ()) AppM (Html ())
+commitSteps manifest csrf hx (params, _files) = do
   (accounts, categories, stripItems) <-
     lift (withConn (\conn -> (,,) <$> loadImportContext conn <*> Db.listCategories conn <*> Db.loadAccountsStripSnapshot conn))
-  let errorForm msg = wrapPage csrf hx stripItems mempty msg Nothing (uploadForm csrf accounts Nothing)
+  let errorForm msg = wrapPage manifest csrf hx stripItems mempty msg Nothing (uploadForm csrf accounts Nothing)
       invalidSubmission = (200, errorForm (Just "Invalid import submission."))
   aid <- maybe (throwError invalidSubmission) pure (lookupParam "targetAccountId" params >>= parsePositiveAccountId)
   rowCount <- maybe (throwError invalidSubmission) pure (lookupParam "rowCount" params >>= parseIntParam)
@@ -330,6 +334,7 @@ commitSteps csrf hx (params, _files) = do
           nudgeHtml = foldMap (nudgeBannerForTouchedMonth csrf budgetCategories budgets) touchedByMonth
       pure
         ( wrapPage
+            manifest
             csrf
             hx
             freshStripItems

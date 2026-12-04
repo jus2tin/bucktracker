@@ -15,7 +15,7 @@ import Data.Text (Text)
 import Servant
 import Servant.HTML.Lucid (HTML)
 
-import Api.Monad (AppM, askCsrfToken, db, resolveViewedMonth, withConnEnv)
+import Api.Monad (AppM, askAssetManifest, askCsrfToken, db, resolveViewedMonth, withConnEnv)
 import Api.View.Common (pageWithStrip)
 import Api.View.Reports (ReportsPageView (..), reportsContent)
 import qualified Db.Budget as Db
@@ -51,6 +51,7 @@ reportsServer = reportsHandler
 reportsHandler :: Maybe Text -> Maybe Text -> Maybe Text -> AppM (Html ())
 reportsHandler monthParam rangeParam excludeOpeningParam = withConnEnv $ do
   csrf <- askCsrfToken
+  manifest <- askAssetManifest
   ym <- resolveViewedMonth monthParam
   let range = parseRange rangeParam
       excludeOpening = parseExcludeOpening excludeOpeningParam
@@ -62,7 +63,7 @@ reportsHandler monthParam rangeParam excludeOpeningParam = withConnEnv $ do
       spending = buildSpendingBreakdown accounts categories groups ym txs
       cashFlow = buildCashFlowSeries (if excludeOpening then ExcludeOpeningBalances else IncludeOpeningBalances) accounts months txs
   pure
-    ( pageWithStrip csrf "Reports" stripItems
+    ( pageWithStrip manifest csrf "Reports" stripItems
         ( reportsContent
             ReportsPageView
               { ym

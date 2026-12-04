@@ -719,7 +719,7 @@ spec = withTestApp $ do
       day <- liftIO today
       response <- postHtmlFormHx "/transactions/spending" (singleLineSpending day "1" "1" "12.34")
       liftIO (bodyContains "id=\"accounts-strip\"" response `shouldBe` True)
-      liftIO (bodyContains "hx-swap-oob=\"outerHTML\"" response `shouldBe` True)
+      liftIO (bodyContains "hx-swap-oob=\"morph:outerHTML\"" response `shouldBe` True)
 
   describe "category/status filtering (Track UX Step UX-4)" $ do
     it "?category=<id> only shows transactions with a matching split line" $ do

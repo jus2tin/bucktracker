@@ -5,6 +5,7 @@ module Api
 
 import Lucid (Html)
 import Network.Wai.Application.Static (defaultWebAppSettings, ssMaxAge)
+import Network.Wai.Middleware.Gzip (defaultGzipSettings, gzip)
 import Servant
 import Servant.HTML.Lucid (HTML)
 import WaiAppStatic.Types (MaxAge (NoMaxAge))
@@ -13,7 +14,7 @@ import Api.Accounts (AccountsApi, accountsServer)
 import Api.Budget (BudgetApi, budgetServer)
 import Api.Categories (CategoriesApi, categoriesServer)
 import Api.Import (ImportApi, MultipartVaultKey (..), importServer)
-import Api.Middleware (SecurityConfig (..), securityMiddleware, staticNoCacheMiddleware)
+import Api.Middleware (SecurityConfig (..), securityMiddleware, staticCacheMiddleware)
 import Api.Monad (AppEnv (appCsrfToken, appMultipartVaultKey, appPort, appStaticDir), AppM, runAppM)
 import Api.Recurring (RecurringApi, recurringServer)
 import Api.Reports (ReportsApi, reportsServer)
@@ -39,16 +40,14 @@ rootApi = Proxy
 -- top-level value.
 --
 -- Deliberately 'serveDirectoryWith' with 'NoMaxAge', not the
--- 'serveDirectoryWebApp' default (a one-year @Cache-Control: max-age@)
--- — these files have no content hash in their names, and change every
--- time a Track A step touches @static/app.js@; a year-long browser
--- cache silently kept serving a stale script past several rebuilds
--- during Step 4's own live-browser verification (ARCHITECTURE.md
--- "Static assets"). 'NoMaxAge' alone only omits the header, which
--- still leaves a browser free to cache heuristically — 'fmap'ping
--- 'Api.Middleware.staticNoCacheMiddleware' over the @Raw@ handler
--- (@'Tagged' m 'Application'@'s own 'Functor' instance) explicitly
--- sends @Cache-Control: no-cache@ instead, so every load revalidates.
+-- 'serveDirectoryWebApp' default (a blanket one-year
+-- @Cache-Control: max-age@ regardless of the request) — @wai-app-static@
+-- itself has no idea whether a given request's URL carries MOD-4a's
+-- own @?v=\<8hex>@ content-hash suffix ('Api.Assets.AssetManifest'),
+-- so that decision instead lives in 'Api.Middleware.staticCacheMiddleware',
+-- 'fmap'ped over the @Raw@ handler (@'Tagged' m 'Application'@'s own
+-- 'Functor' instance): @immutable@ for a hashed URL, @no-cache@
+-- otherwise, so every un-hashed load still revalidates.
 server :: AppEnv -> ServerT RootApi AppM
 server env =
   rootHandler
@@ -59,7 +58,7 @@ server env =
     :<|> recurringServer
     :<|> reportsServer
     :<|> importServer
-    :<|> fmap staticNoCacheMiddleware (serveDirectoryWith (defaultWebAppSettings (appStaticDir env)) {ssMaxAge = NoMaxAge})
+    :<|> fmap staticCacheMiddleware (serveDirectoryWith (defaultWebAppSettings (appStaticDir env)) {ssMaxAge = NoMaxAge})
 
 -- | "/" redirects to "/budget", the closest thing to a dashboard today.
 rootHandler :: AppM (Html ())
@@ -69,7 +68,16 @@ rootHandler = throwError err303 {errHeaders = [("Location", "/budget")]}
 -- (Track B §2.2) so @app\/Main.hs@ and every @test\/Api\/*@ spec
 -- exercise the exact same middleware stack — wrapping inside
 -- 'application' rather than only in @app\/Main.hs@ is what guarantees
--- that.
+-- that. @gzip defaultGzipSettings@ (MOD-4a; @defaultGzipSettings@, not
+-- the now-deprecated @def@, which @-Werror@ would otherwise reject)
+-- sits *inside* 'securityMiddleware', not outside it: 'securityMiddleware'
+-- composes its own response-header layer outermost
+-- (@securityHeadersMiddleware . hostAllowlistMiddleware ... .
+-- csrfAndBodyLimitMiddleware ...@), so the CSP\/@X-Content-Type-
+-- Options@\/@Referrer-Policy@\/@X-Frame-Options@ headers it adds still
+-- land on every response, compressed or not — nesting it the other
+-- way around would let @gzip@'s own response construction bypass that
+-- layer entirely.
 application :: AppEnv -> Application
 application env =
   securityMiddleware
@@ -78,7 +86,7 @@ application env =
       , secCsrfToken = appCsrfToken env
       , secMultipartVaultKey = appMultipartVaultKey env
       }
-    (serveWithContext rootApi context (hoistServerWithContext rootApi contextProxy (runAppM env) (server env)))
+    (gzip defaultGzipSettings (serveWithContext rootApi context (hoistServerWithContext rootApi contextProxy (runAppM env) (server env))))
   where
     -- | 'Api.Import.VaultMultipart' reads this through 'Servant.Context'
     -- (MOD-3b) rather than as a type parameter, since the actual

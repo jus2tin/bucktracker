@@ -189,7 +189,12 @@ spec = withTestApp $ do
     it "wraps the global +Transaction dialog's header/body in a single <article>, matching Pico CSS v2's modal card selector (fix/ux2-pico-and-cache)" $ do
       response <- get "/budget"
       liftIO (bodyContains "<dialog id=\"global-tx-dialog\"" response `shouldBe` True)
-      liftIO (bodyContains "<dialog id=\"global-tx-dialog\" class=\"quick-tx-dialog\" aria-labelledby=\"quick-tx-title\"><article>" response `shouldBe` True)
+      liftIO
+        ( bodyContains
+            "<dialog id=\"global-tx-dialog\" class=\"quick-tx-dialog\" aria-labelledby=\"quick-tx-title\" closedby=\"any\"><article>"
+            response
+            `shouldBe` True
+        )
 
   describe "active-page nav highlight (fix/ux2-pico-and-cache)" $
     it "marks the /budget link aria-current=\"page\" on GET /budget, and leaves /transactions unmarked" $ do

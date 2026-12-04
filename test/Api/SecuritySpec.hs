@@ -109,8 +109,8 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
         bodyContains "onclick=" resp `shouldBe` False
         bodyContains "style=" resp `shouldBe` False
 
-  describe "strict CSP compliance across every main page (Track UX Step UX-5)" $
-    it "renders /budget, /transactions, /accounts and /transactions/quick-add with zero inline style, zero inline event handlers, zero inline <script>, and zero interpolated x-data=\"{...\" literals" $
+  describe "strict CSP compliance across every main page (Track UX Step UX-5, MOD-4a)" $
+    it "renders every main page with zero inline style, zero inline event handlers, zero inline <script>, and zero interpolated x-data=\"{...\" literals" $
       withRawTestApp $ \(_, app) ->
         mapM_
           ( \path -> do
@@ -118,7 +118,29 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
               simpleStatus resp `shouldBe` status200
               assertCspClean resp
           )
-          ["/budget", "/transactions", "/accounts", "/transactions/quick-add"]
+          [ "/budget"
+          , "/transactions"
+          , "/accounts"
+          , "/transactions/quick-add"
+          , "/categories"
+          , "/recurring"
+          , "/reports"
+          , "/import"
+          ]
+
+  describe "gzip response compression (MOD-4a)" $
+    it "compresses a page response under Accept-Encoding: gzip while every security header stays intact" $
+      withRawTestApp $ \(_, app) -> do
+        resp <-
+          srequest'
+            app
+            (SRequest (mkRequest methodGet "/budget" [hostHeader "localhost:8080", ("Accept-Encoding", "gzip")]) "")
+        simpleStatus resp `shouldBe` status200
+        lookup "Content-Encoding" (simpleHeaders resp) `shouldBe` Just "gzip"
+        lookup "Content-Security-Policy" (simpleHeaders resp) `shouldBe` Just expectedCsp
+        lookup "X-Content-Type-Options" (simpleHeaders resp) `shouldBe` Just "nosniff"
+        lookup "Referrer-Policy" (simpleHeaders resp) `shouldBe` Just "no-referrer"
+        lookup "X-Frame-Options" (simpleHeaders resp) `shouldBe` Just "DENY"
 
   describe "CSRF enforcement & non-mutation on POST /accounts" $ do
     it "rejects a POST with no Cookie, without creating the account" $

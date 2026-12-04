@@ -11,7 +11,7 @@ module Api.Middleware
   , SecurityConfig (..)
   , generateCsrfToken
   , securityMiddleware
-  , staticNoCacheMiddleware
+  , staticCacheMiddleware
   ) where
 
 import Control.Exception.Safe (tryAny)
@@ -46,6 +46,7 @@ import Network.Wai
   , getRequestBodyChunk
   , mapResponseHeaders
   , pathInfo
+  , queryString
   , requestHeaderHost
   , requestHeaders
   , requestMethod
@@ -371,16 +372,27 @@ constTimeEq a b
 -- | @\/static\/*@'s own 'WaiAppStatic.Types.MaxAge' ("Api"'s
 -- @\'NoMaxAge\'@) omits @Cache-Control@ entirely, which leaves Chrome
 -- free to heuristically cache @app.css@\/@app.js@ across restarts and
--- rebuilds anyway — exactly the stale-script problem that choice was
--- meant to avoid in the first place. @"no-cache"@ (never
--- @"no-store"@) keeps @ETag@\/@304@ conditional revalidation working:
--- the browser still sends @If-None-Match@ on every load, it just can
--- never skip that round trip and serve a stale copy straight out of
--- its own heuristic cache instead.
-staticNoCacheMiddleware :: Middleware
-staticNoCacheMiddleware app req respond = app req (respond . addNoCacheHeader)
+-- rebuilds anyway. MOD-4a's 'Api.Assets.AssetManifest' now gives every
+-- vendored asset its own content-hashed @?v=\<8hex>@ URL
+-- ('Api.Html.pageShell'), so a request carrying one can safely cache
+-- for a full year as @immutable@ — the *URL* itself changes the
+-- moment the file's bytes do, so there's nothing to go stale. A bare
+-- request with no @?v=@ (an old cached HTML page still linking the
+-- un-hashed path, or anyone hitting @\/static\/*@ directly) instead
+-- gets @"no-cache"@ (never @"no-store"@): @ETag@\/@304@ conditional
+-- revalidation keeps working, it just can never skip that round trip
+-- and serve a stale copy straight out of the browser's own heuristic
+-- cache.
+staticCacheMiddleware :: Middleware
+staticCacheMiddleware app req respond = app req (respond . addCacheHeader)
   where
-    addNoCacheHeader = mapResponseHeaders (("Cache-Control", "no-cache") :)
+    addCacheHeader = mapResponseHeaders (("Cache-Control", cacheControlValue) :)
+    cacheControlValue
+      | hasVersionQuery = "public, max-age=31536000, immutable"
+      | otherwise = "no-cache"
+    hasVersionQuery = any isNonEmptyVersionParam (queryString req)
+    isNonEmptyVersionParam ("v", Just v) = not (BS.null v)
+    isNonEmptyVersionParam _             = False
 
 forbiddenResponse :: BS.ByteString -> Response
 forbiddenResponse msg = responseLBS status403 [(hContentType, "text/plain; charset=utf-8")] (LBS.fromStrict msg)

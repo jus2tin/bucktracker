@@ -48,7 +48,7 @@ import Servant.HTML.Lucid (HTML)
 import Api.Error (domainErrorText)
 import Api.Form (ensure, hoistEither, hoistMaybe, parsePositiveAccountId, parsePositiveCategoryId)
 import Api.Middleware (CsrfToken)
-import Api.Monad (ActionM, AppM, ConnM, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
+import Api.Monad (ActionM, AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
 import Api.Money (parseNonZeroSignedEuros, parsePositiveEuros)
 import qualified Db.Account as Db
 import qualified Db.Budget as Db
@@ -528,6 +528,7 @@ data OutcomeCta
 renderFragmentWithCta :: Maybe Text -> YearMonth -> TransactionFilters -> Maybe Text -> OutcomeCta -> ConnM (Html ())
 renderFragmentWithCta hx ym filters err outcomeCta = do
   csrf <- askCsrfToken
+  manifest <- askAssetManifest
   today <- localToday
   (accounts, _groups, categories, budgets, allTxs) <- db (`Db.loadBudgetHistory` ym)
   let stripItems = buildAccountsStrip accounts allTxs
@@ -546,6 +547,7 @@ renderFragmentWithCta hx ym filters err outcomeCta = do
       cta = outcomeCtaHtml csrf categories budgets outcomeCta
   pure
     ( pageOrFragmentWithStrip
+        manifest
         csrf
         hx
         "Transactions"

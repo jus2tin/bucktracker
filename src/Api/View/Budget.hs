@@ -267,7 +267,7 @@ archiveGroupButton csrf ym gid =
        , action_ routePath
        , hxPost_ routePath
        , hxTarget_ "#budget-content"
-       , hxSwap_ "outerHTML"
+       , hxSwap_ "morph:outerHTML"
        , hxConfirm_ "Archive this category group?"
        ]
        $ do
@@ -359,7 +359,7 @@ archiveCategoryButton csrf ym cid =
        , action_ routePath
        , hxPost_ routePath
        , hxTarget_ "#budget-content"
-       , hxSwap_ "outerHTML"
+       , hxSwap_ "morph:outerHTML"
        , hxConfirm_ "Archive this category?"
        ]
        $ do
@@ -369,9 +369,12 @@ archiveCategoryButton csrf ym cid =
 -- | Inline click-to-edit "Assigned" amount (replacing the old detached
 -- top-of-page assignment form): the Alpine @inlineAssign@ component
 -- (@static/app.js@) shows the current value as plain text, reveals an
--- editable input on click, submits on Enter or on a real change
--- (blurring after actually typing something different), and Escape
--- restores the display value without a server round-trip. Without any
+-- editable input on click, submits on Enter or on blur (MOD-4a:
+-- @handleBlur@ calls the same @submitEdit@ Enter does, which itself
+-- now skips the POST entirely when the value never actually changed),
+-- and Escape restores the display value without a server round-trip.
+-- @ArrowDown@\/@ArrowUp@ step to the next\/previous row's own cell
+-- (@moveRow@) for keyboard-driven spreadsheet-style entry. Without any
 -- JS, this is still a perfectly ordinary @\<form\>@ — HTMX's
 -- @hx-post@/@hx-target@/@hx-swap@ attributes stay on the form either
 -- way, and implicit submission (Enter in the one text input) still
@@ -400,7 +403,7 @@ assignedCell csrf ym cm =
     , action_ "/budget/assign"
     , hxPost_ "/budget/assign"
     , hxTarget_ "#budget-content"
-    , hxSwap_ "outerHTML"
+    , hxSwap_ "morph:outerHTML"
     , xData_ "inlineAssign()"
     , dataInitialValue_ displayText
     , xRef_ "form"
@@ -418,9 +421,11 @@ assignedCell csrf ym cm =
         , type_ "text"
         , name_ "assignAmount"
         , xModel_ "value"
-        , xOn_ "keydown.enter" "submitEdit()"
+        , xOn_ "keydown.enter.prevent" "submitEdit()"
         , xOn_ "keydown.escape" "cancelEdit()"
-        , xOn_ "change" "submitEdit()"
+        , xOn_ "blur" "handleBlur()"
+        , xOn_ "keydown.arrow-down.prevent" "moveRow(1)"
+        , xOn_ "keydown.arrow-up.prevent" "moveRow(-1)"
         ]
   where
     displayText = centsToEuroText cm.assigned

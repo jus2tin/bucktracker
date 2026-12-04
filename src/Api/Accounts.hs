@@ -21,6 +21,7 @@ import Api.Form (ensure, hoistMaybe)
 import Api.Monad
   ( AppM
   , ConnM
+  , askAssetManifest
   , askCreateBackup
   , askCsrfToken
   , db
@@ -234,10 +235,11 @@ createBackupHandler hx = do
 renderFragment :: Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> ConnM (Html ())
 renderFragment hx returnToSel err successMsg = do
   csrf <- askCsrfToken
+  manifest <- askAssetManifest
   canBackUp <- isJust <$> askCreateBackup
   (accounts, txs) <- db Db.loadAccountsSnapshot
   let stripItems = buildAccountsStrip accounts txs
   pure $ case (hx, returnToSel) of
     (Just "true", Just "accounts-strip") ->
       accountsStripAsideWithBanner False csrf err successMsg stripItems
-    _ -> pageOrFragmentWithStrip csrf hx "Accounts" stripItems (accountsContent csrf err successMsg canBackUp accounts txs)
+    _ -> pageOrFragmentWithStrip manifest csrf hx "Accounts" stripItems (accountsContent csrf err successMsg canBackUp accounts txs)

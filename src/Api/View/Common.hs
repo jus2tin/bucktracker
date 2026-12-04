@@ -47,6 +47,7 @@ import Data.Time.Format (defaultTimeLocale, formatTime)
 import Lucid
 import Lucid.Base (makeAttribute)
 
+import Api.Assets (AssetManifest)
 import Api.Html
   ( ariaLabel_
   , csrfForm_
@@ -123,7 +124,7 @@ archiveToggleButton csrf routeBase hxTargetSel isArchived confirmMsg
       let routePath = routeBase <> "/unarchive"
       in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
-             [type_ "submit", class_ "secondary outline btn-sm", hxPost_ routePath, hxTarget_ hxTargetSel, hxSwap_ "outerHTML"]
+             [type_ "submit", class_ "secondary outline btn-sm", hxPost_ routePath, hxTarget_ hxTargetSel, hxSwap_ "morph:outerHTML"]
              "Unarchive"
   | otherwise =
       let routePath = routeBase <> "/archive"
@@ -133,7 +134,7 @@ archiveToggleButton csrf routeBase hxTargetSel isArchived confirmMsg
              , class_ "secondary outline btn-sm"
              , hxPost_ routePath
              , hxTarget_ hxTargetSel
-             , hxSwap_ "outerHTML"
+             , hxSwap_ "morph:outerHTML"
              , hxConfirm_ confirmMsg
              ]
              "Archive"
@@ -151,8 +152,8 @@ tableWrapper label =
 -- between the header\/nav and @\<main\>@ — every full-page load on
 -- @\/budget@\/@\/transactions@\/@\/reports@\/@\/accounts@\/@\/recurring@\/
 -- @\/import@ goes through this instead of 'Api.Html.page' directly.
-pageWithStrip :: CsrfToken -> Text -> [AccountStripItem] -> Html () -> Html ()
-pageWithStrip csrf title items = pageShell csrf title (accountsStripAside False csrf items)
+pageWithStrip :: AssetManifest -> CsrfToken -> Text -> [AccountStripItem] -> Html () -> Html ()
+pageWithStrip manifest csrf title items = pageShell manifest csrf title (accountsStripAside False csrf items)
 
 -- | Like 'Api.Html.pageOrFragment', but for a page that also carries
 -- the Accounts Strip: a full (non-HTMX) load gets 'pageWithStrip';
@@ -161,9 +162,9 @@ pageWithStrip csrf title items = pageShell csrf title (accountsStripAside False 
 -- from @\/accounts\/*@\/@\/transactions\/*@\/@\/import\/commit@ keeps
 -- @#accounts-strip@ in sync without that strip ever being the
 -- triggering form's own @hx-target@.
-pageOrFragmentWithStrip :: CsrfToken -> Maybe Text -> Text -> [AccountStripItem] -> Html () -> Html ()
-pageOrFragmentWithStrip csrf (Just "true") _     items content = content <> accountsStripAside True csrf items
-pageOrFragmentWithStrip csrf _             title items content = pageWithStrip csrf title items content
+pageOrFragmentWithStrip :: AssetManifest -> CsrfToken -> Maybe Text -> Text -> [AccountStripItem] -> Html () -> Html ()
+pageOrFragmentWithStrip _        csrf (Just "true") _     items content = content <> accountsStripAside True csrf items
+pageOrFragmentWithStrip manifest csrf _             title items content = pageWithStrip manifest csrf title items content
 
 -- | The @\<aside id="accounts-strip"\>@ itself — every active (and
 -- every archived-but-still-non-zero, per 'Db.Transaction.loadAccountsStripSnapshot')
@@ -194,7 +195,7 @@ accountsStripAside isOob csrf = accountsStripAsideWithBanner isOob csrf Nothing 
 -- still-padded bar before the first account exists.
 accountsStripAsideWithBanner :: Bool -> CsrfToken -> Maybe Text -> Maybe Text -> [AccountStripItem] -> Html ()
 accountsStripAsideWithBanner isOob csrf err successMsg items =
-  aside_ (id_ "accounts-strip" : [hxSwapOob_ "outerHTML" | isOob]) innerContent
+  aside_ (id_ "accounts-strip" : [hxSwapOob_ "morph:outerHTML" | isOob]) innerContent
   where
     onBudgetItems = filter (\i -> Account.isOnBudget i.account && not (Account.isArchived i.account)) items
     trackingItems = filter (\i -> not (Account.isOnBudget i.account) && not (Account.isArchived i.account)) items
@@ -270,7 +271,7 @@ reconcileForm csrf hxTargetSel returnToValue cleared acc =
        , action_ routePath
        , hxPost_ routePath
        , hxTarget_ hxTargetSel
-       , hxSwap_ "outerHTML"
+       , hxSwap_ "morph:outerHTML"
        , xData_ "reconcileCalc()"
        , dataClearedCents_ (Text.pack (show (centsValue cleared)))
        ]

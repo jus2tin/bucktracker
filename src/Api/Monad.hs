@@ -20,12 +20,14 @@ module Api.Monad
   , HasCsrfToken (..)
   , HasCreateBackup (..)
   , HasDbConn (..)
+  , HasAssetManifest (..)
   , ConnEnv (..)
   , ConnM
   , ActionM
   , askCsrfToken
   , askCreateBackup
   , askDbConn
+  , askAssetManifest
   , db
   , dbE
   , withConnEnv
@@ -34,6 +36,7 @@ module Api.Monad
   , resolveViewedMonth
   ) where
 
+import Api.Assets (AssetManifest)
 import Api.Middleware (CsrfToken)
 import Control.Monad.Except (ExceptT, MonadError, runExceptT, throwError)
 import Control.Monad.IO.Class (MonadIO, liftIO)
@@ -77,6 +80,11 @@ data AppEnv = AppEnv
     -- 'Nothing' for a backend with no file-level local backup of its
     -- own — 'Api.View.Accounts' hides the "Create Backup" control
     -- then, and 'Api.Accounts.createBackupHandler' no-ops on it.
+  , appAssetManifest :: AssetManifest
+    -- ^ MOD-4a: the boot-time @\/static\/*@ content hash map
+    -- ('Api.Assets.loadAssetManifest', computed once in @app\/Main.hs@)
+    -- — every @\<link\>@\/@\<script\>@ 'Api.Html.pageShell' renders
+    -- goes through 'Api.Assets.assetUrl' with this.
   }
 
 newtype AppM a = AppM (ReaderT AppEnv Handler a)
@@ -108,18 +116,25 @@ class HasCreateBackup env where
 class HasDbConn env where
   getDbConn :: env -> DbConn
 
+class HasAssetManifest env where
+  getAssetManifest :: env -> AssetManifest
+
 instance HasCsrfToken AppEnv where
   getCsrfToken = appCsrfToken
 
 instance HasCreateBackup AppEnv where
   getCreateBackup = appCreateBackup
 
+instance HasAssetManifest AppEnv where
+  getAssetManifest = appAssetManifest
+
 -- | Single-connection request context created once per HTTP request by
 -- 'withConnEnv' (preserving Track B §1.4's one-pool-checkout rule).
 data ConnEnv = ConnEnv
-  { connDb           :: DbConn
-  , connCsrfToken    :: CsrfToken
-  , connCreateBackup :: Maybe (IO (Either Text FilePath))
+  { connDb            :: DbConn
+  , connCsrfToken     :: CsrfToken
+  , connCreateBackup  :: Maybe (IO (Either Text FilePath))
+  , connAssetManifest :: AssetManifest
   }
 
 instance HasDbConn ConnEnv where
@@ -130,6 +145,9 @@ instance HasCsrfToken ConnEnv where
 
 instance HasCreateBackup ConnEnv where
   getCreateBackup = connCreateBackup
+
+instance HasAssetManifest ConnEnv where
+  getAssetManifest = connAssetManifest
 
 -- | The request-scoped monad every mutation\/read handler below runs
 -- in once it has checked out its one 'DbConn' via 'withConnEnv'.
@@ -152,6 +170,11 @@ askCreateBackup = asks getCreateBackup
 -- | The connection checked out for this request — see 'connDb'.
 askDbConn :: (MonadReader env m, HasDbConn env) => m DbConn
 askDbConn = asks getDbConn
+
+-- | The boot-time @\/static\/*@ content hash map — see
+-- 'appAssetManifest'\/'connAssetManifest'.
+askAssetManifest :: (MonadReader env m, HasAssetManifest env) => m AssetManifest
+askAssetManifest = asks getAssetManifest
 
 -- | Run a plain @Db.*@ query or action against the checked-out 'DbConn'
 -- without repeating @askDbConn@ + @liftIO@ at every handler call site.
@@ -184,6 +207,7 @@ withConnEnv action = do
         { connDb = conn
         , connCsrfToken = appCsrfToken env
         , connCreateBackup = appCreateBackup env
+        , connAssetManifest = appAssetManifest env
         }
 
 -- | Shared entry point for HTMX/HTML mutations running inside one

@@ -110,7 +110,7 @@ coverDrawer useHx csrf ym returnTo categories rta categoryMonths targetCid amt =
       button_ [type_ "submit", class_ "btn-sm"] "Move"
   where
     formAttrs
-      | useHx = [method_ "post", action_ "/budget/move", hxPost_ "/budget/move", hxTarget_ "#budget-content", hxSwap_ "outerHTML"]
+      | useHx = [method_ "post", action_ "/budget/move", hxPost_ "/budget/move", hxTarget_ "#budget-content", hxSwap_ "morph:outerHTML"]
       | otherwise = [method_ "post", action_ "/budget/move"]
 
 -- | Every "move money from" choice 'coverDrawer' offers: Ready to

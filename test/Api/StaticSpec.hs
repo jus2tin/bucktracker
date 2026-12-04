@@ -36,6 +36,22 @@ spec = withTestApp $ do
     it "404s on an unknown static asset, rather than falling back to a page" $
       get "/static/does-not-exist.js" `shouldRespondWith` 404
 
+  describe "staticCacheMiddleware (MOD-4a)" $ do
+    it "sends an immutable, year-long Cache-Control for a ?v=<hash> request" $ do
+      response <- get "/static/app.js?v=deadbeef"
+      liftIO (simpleStatus response `shouldBe` status200)
+      liftIO (lookup "Cache-Control" (simpleHeaders response) `shouldBe` Just "public, max-age=31536000, immutable")
+
+    it "still sends no-cache for the bare path with no ?v= at all" $ do
+      response <- get "/static/app.js"
+      liftIO (simpleStatus response `shouldBe` status200)
+      liftIO (lookup "Cache-Control" (simpleHeaders response) `shouldBe` Just "no-cache")
+
+    it "treats an empty ?v= the same as no ?v= at all (no-cache, not immutable)" $ do
+      response <- get "/static/app.js?v="
+      liftIO (simpleStatus response `shouldBe` status200)
+      liftIO (lookup "Cache-Control" (simpleHeaders response) `shouldBe` Just "no-cache")
+
 contentTypeContains :: String -> SResponse -> Bool
 contentTypeContains needle response =
   case lookup hContentType (simpleHeaders response) of

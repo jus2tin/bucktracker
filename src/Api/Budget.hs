@@ -41,7 +41,7 @@ import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
 import Api.Form (ensure, hoistMaybe, parsePositiveCategoryGroupId, parsePositiveCategoryId)
-import Api.Monad (AppM, ConnM, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
+import Api.Monad (AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
 import Api.Money (parsePositiveEuros, parseSignedEuros)
 import Api.View.Budget (BudgetPageView (..), budgetContent)
 import Api.View.Common (pageOrFragmentWithStrip)
@@ -418,11 +418,13 @@ moveMoneyHandler hx form = do
 renderFragment :: Maybe Text -> YearMonth -> Maybe Text -> Maybe Text -> ConnM (Html ())
 renderFragment hx ym err successMsg = do
   csrf <- askCsrfToken
+  manifest <- askAssetManifest
   (accounts, groups, categories, budgets, txs) <- db (`Db.loadBudgetHistory` ym)
   let stripItems = buildAccountsStrip accounts txs
       viewedBudget = budgetFor ym budgets
   pure
     ( pageOrFragmentWithStrip
+        manifest
         csrf
         hx
         "Budget"
