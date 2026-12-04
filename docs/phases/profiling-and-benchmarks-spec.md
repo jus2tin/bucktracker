@@ -1,11 +1,11 @@
 # Engineering Specification — GHC Profiling, SQLite Query-Plan Gates & 10-Year Synthetic Stress Benchmarks
 
-- **Date:** 2026-12-02
+- **Date:** 2026-12-04
 - **Author:** Carbon / Gemini (Architect), for Justin (Product Owner) & Claude (Developer)
-- **Sequencing Gate:** Execute alongside or immediately after [`codebase-modernization-spec.md`](codebase-modernization-spec.md) (`MOD-1` & `MOD-2`) to measure before/after memory and latency gains quantitatively.
+- **Baseline:** `main` at `fbf1606` (`703` passing tests, `0` warnings under `-Werror`, `0` HLint hints)
 - **Parent Audit:** [`../reviews/2026-12-02-deep-maintenance-and-vision-audit.md`](../reviews/2026-12-02-deep-maintenance-and-vision-audit.md) §2
 
-> **Note for Claude:** Do NOT touch `package.yaml` or `src/` while finishing Track UX on `feat/track-ux-step4`.
+> **Note for Claude:** Execute on branch `feat/profiling-and-benchmarks` from `main` (`fbf1606`). `.hlint.yaml` already whitelists `Debug.Trace` `within: [Infra.Trace]`.
 
 ---
 
@@ -18,7 +18,7 @@ Give Bucktracker permanent, low-friction observability into **CPU time, GHC heap
 ## 2. GHC RTS, Eventlog & Cost-Centre Instrumentation
 
 ### 2.1 Zero-Overhead Always-On Eventlog & RTS Stats (`package.yaml`)
-Update `bucktracker-exe` `ghc-options` for production/profiling readiness:
+`bucktracker-exe` in `package.yaml` already sets `-threaded`, `-rtsopts`, and `"-with-rtsopts=-N -T -A32m -qn4"`. Add `-eventlog`:
 ```yaml
 executables:
   bucktracker-exe:
@@ -52,7 +52,7 @@ withSpanIO label =
 ```
 Instrument:
 1. `Db.Tx.withReadTx` / `withWriteTx` / `withWriteTxE` (`"sql:read-tx"`, `"sql:write-tx"`)
-2. `Db.Snapshot.loadBudgetHistory` (`"snapshot:budget-history"`)
+2. `Db.Budget.loadBudgetHistory` (`"snapshot:budget-history"`)
 3. `Db.Import.commitImportBatch` (`"import:commit-batch"`)
 
 ### 2.3 Developer Heap-Profiling Recipe (Documented in `docs/RUNBOOK.md`)
@@ -72,13 +72,13 @@ eventlog2html bucktracker-bench.eventlog
 ## 3. SQLite Query-Plan Gate & Slow-Query Tracer
 
 ### 3.1 Automated `EXPLAIN QUERY PLAN` Regression Spec (`test/Db/QueryPlanSpec.hs`)
-Create an Hspec suite running `EXPLAIN QUERY PLAN <sql>` on an initialized SQLite database and asserting on the `detail :: Text` rows:
-1. **`listTransactionsForAccount`** (`WHERE account_id = ? ORDER BY date DESC, id DESC`): asserts `SEARCH transactions USING INDEX idx_transactions_account_date` and **asserts absence** of `"USE TEMP B-TREE"` and `"SCAN"`.
-2. **`listTransactionsInMonth`** (`WHERE date >= ? AND date < ? ORDER BY date DESC, id DESC`): asserts `SEARCH transactions USING INDEX idx_transactions_date` and **zero** `"USE TEMP B-TREE"`.
-3. **`fetchLinesGrouped`** (`SELECT transaction_id, category_id, amount FROM transaction_lines WHERE transaction_id IN (...) ORDER BY transaction_id, id`): asserts **`USING COVERING INDEX idx_transaction_lines_tx_covering`** (zero heap table lookups!).
-4. **`transactionExistsWithHash`**: asserts `USING COVERING INDEX idx_transactions_account_import_hash`.
-5. **`hasActiveRecurringRules`**: asserts `USING COVERING INDEX idx_recurring_rules_cat_active`.
-6. **`listAssignmentsForMonth`**: asserts `SEARCH assignments USING PRIMARY KEY (year=? AND month=?)` (single clustered `WITHOUT ROWID` range scan!).
+Create an Hspec suite running `EXPLAIN QUERY PLAN <sql>` on an initialized SQLite database (matching the current `migrations/0001..0006` schema — composite covering/`WITHOUT ROWID` upgrades wait for `schema-squash-v1-spec.md`) and asserting on the `detail :: Text` rows:
+1. **`listTransactionsForAccount`** (`WHERE account_id = ? ORDER BY date DESC, id DESC`): asserts `USING INDEX idx_transactions_account_id` and **asserts absence** of `"SCAN transactions"`.
+2. **`listTransactionsInMonth`** (`WHERE date >= ? AND date < ? ORDER BY date DESC, id DESC`): asserts `USING INDEX idx_transactions_date` and **asserts absence** of `"SCAN transactions"` and `"USE TEMP B-TREE"`.
+3. **`fetchLinesGrouped`** (`SELECT transaction_id, category_id, amount FROM transaction_lines WHERE transaction_id IN (...) ORDER BY transaction_id, id`): asserts `USING INDEX idx_transaction_lines_transaction_id` and **asserts absence** of `"SCAN transaction_lines"`.
+4. **`transactionExistsWithHash`**: asserts `USING` + `idx_transactions_account_import_hash` and **asserts absence** of `"SCAN transactions"`.
+5. **`hasActiveRecurringRules`**: asserts `USING` + `idx_recurring_rules_active_cat` and **asserts absence** of `"SCAN recurring_rules"`.
+6. **`listAssignmentsForMonth`**: asserts `USING INDEX idx_assignments_year_month` and **asserts absence** of `"SCAN assignments"`.
 
 ### 3.2 Opt-In Statement Timing Hook (`BUCKTRACKER_SQL_TRACE_MS`)
 In `Config.hs` & `Db.Pool.openConfigured`:
@@ -96,22 +96,36 @@ Generate reproducible (`mkStdGen 42`, zero QuickCheck randomness jitter) multi-y
 - **Large (10 years):** 12 accounts, 12 groups, 50 categories, 6,000 assignments, **50,000 transactions** (~68,000 lines).
 
 ### 4.2 Benchmark Targets & Performance Budgets (`package.yaml` `benchmarks:`)
-Add `bucktracker-bench` (`tasty-bench`, zero TH, depends only on `base` + `bucktracker` + `tasty-bench` + `temporary`):
+Add a `benchmarks: bucktracker-bench:` section in `package.yaml` (`main: Main.hs`, `source-dirs: bench`, `ghc-options: [-threaded, -rtsopts, '"-with-rtsopts=-N -T -A32m -qn4"']`, `dependencies: [bucktracker, tasty-bench, deepseq, random, temporary, sqlite-simple, time, containers, bytestring, lucid]` — zero new library or executable dependencies!):
 1. **Pure Domain Benchmarks (In-Memory `[Transaction]`):**
    - `Domain.Budget.rolloverMonths` (1y / 5y / 10y): target **< 8 ms** and **< 12 MiB** allocated at 50,000 transactions.
    - `Domain.Report.buildNetWorthSeries` + `buildSpendingBreakdown` + `buildCashFlowSeries` (10y): target **< 6 ms** at 50,000 transactions.
    - `Domain.Import.Camt053.parseCamt053` & `AbnTab.parseAbnTab` (500-entry synthetic statement): target **< 4 ms**.
 2. **End-to-End SQLite WAL Snapshot Benchmarks (Temp File DB):**
-   - `GET /budget` snapshot + Lucid HTML render at 50,000 transactions:
-     - Uncached full fold: **< 25 ms** (and **< 3 ms** with SQL monthly pre-aggregation!).
-     - `PRAGMA data_version` generation-cache hit: **< 0.5 ms**!
-   - `POST /import/commit` (500-row batch commit): target **< 15 ms** (down from ~80+ ms with 2,500 unbatched statements).
-   - `Db.Import.classifyDuplicates` (500 rows against 50,000 existing rows): target **< 5 ms**.
+   - `Db.Budget.loadBudgetHistory` + Lucid `budgetContent` render at 50,000 transactions (measured and reported as current baseline).
+   - `Db.Import.commitImportBatch` (500-row batch commit): target **< 25 ms**.
+   - `Db.Import.classifyDuplicates` (500 rows against 50,000 existing rows): target **< 10 ms**.
 
 ---
 
 ## 5. Acceptance Criteria
 
 - [ ] `stack bench` compiles cleanly under `-Werror` and runs all 1y/5y/10y pure + SQLite benchmarks in `< 20 seconds`.
-- [ ] `test/Db/QueryPlanSpec.hs` runs automatically in `stack test` (< 10 ms) and fails CI if any index regression introduces `USE TEMP B-TREE` or unintended `SCAN`.
-- [ ] `bucktracker-exe` builds with `-eventlog` and `-T` enabled, documented in `docs/RUNBOOK.md`.
+- [ ] `test/Db/QueryPlanSpec.hs` runs automatically in `stack test` (< 10 ms) and fails if any index regression introduces `USE TEMP B-TREE` or unintended `SCAN`.
+- [ ] `bucktracker-exe` builds with `-eventlog` and `-T` enabled (`docs/RUNBOOK.md` synced by Carbon post-merge).
+- [ ] `BUCKTRACKER_SQL_TRACE_MS` validated via `Config.validateSqlTraceMs` (optional `Maybe Int`, `Nothing` by default) and wired into `Db.Pool` without logging PII bind parameters.
+
+### 5.1 Spec-First Concrete Assertions & Mutation Spot-Check (`GEMINI.md` §6)
+
+Claude must implement tests covering these exact positive and negative cases and follow the Red-Green + mutation spot-check protocol in `CLAUDE.md`:
+
+1. **`test/Db/QueryPlanSpec.hs`:**
+   - *Positive:* All 6 core queries above report their expected `USING INDEX ...` / `USING ...` plan details without `SCAN <table>` (and without `USE TEMP B-TREE` on `listTransactionsInMonth`).
+   - *Negative (Non-Vacuous Self-Check):* Running the same `EXPLAIN QUERY PLAN` helper on an intentionally unindexed filter (e.g. `SELECT id FROM transactions WHERE payee = ?`) reports `SCAN transactions`, proving the helper detects full-table scans rather than passing trivially.
+2. **`Config.validateSqlTraceMs` (`test/ConfigSpec.hs` or `test/Db/PoolSpec.hs`):**
+   - *Positive:* `validateSqlTraceMs "5" == Right 5`, `validateSqlTraceMs "1" == Right 1`.
+   - *Negative:* `validateSqlTraceMs "0"`, `validateSqlTraceMs "-5"`, and `validateSqlTraceMs "abc"` all return `Left ...`.
+3. **`Infra.Trace.withSpanIO`:**
+   - *Positive & Negative:* Preserves exact return value under normal execution (`withSpanIO "test:span" (pure (42 :: Int))` returns `42`) and rethrows synchronous exceptions cleanly (`bracket_`).
+4. **Required Post-Implementation Mutation Spot-Check:**
+   - Temporarily mutate one of the tested SQL queries in `QueryPlanSpec` (or drop/bypass an index in a scratch run, e.g. filtering `transactions` on `payee`), run `stack test` to confirm `QueryPlanSpec` fails loudly, revert cleanly, and report the result.

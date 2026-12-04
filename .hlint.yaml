@@ -35,7 +35,7 @@
 
 # Disallow debug traces, unsafe top-level IO, and SQLite/Tx leakage outside Db.*.
 - modules:
-    - {name: Debug.Trace, within: [], message: "Debug.Trace is forbidden; remove debugging traces before committing."}
+    - {name: Debug.Trace, within: [Infra.Trace], message: "Debug.Trace is forbidden outside Infra.Trace (use Infra.Trace.withSpanIO for eventlog markers)."}
     - {name: System.IO.Unsafe, within: [], message: "System.IO.Unsafe is forbidden; allocate state in app/Main.hs or pass via AppEnv."}
     - {name: [Database.SQLite.Simple, Database.SQLite3], within: ["Db.*", Db.Transaction.Row, Db.Transaction.Query, Db.Transaction.Write, Db.Transaction.Edit, Db.Setup, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Keep SQLite imports strictly inside Db.* (Storage Decoupling Level 1)."}
     - {name: Db.Tx, within: ["Db.*", Db.Transaction.Row, Db.Transaction.Query, Db.Transaction.Write, Db.Transaction.Edit, Db.TxSpec], message: "Keep transaction coordination strictly inside Db.* (Storage Decoupling Level 1)."}
