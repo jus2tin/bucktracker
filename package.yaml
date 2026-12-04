@@ -88,6 +88,7 @@ library:
   - sqlite-simple
   - time
   - torsor            # Domain.Algebra/Domain.Calendar: Torsor YearMonth Months, Torsor Balance Cents
+  - transformers      # Control.Monad.Trans.Class (lift): Api.Import's ExceptT-over-AppM pipelines (MOD-3b)
   - uuid
   - vault             # Api.Middleware/Api.Import: caches one multipart parse per request
   - wai

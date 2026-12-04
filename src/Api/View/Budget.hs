@@ -5,8 +5,12 @@
 -- ('manageCategoriesDrawer', 'groupRowActions'\/'categoryRowActions')
 -- and the payday allocation loop's sticky @.rta-bar@ ('rtaBar'),
 -- replacing the old, static @.rta-banner@.
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+
 module Api.View.Budget
-  ( budgetContent
+  ( BudgetPageView (..)
+  , budgetContent
   ) where
 
 import Control.Monad (unless)
@@ -47,19 +51,24 @@ import Domain.Category
   )
 import Domain.Types (Cents, CategoryGroupId, CategoryId, YearMonth, negateCents, yearMonthToText, zeroCents)
 
+-- | 'budgetContent''s 8 arguments, bundled (MOD-3b) so its own call
+-- site in 'Api.Budget.renderFragment' doesn't have to line up 8
+-- positional arguments by hand.
+data BudgetPageView = BudgetPageView
+  { csrf           :: CsrfToken
+  , err            :: Maybe Text
+  , successMsg     :: Maybe Text
+  , ym             :: YearMonth
+  , groups         :: [CategoryGroup]
+  , categories     :: [Category]
+  , categoryMonths :: [CategoryMonth]
+  , rta            :: Cents
+  }
+
 -- | The page\/fragment body for @\/budget@ — see
 -- 'Api.Budget.renderFragment'.
-budgetContent
-  :: CsrfToken
-  -> Maybe Text
-  -> Maybe Text
-  -> YearMonth
-  -> [CategoryGroup]
-  -> [Category]
-  -> [CategoryMonth]
-  -> Cents
-  -> Html ()
-budgetContent csrf err successMsg ym groups categories categoryMonths rta = div_ [id_ "budget-content"] $ do
+budgetContent :: BudgetPageView -> Html ()
+budgetContent BudgetPageView {..} = div_ [id_ "budget-content"] $ do
   errorBanner err
   successBanner successMsg
   monthNav "/budget" ym
@@ -122,7 +131,7 @@ newGroupForm csrf ym =
   hxPostForm_ csrf "/budget/groups" "#budget-content" $
     div_ [class_ "form-grid"] $ do
       input_ [type_ "text", name_ "groupName", placeholder_ "New group name"]
-      input_ [type_ "hidden", name_ "groupReturnMonth", value_ (yearMonthToText ym)]
+      input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
       button_ [type_ "submit"] "+ Add group"
 
 newCategoryForm :: CsrfToken -> YearMonth -> [CategoryGroup] -> Html ()
@@ -131,7 +140,7 @@ newCategoryForm csrf ym groups =
     div_ [class_ "form-grid"] $ do
       input_ [type_ "text", name_ "newCategoryName", placeholder_ "New category name"]
       select_ [name_ "newCategoryGroupId"] (mapM_ groupOption (filter (not . isArchivedGroup) groups))
-      input_ [type_ "hidden", name_ "newCategoryReturnMonth", value_ (yearMonthToText ym)]
+      input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
       button_ [type_ "submit"] "+ Add category"
   where
     groupOption :: CategoryGroup -> Html ()
@@ -237,7 +246,7 @@ renameGroupToggle csrf ym g =
     summary_ [role_ "button", class_ "secondary outline btn-sm"] "Rename"
     let routePath = "/budget/groups/" <> categoryGroupIdText g.id <> "/rename"
     hxPostForm_ csrf routePath "#budget-content" $ do
-      input_ [type_ "hidden", name_ "renameReturnMonth", value_ (yearMonthToText ym)]
+      input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
       input_ [type_ "text", name_ "renameName", value_ g.name]
       button_ [type_ "submit", class_ "btn-sm"] "Save"
 
@@ -245,7 +254,7 @@ reorderGroupButton :: CsrfToken -> YearMonth -> CategoryGroupId -> ReorderDirect
 reorderGroupButton csrf ym gid dir label =
   let routePath = "/budget/groups/" <> categoryGroupIdText gid <> "/reorder"
   in hxPostForm_ csrf routePath "#budget-content" $ do
-       input_ [type_ "hidden", name_ "reorderReturnMonth", value_ (yearMonthToText ym)]
+       input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
        input_ [type_ "hidden", name_ "reorderDirection", value_ (reorderDirectionText dir)]
        button_ [type_ "submit", class_ "secondary outline btn-sm"] (toHtml label)
 
@@ -329,7 +338,7 @@ renameCategoryToggle csrf ym cat =
     summary_ [role_ "button", class_ "secondary outline btn-sm"] "Rename"
     let routePath = "/budget/categories/" <> categoryIdText cat.id <> "/rename"
     hxPostForm_ csrf routePath "#budget-content" $ do
-      input_ [type_ "hidden", name_ "renameReturnMonth", value_ (yearMonthToText ym)]
+      input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
       input_ [type_ "text", name_ "renameName", value_ cat.name]
       button_ [type_ "submit", class_ "btn-sm"] "Save"
 
@@ -337,7 +346,7 @@ reorderCategoryButton :: CsrfToken -> YearMonth -> CategoryId -> ReorderDirectio
 reorderCategoryButton csrf ym cid dir label =
   let routePath = "/budget/categories/" <> categoryIdText cid <> "/reorder"
   in hxPostForm_ csrf routePath "#budget-content" $ do
-       input_ [type_ "hidden", name_ "reorderReturnMonth", value_ (yearMonthToText ym)]
+       input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
        input_ [type_ "hidden", name_ "reorderDirection", value_ (reorderDirectionText dir)]
        button_ [type_ "submit", class_ "secondary outline btn-sm"] (toHtml label)
 

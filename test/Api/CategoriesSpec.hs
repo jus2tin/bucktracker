@@ -141,7 +141,7 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/recurring"
-          [("rfName", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
+          [("name", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
       response <- postHtmlForm "/categories/1/archive" []
       liftIO (bodyContains "recurring rule" response `shouldBe` True)
       liftIO (bodyContains "Archived" response `shouldBe` False)
@@ -152,7 +152,7 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/recurring"
-          [("rfName", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
+          [("name", "Rent"), ("rfCategoryId", "1"), ("rfAmount", "1000.00"), ("rfCadence", "monthly"), ("rfExpectedDay", "1")]
       _ <- postHtmlForm "/recurring/1/archive" []
       response <- postHtmlForm "/categories/1/archive" []
       liftIO (bodyContains "Archived" response `shouldBe` True)

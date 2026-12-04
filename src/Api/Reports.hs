@@ -17,7 +17,7 @@ import Servant.HTML.Lucid (HTML)
 
 import Api.Monad (AppM, askCsrfToken, db, resolveViewedMonth, withConnEnv)
 import Api.View.Common (pageWithStrip)
-import Api.View.Reports (reportsContent)
+import Api.View.Reports (ReportsPageView (..), reportsContent)
 import qualified Db.Budget as Db
 import Domain.Account (buildAccountsStrip)
 import Domain.Parse (parseStrictInt)
@@ -63,7 +63,20 @@ reportsHandler monthParam rangeParam excludeOpeningParam = withConnEnv $ do
       cashFlow = buildCashFlowSeries (if excludeOpening then ExcludeOpeningBalances else IncludeOpeningBalances) accounts months txs
   pure
     ( pageWithStrip csrf "Reports" stripItems
-        (reportsContent ym range excludeOpening accounts snapshots categories groups netWorth spending cashFlow)
+        ( reportsContent
+            ReportsPageView
+              { ym
+              , range
+              , excludeOpening
+              , accounts
+              , snapshots
+              , categories
+              , groups
+              , netWorth
+              , spending
+              , cashFlow
+              }
+        )
     )
 
 -- | @?range=@: any whole number of months, defaulting (and falling

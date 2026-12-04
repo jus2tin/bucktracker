@@ -173,10 +173,10 @@ newInflowForm csrf isQuickAdd today accounts =
     hxPostForm_ csrf "/transactions/inflow" (quickAddTarget isQuickAdd) $ do
       quickAddHiddenField isQuickAdd
       div_ [class_ "form-grid"] $ do
-        accountSelect "inflowAccountId" False Nothing accounts
-        input_ [type_ "date", name_ "inflowDate", value_ (dayText today)]
-        input_ [type_ "text", name_ "inflowPayee", placeholder_ "Payee"]
-        input_ [type_ "text", name_ "inflowAmount", placeholder_ "0.00 (negative = opening balance correction)"]
+        accountSelect "accountId" False Nothing accounts
+        input_ [type_ "date", name_ "date", value_ (dayText today)]
+        input_ [type_ "text", name_ "payee", placeholder_ "Payee"]
+        input_ [type_ "text", name_ "amount", placeholder_ "0.00 (negative = opening balance correction)"]
       button_ [type_ "submit"] "Add inflow"
 
 -- | The same shape as 'newInflowForm', pre-filled and pointed at the
@@ -186,10 +186,10 @@ editInflowForm :: CsrfToken -> [Account] -> Transaction -> Cents -> Html ()
 editInflowForm csrf accounts tx amt =
   hxPostForm_ csrf routePath "#transactions-content" $ do
     div_ [class_ "form-grid"] $ do
-      accountSelect "inflowAccountId" False (Just tx.accountId) accounts
-      input_ [type_ "date", name_ "inflowDate", value_ (dayText tx.date)]
-      input_ [type_ "text", name_ "inflowPayee", value_ tx.payee]
-      input_ [type_ "text", name_ "inflowAmount", value_ (centsToEuroText amt)]
+      accountSelect "accountId" False (Just tx.accountId) accounts
+      input_ [type_ "date", name_ "date", value_ (dayText tx.date)]
+      input_ [type_ "text", name_ "payee", value_ tx.payee]
+      input_ [type_ "text", name_ "amount", value_ (centsToEuroText amt)]
     button_ [type_ "submit"] "Save"
   where
     routePath = "/transactions/" <> transactionIdText tx.id <> "/edit-inflow"
@@ -238,11 +238,11 @@ newSpendingForm csrf isQuickAdd today accounts categories =
       $ do
         quickAddHiddenField isQuickAdd
         div_ [class_ "form-grid"] $ do
-          accountSelect "spendingAccountId" True Nothing accounts
-          input_ [type_ "date", name_ "spendingDate", value_ (dayText today)]
+          accountSelect "accountId" True Nothing accounts
+          input_ [type_ "date", name_ "date", value_ (dayText today)]
           input_
             [ type_ "text"
-            , name_ "spendingPayee"
+            , name_ "payee"
             , placeholder_ "Payee"
             , xOn_ "change" "onPayeeChange($event)"
             , xOn_ "blur" "onPayeeChange($event)"
@@ -282,9 +282,9 @@ editSpendingForm csrf accounts categories tx lines' =
     ]
     $ do
       div_ [class_ "form-grid"] $ do
-        accountSelect "spendingAccountId" True (Just tx.accountId) accounts
-        input_ [type_ "date", name_ "spendingDate", value_ (dayText tx.date)]
-        input_ [type_ "text", name_ "spendingPayee", value_ tx.payee]
+        accountSelect "accountId" True (Just tx.accountId) accounts
+        input_ [type_ "date", name_ "date", value_ (dayText tx.date)]
+        input_ [type_ "text", name_ "payee", value_ tx.payee]
         input_
           [ type_ "text"
           , xModel_ "receiptTotal"
@@ -323,10 +323,10 @@ newTransferForm csrf isQuickAdd today accounts =
     hxPostForm_ csrf "/transactions/transfer" (quickAddTarget isQuickAdd) $ do
       quickAddHiddenField isQuickAdd
       div_ [class_ "form-grid"] $ do
-        accountSelect "transferFromAccountId" False Nothing accounts
-        accountSelect "transferToAccountId" False Nothing accounts
-        input_ [type_ "date", name_ "transferDate", value_ (dayText today)]
-        input_ [type_ "text", inputmode_ "decimal", name_ "transferAmount", placeholder_ "0.00"]
+        accountSelect "fromAccountId" False Nothing accounts
+        accountSelect "toAccountId" False Nothing accounts
+        input_ [type_ "date", name_ "date", value_ (dayText today)]
+        input_ [type_ "text", inputmode_ "decimal", name_ "amount", placeholder_ "0.00"]
       button_ [type_ "submit"] "Add transfer"
 
 -- | The same shape as 'newTransferForm', pre-filled and pointed at
@@ -339,10 +339,10 @@ editTransferForm :: CsrfToken -> [Account] -> Transaction -> AccountId -> Cents 
 editTransferForm csrf accounts tx counterpartAcc legAmount =
   hxPostForm_ csrf routePath "#transactions-content" $ do
     div_ [class_ "form-grid"] $ do
-      accountSelect "transferFromAccountId" False (Just fromAccId) accounts
-      accountSelect "transferToAccountId" False (Just toAccId) accounts
-      input_ [type_ "date", name_ "transferDate", value_ (dayText tx.date)]
-      input_ [type_ "text", inputmode_ "decimal", name_ "transferAmount", value_ (centsToEuroText absAmount)]
+      accountSelect "fromAccountId" False (Just fromAccId) accounts
+      accountSelect "toAccountId" False (Just toAccId) accounts
+      input_ [type_ "date", name_ "date", value_ (dayText tx.date)]
+      input_ [type_ "text", inputmode_ "decimal", name_ "amount", value_ (centsToEuroText absAmount)]
     button_ [type_ "submit"] "Save"
   where
     routePath = "/transactions/" <> transactionIdText tx.id <> "/edit-transfer"

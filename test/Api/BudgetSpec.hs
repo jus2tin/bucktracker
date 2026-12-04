@@ -201,45 +201,45 @@ spec = withTestApp $ do
   describe "inline category management on /budget (Track UX Step UX-3)" $ do
     it "POST /budget/groups creates a group, preserving the viewed month" $ do
       month <- liftIO thisMonth
-      response <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("groupReturnMonth", month)]
+      response <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", month)]
       liftIO (bodyContains "Everyday Expenses" response `shouldBe` True)
       liftIO (bodyContains month response `shouldBe` True)
 
     it "POST /budget/categories creates a category under an existing group" $ do
       month <- liftIO thisMonth
-      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("groupReturnMonth", month)]
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", month)]
       response <-
-        postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("newCategoryReturnMonth", month)]
+        postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("returnMonth", month)]
       liftIO (bodyContains "Groceries" response `shouldBe` True)
 
     it "POST /budget/categories rejects an unknown group, without adding a row" $ do
       month <- liftIO thisMonth
       response <-
-        postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "999"), ("newCategoryReturnMonth", month)]
+        postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "999"), ("returnMonth", month)]
       liftIO (bodyContains "Unknown category group" response `shouldBe` True)
 
     it "POST /budget/groups/:id/rename renames a group in place" $ do
       month <- liftIO thisMonth
-      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("groupReturnMonth", month)]
-      response <- postHtmlForm "/budget/groups/1/rename" [("renameName", "Daily Life"), ("renameReturnMonth", month)]
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", month)]
+      response <- postHtmlForm "/budget/groups/1/rename" [("renameName", "Daily Life"), ("returnMonth", month)]
       liftIO (bodyContains "Daily Life" response `shouldBe` True)
       liftIO (bodyContains "Everyday Expenses" response `shouldBe` False)
 
     it "POST /budget/categories/:id/rename renames a category in place" $ do
       month <- liftIO thisMonth
-      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("groupReturnMonth", month)]
-      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("newCategoryReturnMonth", month)]
-      response <- postHtmlForm "/budget/categories/1/rename" [("renameName", "Supermarket"), ("renameReturnMonth", month)]
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", month)]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("returnMonth", month)]
+      response <- postHtmlForm "/budget/categories/1/rename" [("renameName", "Supermarket"), ("returnMonth", month)]
       liftIO (bodyContains "Supermarket" response `shouldBe` True)
       liftIO (bodyContains "Groceries" response `shouldBe` False)
 
     it "POST /budget/groups/:id/reorder (up/down) swaps sort_order with the active sibling" $ do
       month <- liftIO thisMonth
-      _ <- postHtmlForm "/budget/groups" [("groupName", "Group A"), ("groupReturnMonth", month)]
-      _ <- postHtmlForm "/budget/groups" [("groupName", "Group B"), ("groupReturnMonth", month)]
-      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Cat A"), ("newCategoryGroupId", "1"), ("newCategoryReturnMonth", month)]
-      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Cat B"), ("newCategoryGroupId", "2"), ("newCategoryReturnMonth", month)]
-      response <- postHtmlForm "/budget/groups/2/reorder" [("reorderDirection", "up"), ("reorderReturnMonth", month)]
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Group A"), ("returnMonth", month)]
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Group B"), ("returnMonth", month)]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Cat A"), ("newCategoryGroupId", "1"), ("returnMonth", month)]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Cat B"), ("newCategoryGroupId", "2"), ("returnMonth", month)]
+      response <- postHtmlForm "/budget/groups/2/reorder" [("reorderDirection", "up"), ("returnMonth", month)]
       let groupAIndex = indexOfSubstring "Group A" response
           groupBIndex = indexOfSubstring "Group B" response
       case (groupAIndex, groupBIndex) of
@@ -248,14 +248,14 @@ spec = withTestApp $ do
 
     it "POST /budget/categories/:id/reorder rejects an invalid direction" $ do
       month <- liftIO thisMonth
-      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("groupReturnMonth", month)]
-      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("newCategoryReturnMonth", month)]
-      response <- postHtmlForm "/budget/categories/1/reorder" [("reorderDirection", "sideways"), ("reorderReturnMonth", month)]
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", month)]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("returnMonth", month)]
+      response <- postHtmlForm "/budget/categories/1/reorder" [("reorderDirection", "sideways"), ("returnMonth", month)]
       liftIO (bodyContains "Invalid reorder direction" response `shouldBe` True)
 
     it "POST /budget/groups/:id/archive and /unarchive move a group between the active table and the archived list" $ do
       month <- liftIO thisMonth
-      _ <- postHtmlForm "/budget/groups" [("groupName", "Old Group"), ("groupReturnMonth", month)]
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Old Group"), ("returnMonth", month)]
       archived <- postHtmlForm "/budget/groups/1/archive" [("returnMonth", month)]
       liftIO (bodyContains "Old Group" archived `shouldBe` True)
       liftIO (bodyContains "Unarchive" archived `shouldBe` True)
@@ -264,16 +264,16 @@ spec = withTestApp $ do
 
     it "POST /budget/categories/:id/archive is rejected while the category still carries a non-zero balance" $ do
       month <- liftIO thisMonth
-      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("groupReturnMonth", month)]
-      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("newCategoryReturnMonth", month)]
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", month)]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("returnMonth", month)]
       _ <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "25.00"), ("assignMonth", month)]
       response <- postHtmlForm "/budget/categories/1/archive" [("returnMonth", month)]
       liftIO (bodyContains "non-zero balance" response `shouldBe` True)
 
   describe "the payday allocation loop (Track UX Step UX-3)" $ do
     it "POST /budget/copy-previous copies a positive previous-month assignment forward into this month" $ do
-      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("groupReturnMonth", "2026-01")]
-      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("newCategoryReturnMonth", "2026-01")]
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", "2026-01")]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("returnMonth", "2026-01")]
       _ <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "50.00"), ("assignMonth", "2026-01")]
       response <- postHtmlForm "/budget/copy-previous" [("returnMonth", "2026-02")]
       liftIO (bodyContains "Copied 1 categories from last month." response `shouldBe` True)
@@ -285,12 +285,12 @@ spec = withTestApp $ do
 
     it "POST /budget/fund-recurring funds every recurring rule's required amount this month" $ do
       month <- liftIO thisMonth
-      _ <- postHtmlForm "/budget/groups" [("groupName", "Subscriptions"), ("groupReturnMonth", month)]
-      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Streaming"), ("newCategoryGroupId", "1"), ("newCategoryReturnMonth", month)]
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Subscriptions"), ("returnMonth", month)]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Streaming"), ("newCategoryGroupId", "1"), ("returnMonth", month)]
       _ <-
         postHtmlForm
           "/recurring"
-          [ ("rfName", "Netflix")
+          [ ("name", "Netflix")
           , ("rfCategoryId", "1")
           , ("rfAmount", "15.00")
           , ("rfCadence", "monthly")
@@ -309,7 +309,7 @@ spec = withTestApp $ do
     it "shows the rta-positive state once there's unallocated Ready to Assign" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
       today <- liftIO thisMonth
-      response <- postHtmlForm "/transactions/inflow" [("inflowAccountId", "1"), ("inflowDate", today <> "-01"), ("inflowPayee", "Salary"), ("inflowAmount", "100.00")]
+      response <- postHtmlForm "/transactions/inflow" [("accountId", "1"), ("date", today <> "-01"), ("payee", "Salary"), ("amount", "100.00")]
       liftIO (bodyContains "Salary" response `shouldBe` True)
       budgetPage <- get "/budget"
       liftIO (bodyContains "class=\"rta-bar rta-positive\"" budgetPage `shouldBe` True)
@@ -325,9 +325,9 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/spending"
-          [ ("spendingAccountId", "1")
-          , ("spendingDate", month <> "-15")
-          , ("spendingPayee", "Albert Heijn")
+          [ ("accountId", "1")
+          , ("date", month <> "-15")
+          , ("payee", "Albert Heijn")
           , ("lineCategoryId", "1")
           , ("lineAmount", "40.00")
           ]
@@ -354,9 +354,9 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/spending"
-          [ ("spendingAccountId", "1")
-          , ("spendingDate", month <> "-15")
-          , ("spendingPayee", "Albert Heijn")
+          [ ("accountId", "1")
+          , ("date", month <> "-15")
+          , ("payee", "Albert Heijn")
           , ("lineCategoryId", "1")
           , ("lineAmount", "40.00")
           ]
@@ -391,9 +391,9 @@ spec = withTestApp $ do
       _ <-
         postHtmlForm
           "/transactions/spending"
-          [ ("spendingAccountId", "1")
-          , ("spendingDate", month <> "-15")
-          , ("spendingPayee", "Albert Heijn")
+          [ ("accountId", "1")
+          , ("date", month <> "-15")
+          , ("payee", "Albert Heijn")
           , ("lineCategoryId", "3")
           , ("lineAmount", "40.00")
           ]

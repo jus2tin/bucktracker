@@ -106,7 +106,7 @@ newRuleForm :: CsrfToken -> [Category] -> Html ()
 newRuleForm csrf categories =
   csrfForm_ csrf [method_ "post", action_ "/recurring"] $
     div_ [class_ "form-grid"] $ do
-      input_ [type_ "text", name_ "rfName", placeholder_ "Name (e.g. Netflix)"]
+      input_ [type_ "text", name_ "name", placeholder_ "Name (e.g. Netflix)"]
       input_ [type_ "text", name_ "rfPayeeMatch", placeholder_ "Payee match (optional, defaults to name)"]
       select_ [name_ "rfCategoryId"] (mapM_ categoryOption (activeCategories categories))
       input_ [type_ "text", name_ "rfAmount", placeholder_ "Cycle amount (EUR)"]
@@ -213,7 +213,7 @@ editRuleForm :: CsrfToken -> [Category] -> RecurringRule -> Html ()
 editRuleForm csrf categories rule =
   csrfForm_ csrf [method_ "post", action_ editPath] $
     div_ [class_ "form-grid"] $ do
-      input_ [type_ "text", name_ "rfName", value_ rule.name]
+      input_ [type_ "text", name_ "name", value_ rule.name]
       input_ [type_ "text", name_ "rfPayeeMatch", value_ rule.payeeMatch]
       select_ [name_ "rfCategoryId"] (mapM_ (categoryOptionSelected rule.categoryId) (categoryChoicesFor rule.categoryId categories))
       input_ [type_ "text", name_ "rfAmount", value_ (centsToEuroText (positiveCentsToCents rule.amount))]

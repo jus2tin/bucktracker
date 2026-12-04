@@ -298,7 +298,7 @@ document.addEventListener('alpine:init', () => {
     rememberPayeeCategory(event) {
       try {
         const form = event.target;
-        const payeeInput = form.querySelector('input[name="spendingPayee"]');
+        const payeeInput = form.querySelector('input[name="payee"]');
         const select = form.querySelector('select[name="lineCategoryId"]');
         if (!payeeInput || !select) return;
         const payee = normalizePayee(payeeInput.value);

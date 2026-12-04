@@ -1,7 +1,8 @@
 -- | Lucid rendering for @\/reports@ (AUDIT-28), extracted out of
 -- 'Api.Reports' so that module stays HTTP translation only.
 module Api.View.Reports
-  ( reportsContent
+  ( ReportsPageView (..)
+  , reportsContent
   ) where
 
 import Data.Map.Strict (Map)
@@ -48,15 +49,28 @@ import Domain.Types
   , zeroCents
   )
 
+-- | 'reportsContent''s 10 arguments, bundled (MOD-3b) so its own call
+-- site in 'Api.Reports.reportsHandler' doesn't have to line up 10
+-- positional arguments by hand.
+data ReportsPageView = ReportsPageView
+  { ym             :: YearMonth
+  , range          :: Int
+  , excludeOpening :: Bool
+  , accounts       :: [Account]
+  , snapshots      :: [AccountSnapshot]
+  , categories     :: [Category]
+  , groups         :: [CategoryGroup]
+  , netWorth       :: [NetWorthPoint]
+  , spending       :: [GroupSpending]
+  , cashFlow       :: [CashFlowMonth]
+  }
+
 -- | The page body for @\/reports@ — see 'Api.Reports.reportsHandler'
 -- (always a full page: @\/reports@ never mutates anything, so there's
 -- no HTMX fragment branch here the way there is on
 -- 'Api.Budget'\/'Api.Accounts').
-reportsContent
-  :: YearMonth -> Int -> Bool -> [Account] -> [AccountSnapshot]
-  -> [Category] -> [CategoryGroup] -> [NetWorthPoint] -> [GroupSpending] -> [CashFlowMonth]
-  -> Html ()
-reportsContent ym range excludeOpening accounts snapshots categories groups netWorth spending cashFlow =
+reportsContent :: ReportsPageView -> Html ()
+reportsContent ReportsPageView {..} =
   div_ [id_ "reports-content"] $ do
     reportsNav ym range excludeOpening
     kpiCards netWorth
