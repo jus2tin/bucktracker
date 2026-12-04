@@ -33,6 +33,7 @@ import Control.Exception.Safe (onException, tryAny)
 import Control.Monad (void)
 import Control.Monad.Except (ExceptT, runExceptT)
 import Database.SQLite.Simple (Connection, execute_)
+import Infra.Trace (withSpanIO)
 
 -- | Every multi-step *write* (an insert/update/delete spanning more
 -- than one statement, or a read-then-write precondition check that
@@ -106,14 +107,20 @@ readTxConn (ReadTx conn) = conn
 writeTxConn :: WriteTx -> Connection
 writeTxConn (WriteTx conn) = conn
 
+-- | 'withSpanIO'-wrapped (profiling-and-benchmarks spec §2.2) so every
+-- read snapshot shows up as its own @"sql:read-tx"@ span in the
+-- eventlog, regardless of which @Db.*@ function opened it.
 withReadTx :: Connection -> (ReadTx -> IO a) -> IO a
-withReadTx conn action = withReadSnapshot conn (action (ReadTx conn))
+withReadTx conn action = withSpanIO "sql:read-tx" (withReadSnapshot conn (action (ReadTx conn)))
 
+-- | Same eventlog marker as 'withWriteTxE' (@"sql:write-tx"@, both
+-- cover the same underlying 'withImmediateTransaction'\/
+-- 'withImmediateTransactionE' pair) — see 'withReadTx'.
 withWriteTx :: Connection -> (WriteTx -> IO a) -> IO a
-withWriteTx conn action = withImmediateTransaction conn (action (WriteTx conn))
+withWriteTx conn action = withSpanIO "sql:write-tx" (withImmediateTransaction conn (action (WriteTx conn)))
 
 withWriteTxE :: Connection -> (WriteTx -> ExceptT e IO a) -> IO (Either e a)
-withWriteTxE conn action = withImmediateTransactionE conn (action (WriteTx conn))
+withWriteTxE conn action = withSpanIO "sql:write-tx" (withImmediateTransactionE conn (action (WriteTx conn)))
 
 -- | A write transaction's own snapshot is, a fortiori, also a valid
 -- read snapshot (MOD-2): lets a 'ReadTx'-taking Tier-1 read run from

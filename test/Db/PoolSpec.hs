@@ -26,7 +26,7 @@ spec =
       withSystemTempDirectory "bucktracker-pool-test" $ \tmpDir -> do
         let dbPath = tmpDir </> "nested" </> "test.db"
 
-        bracket (createPool dbPath) closePool $ \pool -> do
+        bracket (createPool dbPath Nothing) closePool $ \pool -> do
           accounts <- withConnection pool (listAccounts . wrapDbConn)
           accounts `shouldBe` []
 
@@ -37,7 +37,7 @@ spec =
       withSystemTempDirectory "bucktracker-pool-test" $ \tmpDir -> do
         let dbPath = tmpDir </> "bucktracker-pool-pragma-test.db"
 
-        bracket (createPool dbPath) closePool $ \pool ->
+        bracket (createPool dbPath Nothing) closePool $ \pool ->
           withConnection pool $ \conn -> do
             [Only busyTimeout] <- query_ conn "PRAGMA busy_timeout" :: IO [Only Int]
             [Only foreignKeys] <- query_ conn "PRAGMA foreign_keys" :: IO [Only Int]
@@ -61,7 +61,7 @@ spec =
         let dbPath = tmpDir </> "bucktracker-pool-fresh-test.db"
             backupsDir = tmpDir </> "backups"
 
-        bracket (createPool dbPath) closePool $ \_ -> pure ()
+        bracket (createPool dbPath Nothing) closePool $ \_ -> pure ()
 
         backupsDirExists <- doesDirectoryExist backupsDir
         when backupsDirExists $ do
@@ -86,7 +86,7 @@ spec =
           applyMigration conn migrationsDir "0001_initial.sql"
 
         totalMigrationFiles <- length . filter (\f -> takeExtension f == ".sql") <$> listDirectory migrationsDir
-        bracket (createPool dbPath) closePool $ \pool -> do
+        bracket (createPool dbPath Nothing) closePool $ \pool -> do
           rows <- withConnection pool (`query_` "SELECT filename FROM schema_migrations") :: IO [Only String]
           -- 0001 (already applied above) + every other migration file
           -- that createPool's runMigrations just applied -- a literal
@@ -108,7 +108,7 @@ spec =
       withSystemTempDirectory "bucktracker-pool-test" $ \tmpDir -> do
         let dbPath = tmpDir </> "bucktracker-init-db-test.db"
 
-        bracket (createPool dbPath) closePool (\_ -> pure ())
+        bracket (createPool dbPath Nothing) closePool (\_ -> pure ())
 
         integrityResult <- openExistingForMaintenance True dbPath checkIntegrity
         case integrityResult of
@@ -157,7 +157,7 @@ spec =
       it "read-only (query_only = ON) rejects a write through the connection" $
         withSystemTempDirectory "bucktracker-pool-test" $ \tmpDir -> do
           let dbPath = tmpDir </> "bucktracker-maintenance-readonly-test.db"
-          bracket (createPool dbPath) closePool $ \pool -> do
+          bracket (createPool dbPath Nothing) closePool $ \pool -> do
             _ <- withConnection pool (\conn -> insertAccount (wrapDbConn conn) "Checking" Checking "") >>= expectRight
             pure ()
 

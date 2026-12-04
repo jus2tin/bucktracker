@@ -1,10 +1,29 @@
 module ConfigSpec (spec) where
 
-import Config (validateDbPath, validatePort)
+import Config (validateDbPath, validatePort, validateSqlTraceMs)
 import Test.Hspec
 
 spec :: Spec
 spec = do
+  describe "validateSqlTraceMs" $ do
+    it "accepts an ordinary positive millisecond threshold" $
+      validateSqlTraceMs "5" `shouldBe` Right 5
+
+    it "accepts the boundary 1" $
+      validateSqlTraceMs "1" `shouldBe` Right 1
+
+    it "rejects 0" $
+      validateSqlTraceMs "0" `shouldSatisfy` isLeft
+
+    it "rejects a negative threshold" $
+      validateSqlTraceMs "-5" `shouldSatisfy` isLeft
+
+    it "rejects non-numeric input" $
+      validateSqlTraceMs "abc" `shouldSatisfy` isLeft
+
+    it "rejects a non-integer (fractional) threshold" $
+      validateSqlTraceMs "1.5" `shouldSatisfy` isLeft
+
   describe "validatePort" $ do
     it "accepts the boundaries 1 and 65535" $ do
       validatePort 1 `shouldBe` Right 1

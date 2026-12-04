@@ -639,7 +639,7 @@ walConcurrencySpec =
   describe "WAL concurrency (AUDIT-33)" $
     it "runs concurrent updateSpending/reconcileAccountIfMatches/commitImportBatch/createTimestampedBackup without corrupting or deadlocking" $
       withSystemTempDirectory "bucktracker-wal-concurrency-test" $ \dir ->
-        bracket (createPool (dir </> "test.db")) closePool $ \pool -> do
+        bracket (createPool (dir </> "test.db") Nothing) closePool $ \pool -> do
           (editAcc, reconcileAcc, importAcc, cat) <- withConnection pool $ \conn -> do
             let dc = wrapDbConn conn
             acc1 <- insertAccount dc "Edit Target" Checking "" >>= expectRight

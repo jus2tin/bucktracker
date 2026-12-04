@@ -98,11 +98,11 @@ testPort = 8080
 withRawTestApp :: ((CsrfToken, Application) -> IO ()) -> IO ()
 withRawTestApp action =
   withSystemTempDirectory "bucktracker-api-test" $ \dir ->
-    bracket (createPool (dir </> "test.db")) closePool $ \pool -> do
+    bracket (createPool (dir </> "test.db") Nothing) closePool $ \pool -> do
       staticDir <- (</> "static") <$> getDataDir
       csrfToken <- generateCsrfToken
       multipartVaultKey <- Vault.newKey
-      let dbPool = wrapDbPool pool
+      let dbPool = wrapDbPool Nothing pool
       createBackup <- mkSerializedBackupAction dbPool (dir </> "test.db")
       let env = AppEnv dbPool staticDir testPort csrfToken multipartVaultKey (Just createBackup) emptyAssetManifest
       action (csrfToken, application env)

@@ -34,6 +34,7 @@ import Domain.Error (DomainError (ArchivedCategory, CategorizedTransactionRequir
 import Domain.Id (IdSet, fromListIdSet, memberIdSet)
 import Domain.Import (DuplicateStatus (..), ImportedRow (..))
 import Domain.Transaction (Transaction, TransactionLine (TransactionLine), transactionAmount)
+import Infra.Trace (withSpanIO)
 import Domain.Types
   ( AccountId
   , CategoryId
@@ -206,13 +207,15 @@ data CommitRowInput = CommitRowInput
 -- rather than a cheerful "N row(s) imported" that quietly undercounts.
 -- Returns @(importedCount, skippedCount)@ on success.
 commitImportBatch :: DbConn -> AccountId -> [CommitRowInput] -> IO (Either DomainError (Int, Int))
-commitImportBatch dbConn targetAccountId rows = withWriteTxE (unwrapDbConn dbConn) $ \tx -> do
-  targetAcc <- Transaction.requireActiveAccountTx tx targetAccountId
-  categories <- liftIO (listCategories (wrapDbConn (writeTxConn tx)))
-  let activeCategoryIds = fromListIdSet [c.id | c <- categories, not (isArchivedCategory c)]
-  existingHashes <- liftIO (fetchExistingHashes (writeTxConn tx) targetAccountId)
-  (imported, _) <- foldM (commitOneRow tx targetAcc activeCategoryIds) (0, existingHashes) rows
-  pure (imported, length rows - imported)
+commitImportBatch dbConn targetAccountId rows =
+  withSpanIO "import:commit-batch" $
+    withWriteTxE (unwrapDbConn dbConn) $ \tx -> do
+      targetAcc <- Transaction.requireActiveAccountTx tx targetAccountId
+      categories <- liftIO (listCategories (wrapDbConn (writeTxConn tx)))
+      let activeCategoryIds = fromListIdSet [c.id | c <- categories, not (isArchivedCategory c)]
+      existingHashes <- liftIO (fetchExistingHashes (writeTxConn tx) targetAccountId)
+      (imported, _) <- foldM (commitOneRow tx targetAcc activeCategoryIds) (0, existingHashes) rows
+      pure (imported, length rows - imported)
 
 fetchExistingHashes :: Connection -> AccountId -> IO (Set.Set ImportHash)
 fetchExistingHashes conn aid = do

@@ -35,6 +35,7 @@ import Domain.Category (Category, CategoryGroup)
 import Domain.Error (DomainError (..))
 import Domain.Transaction (Transaction)
 import Domain.Types (CategoryId, YearMonth, zeroCents)
+import Infra.Trace (withSpanIO)
 
 -- | Loads every account, category group and category, plus the full
 -- rollover-folded 'MonthlyBudget' history through @ym@ (every month
@@ -45,7 +46,8 @@ import Domain.Types (CategoryId, YearMonth, zeroCents)
 -- view of the ledger.
 loadBudgetHistory
   :: DbConn -> YearMonth -> IO ([Account], [CategoryGroup], [Category], [MonthlyBudget], [Transaction])
-loadBudgetHistory conn ym = withReadTx (unwrapDbConn conn) (`loadBudgetHistoryTx` ym)
+loadBudgetHistory conn ym =
+  withSpanIO "snapshot:budget-history" (withReadTx (unwrapDbConn conn) (`loadBudgetHistoryTx` ym))
 
 -- | 'loadBudgetHistory''s body, without its own 'withReadTx' (MOD-2):
 -- for a caller ('Db.Recurring.loadRecurringSnapshot') that needs this

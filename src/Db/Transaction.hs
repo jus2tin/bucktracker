@@ -48,12 +48,14 @@ module Db.Transaction
   , insertInflowRowsTx
   , insertSpendingRowsTx
   , requireActiveAccountTx
+  , countAllTransactions
   ) where
 
 import Control.Monad.Except (ExceptT)
 import Data.List.NonEmpty (NonEmpty)
 import Data.Text (Text)
 import Data.Time (Day)
+import Database.SQLite.Simple (Only (Only), query_)
 
 import qualified Db.Account as Account
 import qualified Db.Category as Category
@@ -78,6 +80,19 @@ import Domain.Types
 
 getTransaction :: DbConn -> TransactionId -> IO (Maybe Transaction)
 getTransaction conn = Query.getTransaction (unwrapDbConn conn)
+
+-- | A plain @COUNT(*)@ over every row in @transactions@ — used by
+-- @bucktracker-bench@ as a sanity check that a synthetic seed actually
+-- persisted as many rows as it claims (Storage Decoupling Level 1:
+-- this is the one place a raw row count like that may be queried; a
+-- caller outside "Db.*" never opens a bare 'Database.SQLite.Simple.Connection'
+-- itself).
+countAllTransactions :: DbConn -> IO Int
+countAllTransactions conn = do
+  rows <- query_ (unwrapDbConn conn) "SELECT COUNT(*) FROM transactions"
+  case rows of
+    [Only n] -> pure n
+    _ -> pure 0 -- unreachable: COUNT(*) always returns exactly one row
 
 -- | MOD2-03: snapshotted via 'withReadTx' — 'Query.listTransactionsForAccount'
 -- is itself two queries (the transaction rows, then their lines), and

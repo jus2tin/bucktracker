@@ -122,7 +122,7 @@ listToMaybeAccount (x : _) = Just x
 withTestAppEnv :: (AppEnv -> IO ()) -> IO ()
 withTestAppEnv action =
   withSystemTempDirectory "bucktracker-monad-test" $ \dir ->
-    bracket (createPool (dir </> "test.db")) closePool $ \pool -> do
+    bracket (createPool (dir </> "test.db") Nothing) closePool $ \pool -> do
       csrfToken <- generateCsrfToken
       multipartVaultKey <- Vault.newKey
-      action (AppEnv (wrapDbPool pool) dir 8080 csrfToken multipartVaultKey Nothing emptyAssetManifest)
+      action (AppEnv (wrapDbPool Nothing pool) dir 8080 csrfToken multipartVaultKey Nothing emptyAssetManifest)

@@ -18,29 +18,44 @@ module Db.Handle
   , wrapDbConn
   , unwrapDbConn
   , withDbConn
+  , dbConnSqlTraceMs
   ) where
 
 import Data.Pool (Pool, withResource)
 import Database.SQLite.Simple (Connection)
 
 -- | Opaque: a 'DbPool' carries no 'Connection'-shaped API of its own —
--- the only way to use one is 'withDbConn'.
-newtype DbPool = DbPool (Pool Connection)
+-- the only way to use one is 'withDbConn'. The 'Maybe' 'Int' is the
+-- configured @BUCKTRACKER_SQL_TRACE_MS@ threshold (profiling-and-
+-- benchmarks spec §2.3), set once at 'wrapDbPool' and handed down to
+-- every 'DbConn' this pool borrows out via 'withDbConn' — see
+-- 'dbConnSqlTraceMs'.
+data DbPool = DbPool (Maybe Int) (Pool Connection)
 
 -- | Opaque: see the module header. Never pattern-matched outside this
 -- module; 'unwrapDbConn' is the sole, @Db.*@-internal escape hatch.
-newtype DbConn = DbConn Connection
+-- 'wrapDbConn''s callers (re-wrapping a 'Connection' that's already
+-- inside an open 'Db.Tx.ReadTx'\/'Db.Tx.WriteTx', not a fresh pool
+-- borrow) always get 'Nothing' here — harmless, since none of them go
+-- on to call anything that reads 'dbConnSqlTraceMs'.
+data DbConn = DbConn (Maybe Int) Connection
 
-wrapDbPool :: Pool Connection -> DbPool
+wrapDbPool :: Maybe Int -> Pool Connection -> DbPool
 wrapDbPool = DbPool
 
 wrapDbConn :: Connection -> DbConn
-wrapDbConn = DbConn
+wrapDbConn = DbConn Nothing
 
 unwrapDbConn :: DbConn -> Connection
-unwrapDbConn (DbConn conn) = conn
+unwrapDbConn (DbConn _ conn) = conn
+
+-- | The @BUCKTRACKER_SQL_TRACE_MS@ threshold this 'DbConn' was borrowed
+-- with — 'Db.Sql.queryScalar''s callers pass this straight through to
+-- 'Db.Sql.traceSlowQuery'.
+dbConnSqlTraceMs :: DbConn -> Maybe Int
+dbConnSqlTraceMs (DbConn traceMs _) = traceMs
 
 -- | Borrows a pooled connection for the duration of @action@, handing it
 -- back wrapped — the 'DbPool' equivalent of 'Db.Pool.withConnection'.
 withDbConn :: DbPool -> (DbConn -> IO a) -> IO a
-withDbConn (DbPool pool) action = withResource pool (action . DbConn)
+withDbConn (DbPool traceMs pool) action = withResource pool (action . DbConn traceMs)
