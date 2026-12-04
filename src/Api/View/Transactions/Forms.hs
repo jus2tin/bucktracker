@@ -232,7 +232,7 @@ newSpendingForm csrf isQuickAdd today accounts categories =
       , action_ "/transactions/spending"
       , hxPost_ "/transactions/spending"
       , hxTarget_ (quickAddTarget isQuickAdd)
-      , hxSwap_ "outerHTML"
+      , hxSwap_ "morph:outerHTML"
       , xData_ "splitEditor()"
       ]
       $ do
@@ -277,7 +277,7 @@ editSpendingForm csrf accounts categories tx lines' =
     , action_ routePath
     , hxPost_ routePath
     , hxTarget_ "#transactions-content"
-    , hxSwap_ "outerHTML"
+    , hxSwap_ "morph:outerHTML"
     , xData_ "splitEditor()"
     ]
     $ do

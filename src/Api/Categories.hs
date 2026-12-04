@@ -17,7 +17,7 @@ import Servant.HTML.Lucid (HTML)
 import Api.Error (domainErrorText)
 import Api.Form (ensure, hoistMaybe, parsePositiveCategoryGroupId)
 import Api.Html (pageOrFragment)
-import Api.Monad (AppM, ConnM, askCsrfToken, db, dbE, localToday, runConnMutation, withConnEnv)
+import Api.Monad (AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, runConnMutation, withConnEnv)
 import Api.View.Categories (categoriesContent)
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
@@ -137,5 +137,6 @@ unarchiveCategoryHandler hx cid = runConnMutation (renderOutcome hx) $
 renderFragment :: Maybe Text -> Maybe Text -> ConnM (Html ())
 renderFragment hx err = do
   csrf <- askCsrfToken
+  manifest <- askAssetManifest
   (groups, categories) <- db Db.loadCategoriesSnapshot
-  pure (pageOrFragment csrf hx "Categories" (categoriesContent csrf err groups categories))
+  pure (pageOrFragment manifest csrf hx "Categories" (categoriesContent csrf err groups categories))

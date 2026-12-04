@@ -103,6 +103,23 @@ document.addEventListener('alpine:init', () => {
     init() {
       this.value = this.$el.dataset.initialValue;
       this.displayValue = this.$el.dataset.initialValue;
+      // Idiomorph patches this exact <form> in place on a
+      // morph:outerHTML swap (e.g. POST /budget/assign, Copy Last
+      // Month, Fund Recurring, Cover) instead of replacing it, so
+      // init() never runs again when that mutation updates
+      // data-initial-value server-side (MOD4A-01) — without this,
+      // displayValue/value stay frozen at whatever they were before
+      // the morph. Observing the attribute directly keeps both in
+      // step with every such morph, not just the first page load.
+      this.observer = new MutationObserver(() => {
+        this.displayValue = this.$el.dataset.initialValue;
+        if (!this.editing) this.value = this.displayValue;
+      });
+      this.observer.observe(this.$el, { attributes: true, attributeFilter: ['data-initial-value'] });
+    },
+
+    destroy() {
+      this.observer.disconnect();
     },
 
     get notEditing() {
@@ -121,17 +138,50 @@ document.addEventListener('alpine:init', () => {
     },
 
     submitEdit() {
-      // Enter fires keydown.enter, which hides the input (editing =
-      // false below) — in some browsers that itself then fires
-      // "change" on the same input, calling submitEdit() a second
-      // time. This guard makes a second call a no-op instead of a
-      // duplicate POST.
+      // A second call (Enter then a trailing blur, or a doubled event)
+      // on an already-closed edit is a no-op instead of a duplicate
+      // POST.
       if (!this.editing) return;
       this.editing = false;
+      // Nothing to save when the figure wasn't actually changed (MOD-4a)
+      // — e.g. blurring straight out of a cell that was only opened and
+      // never edited. Skips the round trip entirely instead of posting
+      // the same value back to itself.
+      if (this.value.trim() === this.displayValue.trim()) return;
       // requestSubmit (not submit()) fires the real "submit" event, so
       // HTMX's own hx-post/hx-target/hx-swap on the form still
       // intercepts it exactly as a click on a submit button would.
       this.$refs.form.requestSubmit();
+    },
+
+    // Bound to the input's own "blur" (MOD-4a, replacing a bare
+    // "change" listener, which never fired on an unchanged value and
+    // left a half-edited cell open): cleanly cancels when nothing
+    // changed, saves once when it did — either way, exactly one path
+    // out of "editing" per blur.
+    handleBlur() {
+      this.submitEdit();
+    },
+
+    // Row-to-row keyboard progression across every inline-assign cell
+    // in the same table (MOD-4a) — dispatched by this exact input's
+    // own keydown.arrow-down.prevent/keydown.arrow-up.prevent (Enter
+    // instead dispatches submitEdit()), so an arrow key never also
+    // moves a native text-cursor or scrolls the page. Clicking the
+    // next row's own display span re-enters that row's *own* Alpine scope
+    // (startEdit() there already focuses its input on $nextTick),
+    // rather than reaching into another component's private state
+    // directly.
+    moveRow(direction) {
+      const cell = this.$el.closest('td, th');
+      const row = cell ? cell.closest('tr') : null;
+      if (!row) return;
+      let target = direction > 0 ? row.nextElementSibling : row.previousElementSibling;
+      while (target && !target.querySelector('.inline-assign-display')) {
+        target = direction > 0 ? target.nextElementSibling : target.previousElementSibling;
+      }
+      const display = target && target.querySelector('.inline-assign-display');
+      if (display) display.click();
     },
   }));
 
@@ -205,20 +255,24 @@ document.addEventListener('alpine:init', () => {
     statementBalance: '',
     differenceLabel: '',
 
-    init() {
-      this.clearedCents = Number.parseInt(this.$el.dataset.clearedCents, 10) || 0;
-    },
-
     recalc() {
+      // Read directly off the element every call, never cached in
+      // init() (MOD4A-02) — an OOB morph:outerHTML swap of
+      // #accounts-strip (clearing/unclearing a transaction,
+      // reconciling an account) patches this exact
+      // <form x-data="reconcileCalc()">'s own data-cleared-cents in
+      // place without re-running init(), so a cached value would go
+      // stale the moment that happens.
+      const clearedCents = Number.parseInt(this.$el.dataset.clearedCents, 10) || 0;
       const statementCents = parseEuroCents(this.statementBalance);
       if (statementCents === null) {
         this.differenceLabel = '';
         return;
       }
-      const difference = this.clearedCents - statementCents;
+      const difference = clearedCents - statementCents;
       const matchMarker = difference === 0 ? ' ✓' : '';
       this.differenceLabel =
-        'Cleared ' + formatEuroCents(this.clearedCents) +
+        'Cleared ' + formatEuroCents(clearedCents) +
         ' - Statement ' + formatEuroCents(statementCents) +
         ' = Difference ' + formatEuroCents(difference) + matchMarker;
     },
@@ -343,7 +397,14 @@ document.addEventListener('alpine:init', () => {
 // for, so keyboard shortcuts behave identically even in a browser
 // without HTMLDetailsElement.prototype.name support.
 function openEntryDrawer(details) {
-  document.querySelectorAll('details.entry-drawer[open]').forEach((open) => {
+  // Scoped to this exact drawer group (Api.View.Transactions.Forms
+  // .drawerGroupName's own "entry-drawer"/"quick-add-drawer") when it
+  // has one (MOD-4a), so opening the toolbar's drawer never also
+  // closes the quick-add dialog's separate copy, or vice versa.
+  const selector = details.name
+    ? `details.entry-drawer[name="${CSS.escape(details.name)}"][open]`
+    : 'details.entry-drawer[open]';
+  document.querySelectorAll(selector).forEach((open) => {
     if (open !== details) open.open = false;
   });
   details.open = true;
@@ -362,11 +423,11 @@ function openEntryDrawer(details) {
 document.addEventListener('click', (event) => {
   const addBtn = event.target.closest('#global-add-tx-btn');
   if (addBtn) {
-    const dialog = document.getElementById('global-tx-dialog');
-    if (dialog) {
-      htmx.ajax('GET', addBtn.dataset.quickAddUrl, '#global-tx-body');
-      dialog.showModal();
-    }
+    // MOD-4a: showModal() moves to the htmx:afterSwap listener below,
+    // right before focusing the first field — opening the dialog here,
+    // immediately, raced the still-in-flight GET and flashed an empty
+    // dialog for one frame before #global-tx-body actually had content.
+    htmx.ajax('GET', addBtn.dataset.quickAddUrl, '#global-tx-body');
     return;
   }
   const closeBtn = event.target.closest('[data-close-dialog]');
@@ -376,14 +437,28 @@ document.addEventListener('click', (event) => {
   }
 });
 
-// Focuses the quick-add panel's first field once it's actually
-// swapped into #global-tx-body (Api.Transactions.quickAddHandler) —
-// checked by id so this doesn't steal focus from an unrelated swap
-// elsewhere on the page.
+// Opens #global-tx-dialog (if not already open) and focuses the
+// quick-add panel's first field once it's actually swapped into
+// #global-tx-body (Api.Transactions.quickAddHandler) — checked by id
+// so this doesn't steal focus, or pop the dialog open, from an
+// unrelated swap elsewhere on the page.
 document.addEventListener('htmx:afterSwap', (event) => {
   if (event.target.id !== 'global-tx-body') return;
+  const dialog = document.getElementById('global-tx-dialog');
+  if (dialog && !dialog.open) dialog.showModal();
   const firstField = event.target.querySelector('input:not([type="hidden"]), select');
   if (firstField) firstField.focus();
+});
+
+// Fallback light-dismiss for browsers without closedby="any" support
+// (MOD-4a) — a native click on the <dialog> element itself only ever
+// fires when the click lands on its own backdrop (a click inside
+// <article> stops there and never reaches <dialog>, since it's a
+// descendant of the event target, not the target itself).
+document.addEventListener('click', (event) => {
+  if (event.target instanceof HTMLDialogElement && event.target.id === 'global-tx-dialog') {
+    event.target.close();
+  }
 });
 
 // Global keyboard shortcuts: n/i/t open an entry drawer, Escape closes
@@ -392,9 +467,17 @@ document.addEventListener('htmx:afterSwap', (event) => {
 // it runs independently of Alpine's lifecycle entirely.
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
-    document.querySelectorAll('details[open]').forEach((details) => {
-      details.open = false;
-    });
+    // Scoped to this site's own disclosure/drawer widgets (MOD-4a) —
+    // never the unrelated <details open> spending-breakdown sections
+    // on /reports (Api.Reports.spendingBreakdown), which Escape must
+    // leave alone.
+    document
+      .querySelectorAll(
+        'details.entry-drawer[open], details.edit-toggle[open], details.rename-toggle[open], details.cover-drawer[open], details.strip-reconcile-drawer[open], details.nav-more[open]'
+      )
+      .forEach((details) => {
+        details.open = false;
+      });
     return;
   }
 

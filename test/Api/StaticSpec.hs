@@ -2,7 +2,7 @@ module Api.StaticSpec (spec) where
 
 import qualified Data.ByteString.Char8 as BS8
 import Data.List (isInfixOf)
-import Network.HTTP.Types (hContentType, status200)
+import Network.HTTP.Types (hContentType, status200, status404)
 import Network.Wai.Test (SResponse (simpleHeaders, simpleStatus))
 import Api.Setup (withTestApp)
 import Test.Hspec
@@ -35,6 +35,27 @@ spec = withTestApp $ do
   describe "GET /static/does-not-exist.js" $
     it "404s on an unknown static asset, rather than falling back to a page" $
       get "/static/does-not-exist.js" `shouldRespondWith` 404
+
+  describe "staticCacheMiddleware (MOD-4a)" $ do
+    it "sends an immutable, year-long Cache-Control for a ?v=<hash> request" $ do
+      response <- get "/static/app.js?v=deadbeef"
+      liftIO (simpleStatus response `shouldBe` status200)
+      liftIO (lookup "Cache-Control" (simpleHeaders response) `shouldBe` Just "public, max-age=31536000, immutable")
+
+    it "still sends no-cache for the bare path with no ?v= at all" $ do
+      response <- get "/static/app.js"
+      liftIO (simpleStatus response `shouldBe` status200)
+      liftIO (lookup "Cache-Control" (simpleHeaders response) `shouldBe` Just "no-cache")
+
+    it "treats an empty ?v= the same as no ?v= at all (no-cache, not immutable)" $ do
+      response <- get "/static/app.js?v="
+      liftIO (simpleStatus response `shouldBe` status200)
+      liftIO (lookup "Cache-Control" (simpleHeaders response) `shouldBe` Just "no-cache")
+
+    it "never sends immutable on a 404, even with a ?v=<hash> that looks genuine (MOD4A-03)" $ do
+      response <- get "/static/does-not-exist.js?v=deadbeef"
+      liftIO (simpleStatus response `shouldBe` status404)
+      liftIO (lookup "Cache-Control" (simpleHeaders response) `shouldBe` Just "no-cache")
 
 contentTypeContains :: String -> SResponse -> Bool
 contentTypeContains needle response =

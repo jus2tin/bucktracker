@@ -19,6 +19,7 @@ module Api.Html
   , hxSwapOob_
   , hxConfirm_
   , hxTrigger_
+  , hxExt_
   , xData_
   , xShow_
   , xText_
@@ -37,12 +38,13 @@ import Data.Text (Text)
 import Lucid
 import Lucid.Base (makeAttribute)
 
+import Api.Assets (AssetManifest, assetUrl)
 import Api.Middleware (CsrfToken (CsrfToken))
 
 -- | Every page's full HTML shell, with an empty Accounts Strip slot —
 -- see 'pageShell'.
-page :: CsrfToken -> Text -> Html () -> Html ()
-page csrf title = pageShell csrf title mempty
+page :: AssetManifest -> CsrfToken -> Text -> Html () -> Html ()
+page manifest csrf title = pageShell manifest csrf title mempty
 
 -- | 'page', generalized with an extra slot between the header\/nav and
 -- @\<main\>@ for the persistent Accounts Strip (Track UX Step UX-2,
@@ -56,8 +58,8 @@ page csrf title = pageShell csrf title mempty
 -- an import cycle. 'Api.View.Common.pageWithStrip'\/'pageOrFragmentWithStrip'
 -- are what actually fill this slot in for every page that renders the
 -- strip.
-pageShell :: CsrfToken -> Text -> Html () -> Html () -> Html ()
-pageShell (CsrfToken tok) title stripHtml content = doctypehtml_ $ do
+pageShell :: AssetManifest -> CsrfToken -> Text -> Html () -> Html () -> Html ()
+pageShell manifest (CsrfToken tok) title stripHtml content = doctypehtml_ $ do
   head_ $ do
     meta_ [charset_ "utf-8"]
     meta_ [name_ "viewport", content_ "width=device-width, initial-scale=1"]
@@ -73,18 +75,29 @@ pageShell (CsrfToken tok) title stripHtml content = doctypehtml_ $ do
     -- as the X-CSRF-Token header on every HTMX request (Track B §2.4).
     meta_ [name_ "csrf-token", content_ tok]
     title_ (toHtml title)
-    link_ [rel_ "stylesheet", href_ "/static/pico.min.css"]
-    link_ [rel_ "stylesheet", href_ "/static/app.css"]
-    script_ [defer_ "", src_ "/static/htmx.min.js"] ("" :: Text)
+    link_ [rel_ "stylesheet", href_ (asset "/static/pico.min.css")]
+    link_ [rel_ "stylesheet", href_ (asset "/static/app.css")]
+    script_ [defer_ "", src_ (asset "/static/htmx.min.js")] ("" :: Text)
     -- app.js registers Alpine.data components via an 'alpine:init'
     -- listener — it must execute, and so register that listener,
     -- *before* alpine-csp.min.js runs (which dispatches 'alpine:init'
     -- and scans the DOM as soon as it loads). Deferred scripts run in
     -- document order, so this ordering — not load-completion order —
     -- is what guarantees that.
-    script_ [defer_ "", src_ "/static/app.js"] ("" :: Text)
-    script_ [defer_ "", src_ "/static/alpine-csp.min.js"] ("" :: Text)
-  body_ $ do
+    script_ [defer_ "", src_ (asset "/static/app.js")] ("" :: Text)
+    -- The official, pinned "morph" HTMX extension (MOD-4a, Idiomorph
+    -- 0.8.0 — vendored, zero eval/new Function on the code path this
+    -- app's own hx-swap="morph:outerHTML" usage ever reaches; its one
+    -- `Function(...)` branch, in the upstream build as shipped, only
+    -- fires for a per-element morph *config object* syntax this app
+    -- never uses). Loaded right after htmx.min.js and registered via
+    -- hx-ext="morph" on <body> below, so every @morph:outerHTML@ swap
+    -- (replacing a plain @outerHTML@ one) patches the DOM in place
+    -- instead of replacing it wholesale — preserving focus/scroll/
+    -- Alpine component state across an HTMX swap.
+    script_ [defer_ "", src_ (asset "/static/idiomorph-ext.min.js")] ("" :: Text)
+    script_ [defer_ "", src_ (asset "/static/alpine-csp.min.js")] ("" :: Text)
+  body_ [hxExt_ "morph"] $ do
     -- Consolidated, single <nav> (Track UX Step UX-2): a fragment-vs-
     -- page test tells the two apart by this element's absence, so there
     -- must only ever be exactly one of these per page, here and nowhere
@@ -101,6 +114,8 @@ pageShell (CsrfToken tok) title stripHtml content = doctypehtml_ $ do
     stripHtml
     main_ [class_ "container"] content
     globalTxDialog
+  where
+    asset = assetUrl manifest
 
 -- | One top-level nav link, marked @aria-current="page"@ when @title@
 -- (the page currently being rendered, see 'pageShell') is this link's
@@ -159,18 +174,26 @@ globalAddTxButton =
 -- | Empty on every page load — @static\/app.js@ fills @#global-tx-body@
 -- via @htmx.ajax('GET', ..., '#global-tx-body')@ when
 -- 'globalAddTxButton' is clicked (@GET \/transactions\/quick-add@, see
--- 'Api.Transactions.quickAddHandler'), then calls @dialog.showModal()@.
+-- 'Api.Transactions.quickAddHandler'); @static\/app.js@'s own
+-- @htmx:afterSwap@ listener then calls @dialog.showModal()@ once that
+-- content has actually landed (MOD-4a — calling it immediately on
+-- click raced the still-in-flight GET and flashed an empty dialog).
 -- A native @\<dialog\>@, not an Alpine component: @showModal()@ and
 -- @Escape@-to-close are both already handled by the browser itself, so
--- there's no focus trap to get wrong by hand. The @\<header\>@ and
+-- there's no focus trap to get wrong by hand. @closedby="any"@
+-- (MOD-4a) adds native backdrop-click-to-close on browsers that
+-- support it; @static\/app.js@ also carries its own click-listener
+-- fallback for ones that don't. The @\<header\>@ and
 -- @#global-tx-body@ live inside one @\<article\>@ (@dialog > article@)
 -- — Pico CSS v2's own modal card selector, without which @\<dialog\>@
 -- renders as a bare, unstyled box instead of a centered card with a
 -- backdrop.
 globalTxDialog :: Html ()
 globalTxDialog =
-  termWith "dialog" [id_ "global-tx-dialog", class_ "quick-tx-dialog", ariaLabelledby_ "quick-tx-title"] $
-    article_ $ do
+  termWith
+    "dialog"
+    [id_ "global-tx-dialog", class_ "quick-tx-dialog", ariaLabelledby_ "quick-tx-title", makeAttribute "closedby" "any"]
+    $ article_ $ do
       header_ $ do
         strong_ [id_ "quick-tx-title"] "New Transaction"
         button_
@@ -186,11 +209,11 @@ globalTxDialog =
 -- HTMX request gets just the fragment it's about to swap in. This is
 -- the one place that decides fragment vs. full page, so handlers never
 -- have to duplicate that branch (and can't accidentally always return
--- a full page into an @hx-swap="outerHTML"@ target, which is what
--- happened before — see ARCHITECTURE.md "Request lifecycle").
-pageOrFragment :: CsrfToken -> Maybe Text -> Text -> Html () -> Html ()
-pageOrFragment _    (Just "true") _     content = content
-pageOrFragment csrf _             title content = page csrf title content
+-- a full page into an @hx-swap="morph:outerHTML"@ target, which is
+-- what happened before — see ARCHITECTURE.md "Request lifecycle").
+pageOrFragment :: AssetManifest -> CsrfToken -> Maybe Text -> Text -> Html () -> Html ()
+pageOrFragment _        _    (Just "true") _     content = content
+pageOrFragment manifest csrf _             title content = page manifest csrf title content
 
 -- | Every mutating @POST \<form\>@ in Bucktracker goes through
 -- 'csrfForm_' rather than bare 'Lucid.form_' so non-JS
@@ -228,15 +251,16 @@ successBanner (Just msg) =
 -- form on this site repeats verbatim (Wave MOD-3): the same @path@
 -- for both the plain-browser POST (@method_ "post", action_ path@,
 -- the progressive-enhancement fallback) and the HTMX one
--- (@hx-post@\/@hx-target@\/@hx-swap="outerHTML"@) — covers every
--- mutating form whose non-JS and HTMX submissions land at the same
--- path and swap the same target; a form with its own distinct
--- fallback\/HTMX behavior (e.g. 'Api.View.Nudge.coverDrawer', which
--- sometimes renders with no @hx-*@ attributes at all) still builds
--- its own attribute list directly.
+-- (@hx-post@\/@hx-target@\/@hx-swap="morph:outerHTML"@, MOD-4a's
+-- Idiomorph-backed swap, replacing the old plain @"outerHTML"@) —
+-- covers every mutating form whose non-JS and HTMX submissions land
+-- at the same path and swap the same target; a form with its own
+-- distinct fallback\/HTMX behavior (e.g. 'Api.View.Nudge.coverDrawer',
+-- which sometimes renders with no @hx-*@ attributes at all) still
+-- builds its own attribute list directly.
 hxPostForm_ :: CsrfToken -> Text -> Text -> Html () -> Html ()
 hxPostForm_ csrf path target =
-  csrfForm_ csrf [method_ "post", action_ path, hxPost_ path, hxTarget_ target, hxSwap_ "outerHTML"]
+  csrfForm_ csrf [method_ "post", action_ path, hxPost_ path, hxTarget_ target, hxSwap_ "morph:outerHTML"]
 
 hxPost_ :: Text -> Attribute
 hxPost_ = makeAttribute "hx-post"
@@ -250,8 +274,15 @@ hxTarget_ = makeAttribute "hx-target"
 hxSwap_ :: Text -> Attribute
 hxSwap_ = makeAttribute "hx-swap"
 
--- | @hx-swap-oob="outerHTML"@ on an element elsewhere in a response
--- body (Track UX Step UX-2): HTMX swaps it into the matching
+-- | @hx-ext="morph"@ on @\<body\>@ (MOD-4a) — registers the vendored
+-- Idiomorph @morph@ extension ('pageShell''s own
+-- @idiomorph-ext.min.js@ @\<script\>@) for every @hx-swap="morph:*"@
+-- in the page, instead of each one needing its own @hx-ext@.
+hxExt_ :: Text -> Attribute
+hxExt_ = makeAttribute "hx-ext"
+
+-- | @hx-swap-oob="morph:outerHTML"@ on an element elsewhere in a
+-- response body (Track UX Step UX-2): HTMX swaps it into the matching
 -- @id@ in the live DOM in addition to, and independent of, whatever
 -- the request's own @hx-target@ swaps in — how a mutation on
 -- @\/accounts\/*@\/@\/transactions\/*@\/@\/import\/commit@ keeps the

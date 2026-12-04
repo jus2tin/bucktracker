@@ -798,3 +798,69 @@ dialog.quick-tx-dialog > article > header {
   color: var(--pico-color);
   background: none;
 }
+
+/* Inline "Cover from..." disclosure inside a budget/nudge cell
+   (Api.View.Nudge.coverDrawer, Track UX Step UX-4) — compact enough
+   that opening it never inflates the numeric column it sits in (until
+   MOD-4b converts it to a native popover="auto"). */
+.cover-drawer {
+  display: inline-block;
+  margin: 0;
+  border: 0;
+  outline: 0;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+}
+.cover-drawer > summary {
+  inline-size: auto;
+}
+.cover-drawer > form {
+  margin-block-start: 0.4rem;
+}
+
+/* Transaction clear/reconcile status pill (Api.View.Transactions
+   .statusBadge) — three states, distinguished by more than color
+   alone (WCAG 1.4.1): uncleared leans on Pico's primary, cleared on
+   its "ins" tone, reconciled on muted (already settled, nothing left
+   to watch). */
+.status-badge {
+  display: inline-block;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.status-uncleared {
+  background-color: color-mix(in oklab, var(--pico-primary) 16%, transparent);
+  color: var(--pico-primary);
+}
+.status-cleared {
+  background-color: var(--bt-avail-pos-bg);
+  color: var(--bt-avail-pos);
+}
+.status-reconciled {
+  background-color: color-mix(in oklab, var(--pico-muted-color) 16%, transparent);
+  color: var(--pico-muted-color);
+}
+
+/* Already-imported duplicate rows in the Import Preview table
+   (Api.View.Import.previewTable) — recede visually below the
+   actionable, still-selectable rows above them. */
+.import-row-duplicate {
+  opacity: 0.58;
+}
+
+/* Clickable, non-zero "Activity" deep-link to /transactions?category=
+   ...&month=... (Api.View.Budget) — reads as a link (underline only
+   on hover/focus, to stay quiet in a dense numeric column) while
+   keeping the column's own tabular-number alignment. */
+.activity-link {
+  color: inherit;
+  text-decoration: none;
+  font-variant-numeric: tabular-nums;
+}
+.activity-link:hover,
+.activity-link:focus {
+  text-decoration: underline;
+}

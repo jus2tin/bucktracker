@@ -43,6 +43,7 @@ module Api.Setup
 
 import Api (application)
 import qualified Api.Monad as Monad
+import Api.Assets (emptyAssetManifest)
 import Api.Middleware (CsrfToken (unCsrfToken), generateCsrfToken)
 import Api.Monad (AppEnv (AppEnv))
 import Control.Applicative ((<|>))
@@ -103,7 +104,7 @@ withRawTestApp action =
       multipartVaultKey <- Vault.newKey
       let dbPool = wrapDbPool pool
       createBackup <- mkSerializedBackupAction dbPool (dir </> "test.db")
-      let env = AppEnv dbPool staticDir testPort csrfToken multipartVaultKey (Just createBackup)
+      let env = AppEnv dbPool staticDir testPort csrfToken multipartVaultKey (Just createBackup) emptyAssetManifest
       action (csrfToken, application env)
 
 -- | See the module header.

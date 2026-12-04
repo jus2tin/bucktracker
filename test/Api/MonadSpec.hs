@@ -20,6 +20,7 @@ import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
+import Api.Assets (emptyAssetManifest)
 import Api.Error (domainErrorText)
 import Api.Middleware (CsrfToken (CsrfToken), generateCsrfToken, unCsrfToken)
 import Api.Monad
@@ -43,17 +44,17 @@ spec = do
   describe "Has* capability lookups over ConnEnv" $
     around withTestDbConn $ do
       it "askCsrfToken reads the ConnEnv's CsrfToken" $ \conn -> do
-        let env = ConnEnv conn (CsrfToken "tok") Nothing
+        let env = ConnEnv conn (CsrfToken "tok") Nothing emptyAssetManifest
         result <- runReaderT askCsrfToken env
         unCsrfToken result `shouldBe` "tok"
 
       it "askCreateBackup reads the ConnEnv's backup capability" $ \conn -> do
-        let env = ConnEnv conn (CsrfToken "tok") Nothing
+        let env = ConnEnv conn (CsrfToken "tok") Nothing emptyAssetManifest
         result <- runReaderT askCreateBackup env
         (case result of Nothing -> True; Just _ -> False) `shouldBe` True
 
       it "askDbConn reads the ConnEnv's connection" $ \conn -> do
-        let env = ConnEnv conn (CsrfToken "tok") Nothing
+        let env = ConnEnv conn (CsrfToken "tok") Nothing emptyAssetManifest
         borrowed <- runReaderT askDbConn env
         accounts <- Db.listAccounts borrowed
         accounts `shouldBe` []
@@ -61,12 +62,12 @@ spec = do
   describe "db / dbE over ConnEnv" $
     around withTestDbConn $ do
       it "db runs a plain Db.* query against the checked-out connection" $ \conn -> do
-        let env = ConnEnv conn (CsrfToken "tok") Nothing
+        let env = ConnEnv conn (CsrfToken "tok") Nothing emptyAssetManifest
         accounts <- runReaderT (db Db.listAccounts) env
         accounts `shouldBe` []
 
       it "dbE passes through a Right result" $ \conn -> do
-        let env = ConnEnv conn (CsrfToken "tok") Nothing
+        let env = ConnEnv conn (CsrfToken "tok") Nothing emptyAssetManifest
         outcome <-
           runExceptT
             (runReaderT (dbE domainErrorText (\c -> Db.insertAccount c "Checking" Checking "")) env)
@@ -75,7 +76,7 @@ spec = do
           Left err -> expectationFailure ("expected Right, got Left " <> show err)
 
       it "dbE maps a Left DomainError via the supplied toText" $ \conn -> do
-        let env = ConnEnv conn (CsrfToken "tok") Nothing
+        let env = ConnEnv conn (CsrfToken "tok") Nothing emptyAssetManifest
         outcome <-
           runExceptT
             (runReaderT (dbE domainErrorText (\c -> Db.insertAccount c "" Checking "")) env)
@@ -124,4 +125,4 @@ withTestAppEnv action =
     bracket (createPool (dir </> "test.db")) closePool $ \pool -> do
       csrfToken <- generateCsrfToken
       multipartVaultKey <- Vault.newKey
-      action (AppEnv (wrapDbPool pool) dir 8080 csrfToken multipartVaultKey Nothing)
+      action (AppEnv (wrapDbPool pool) dir 8080 csrfToken multipartVaultKey Nothing emptyAssetManifest)

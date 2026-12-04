@@ -1,6 +1,7 @@
 module Main (main) where
 
 import Api (application)
+import Api.Assets (loadAssetManifest)
 import Api.Middleware (generateCsrfToken)
 import Api.Monad (AppEnv (AppEnv))
 import Cli (BackupDest (..), Cmd (..), CmdAction (..), cliParserInfo)
@@ -76,6 +77,9 @@ runServer config = do
   -- Also generated once per process (AUDIT-24) — see
   -- 'Api.Monad.appMultipartVaultKey'.
   multipartVaultKey <- Vault.newKey
+  -- MOD-4a: hashed once at boot, not per-request — see
+  -- 'Api.Monad.appAssetManifest'.
+  assetManifest <- loadAssetManifest staticDir
   -- 'bracket' (not a bare 'createPool'/let-it-leak): on a graceful
   -- shutdown (Ctrl-C/SIGTERM) or a Warp startup failure (e.g. the port
   -- is already in use), 'closePool' still runs and checkpoints the WAL
@@ -86,7 +90,7 @@ runServer config = do
     -- Storage Decoupling Level 1 (DECOUPLE-02): the one, already-
     -- serialized backup action — see 'Api.Monad.appCreateBackup'.
     createBackup <- mkSerializedBackupAction dbPool (configDbPath config)
-    let env = AppEnv dbPool staticDir (configPort config) csrfToken multipartVaultKey (Just createBackup)
+    let env = AppEnv dbPool staticDir (configPort config) csrfToken multipartVaultKey (Just createBackup) assetManifest
     putStrLn ("bucktracker: database ready at " <> configDbPath config <> " (migrations applied).")
     putStrLn ("bucktracker: listening on http://localhost:" <> show (configPort config))
     -- Warp's plain 'run' binds to every network interface (defaultSettings'
