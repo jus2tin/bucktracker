@@ -29,9 +29,11 @@ import Control.Monad (forM_)
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.ByteString.Lazy.Char8 as LBS8
+import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.Int (Int64)
 import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Map.Strict as Map
+import qualified Data.Text as Text
 import qualified Data.Vault.Lazy as Vault
 import Db.Backup (mkSerializedBackupAction)
 import Db.Budget (loadBudgetHistory)
@@ -41,7 +43,6 @@ import Db.Pool (closePool, createPool)
 import Db.Transaction (countAllTransactions)
 import Domain.Account (Account, isOnBudget)
 import Domain.Budget (MonthlyBudget (..), available, budgetFor, rolloverMonths)
-import Domain.Error (DomainError)
 import Domain.Import (DuplicateStatus (ExactDuplicate, NewEntry, PossibleDuplicate), ImportParseError, ImportedRow (..), ParsedStatement (..))
 import Domain.Import.AbnTab (parseAbnTab)
 import Domain.Import.Camt053 (parseCamt053)
@@ -56,7 +57,7 @@ import Domain.Report
   , buildSpendingBreakdown
   )
 import Domain.Transaction (Transaction)
-import Domain.Types (YearMonth, centsValue)
+import Domain.Types (ImportHash (ImportHash), YearMonth, centsValue)
 import Lucid (renderBS)
 import Network.HTTP.Types (statusCode)
 import Network.Wai (Application, Request, requestHeaderHost, requestHeaders)
@@ -65,7 +66,7 @@ import Paths_bucktracker (getDataDir)
 import System.FilePath ((</>))
 import System.IO (hSetEncoding, stderr, stdout, utf8)
 import System.IO.Temp (withSystemTempDirectory)
-import Test.Tasty (localOption)
+import Test.Tasty (localOption, mkTimeout)
 import Test.Tasty.Bench
 
 main :: IO ()
@@ -82,7 +83,13 @@ runBenchmarks :: IO ()
 runBenchmarks =
   withScalePool Small $ \smallWorld _smallApp smallPool ->
     withScalePool Medium $ \mediumWorld mediumApp mediumPool ->
-      withScalePool Large $ \largeWorld largeApp largePool -> do
+      withScalePool Large $ \largeWorld largeApp largePool ->
+        -- A second, fully independent 50k-row 'Large' pool, solely for
+        -- "commitImportBatch (500 rows)" (PROF-02): that benchmark's
+        -- own writes must never land in 'largePool', which
+        -- "classifyDuplicates" and the "http (gzip)" group both read
+        -- afterwards and need to stay at exactly 50,000 rows.
+        withScalePool Large $ \commitWorld _commitApp commitPool -> do
         -- Forced once, eagerly, here — not inside any timed 'bench':
         -- otherwise the *first* measured iteration of whichever
         -- benchmark happens to run first would quietly also be paying
@@ -91,6 +98,7 @@ runBenchmarks =
             !abnTabFixture = force (synthAbnTab 500)
             importRows = either (const []) (.rows) (parseAbnTab abnTabFixture)
             importTargetAccount = firstOnBudget largeWorld
+            commitTargetAccount = firstOnBudget commitWorld
 
         -- A dry run so payload sizes (profiling-and-benchmarks spec
         -- §4.2) get reported once, outside the timed loop, and so the
@@ -136,47 +144,77 @@ runBenchmarks =
             n <- withDbConn pool countAllTransactions
             putStrLn ("bench: " <> scaleLabel s <> " seeded transactions table row count = " <> show n)
 
-        -- A 30% relative-stdev target (tasty-bench's own default is 5%)
-        -- -- the end-to-end SQLite+WAI+gzip benchmarks are noisy enough
-        -- (disk flushes, GC pauses) that chasing 5% would mean dozens
-        -- of extra iterations each for no real precision gain; 30% is
-        -- still tight enough to catch a real regression (a query losing
-        -- its index, a render getting 2x slower) while keeping the
-        -- whole suite inside the profiling-and-benchmarks spec's §5
-        -- "< 20 seconds" budget on a bare `stack bench` with no manual
-        -- `--stdev` override.
-        defaultMain . map (localOption (RelStDev 0.30)) $
-          [ bgroup
-              "domain"
-              [ bgroup
-                  "rolloverMonths"
-                  [ bench (scaleLabel s) (nf (digestBudgets . rolloverMonthsOf w) w.wTransactions)
-                  | (s, w) <- [(Small, smallWorld), (Medium, mediumWorld), (Large, largeWorld)]
-                  ]
-              , bench "reports (10y): net-worth+spending+cash-flow" (nf digestReports largeWorld)
-              , bench "parseCamt053 (500 entries)" (nf digestParsed (parseCamt053 camt053Fixture))
-              , bench "parseAbnTab (500 entries)" (nf digestParsed (parseAbnTab abnTabFixture))
-              ]
-          , bgroup
-              "db"
-              [ bgroup
-                  "loadBudgetHistory+render"
-                  [ bench (scaleLabel s) (nfIO (fmap LBS.length (loadAndRenderBudget pool (NonEmpty.last w.wMonths))))
-                  | (s, w, pool) <- [(Small, smallWorld, smallPool), (Medium, mediumWorld, mediumPool), (Large, largeWorld, largePool)]
-                  ]
-              , bench
-                  "commitImportBatch (500 rows)"
-                  (nfIO (digestCommit <$> withDbConn largePool (\conn -> commitImportBatch conn importTargetAccount.id (map toCommitRow importRows))))
-              , bench
-                  "classifyDuplicates (500 vs existing)"
-                  (nfIO (digestDuplicates <$> withDbConn largePool (\conn -> classifyDuplicates conn importTargetAccount.id importRows)))
-              ]
-          , bgroup
-              "http (gzip)"
-              [ bench "GET /budget (15k tx)" (nfIO (fmap (LBS.length . simpleBody) (runSession (request (gzipGet "/budget")) mediumApp)))
-              , bench "GET /budget (50k tx)" (nfIO (fmap (LBS.length . simpleBody) (runSession (request (gzipGet "/budget")) largeApp)))
-              , bench "GET /reports (50k tx)" (nfIO (fmap (LBS.length . simpleBody) (runSession (request (gzipGet "/reports")) largeApp)))
-              ]
+        -- One counter per run, bumped once per "commitImportBatch"
+        -- iteration (PROF-02) so every iteration's 'CommitRowInput's
+        -- carry a never-before-seen 'ImportHash' suffix and genuinely
+        -- insert 500 fresh rows into 'commitPool', instead of every
+        -- iteration after the first silently hitting
+        -- 'Domain.Import.ExactDuplicate' on the same fixed hashes and
+        -- skipping every write.
+        commitIterationCounter <- newIORef (0 :: Int)
+
+        defaultMain
+          [ -- Fast, deterministic pure folds: left at tasty-bench's own
+            -- default 'RelStDev' (5%) rather than the looser 30% below
+            -- (PROF-03) -- a real 10-25% regression here must still
+            -- show up as a failure, not disappear into a wider noise
+            -- band that only the noisy I/O-bound groups actually need.
+            --
+            -- 'mkTimeout' 15s is paired with that 5% default (not asked
+            -- for by PROF-03, but needed to make it actually usable):
+            -- without any 'Timeout', a benchmark whose real variance
+            -- is GC-pause jitter rather than reducible sampling noise
+            -- (the 50k-row "rolloverMonths"/10y fold measured 393 MB
+            -- peak memory elsewhere in this same suite) can sit below
+            -- 5% forever -- verified empirically, it ran past 8 minutes
+            -- with zero progress before this was added. 15s still lets
+            -- every genuinely-5%-reachable domain benchmark (all of
+            -- them except that one 10y fold, in practice) converge on
+            -- its own; it only caps the one that can't.
+            localOption (mkTimeout 15000000) $
+              bgroup
+                "domain"
+                [ bgroup
+                    "rolloverMonths"
+                    [ bench (scaleLabel s) (nf (digestBudgets . rolloverMonthsOf w) w.wTransactions)
+                    | (s, w) <- [(Small, smallWorld), (Medium, mediumWorld), (Large, largeWorld)]
+                    ]
+                , bench "reports (10y): net-worth+spending+cash-flow" (nf digestReports largeWorld)
+                , bench "parseCamt053 (500 entries)" (nf (digestParsed . parseCamt053) camt053Fixture)
+                , bench "parseAbnTab (500 entries)" (nf (digestParsed . parseAbnTab) abnTabFixture)
+                ]
+          , -- A 30% relative-stdev target (tasty-bench's own default is
+            -- 5%) -- these end-to-end SQLite+WAI+gzip benchmarks are
+            -- noisy enough (disk flushes, GC pauses) that chasing 5%
+            -- would mean dozens of extra iterations each for no real
+            -- precision gain; 30% is still tight enough to catch a real
+            -- regression (a query losing its index, a render getting
+            -- 2x slower) while keeping the whole suite inside the
+            -- profiling-and-benchmarks spec's §5 "< 20 seconds" budget
+            -- on a bare `stack bench` with no manual `--stdev`
+            -- override.
+            localOption (RelStDev 0.30) $
+              bgroup
+                "db"
+                [ bgroup
+                    "loadBudgetHistory+render"
+                    [ bench (scaleLabel s) (nfIO (fmap LBS.length (loadAndRenderBudget pool (NonEmpty.last w.wMonths))))
+                    | (s, w, pool) <- [(Small, smallWorld, smallPool), (Medium, mediumWorld, mediumPool), (Large, largeWorld, largePool)]
+                    ]
+                , bench
+                    "commitImportBatch (500 rows)"
+                    (nfIO (commitFreshBatch commitIterationCounter commitPool commitTargetAccount importRows))
+                , bench
+                    "classifyDuplicates (500 vs existing)"
+                    (nfIO (digestDuplicates <$> withDbConn largePool (\conn -> classifyDuplicates conn importTargetAccount.id importRows)))
+                ]
+          , localOption (RelStDev 0.30) $
+              bgroup
+                "http (gzip)"
+                [ bench "GET /budget (15k tx)" (nfIO (fmap (LBS.length . simpleBody) (runSession (request (gzipGet "/budget")) mediumApp)))
+                , bench "GET /budget (50k tx)" (nfIO (fmap (LBS.length . simpleBody) (runSession (request (gzipGet "/budget")) largeApp)))
+                , bench "GET /reports (50k tx)" (nfIO (fmap (LBS.length . simpleBody) (runSession (request (gzipGet "/reports")) largeApp)))
+                ]
           ]
 
 -- | Builds one fresh temp-file pool, seeds it with exactly one
@@ -221,15 +259,47 @@ firstOnBudget w = case filter isOnBudget w.wAccounts ++ w.wAccounts of
   (a : _) -> a
   [] -> firstOnBudget w -- unreachable: see the Haddock above
 
-toCommitRow :: ImportedRow -> CommitRowInput
-toCommitRow row =
+-- | PROF-02: every measured "commitImportBatch" iteration bumps
+-- @counter@ once and suffixes every row's 'ImportHash' with the new
+-- count, so this iteration's rows are all-new and @commitImportBatch@
+-- genuinely inserts 500 fresh rows rather than hitting
+-- 'Domain.Import.ExactDuplicate' against whatever a previous iteration
+-- already committed. Force-fails loudly (@error@, not a silently
+-- wrong digest) on an outright 'Domain.Error.DomainError' or on
+-- @imported@ coming back short of @length rows@ — either means this
+-- iteration didn't actually do 500 fresh inserts, which would quietly
+-- turn the reported timing into "how fast can we skip a batch".
+commitFreshBatch :: IORef Int -> DbPool -> Account -> [ImportedRow] -> IO Int
+commitFreshBatch counter pool targetAccount rows = do
+  n <- atomicModifyIORef' counter (\c -> (c + 1, c + 1))
+  result <- withDbConn pool (\conn -> commitImportBatch conn targetAccount.id (map (toCommitRow n) rows))
+  case result of
+    Left err -> error ("bench: commitImportBatch (iteration " <> show n <> ") failed: " <> show err)
+    Right (imported, _skipped)
+      | imported == length rows -> pure imported
+      | otherwise ->
+          error
+            ( "bench: commitImportBatch (iteration " <> show n <> ") only imported "
+                <> show imported
+                <> "/"
+                <> show (length rows)
+                <> " rows -- stale/duplicate ImportHash?"
+            )
+
+toCommitRow :: Int -> ImportedRow -> CommitRowInput
+toCommitRow n row =
   CommitRowInput
     { criDay = row.bookingDate
     , criAmount = row.amount
     , criPayee = row.suggestedPayee
-    , criHash = row.importHash
+    , criHash = suffixImportHash n row.importHash
     , criAction = CommitInflow
     }
+
+-- | Appends @-\<n\>@ to an 'ImportHash''s underlying text — see
+-- 'commitFreshBatch'.
+suffixImportHash :: Int -> ImportHash -> ImportHash
+suffixImportHash n (ImportHash h) = ImportHash (h <> Text.pack ('-' : show n))
 
 loadAndRenderBudget :: DbPool -> YearMonth -> IO LBS.ByteString
 loadAndRenderBudget pool ym = withDbConn pool $ \conn -> do
@@ -271,9 +341,6 @@ digestReports w =
 
 digestParsed :: Either ImportParseError ParsedStatement -> Int64
 digestParsed = either (const (-1)) (sum . map (centsValue . (.amount)) . (.rows))
-
-digestCommit :: Either DomainError (Int, Int) -> Int
-digestCommit = either (const (-1)) (uncurry (+))
 
 -- | Tallies how many rows landed in each 'DuplicateStatus' bucket (via
 -- a real 'Map.Strict' fold, not just a flat sum) and folds the tally
