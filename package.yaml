@@ -108,6 +108,10 @@ executables:
     ghc-options:
     - -threaded
     - -rtsopts
+    # GHC 9.10 always builds the eventlog into every RTS way (no more
+    # separate -eventlog-only build) -- passing -eventlog explicitly is
+    # now a hard -Werror=deprecated-flags failure. +RTS -l still works
+    # unconditionally at runtime without it.
     - '"-with-rtsopts=-N -T -A32m -qn4"'
     dependencies:
     - bucktracker
@@ -150,3 +154,28 @@ tests:
     - temporary  # AUDIT-33: withSystemTempDirectory, race-free vs. openTempFile+removeFile+createDirectory
     - groups     # Domain.AlgebraSpec/Domain.CalendarSpec/Domain.PercentageSpec: Group/Abelian law properties
     - torsor     # Domain.AlgebraSpec/Domain.CalendarSpec: Torsor law properties
+
+benchmarks:
+  bucktracker-bench:
+    main:                Main.hs
+    source-dirs:         bench
+    ghc-options:
+    - -threaded
+    - -rtsopts
+    - '"-with-rtsopts=-N -T -A32m -qn4"'
+    dependencies:
+    - bucktracker
+    - tasty
+    - tasty-bench
+    - deepseq
+    - random
+    - temporary
+    - time
+    - containers
+    - bytestring
+    - lucid
+    - wai
+    - wai-extra
+    - http-types
+    - vault
+    - filepath

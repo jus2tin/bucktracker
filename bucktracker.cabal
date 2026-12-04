@@ -109,6 +109,7 @@ library
       Domain.Transaction
       Domain.Types
       Domain.Validation
+      Infra.Trace
   other-modules:
       Paths_bucktracker
   hs-source-dirs:
@@ -229,6 +230,7 @@ test-suite bucktracker-test
       Db.ImportSpec
       Db.MigrationsSpec
       Db.PoolSpec
+      Db.QueryPlanSpec
       Db.RecurringSpec
       Db.Setup
       Db.TransactionSpec
@@ -246,6 +248,7 @@ test-suite bucktracker-test
       Domain.TransactionSpec
       Domain.TypesSpec
       Domain.ValidationSpec
+      Infra.TraceSpec
       Paths_bucktracker
   hs-source-dirs:
       test
@@ -291,6 +294,53 @@ test-suite bucktracker-test
     , text
     , time
     , torsor
+    , vault
+    , wai
+    , wai-extra
+  default-language: GHC2021
+
+benchmark bucktracker-bench
+  type: exitcode-stdio-1.0
+  main-is: Main.hs
+  other-modules:
+      BenchWorld
+      Paths_bucktracker
+  hs-source-dirs:
+      bench
+  default-extensions:
+      OverloadedStrings
+      StrictData
+      DeriveGeneric
+      DataKinds
+      TypeOperators
+      DerivingStrategies
+      DerivingVia
+      DeriveAnyClass
+      OverloadedRecordDot
+      BlockArguments
+      LambdaCase
+      MultiWayIf
+      ViewPatterns
+      StandaloneDeriving
+      PatternSynonyms
+      RecordWildCards
+      FunctionalDependencies
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -threaded -rtsopts "-with-rtsopts=-N -T -A32m -qn4"
+  build-depends:
+      base >=4.7 && <5
+    , bucktracker
+    , bytestring
+    , containers
+    , deepseq
+    , filepath
+    , http-types
+    , lucid
+    , random
+    , tasty
+    , tasty-bench
+    , temporary
+    , text
+    , time
     , vault
     , wai
     , wai-extra

@@ -8,18 +8,22 @@ module Db.Sql
   , queryExists
   , archiveById
   , unarchiveById
+  , traceSlowQuery
   ) where
 
-import Control.Monad (unless)
+import Control.Monad (unless, when)
 import Control.Monad.Except (ExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.Time (getCurrentTime)
-import Database.SQLite.Simple (Connection, Only (Only), Query, ToRow, execute, query)
+import qualified Data.Text as Text
+import Database.SQLite.Simple (Connection, Only (Only), Query, ToRow, execute, fromQuery, query)
 import Database.SQLite.Simple.FromField (FromField)
 import Database.SQLite.Simple.ToField (ToField)
 import Db.Field ()
 import Domain.Error (DomainError (ArchivedCategory))
 import Domain.Types (CategoryId)
+import GHC.Clock (getMonotonicTimeNSec)
+import System.IO (hPutStrLn, stderr)
 
 -- | 'True' iff @cid@ names an existing, unarchived category — a
 -- single indexed row lookup, shared by every "does this category
@@ -28,7 +32,8 @@ import Domain.Types (CategoryId)
 -- one, across 'Db.Assignment', 'Db.Transaction.Write' and
 -- 'Db.Recurring').
 isActiveCategory :: Connection -> CategoryId -> IO Bool
-isActiveCategory conn cid = queryExists conn "SELECT 1 FROM categories WHERE id = ? AND archived_at IS NULL" (Only cid)
+isActiveCategory conn cid =
+  queryExists conn "SELECT 1 FROM categories WHERE id = ? AND archived_at IS NULL" (Only cid)
 
 -- | Rejects a target category that doesn't exist, or that's already
 -- archived (as 'ArchivedCategory' — conflating "missing" and
@@ -47,13 +52,34 @@ requireActiveCategory conn cid = do
 -- @COUNT@\/@COALESCE@ shape) to return exactly one row — falls back to
 -- @dflt@ on the empty case rather than a partial pattern match
 -- (CLAUDE.md "Total functions only"), which can only ever be dead code
--- for a well-formed aggregate query.
-queryScalar :: (ToRow q, FromField a) => Connection -> a -> Query -> q -> IO a
-queryScalar conn dflt sql params = do
+-- for a well-formed aggregate query. @traceMs@ is the caller's
+-- 'Db.Handle.dbConnSqlTraceMs' (profiling-and-benchmarks spec §2.3) —
+-- see 'traceSlowQuery'.
+queryScalar :: (ToRow q, FromField a) => Maybe Int -> Connection -> a -> Query -> q -> IO a
+queryScalar traceMs conn dflt sql params = traceSlowQuery traceMs sql $ do
   rows <- query conn sql params
   pure (case rows of
     [Only v] -> v
     _        -> dflt)
+
+-- | An opt-in, local-dev-only diagnostic (@BUCKTRACKER_SQL_TRACE_MS@):
+-- when @threshold@ is 'Just' and @action@ takes at least that many
+-- milliseconds, logs @sql@'s own static template text to stderr —
+-- never any bind parameter's runtime *value* (those only ever exist in
+-- @params@, a separate argument this never touches), so the logged
+-- line can never contain PII. A complete no-op, skipping both
+-- 'getMonotonicTimeNSec' calls, when @threshold@ is 'Nothing' (the
+-- default), so leaving the feature off costs nothing.
+traceSlowQuery :: Maybe Int -> Query -> IO a -> IO a
+traceSlowQuery Nothing _ action = action
+traceSlowQuery (Just thresholdMs) sql action = do
+  start <- getMonotonicTimeNSec
+  result <- action
+  end <- getMonotonicTimeNSec
+  let elapsedMs = fromIntegral ((end - start) `div` 1000000) :: Int
+  when (elapsedMs >= thresholdMs) $
+    hPutStrLn stderr ("[sql-trace] " <> show elapsedMs <> "ms: " <> Text.unpack (fromQuery sql))
+  pure result
 
 -- | 'True' iff @sql@ (a @SELECT 1 FROM ... WHERE ... LIMIT 1@-shaped
 -- query) returns any row at all.

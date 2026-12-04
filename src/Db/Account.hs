@@ -30,7 +30,7 @@ import Database.SQLite.Simple
   , query_
   )
 import Db.Field ()
-import Db.Handle (DbConn, unwrapDbConn)
+import Db.Handle (DbConn, dbConnSqlTraceMs, unwrapDbConn)
 import Db.Sql (archiveById, queryScalar, unarchiveById)
 import Db.Tx (withImmediateTransactionE)
 import Domain.Account (Account, unsafeReconstructAccount)
@@ -115,14 +115,15 @@ unarchiveAccount dbConn =
 -- error) on an unknown id, consistent with 'archiveAccount'.
 archiveAccountIfClean :: DbConn -> AccountId -> IO (Either DomainError ())
 archiveAccountIfClean dbConn aid = withImmediateTransactionE (unwrapDbConn dbConn) $ do
-  direct <- liftIO (queryScalar conn zeroCents directAmountSql (Only aid))
-  fromLines <- liftIO (queryScalar conn zeroCents lineAmountSql (Only aid))
+  direct <- liftIO (queryScalar traceMs conn zeroCents directAmountSql (Only aid))
+  fromLines <- liftIO (queryScalar traceMs conn zeroCents lineAmountSql (Only aid))
   when (direct <> fromLines /= zeroCents) (throwError AccountHasNonZeroBalance)
-  unreconciled <- liftIO (queryScalar conn (0 :: Int) unreconciledCountSql (Only aid))
+  unreconciled <- liftIO (queryScalar traceMs conn (0 :: Int) unreconciledCountSql (Only aid))
   when (unreconciled > 0) (throwError AccountHasUnreconciledTransactions)
   liftIO (archiveAccount dbConn aid)
   where
     conn = unwrapDbConn dbConn
+    traceMs = dbConnSqlTraceMs dbConn
     directAmountSql =
       "SELECT COALESCE(SUM(amount), 0) FROM transactions \
       \WHERE account_id = ? AND kind IN ('inflow', 'transfer')"

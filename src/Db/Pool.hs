@@ -26,6 +26,7 @@ import Db.Backup (BackupError, createTimestampedBackup, onlineStepPages, onlineY
 import Db.Migrations (hasPendingUpgrade, runMigrations)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.FilePath (takeDirectory)
+import System.IO (hPutStrLn, stderr)
 
 -- | Builds the pool for the given SQLite file and runs the migrations
 -- once before handing the pool back (Track B §1.2). Max 4 connections,
@@ -58,13 +59,20 @@ import System.FilePath (takeDirectory)
 -- than 4 cores that would make @poolMaxResources = 4@ itself fail
 -- outright. SQLite is single-writer regardless, so there's no
 -- concurrency benefit to striping here to lose.
-createPool :: FilePath -> IO (Pool Connection)
-createPool dbPath = do
+-- | @sqlTraceMs@ is the opt-in @BUCKTRACKER_SQL_TRACE_MS@ threshold
+-- (profiling-and-benchmarks spec §2.3) — this is the one place that
+-- decides it's enabled at all; the caller is responsible for also
+-- threading it into 'Db.Handle.wrapDbPool' so 'Db.Sql.traceSlowQuery'
+-- actually sees it on borrowed connections.
+createPool :: FilePath -> Maybe Int -> IO (Pool Connection)
+createPool dbPath sqlTraceMs = do
+  maybe (pure ()) announceSqlTrace sqlTraceMs
   createDirectoryIfMissing True (takeDirectory dbPath)
   pool <- newPool (setNumStripes (Just 1) (defaultPoolConfig (openConfigured dbPath) close 60 4))
   withResource pool setUpOnce `onException` closePool pool
   pure pool
   where
+    announceSqlTrace ms = hPutStrLn stderr ("bucktracker: SQL trace enabled (statements >= " <> show ms <> "ms)")
     setUpOnce conn = do
       _ <- query_ conn "PRAGMA journal_mode = WAL" :: IO [Only Text]
       execute_ conn "PRAGMA wal_autocheckpoint = 1000"

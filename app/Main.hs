@@ -85,8 +85,8 @@ runServer config = do
   -- is already in use), 'closePool' still runs and checkpoints the WAL
   -- back into the main database file (Track B §1.2) instead of leaving
   -- a @.db-wal@ for the next start to deal with.
-  bracket (createPool (configDbPath config)) closePool $ \pool -> do
-    let dbPool = wrapDbPool pool
+  bracket (createPool (configDbPath config) (configSqlTraceMs config)) closePool $ \pool -> do
+    let dbPool = wrapDbPool (configSqlTraceMs config) pool
     -- Storage Decoupling Level 1 (DECOUPLE-02): the one, already-
     -- serialized backup action — see 'Api.Monad.appCreateBackup'.
     createBackup <- mkSerializedBackupAction dbPool (configDbPath config)
@@ -181,7 +181,7 @@ runBackupTo config dest = do
 -- boot Warp.
 runInitDb :: Config -> IO ()
 runInitDb config = do
-  bracket (createPool (configDbPath config)) closePool (\_ -> pure ())
+  bracket (createPool (configDbPath config) (configSqlTraceMs config)) closePool (\_ -> pure ())
   putStrLn ("bucktracker: database initialized at " <> configDbPath config <> " (migrations applied).")
   exitSuccess
 
