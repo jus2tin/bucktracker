@@ -9,8 +9,14 @@
 -- (@morph:outerHTML@), with 'Api.View.Common.pageOrFragmentWithStrip'
 -- deciding full-page-vs-fragment, and every validation failure
 -- re-rendering that same fragment with an 'Api.Html.errorBanner' under
--- a real @400@ — never an uncaught @500@ on an invalid amount, rate,
--- event, or a baseline-scenario deletion (Track F §1).
+-- an ordinary HTTP @200@ (TF2-03) — matching 'Api.Budget''s own
+-- intentional "render the error banner in place" convention, never an
+-- uncaught @500@, and never a @400@ either: a @400@ would make HTMX's
+-- default @innerHTML@ swap skip the response body on error, forcing an
+-- @hx-on::response-error@ workaround every other mutating form on this
+-- page already avoids by succeeding at @200@ with the banner inside
+-- @#forecast-content@ — on an invalid amount, rate, event, or a
+-- baseline-scenario deletion (Track F §1).
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE NoFieldSelectors #-}
 
@@ -181,17 +187,28 @@ listForecastHandler scenarioParam compareParam horizonParam = withConnEnv $ do
   renderPage Nothing today scenarioParam compareParam horizonParam Nothing
 
 -- | Every GET and every post-mutation re-render goes through this, on
--- the one checked-out 'Db.Handle.DbConn'. Always resolves (and, on a
--- fresh database, seeds) the Baseline scenario first, so @?scenario=@
--- naming an unknown\/deleted id — or missing altogether — degrades to
--- Baseline rather than a @404@ (an unrecognized @?horizon=@ degrades
--- the same way, to 'MonthlyRunway' 6, via 'parseHorizonParam').
+-- the one checked-out 'Db.Handle.DbConn'. Resolves (and, only on a
+-- fresh database that has none yet, seeds) the Baseline scenario, so
+-- @?scenario=@ naming an unknown\/deleted id — or missing altogether —
+-- degrades to Baseline rather than a @404@ (an unrecognized @?horizon=@
+-- degrades the same way, to 'MonthlyRunway' 6, via 'parseHorizonParam').
+-- 'Db.Forecast.loadForecastSnapshot' loads first (TF2-01): once a
+-- Baseline already exists — true for every request past the very
+-- first one against a given database — this is strictly a single
+-- read-only transaction, never the unconditional
+-- 'Db.Forecast.ensureBaselineScenario' write transaction every @GET@
+-- used to pay for regardless of whether it needed to seed anything.
 renderPage :: Maybe Text -> Day -> Maybe ScenarioId -> Maybe ScenarioId -> Maybe Text -> Maybe Text -> ConnM (Html ())
 renderPage hx today scenarioParam compareParam horizonParam err = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
-  baseId <- db Db.ensureBaselineScenario
-  snap <- db (`Db.loadForecastSnapshot` dayToYearMonth today)
+  snap0 <- db (`Db.loadForecastSnapshot` dayToYearMonth today)
+  (baseId, snap) <- case find (.isBaseline) snap0.scenarios of
+    Just baseline -> pure (baseline.id, snap0)
+    Nothing -> do
+      newBaseId <- db Db.ensureBaselineScenario
+      snap1 <- db (`Db.loadForecastSnapshot` dayToYearMonth today)
+      pure (newBaseId, snap1)
   let scenarios = snap.scenarios
       (horizon, horizonText) = parseHorizonParam horizonParam
       stripItems = buildAccountsStrip snap.accounts snap.transactions
@@ -204,7 +221,7 @@ renderPage hx today scenarioParam compareParam horizonParam err = do
           mCompareWorld = do
             cid <- compareParam
             cmp <- find ((== cid) . (.id)) scenarios
-            pure (cmp, project cmp)
+            if cmp.id == viewed.id then Nothing else pure (cmp, project cmp)
           diff = (\(_, cw) -> compareScenarios world cw) <$> mCompareWorld
           actualNetWorth = buildNetWorthSeries snap.accounts (trailingMonths today) snap.transactions
       pure

@@ -96,6 +96,7 @@ forecastContent view = div_ [id_ "forecast-content"] $ do
   errorBanner view.err
   scenarioToolbar view
   kpiCards view
+  overdraftBanner view
   h2_ "Net Worth Trajectory"
   chartSection view
   breakdownSection view
@@ -222,17 +223,22 @@ runwayText Nothing = "—"
 runwayText (Just tenths) = Text.pack (show (tenths `div` 10)) <> "." <> Text.pack (show (tenths `mod` 10)) <> " months"
 
 lowestBalanceCard :: ForecastPageView -> Html ()
-lowestBalanceCard view = do
-  div_ [class_ "kpi-card"] $ do
-    span_ [class_ "kpi-label"] "Lowest Projected Balance"
-    case view.world.lowestAccountBalance of
-      Nothing -> span_ [class_ "kpi-value"] "—"
-      Just (aid, ym, bal) -> do
-        span_ [class_ "kpi-value"] (toHtml (centsToEuroText bal))
-        span_ [class_ "kpi-change"] (toHtml (lookupNameOrDash accMap aid <> " · " <> yearMonthToText ym))
-  when overdrawn (errorBanner (Just "Projected to go into overdraft."))
+lowestBalanceCard view = div_ [class_ "kpi-card"] $ do
+  span_ [class_ "kpi-label"] "Lowest Projected Balance"
+  case view.world.lowestAccountBalance of
+    Nothing -> span_ [class_ "kpi-value"] "—"
+    Just (aid, ym, bal) -> do
+      span_ [class_ "kpi-value"] (toHtml (centsToEuroText bal))
+      span_ [class_ "kpi-change"] (toHtml (lookupNameOrDash accMap aid <> " · " <> yearMonthToText ym))
   where
     accMap = accountNameMap view.accounts
+
+-- | A 5th child inside @div_ [class_ "kpi-grid"]@ would break its fixed
+-- 4-column CSS grid (TF2-02) — rendered as its own sibling right after
+-- 'kpiCards' instead.
+overdraftBanner :: ForecastPageView -> Html ()
+overdraftBanner view = when overdrawn (errorBanner (Just "Projected to go into overdraft."))
+  where
     overdrawn = maybe False (\(_, _, bal) -> bal < zeroCents) view.world.lowestAccountBalance
 
 netWorthCard :: ForecastPageView -> Html ()
@@ -277,10 +283,25 @@ chartSection view
     yFor v = scaleToRange (centsI domainMin, centsI domainMax) (chartH, 0) (centsI v)
 
     actualPts = [(fromIntegral i * xStep, yFor pt.netWorth) | (i, pt) <- zip [0 :: Int ..] actualMonths]
-    projPts = [(fromIntegral (joinIndex + i) * xStep, yFor pt.netWorth) | (i, pt) <- zip [0 :: Int ..] projMonths]
-    comparePts = case view.compareWorld of
-      Nothing -> Nothing
-      Just (_, cmpWorld) -> Just [(fromIntegral (joinIndex + i) * xStep, yFor pt.netWorth) | (i, pt) <- zip [0 :: Int ..] cmpWorld.months]
+
+    -- The shared vertex every dashed line below continues from: the
+    -- *actual* net worth at the join month, never the projected one for
+    -- that same month (which usually differs — TF2-02 — whenever the
+    -- current month still has future bills/events/interest left to
+    -- apply), so 'Api.Svg.continuationChart''s own "the join reads as
+    -- one continuous line" contract holds even then.
+    joinVertex :: Maybe (Integer, Integer)
+    joinVertex = case reverse actualMonths of
+      [] -> Nothing
+      lastActual : _ -> Just (fromIntegral joinIndex * xStep, yFor lastActual.netWorth)
+
+    continueFrom :: [ProjectedMonth] -> [(Integer, Integer)]
+    continueFrom months = case joinVertex of
+      Nothing -> [(fromIntegral i * xStep, yFor pt.netWorth) | (i, pt) <- zip [0 :: Int ..] months]
+      Just v  -> v : [(fromIntegral (joinIndex + 1 + i) * xStep, yFor pt.netWorth) | (i, pt) <- zip [0 :: Int ..] months]
+
+    projPts = continueFrom projMonths
+    comparePts = continueFrom . (.months) . snd <$> view.compareWorld
 
     titleText = "Net worth: trailing actuals into the " <> view.horizonText <> " projection"
     descText =

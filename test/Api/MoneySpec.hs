@@ -1,7 +1,16 @@
 module Api.MoneySpec (spec) where
 
-import Api.Money (centsToEuroText, parseNonZeroSignedEuros, parsePositiveEuros, parseSignedEuros)
+import Api.Money
+  ( basisPointsToPercentText
+  , centsToEuroText
+  , parseNonZeroSignedEuros
+  , parsePercentToBasisPoints
+  , parsePositiveEuros
+  , parseSignedEuros
+  )
+import qualified Data.Text as Text
 import Domain.Gen ()
+import Domain.Percentage (mkRawBasisPoints)
 import Domain.Types (cents, zeroCents)
 import Test.Hspec
 import Test.QuickCheck
@@ -86,3 +95,45 @@ spec = do
 
     it "round-trips through parseSignedEuros for every amount Domain.Gen produces (well within the parser's bound)" $
       property $ \c -> parseSignedEuros (centsToEuroText c) == Just c
+
+  describe "parsePercentToBasisPoints (TF2-04)" $ do
+    it "parses a plain positive percent" $
+      parsePercentToBasisPoints "4.50" `shouldBe` Just (mkRawBasisPoints 450)
+
+    it "parses a negative percent with a leading -" $
+      parsePercentToBasisPoints "-2.50" `shouldBe` Just (mkRawBasisPoints (-250))
+
+    it "accepts a comma as the decimal separator" $
+      parsePercentToBasisPoints "4,50" `shouldBe` Just (mkRawBasisPoints 450)
+
+    it "accepts a negative comma-decimal percent" $
+      parsePercentToBasisPoints "-2,5" `shouldBe` Just (mkRawBasisPoints (-250))
+
+    it "accepts a whole-percent amount with no decimal part" $
+      parsePercentToBasisPoints "12" `shouldBe` Just (mkRawBasisPoints 1200)
+
+    it "accepts a single decimal digit, padded to two" $
+      parsePercentToBasisPoints "4.5" `shouldBe` Just (mkRawBasisPoints 450)
+
+    it "rejects garbage" $
+      parsePercentToBasisPoints "not a rate" `shouldBe` Nothing
+
+    it "rejects an empty string" $
+      parsePercentToBasisPoints "" `shouldBe` Nothing
+
+    it "rejects more than two decimal digits" $
+      parsePercentToBasisPoints "4.567" `shouldBe` Nothing
+
+    it "rejects a whole part over the parser's own 1,000,000% bound" $
+      parsePercentToBasisPoints "1000001" `shouldBe` Nothing
+
+    it "accepts exactly the parser's own 1,000,000% bound" $
+      parsePercentToBasisPoints "1000000" `shouldBe` Just (mkRawBasisPoints 100000000)
+
+    it "rejects a 20-digit whole-percent amount that would otherwise wrap Int64" $
+      parsePercentToBasisPoints "18446744073709551622" `shouldBe` Nothing
+
+    it "round-trips every in-bounds BasisPoints through its own basisPointsToPercentText rendering (minus the trailing %, which this parser never consumes)" $
+      property $
+        forAll (choose (-100000099, 100000099)) $ \bp ->
+          parsePercentToBasisPoints (Text.dropEnd 1 (basisPointsToPercentText (mkRawBasisPoints bp))) == Just (mkRawBasisPoints bp)
