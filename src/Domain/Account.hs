@@ -16,6 +16,7 @@ module Domain.Account
     -- * Accounts Strip (MOD-1)
   , AccountStripItem (..)
   , buildAccountsStrip
+  , StripAccumulator (..)
   ) where
 
 import Data.List (sortOn)
@@ -149,7 +150,7 @@ data StripAccumulator = StripAccumulator
   { saBalance        :: !Cents
   , saCleared        :: !Cents
   , saUnclearedCount :: !Int
-  }
+  } deriving stock (Eq, Show)
 
 instance Semigroup StripAccumulator where
   StripAccumulator b1 c1 u1 <> StripAccumulator b2 c2 u2 =

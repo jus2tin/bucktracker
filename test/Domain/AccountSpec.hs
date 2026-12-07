@@ -1,12 +1,23 @@
+-- Deliberately asserts `mempty <> a == a` and `a <> mempty == a`
+-- literally, as the Monoid identity laws they are (CLAUDE.md "QuickCheck
+-- Lawfulness") — not something to "simplify" away. GHC itself doesn't
+-- know the HLint-only pragma below, hence suppressing just that one
+-- warning rather than the hint HLint would otherwise (wrongly) raise.
+{-# OPTIONS_GHC -Wno-unrecognised-pragmas #-}
+{-# HLINT ignore "Monoid law, left identity" #-}
+{-# HLINT ignore "Monoid law, right identity" #-}
 module Domain.AccountSpec (spec) where
 
 import Domain.Account
 import Domain.Error (DomainError (..))
-import Domain.Gen (World (..), genWorld)
+import Domain.Gen (World (..), genCents, genWorld)
 import Domain.Transaction (transactionAmount)
 import Domain.Types
 import Test.Hspec
 import Test.QuickCheck
+
+genStripAccumulator :: Gen StripAccumulator
+genStripAccumulator = StripAccumulator <$> genCents <*> genCents <*> (getNonNegative <$> arbitrary)
 
 spec :: Spec
 spec = do
@@ -59,3 +70,14 @@ spec = do
                 && item.clearedBalance == expectedCleared item.account.id
                 && item.unclearedCount == expectedUncleared item.account.id
         in all checkItem items
+
+  describe "Semigroup/Monoid StripAccumulator" $ do
+    it "<> is associative" $
+      property $ forAll genStripAccumulator $ \a -> forAll genStripAccumulator $ \b -> forAll genStripAccumulator $ \c ->
+        (a <> b) <> c == a <> (b <> c)
+
+    it "mempty is the left identity" $
+      property $ forAll genStripAccumulator $ \a -> mempty <> a == a
+
+    it "mempty is the right identity" $
+      property $ forAll genStripAccumulator $ \a -> a <> mempty == a

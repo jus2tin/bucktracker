@@ -27,6 +27,7 @@ module Domain.Report
   , CategorySpending (..)
   , GroupSpending (..)
   , buildSpendingBreakdown
+  , SignSplit (..)
 
     -- * Monthly cash flow
   , CashFlowMonth (..)
@@ -202,6 +203,7 @@ data GroupSpending = GroupSpending
 -- tuple (the same lazy-pair-accumulator space leak
 -- 'Domain.Budget.rolloverMonths' had).
 data SignSplit = SignSplit {-# UNPACK #-} !Cents {-# UNPACK #-} !Cents
+  deriving stock (Eq, Show)
 
 instance Semigroup SignSplit where
   SignSplit g1 r1 <> SignSplit g2 r2 = SignSplit (g1 <> g2) (r1 <> r2)

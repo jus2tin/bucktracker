@@ -142,6 +142,7 @@ tests:
     - wai
     - wai-extra
     - http-types
+    - http-api-data
     - bytestring
     - filepath
     - time

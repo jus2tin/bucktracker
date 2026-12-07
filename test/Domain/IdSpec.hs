@@ -1,0 +1,32 @@
+-- | QuickCheck law coverage for 'Domain.Id.IdKey' (CLAUDE.md "QuickCheck
+-- Lawfulness for Non-Derived Type Class Instances"): every hand-written
+-- 'IdKey' instance is a bijection between its id newtype and the 'Int'
+-- an 'Domain.Id.IdMap'\/'Domain.Id.IdSet' actually keys on — @idKeyInt@
+-- unwraps the underlying 'Data.Int.Int64' via 'fromIntegral', and on
+-- every platform this project builds on 'Int' is 64-bit, so that
+-- narrowing never loses information and the newtype's own constructor
+-- is always the exact inverse.
+module Domain.IdSpec (spec) where
+
+import Data.Int (Int64)
+import Domain.Id
+import Test.Hspec
+import Test.QuickCheck
+
+-- | For any id newtype wrapping an 'Int64': @idKeyInt@ matches a plain
+-- @fromIntegral@ of the wrapped value, and reconstructing an 'Int64'
+-- from that same 'Int' recovers it exactly — i.e. @ctor@ and
+-- @idKeyInt@ are mutual inverses up to the 'Int64' <-> 'Int' coercion.
+idKeyIsBijective :: IdKey a => (Int64 -> a) -> Int64 -> Bool
+idKeyIsBijective ctor i =
+  let k = idKeyInt (ctor i)
+  in k == fromIntegral i && (fromIntegral k :: Int64) == i
+
+spec :: Spec
+spec = describe "IdKey (Int64 <-> Int bijection)" $ do
+  it "AccountId" $ property (idKeyIsBijective AccountId)
+  it "CategoryGroupId" $ property (idKeyIsBijective CategoryGroupId)
+  it "CategoryId" $ property (idKeyIsBijective CategoryId)
+  it "TransactionId" $ property (idKeyIsBijective TransactionId)
+  it "TransferId" $ property (idKeyIsBijective TransferId)
+  it "RecurringRuleId" $ property (idKeyIsBijective RecurringRuleId)
