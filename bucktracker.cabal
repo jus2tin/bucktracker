@@ -27,6 +27,7 @@ data-files:
     migrations/0004_recurring_rules.sql
     migrations/0005_schema_check_constraints.sql
     migrations/0006_ux_ordering_and_reconciled_at.sql
+    migrations/0007_forecast_scenarios.sql
     static/app.min.css
     static/pico.min.css
     static/alpine-csp.min.js
@@ -78,6 +79,7 @@ library
       Db.Budget
       Db.Category
       Db.Field
+      Db.Forecast
       Db.Handle
       Db.Import
       Db.Migrations
@@ -104,6 +106,7 @@ library
       Domain.Money
       Domain.Parse
       Domain.Percentage
+      Domain.Projection
       Domain.Recurring
       Domain.Report
       Domain.Transaction
@@ -229,6 +232,7 @@ test-suite bucktracker-test
       Db.BackupSpec
       Db.CategorySpec
       Db.FieldSpec
+      Db.ForecastSpec
       Db.ImportSpec
       Db.MigrationsSpec
       Db.PoolSpec
@@ -246,6 +250,7 @@ test-suite bucktracker-test
       Domain.IdSpec
       Domain.ImportSpec
       Domain.PercentageSpec
+      Domain.ProjectionSpec
       Domain.RecurringSpec
       Domain.ReportSpec
       Domain.TransactionSpec

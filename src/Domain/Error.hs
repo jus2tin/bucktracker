@@ -13,6 +13,7 @@ module Domain.Error
   ( DomainError (..)
   ) where
 
+import Data.Int (Int64)
 import Data.Text (Text)
 import Domain.Id (AccountId)
 
@@ -148,4 +149,22 @@ data DomainError
     -- moving money from a category to itself is a no-op at best and a
     -- confusing way to lose track of an assignment at worst.
     MoveRequiresDistinctCategories
+  | -- | Track F's 'Domain.Projection.mkAccountGrowthRate' rejected an
+    -- annual rate outside @[-5000, 5000]@ basis points (@+/-50.00%@) —
+    -- the 'Data.Int.Int64' is the rejected rate, as submitted.
+    InvalidGrowthRateBp Int64
+  | -- | Track F's 'Domain.Projection.mkForecastEvent' rejected an
+    -- @endDate@ strictly before its own @startDate@ — an event can
+    -- never end before it begins.
+    ForecastEventEndBeforeStart
+  | -- | 'Db.Forecast.deleteScenario' rejected deleting the one scenario
+    -- with @is_baseline = 1@ (Track F §4): every fresh database always
+    -- has exactly one, and @\/forecast@ always needs it to resolve a
+    -- missing or invalid @?scenario=@ to something that renders.
+    CannotDeleteBaselineScenario
+  | -- | 'Db.Forecast.insertScenario'\/'Db.Forecast.cloneScenario'
+    -- targeted a scenario name that's already in use — @forecast_scenarios.name@
+    -- is @UNIQUE@ (Track F §4), so two scenarios called e.g. "Buy a Car"
+    -- would otherwise be indistinguishable in the scenario switcher.
+    DuplicateScenarioName
   deriving stock (Eq, Show)

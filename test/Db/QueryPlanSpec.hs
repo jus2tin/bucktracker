@@ -76,6 +76,15 @@ spec = around withTestDb $
       details `shouldSatisfy` any (Text.isInfixOf "USING INDEX idx_assignments_year_month")
       details `shouldNotSatisfy` any (Text.isInfixOf "SCAN assignments")
 
+    it "Db.Forecast.listForecastEventsForScenarioTx uses idx_forecast_events_scenario_id, not a table scan" $ \conn -> do
+      details <-
+        explainPlan
+          conn
+          "SELECT id FROM forecast_events WHERE scenario_id = ? ORDER BY id"
+          (Only (1 :: Int))
+      details `shouldSatisfy` any (Text.isInfixOf "USING COVERING INDEX idx_forecast_events_scenario_id")
+      details `shouldNotSatisfy` any (Text.isInfixOf "SCAN forecast_events")
+
     -- The mandatory negative self-check: an unindexed column (no
     -- migration ever creates an index on transactions.payee) proves
     -- 'explainPlan' and the @shouldNotSatisfy ... SCAN@ assertions

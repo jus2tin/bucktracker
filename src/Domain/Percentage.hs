@@ -9,6 +9,7 @@ module Domain.Percentage
   ( BasisPoints
   , basisPointsValue
   , zeroBp
+  , mkRawBasisPoints
   , allocateBasisPoints
   , ratioBasisPoints
   ) where
@@ -37,6 +38,17 @@ basisPointsValue (BasisPoints bp) = bp
 
 zeroBp :: BasisPoints
 zeroBp = BasisPoints 0
+
+-- | Builds a 'BasisPoints' directly from an already-known integer rate
+-- (e.g. Track F's user-entered @"4.50%"@, parsed to @450@) — unlike
+-- 'allocateBasisPoints'\/'ratioBasisPoints', this value isn't *derived*
+-- from any 'Domain.Algebra.Cents' computation, so there's nothing to
+-- compute here, only to carry. Deliberately not a bounds-checked smart
+-- constructor itself: 'Domain.Projection.mkAccountGrowthRate' is the one
+-- caller that re-validates the result against its own
+-- @[-5000, 5000]@ bound before ever accepting it.
+mkRawBasisPoints :: Int64 -> BasisPoints
+mkRawBasisPoints = BasisPoints
 
 -- | A plain ratio in basis points, truncated toward zero (e.g. the
 -- cash-flow savings rate, Report 3) — unlike 'allocateBasisPoints',

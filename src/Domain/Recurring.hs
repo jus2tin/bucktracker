@@ -32,6 +32,7 @@ module Domain.Recurring
 
     -- * Month-independent baselines
   , baselineMonthlyAmount
+  , baselineMonthlyAmountWith
   , fixedObligationMonthlyBaseline
   , discretionaryMonthlyBaseline
 
@@ -310,11 +311,24 @@ monthlyAccrualForMonth r ym
 -- across the pooled integer total avoids N-rule per-item rounding
 -- drift.
 baselineMonthlyAmount :: (RecurringRule -> Bool) -> [RecurringRule] -> Cents
-baselineMonthlyAmount predFn rules =
+baselineMonthlyAmount = baselineMonthlyAmountWith (positiveCentsToCents . (.amount))
+
+-- | Generalizes 'baselineMonthlyAmount' with an explicit effective-amount
+-- function instead of always pricing a rule at its own @r.amount@ —
+-- Track F's per-scenario 'Domain.Projection.ForecastRuleOverride' needs a
+-- rule's *overridden* amount here (when one is set for that scenario),
+-- without 'RecurringRule' itself ever exposing a way to rebuild one with
+-- a different amount (CLAUDE.md "Invariant Encapsulation"). The formula
+-- itself — exact ceiling integer division of @12 * sumMonthly + 4 *
+-- sumQuarterly + sumAnnual@ by @12@ — is unchanged from
+-- 'baselineMonthlyAmount', which is now just this applied to @r.amount@
+-- verbatim.
+baselineMonthlyAmountWith :: (RecurringRule -> Cents) -> (RecurringRule -> Bool) -> [RecurringRule] -> Cents
+baselineMonthlyAmountWith amountFn predFn rules =
   let activeMatching = [r | r <- rules, not (isArchivedRecurringRule r), predFn r]
       weightedSum :: Integer
       weightedSum = sum
-        [ toInteger (centsValue (positiveCentsToCents r.amount)) * weight (scheduleCadence r.schedule)
+        [ toInteger (centsValue (amountFn r)) * weight (scheduleCadence r.schedule)
         | r <- activeMatching
         ]
       weight CadenceMonthly   = 12

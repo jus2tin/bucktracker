@@ -14,6 +14,8 @@ module Domain.Id
   , TransactionId (..)
   , TransferId (..)
   , RecurringRuleId (..)
+  , ScenarioId (..)
+  , ForecastEventId (..)
 
     -- * Generic entity -> id association
   , HasId (..)
@@ -60,6 +62,14 @@ newtype TransferId = TransferId Int64
 newtype RecurringRuleId = RecurringRuleId Int64
   deriving stock (Eq, Ord, Show)
 
+-- | A Track F 'Domain.Projection.ForecastScenario''s identity.
+newtype ScenarioId = ScenarioId Int64
+  deriving stock (Eq, Ord, Show)
+
+-- | A Track F 'Domain.Projection.ForecastEvent''s identity.
+newtype ForecastEventId = ForecastEventId Int64
+  deriving stock (Eq, Ord, Show)
+
 -- | Generic "this entity's id is that field" association (MOD-1):
 -- lets a future generic helper fetch an id off any entity (an
 -- 'Domain.Account.Account', a 'Domain.Category.Category', ...) without
@@ -100,6 +110,12 @@ instance IdKey TransferId where
 
 instance IdKey RecurringRuleId where
   idKeyInt (RecurringRuleId i) = fromIntegral i
+
+instance IdKey ScenarioId where
+  idKeyInt (ScenarioId i) = fromIntegral i
+
+instance IdKey ForecastEventId where
+  idKeyInt (ForecastEventId i) = fromIntegral i
 
 -- | An 'Data.IntMap.Strict.IntMap' keyed by one of the id newtypes
 -- above instead of a bare 'Int' — every per-id accumulator in

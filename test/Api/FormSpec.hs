@@ -72,6 +72,8 @@ spec = do
     it "CategoryId" $ property $ forAll genNonNegativeInt64 $ roundTrips . CategoryId
     it "TransactionId" $ property $ forAll genNonNegativeInt64 $ roundTrips . TransactionId
     it "RecurringRuleId" $ property $ forAll genNonNegativeInt64 $ roundTrips . RecurringRuleId
+    it "ScenarioId" $ property $ forAll genNonNegativeInt64 $ roundTrips . ScenarioId
+    it "ForecastEventId" $ property $ forAll genNonNegativeInt64 $ roundTrips . ForecastEventId
     it "YearMonth" $ property $ forAll genYearMonth roundTrips
 
     it "a negative AccountId does not round-trip (decimal parsing never accepts a leading '-')" $
@@ -88,6 +90,10 @@ spec = do
       property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid id" :: Either Text TransactionId)
     it "RecurringRuleId rejects garbage" $
       property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid id" :: Either Text RecurringRuleId)
+    it "ScenarioId rejects garbage" $
+      property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid id" :: Either Text ScenarioId)
+    it "ForecastEventId rejects garbage" $
+      property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid id" :: Either Text ForecastEventId)
     it "YearMonth rejects garbage" $
       property $ forAll garbageUrlPieces $ \t -> isLeft (parseUrlPiece t :: Either Text YearMonth)
     it "YearMonth rejects a non-YYYY-MM string" $

@@ -29,7 +29,9 @@ import Domain.Types
   ( AccountId (AccountId)
   , CategoryGroupId (CategoryGroupId)
   , CategoryId (CategoryId)
+  , ForecastEventId (ForecastEventId)
   , RecurringRuleId (RecurringRuleId)
+  , ScenarioId (ScenarioId)
   , TransactionId (TransactionId)
   , YearMonth
   , parseYearMonth
@@ -66,7 +68,14 @@ ensure e cond = unless cond (throwError e)
 -- database keys with no further invariant of their own, so narrowing
 -- the range here would only reject values a @Capture \"id\" Int64@
 -- used to accept just fine — the handler's own lookup (not this parse)
--- is what decides "not found".
+-- is what decides "not found". In practice this always means a
+-- non-negative decimal id, never a signed one: 'parseInt64Piece' passes
+-- @minBound@ as its lower bound purely so the whole 'Data.Int.Int64'
+-- range reads as accepted at a glance, but 'Domain.Parse.parseBoundedInteger'
+-- itself only ever decodes plain, sign-free decimal digits
+-- ('Data.Text.Read.decimal' never consumes a leading @"-"@) — so a
+-- negative route segment is already rejected by the parser itself,
+-- long before that lower bound would ever matter.
 
 instance FromHttpApiData AccountId where
   parseUrlPiece = fmap AccountId . parseInt64Piece
@@ -97,6 +106,18 @@ instance FromHttpApiData RecurringRuleId where
 
 instance ToHttpApiData RecurringRuleId where
   toUrlPiece (RecurringRuleId i) = toUrlPiece i
+
+instance FromHttpApiData ScenarioId where
+  parseUrlPiece = fmap ScenarioId . parseInt64Piece
+
+instance ToHttpApiData ScenarioId where
+  toUrlPiece (ScenarioId i) = toUrlPiece i
+
+instance FromHttpApiData ForecastEventId where
+  parseUrlPiece = fmap ForecastEventId . parseInt64Piece
+
+instance ToHttpApiData ForecastEventId where
+  toUrlPiece (ForecastEventId i) = toUrlPiece i
 
 instance FromHttpApiData YearMonth where
   parseUrlPiece t = maybe (Left "invalid YearMonth (expected YYYY-MM)") Right (parseYearMonth t)

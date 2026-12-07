@@ -29,6 +29,7 @@ import Database.SQLite.Simple.FromField
 import Database.SQLite.Simple.FromRow (RowParser, fieldWith)
 import Database.SQLite.Simple.Ok (Ok (Errors, Ok))
 import Database.SQLite.Simple.ToField (ToField (..))
+import Domain.Projection (ForecastCadence (..), forecastCadenceFromText, forecastCadenceToText)
 import Domain.Types
 
 -- * IDs and money amounts: plain newtypes over an already-supported
@@ -58,6 +59,12 @@ deriving via Int64 instance FromField TransferId
 
 deriving via Int64 instance ToField RecurringRuleId
 deriving via Int64 instance FromField RecurringRuleId
+
+deriving via Int64 instance ToField ScenarioId
+deriving via Int64 instance FromField ScenarioId
+
+deriving via Int64 instance ToField ForecastEventId
+deriving via Int64 instance FromField ForecastEventId
 
 -- 'Cents' is the one simple-newtype exception left as a manual
 -- instance: its constructor is deliberately unexported
@@ -130,6 +137,10 @@ instance TextEnum RecurringCadence where
   textEnumToText = cadenceToText
   textEnumFromText = cadenceFromText
 
+instance TextEnum ForecastCadence where
+  textEnumToText = forecastCadenceToText
+  textEnumFromText = forecastCadenceFromText
+
 deriving via AsTextEnum AccountType instance ToField AccountType
 deriving via AsTextEnum AccountType instance FromField AccountType
 
@@ -138,6 +149,9 @@ deriving via AsTextEnum TransactionStatus instance FromField TransactionStatus
 
 deriving via AsTextEnum RecurringCadence instance ToField RecurringCadence
 deriving via AsTextEnum RecurringCadence instance FromField RecurringCadence
+
+deriving via AsTextEnum ForecastCadence instance ToField ForecastCadence
+deriving via AsTextEnum ForecastCadence instance FromField ForecastCadence
 
 -- 'Day' and 'UTCTime' already have a 'FromField'/'ToField' in
 -- sqlite-simple itself (as TEXT, "YYYY-MM-DD" resp. ISO8601-ish, so
