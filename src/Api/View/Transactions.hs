@@ -143,14 +143,14 @@ transactionsContent TransactionsPageView {..} =
     errorBanner err
     cta
     monthNavWithSuffix "/transactions" (filterQuerySuffix filters) ym
-    searchFilterToolbar ym filters accounts categories
+    searchFilterToolbar filters accounts categories
     activeFiltersBanner ym accounts categories filters
     div_ [class_ "entry-toolbar"] $ do
       newSpendingForm csrf False today accounts categories
       newInflowForm csrf False today accounts
       newTransferForm csrf False today accounts
     transactionsTable csrf accounts categories allTxsInMonth resultPage.items
-    paginationLinks ym filters resultPage
+    paginationLinks filters resultPage
 
 -- | The global @+Transaction@ dialog's body (@GET \/transactions\/quick-add@,
 -- Track UX Step UX-2) — the same three entry forms as 'transactionsContent''s
@@ -173,20 +173,27 @@ quickAddPanel csrf err successMsg cta today accounts categories =
 -- amount range — every input's @name@ matches the query parameter
 -- 'Api.Transactions.buildTransactionFilter' already reads, so this
 -- degrades to an ordinary cross-page navigation with no JS required.
--- The hidden @month@ field keeps the currently viewed month pinned:
--- none of these facets' own inputs live inside 'monthNavWithSuffix''s
--- Prev\/Next links, so without it a search submission would otherwise
--- silently drop back to today's month. The account\/category pickers
--- reuse 'Api.View.Transactions.Forms.accountChoices'\/'categoryChoices'
--- (same "active, Checking-first when nothing's selected, plus the
+--
+-- Deliberately carries no hidden @month@ field (TG1-01, reversing an
+-- earlier draft that did): a hidden @month@ pinned to whichever month
+-- was merely being *displayed* forced every submission from here into
+-- 'Api.Transactions.resolveMonthScope''s single-month branch, so
+-- submitting a payee\/date\/amount search from the UI could never reach
+-- its own global, cross-month search — the one 'hasCrossMonthFacet'
+-- exists to allow. 'monthNavWithSuffix''s own Prev\/Next links remain
+-- the one explicit way to pin a month (an account\/category\/status-only
+-- search submitted while browsing a specific month re-defaults to
+-- today's, same as a bare visit — an accepted trade-off, simpler and
+-- unambiguous). The account\/category pickers reuse
+-- 'Api.View.Transactions.Forms.accountChoices'\/'categoryChoices' (same
+-- "active, Checking-first when nothing's selected, plus the
 -- currently-selected one even if archived" shape the create forms
 -- already use) rather than the raw lists — an archived account\/category
 -- should stay filterable once it's already the active filter, but
 -- never leak into this dropdown just because it exists.
-searchFilterToolbar :: YearMonth -> TransactionFilter -> [Account] -> [Category] -> Html ()
-searchFilterToolbar ym filters accounts categories =
+searchFilterToolbar :: TransactionFilter -> [Account] -> [Category] -> Html ()
+searchFilterToolbar filters accounts categories =
   form_ [method_ "get", action_ "/transactions", class_ "filter-toolbar"] $ do
-    input_ [type_ "hidden", name_ "month", value_ (yearMonthToText ym)]
     input_ [type_ "search", name_ "q", placeholder_ "Search payee", value_ (fromMaybe "" filters.queryText)]
     select_ [name_ "account"] $ do
       option_ [value_ ""] "All accounts"
@@ -245,8 +252,16 @@ activeFiltersBanner ym accounts categories filters
 -- G-1) — a plain @\<div\>@, never a @\<nav\>@: see
 -- 'Api.View.Common.monthNav''s own Haddock for why (fragment-vs-page
 -- tests tell the two apart by that element's absence).
-paginationLinks :: YearMonth -> TransactionFilter -> FilteredPage Transaction -> Html ()
-paginationLinks ym filters page =
+--
+-- @month=@ is included only when @filters.monthScope@ actually is
+-- @Just@ some month (TG1-01): the previous version always stamped the
+-- merely-*displayed* month onto these links regardless, so clicking
+-- Next on a global, cross-month search (@monthScope == Nothing@)
+-- silently re-scoped page 2 onward to one month — on today's bare
+-- @\/transactions@ that's today's month, which need not contain *any*
+-- of the search's own matches.
+paginationLinks :: TransactionFilter -> FilteredPage Transaction -> Html ()
+paginationLinks filters page =
   div_ [class_ "pagination", ariaLabel_ "Transactions pagination"] $ do
     when (page.currentPage > 1) (pageLink (page.currentPage - 1) "Previous")
     span_ [class_ "pagination-indicator"] (toHtml indicator)
@@ -257,9 +272,11 @@ paginationLinks ym filters page =
         <> " (" <> showInt page.totalMatches <> " matches)"
     pageLink p =
       a_
-        [ href_ ("/transactions?month=" <> yearMonthToText ym <> filterQuerySuffix filters <> "&page=" <> showInt p)
+        [ href_ ("/transactions?" <> pageQuery p)
         , class_ "secondary outline btn-sm"
         ]
+    pageQuery p = Text.dropWhile (== '&') (monthPart <> filterQuerySuffix filters) <> "&page=" <> showInt p
+    monthPart = maybe "" (\scopeYm -> "month=" <> yearMonthToText scopeYm) filters.monthScope
     showInt = Text.pack . show
 
 -- | The "Daily Check-In Triage" bar (Track UX Step UX-4): a quick row

@@ -13,12 +13,14 @@ import Data.Time (Day, fromGregorian)
 import Domain.Transaction (Transaction, TransactionLine (TransactionLine), mkInflowTransaction, mkSpendingTransaction)
 import Domain.Transaction.Filter
   ( FilteredPage (..)
-  , StatusFilter (OnlyCleared, OnlyUncleared)
+  , StatusFilter (AnyStatus, OnlyCleared, OnlyReconciled, OnlyUncleared)
   , TransactionFilter (..)
   , defaultTransactionFilter
   , hasCrossMonthFacet
   , matchesFilter
   , paginateMatches
+  , statusFilterFromText
+  , statusFilterToText
   )
 import Domain.Types
   ( AccountId (AccountId)
@@ -184,6 +186,16 @@ spec = do
     it "page=99 on 5 items with pageSize=2 clamps to currentPage=3 of totalPages=3, showing just item 5" $
       paginateMatches 99 2 [1, 2, 3, 4, 5 :: Int]
         `shouldBe` FilteredPage {items = [5], totalMatches = 5, currentPage = 3, totalPages = 3}
+
+  describe "StatusFilter text codec (TG1-02)" $ do
+    it "statusFilterFromText . statusFilterToText round-trips for all four constructors" $
+      mapM_
+        (\s -> statusFilterFromText (statusFilterToText s) `shouldBe` s)
+        [AnyStatus, OnlyUncleared, OnlyCleared, OnlyReconciled]
+
+    it "statusFilterFromText falls back to AnyStatus for unrecognized or blank text" $ do
+      statusFilterFromText "bogus" `shouldBe` AnyStatus
+      statusFilterFromText "" `shouldBe` AnyStatus
 
   describe "paginateMatches — QuickCheck laws" $ do
     it "partitions the input without gaps or duplicates, each page within pageSize" $

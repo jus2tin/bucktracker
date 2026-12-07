@@ -845,6 +845,74 @@ spec = withTestApp $ do
       liftIO (simpleStatus response `shouldBe` status200)
       liftIO (bodyContains "Salary" response `shouldBe` True)
 
+    it "filters by ?from=/?to= date range and ?min=/?max= amount range via GET (TG1-02)" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("accountId", "1"), ("date", "2026-11-05"), ("payee", "Early"), ("amount", "10.00")]
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("accountId", "1"), ("date", "2026-11-15"), ("payee", "Mid"), ("amount", "75.00")]
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("accountId", "1"), ("date", "2026-11-25"), ("payee", "Late"), ("amount", "200.00")]
+      response <- get "/transactions?month=2026-11&from=2026-11-10&to=2026-11-20&min=50.00&max=100.00"
+      liftIO (bodyContains "Mid" response `shouldBe` True)
+      liftIO (bodyContains "Early" response `shouldBe` False)
+      liftIO (bodyContains "Late" response `shouldBe` False)
+
+    it "preserves ?q= across a delete mutation via HX-Current-URL (TG1-02)" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("accountId", "1"), ("date", "2026-11-10"), ("payee", "Keepme"), ("amount", "10.00")]
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("accountId", "1"), ("date", "2026-11-11"), ("payee", "Deleteme"), ("amount", "5.00")]
+      response <-
+        postHtmlFormHxWithCurrentUrl
+          "http://localhost:8080/transactions?q=keep"
+          "/transactions/2/delete"
+          []
+      liftIO (bodyContains "value=\"keep\"" response `shouldBe` True)
+      liftIO (bodyContains "Keepme" response `shouldBe` True)
+      liftIO (bodyContains "Deleteme" response `shouldBe` False)
+
+    it "the search toolbar does not emit a hidden name=\"month\" field that would lock every search submission to one month (TG1-01)" $ do
+      response <- get "/transactions"
+      liftIO (bodyContains "name=\"month\"" response `shouldBe` False)
+
+    it "a global multi-page search (monthScope == Nothing) renders its Next link without month= (TG1-01)" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      mapM_
+        ( const
+            ( postHtmlForm
+                "/transactions/inflow"
+                [("accountId", "1"), ("date", "2026-11-10"), ("payee", "Foo"), ("amount", "1.00")]
+            )
+        )
+        [1 .. 101 :: Int]
+      response <- get "/transactions?q=foo"
+      liftIO (bodyContains "href=\"/transactions?q=foo&amp;page=2\"" response `shouldBe` True)
+
+    it "a month-scoped multi-page browse (monthScope == Just ym) preserves month= on its Next link" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      mapM_
+        ( const
+            ( postHtmlForm
+                "/transactions/inflow"
+                [("accountId", "1"), ("date", "2026-11-10"), ("payee", "Bar"), ("amount", "1.00")]
+            )
+        )
+        [1 .. 101 :: Int]
+      response <- get "/transactions?month=2026-11"
+      liftIO (bodyContains "href=\"/transactions?month=2026-11&amp;page=2\"" response `shouldBe` True)
+
   describe "the Daily Check-In triage bar (Track UX Step UX-4)" $ do
     it "shows no triage bar at all on a clean, empty register" $ do
       response <- get "/transactions"
