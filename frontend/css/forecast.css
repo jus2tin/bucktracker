@@ -1,0 +1,26 @@
+/* /forecast styling (Track F Step F-2): the zero-JS continuation chart
+   (Api.Svg.continuationChart, via Api.View.Forecast.chartSection) —
+   everything else on the page (.kpi-grid/.kpi-card, .form-grid,
+   .table-wrapper, ul.month-nav, .btn-sm/.btn-danger) reuses the shared
+   rules already in charts.css/transactions.css/layout.css. */
+.chart-forecast {
+  width: 100%;
+  height: auto;
+}
+.chart-line-actual {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+.chart-line-projected {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-dasharray: 6 4;
+}
+.chart-line-compare {
+  fill: none;
+  stroke: var(--pico-primary);
+  stroke-width: 2;
+  stroke-dasharray: 2 3;
+}

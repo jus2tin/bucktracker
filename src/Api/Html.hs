@@ -121,6 +121,7 @@ pageShell manifest (CsrfToken tok) title stripHtml content = doctypehtml_ $ do
           li_ (topNavLink title "Budget" "/budget")
           li_ (topNavLink title "Transactions" "/transactions")
           li_ (topNavLink title "Reports" "/reports")
+          li_ (topNavLink title "Forecast" "/forecast")
           li_ (navMoreMenu title)
           li_ commandPaletteButton
           li_ globalAddTxButton

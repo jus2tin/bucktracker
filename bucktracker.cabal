@@ -48,6 +48,7 @@ library
       Api.Budget
       Api.Categories
       Api.Error
+      Api.Forecast
       Api.Form
       Api.Html
       Api.Import
@@ -65,6 +66,7 @@ library
       Api.View.Budget
       Api.View.Categories
       Api.View.Common
+      Api.View.Forecast
       Api.View.Import
       Api.View.Nudge
       Api.View.Recurring
@@ -215,6 +217,7 @@ test-suite bucktracker-test
       Api.AssetsSpec
       Api.BudgetSpec
       Api.CategoriesSpec
+      Api.ForecastSpec
       Api.FormSpec
       Api.ImportSpec
       Api.MonadSpec

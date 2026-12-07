@@ -16,6 +16,8 @@ module Api.Form
   , parsePositiveCategoryId
   , parsePositiveCategoryGroupId
   , parsePositiveTransactionId
+  , parsePositiveRecurringRuleId
+  , parsePositiveScenarioId
   ) where
 
 import Control.Monad (unless)
@@ -154,3 +156,9 @@ parsePositiveCategoryGroupId t = CategoryGroupId <$> parseStrictInt64 1 maxBound
 
 parsePositiveTransactionId :: Text -> Maybe TransactionId
 parsePositiveTransactionId t = TransactionId <$> parseStrictInt64 1 maxBound t
+
+parsePositiveRecurringRuleId :: Text -> Maybe RecurringRuleId
+parsePositiveRecurringRuleId t = RecurringRuleId <$> parseStrictInt64 1 maxBound t
+
+parsePositiveScenarioId :: Text -> Maybe ScenarioId
+parsePositiveScenarioId t = ScenarioId <$> parseStrictInt64 1 maxBound t

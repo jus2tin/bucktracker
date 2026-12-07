@@ -10,6 +10,7 @@ const ROUTES: ReadonlyArray<readonly [string, string]> = [
   ['Budget', '/budget'],
   ['Transactions', '/transactions'],
   ['Reports', '/reports'],
+  ['Forecast', '/forecast'],
   ['Recurring', '/recurring'],
   ['Import', '/import'],
   ['Accounts & Backups', '/accounts'],
