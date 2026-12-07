@@ -154,7 +154,7 @@ CREATE TABLE payee_rules (
 
 ## 6. Acceptance Criteria & Spec-First Concrete Assertions (`GEMINI.md` §6)
 
-- [ ] `/transactions` supports global payee/category/account/status/date/amount filtering + pagination and preserves filter context across every mutation.
+- [x] `/transactions` supports global payee/category/account/status/date/amount filtering + pagination and preserves filter context across every mutation.
 - [ ] `migrations/0008_payee_rules.sql` applies cleanly; `/import/preview` applies deterministic active payee rules without overriding archived/IBAN safety checks.
 - [ ] `/budget` one-click Copy Previous & Cover Overspent run inside `withImmediateTransactionE` and uphold Invariant 1 under QuickCheck.
 - [ ] Configurable CSV & YNAB CSV imports produce `ParsedStatement` cleanly; `/export/ledger.csv` neutralizes formula-injection cells (`=CMD|...`); `/export/ledger.json` validates against round-trip structure tests.
