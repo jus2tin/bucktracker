@@ -51,3 +51,9 @@ domainErrorText CategoryHasActiveRecurringRules =
 domainErrorText CategoryHasNonZeroBalance =
   "Cannot archive a category with a non-zero balance now or in a later month."
 domainErrorText MoveRequiresDistinctCategories = "Choose a different category to move money from."
+domainErrorText (InvalidGrowthRateBp _) = "Growth rate must be between -50.00% and 50.00%."
+domainErrorText ForecastEventEndBeforeStart = "End date must be on or after the start date."
+domainErrorText CannotDeleteBaselineScenario = "Cannot delete the Baseline scenario."
+domainErrorText DuplicateScenarioName = "A scenario with this name already exists."
+domainErrorText (UnknownScenarioId _) = "Unknown scenario."
+domainErrorText (UnknownRecurringRuleId _) = "Unknown recurring rule."

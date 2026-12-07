@@ -10,16 +10,17 @@ module Db.Assignment
   , moveAssignment
   , listAssignmentsForMonth
   , listAllAssignments
+  , listAllAssignmentsTx
   ) where
 
 import Control.Monad (unless)
 import Control.Monad.Except (ExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
-import Database.SQLite.Simple (FromRow (..), execute, executeMany, field, query, query_)
+import Database.SQLite.Simple (Connection, FromRow (..), execute, executeMany, field, query, query_)
 import Db.Field (yearMonthField)
 import Db.Handle (DbConn, unwrapDbConn)
 import qualified Db.Sql as Sql
-import Db.Tx (withImmediateTransactionE)
+import Db.Tx (ReadTx, readTxConn, withImmediateTransactionE)
 import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..), MoveSource (..), planMoveMoney)
 import Domain.Error (DomainError)
 import Domain.Types (CategoryId, Cents, PositiveCents, YearMonth, zeroCents)
@@ -133,5 +134,15 @@ listAssignmentsForMonth dbConn ym =
 -- Needed to fold the multi-month rollover
 -- ('Domain.Budget.rolloverMonths', DECISIONS.md §8 H-5).
 listAllAssignments :: DbConn -> IO [Assignment]
-listAllAssignments dbConn =
-  query_ (unwrapDbConn dbConn) "SELECT category_id, year, month, amount FROM assignments"
+listAllAssignments dbConn = listAllAssignmentsConn (unwrapDbConn dbConn)
+
+-- | Like 'listAllAssignments', but for a caller
+-- ('Db.Forecast.loadForecastSnapshot', TF1-02) that already holds an
+-- open 'ReadTx' and needs this read on that *exact* snapshot, not a
+-- fresh unsnapshotted one — the same reasoning as
+-- 'Db.Recurring.listRecurringRulesTx'.
+listAllAssignmentsTx :: ReadTx -> IO [Assignment]
+listAllAssignmentsTx tx = listAllAssignmentsConn (readTxConn tx)
+
+listAllAssignmentsConn :: Connection -> IO [Assignment]
+listAllAssignmentsConn conn = query_ conn "SELECT category_id, year, month, amount FROM assignments"

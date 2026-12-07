@@ -21,6 +21,7 @@ import Database.SQLite.Simple.FromField (FromField, ResultError)
 import Database.SQLite.Simple.ToField (ToField)
 import Db.Field ()
 import Domain.Gen (genCents)
+import Domain.Projection (ForecastCadence (..))
 import Domain.Types
 import Test.Hspec
 import Test.QuickCheck
@@ -112,3 +113,18 @@ spec = do
 
     it "rejects a column holding an unknown enum value" $
       ioProperty (rejectsRawText @RecurringCadence "CREATE TABLE t (v TEXT)" "bogus-cadence")
+
+  describe "AsTextEnum ForecastCadence (SQLite round-trip)" $ do
+    it "round-trips every ForecastCadence through a TEXT column" $
+      property $ forAll (elements [minBound .. maxBound]) $ \c ->
+        ioProperty (roundTripsViaSql "CREATE TABLE t (v TEXT)" (c :: ForecastCadence))
+
+    it "rejects a column holding an unknown enum value" $
+      ioProperty (rejectsRawText @ForecastCadence "CREATE TABLE t (v TEXT)" "bogus-cadence")
+
+  describe "ToField/FromField ScenarioId/ForecastEventId (SQLite round-trip)" $ do
+    it "ScenarioId round-trips through an INTEGER column" $
+      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (ScenarioId i))
+
+    it "ForecastEventId round-trips through an INTEGER column" $
+      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (ForecastEventId i))
