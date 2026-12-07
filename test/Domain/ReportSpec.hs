@@ -1,3 +1,11 @@
+-- Deliberately asserts `mempty <> a == a` and `a <> mempty == a`
+-- literally, as the Monoid identity laws they are (CLAUDE.md "QuickCheck
+-- Lawfulness") — not something to "simplify" away. GHC itself doesn't
+-- know the HLint-only pragma below, hence suppressing just that one
+-- warning rather than the hint HLint would otherwise (wrongly) raise.
+{-# OPTIONS_GHC -Wno-unrecognised-pragmas #-}
+{-# HLINT ignore "Monoid law, left identity" #-}
+{-# HLINT ignore "Monoid law, right identity" #-}
 module Domain.ReportSpec (spec) where
 
 import Data.List.NonEmpty (NonEmpty (..))
@@ -22,6 +30,9 @@ import Test.QuickCheck
 -- lives in ('Domain.Gen' hard-codes 'CategoryGroupId' 1).
 testGroup :: CategoryGroup
 testGroup = unsafeReconstructCategoryGroup (CategoryGroupId 1) "Group" Nothing 0
+
+genSignSplit :: Gen SignSplit
+genSignSplit = SignSplit <$> genCents <*> genCents
 
 -- | Both legs of a valid same-status transfer between the two given
 -- (already distinct, same-budget-status) accounts, somewhere in @w@'s
@@ -184,6 +195,17 @@ spec = do
         let breakdown = buildSpendingBreakdown (wAccounts w) (wCategories w) [testGroup] (wMonth w) (wTransactions w)
             totalNet = mconcat [g.netSpent | g <- breakdown, g.netSpent > zeroCents]
         in totalNet > zeroCents ==> sum (map (basisPointsValue . (.shareBp)) breakdown) === 10000
+
+  describe "Semigroup/Monoid SignSplit" $ do
+    it "<> is associative" $
+      property $ forAll genSignSplit $ \a -> forAll genSignSplit $ \b -> forAll genSignSplit $ \c ->
+        (a <> b) <> c == a <> (b <> c)
+
+    it "mempty is the left identity" $
+      property $ forAll genSignSplit $ \a -> mempty <> a == a
+
+    it "mempty is the right identity" $
+      property $ forAll genSignSplit $ \a -> a <> mempty == a
 
   describe "buildCashFlowSeries" $ do
     it "excludeOpening=True drops an Inflow whose payee is exactly \"Opening Balance\"" $

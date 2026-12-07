@@ -1,0 +1,114 @@
+-- | QuickCheck law coverage for "Db.Field"'s hand-written
+-- 'Database.SQLite.Simple.ToField.ToField'\/'Database.SQLite.Simple.FromField.FromField'
+-- instances (CLAUDE.md "QuickCheck Lawfulness for Non-Derived Type
+-- Class Instances"): 'Cents' and 'Iban' round-trip through a real
+-- @:memory:@ SQLite column exactly as 'Db.*' writes and reads them, and
+-- every 'Db.Field.AsTextEnum'-derived enum ('AccountType',
+-- 'TransactionStatus', 'RecurringCadence') round-trips the same way and
+-- rejects a column holding anything other than its own canonical text.
+-- Every instance here is an orphan over an already-foreign type
+-- ('Database.SQLite.Simple.ToField.ToField'\/'FromField'), so this is
+-- the only place that can observe them actually hitting SQLite, rather
+-- than merely type-checking.
+{-# LANGUAGE AllowAmbiguousTypes #-}
+module Db.FieldSpec (spec) where
+
+import Control.Exception (bracket, try)
+import Data.Either (isLeft)
+import qualified Data.Text as Text
+import Database.SQLite.Simple (Connection, Only (..), Query, close, execute, execute_, open, query_)
+import Database.SQLite.Simple.FromField (FromField, ResultError)
+import Database.SQLite.Simple.ToField (ToField)
+import Db.Field ()
+import Domain.Gen (genCents)
+import Domain.Types
+import Test.Hspec
+import Test.QuickCheck
+
+-- | A fresh @:memory:@ connection holding a single, ad-hoc one-column
+-- table @t(v)@ of the given declared SQL type — not the real
+-- migrated schema (this module only exercises one column's
+-- 'ToField'\/'FromField' round-trip in isolation, the same way
+-- 'Db.TransactionSpec.corruptRowSpec' builds its own throwaway table).
+withOneColumnTable :: Query -> (Connection -> IO a) -> IO a
+withOneColumnTable createSql = bracket open' close
+  where
+    open' = do
+      conn <- open ":memory:"
+      execute_ conn createSql
+      pure conn
+
+-- | Writes @val@ via its real 'ToField' instance, reads it back via its
+-- real 'FromField' instance, and checks it comes back unchanged.
+roundTripsViaSql :: (ToField a, FromField a, Eq a) => Query -> a -> IO Bool
+roundTripsViaSql createSql val = withOneColumnTable createSql $ \conn -> do
+  execute conn "INSERT INTO t (v) VALUES (?)" (Only val)
+  rows <- query_ conn "SELECT v FROM t"
+  case rows of
+    [Only v] -> pure (v == val)
+    _        -> pure False
+
+-- | Writes @rawText@ directly (bypassing the target type's own
+-- 'ToField' instance entirely), then checks that reading it back
+-- through the target type's 'FromField' instance throws 'ResultError'
+-- instead of silently accepting it.
+rejectsRawText :: forall a. FromField a => Query -> Text.Text -> IO Bool
+rejectsRawText createSql rawText = withOneColumnTable createSql $ \conn -> do
+  execute conn "INSERT INTO t (v) VALUES (?)" (Only rawText)
+  result <- try (query_ conn "SELECT v FROM t") :: IO (Either ResultError [Only a])
+  pure (isLeft result)
+
+-- | An 'Iban' built from arbitrary uppercase alphanumeric text, always
+-- within 'Domain.Types.mkIban''s own non-empty\/@<=34@-char bound —
+-- the 'Nothing' branch is unreachable, same convention as
+-- 'Domain.Gen''s own retry-on-impossible-failure generators.
+genIban :: Gen Iban
+genIban = do
+  len <- choose (1, 34)
+  raw <- Text.pack <$> vectorOf len (elements (['A' .. 'Z'] ++ ['0' .. '9']))
+  maybe genIban pure (mkIban raw)
+
+spec :: Spec
+spec = do
+  describe "ToField/FromField Cents (SQLite round-trip)" $ do
+    it "round-trips through an INTEGER column" $
+      property $ forAll genCents $ \c ->
+        ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" c)
+
+    it "rejects a column holding non-numeric text instead of silently coercing it" $
+      ioProperty (rejectsRawText @Cents "CREATE TABLE t (v INTEGER)" "not-a-number")
+
+  describe "ToField/FromField Iban (SQLite round-trip)" $ do
+    it "round-trips through a TEXT column" $
+      property $ forAll genIban $ \iban ->
+        ioProperty (roundTripsViaSql "CREATE TABLE t (v TEXT)" iban)
+
+    it "rejects an over-length (>34 char) IBAN instead of silently truncating it" $
+      ioProperty (rejectsRawText @Iban "CREATE TABLE t (v TEXT)" (Text.replicate 35 "A"))
+
+    it "rejects an empty string (AUDIT-29: a blank IBAN is never a well-formed one)" $
+      ioProperty (rejectsRawText @Iban "CREATE TABLE t (v TEXT)" "")
+
+  describe "AsTextEnum AccountType (SQLite round-trip)" $ do
+    it "round-trips every AccountType through a TEXT column" $
+      property $ forAll (elements [minBound .. maxBound]) $ \ty ->
+        ioProperty (roundTripsViaSql "CREATE TABLE t (v TEXT)" (ty :: AccountType))
+
+    it "rejects a column holding an unknown enum value" $
+      ioProperty (rejectsRawText @AccountType "CREATE TABLE t (v TEXT)" "bogus-account-type")
+
+  describe "AsTextEnum TransactionStatus (SQLite round-trip)" $ do
+    it "round-trips every TransactionStatus through a TEXT column" $
+      property $ forAll (elements [minBound .. maxBound]) $ \st ->
+        ioProperty (roundTripsViaSql "CREATE TABLE t (v TEXT)" (st :: TransactionStatus))
+
+    it "rejects a column holding an unknown enum value" $
+      ioProperty (rejectsRawText @TransactionStatus "CREATE TABLE t (v TEXT)" "bogus-status")
+
+  describe "AsTextEnum RecurringCadence (SQLite round-trip)" $ do
+    it "round-trips every RecurringCadence through a TEXT column" $
+      property $ forAll (elements [minBound .. maxBound]) $ \c ->
+        ioProperty (roundTripsViaSql "CREATE TABLE t (v TEXT)" (c :: RecurringCadence))
+
+    it "rejects a column holding an unknown enum value" $
+      ioProperty (rejectsRawText @RecurringCadence "CREATE TABLE t (v TEXT)" "bogus-cadence")

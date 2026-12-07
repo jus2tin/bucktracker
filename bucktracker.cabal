@@ -212,6 +212,7 @@ test-suite bucktracker-test
       Api.AssetsSpec
       Api.BudgetSpec
       Api.CategoriesSpec
+      Api.FormSpec
       Api.ImportSpec
       Api.MonadSpec
       Api.MoneySpec
@@ -227,6 +228,7 @@ test-suite bucktracker-test
       Db.AssignmentSpec
       Db.BackupSpec
       Db.CategorySpec
+      Db.FieldSpec
       Db.ImportSpec
       Db.MigrationsSpec
       Db.PoolSpec
@@ -241,6 +243,7 @@ test-suite bucktracker-test
       Domain.CalendarSpec
       Domain.CategorySpec
       Domain.Gen
+      Domain.IdSpec
       Domain.ImportSpec
       Domain.PercentageSpec
       Domain.RecurringSpec
@@ -285,6 +288,7 @@ test-suite bucktracker-test
     , groups
     , hspec
     , hspec-wai
+    , http-api-data
     , http-types
     , mtl
     , optparse-applicative
