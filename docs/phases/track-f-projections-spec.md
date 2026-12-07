@@ -292,11 +292,11 @@ Claude must implement tests covering these concrete positive, negative, and boun
 
 ## 7. Implementation Checklist (Two Atomic PR Steps)
 
-- [ ] **Step F-1 — Pure Domain + SQLite Persistence (`feat/track-f-step1-domain-and-db`):**
+- [x] **Step F-1 — Pure Domain + SQLite Persistence (`feat/track-f-step1-domain-and-db`):**
   - Add `ScenarioId` and `ForecastEventId` to `src/Domain/Id.hs` (re-exported in `Domain.Types`, `FromField`/`ToField` in `Db.Field`, `FromHttpApiData`/`ToHttpApiData` in `Api.Form`).
   - Implement `src/Domain/Projection.hs` + `test/Domain/ProjectionSpec.hs` (smart constructors + `HasField`, integer compounding, day-31 clamping via `Domain.Recurring.clampDayInMonth`, runway metric, `projectScenario`, `compareScenarios`, QuickCheck `F-1`..`F-6`, and §6.1.1 assertions).
   - Add `migrations/0007_forecast_scenarios.sql`, `src/Db/Forecast.hs` (`ReadTx`/`WriteTx`/`withWriteTxE`, single-snapshot `loadForecastSnapshot`), `test/Db/ForecastSpec.hs`, and `idx_forecast_events_scenario_id` in `test/Db/QueryPlanSpec.hs` (§6.1.2 assertions).
-- [ ] **Step F-2 — Routes, SVG Continuation Chart, Frontend & UI (`feat/track-f-step2-api-svg-and-ui`):**
+- [x] **Step F-2 — Routes, SVG Continuation Chart, Frontend & UI (`feat/track-f-step2-api-svg-and-ui`):**
   - Add `src/Api/Forecast.hs` (`NamedRoutes ForecastRoutes`, `ConnM`/`ActionM`), `src/Api/View/Forecast.hs` (`ForecastPageView`, `RecordWildCards`, `hxPostForm_`, `morph:outerHTML`), and continuation chart combinator in `src/Api/Svg.hs`.
   - Mount `ForecastApi` in `src/Api.hs`, add `"Forecast"` (`/forecast`) to `src/Api/Html.hs` `<nav>` and `frontend/ts/command-palette.ts`, add `.chart-line-*` styles in `frontend/css/` and rebuild via `npm run build` (`static/app.min.{js,css}` + `static/frontend.sha256`).
   - Add `test/Api/ForecastSpec.hs` + `/forecast` to `test/Api/SecuritySpec.hs` strict-CSP list (§6.1.3 assertions), run `stack test --fast --ghc-options="-Werror"` and `hlint src/ app/ test/`.
