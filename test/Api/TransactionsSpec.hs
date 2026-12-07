@@ -387,12 +387,14 @@ spec = withTestApp $ do
       _ <- postHtmlForm "/accounts" [("name", "Investments"), ("accountType", "tracking")]
       response <- get "/transactions"
       -- "Investments" is offered by the inflow picker and both transfer
-      -- pickers (3 selects), plus once more as its own chip in the
-      -- persistent Accounts Strip (Track UX Step UX-2) — 4 occurrences
-      -- total — but deliberately not the spending picker: a
+      -- pickers (3 selects), the Track G Step G-1 search toolbar's own
+      -- account filter (every account, including tracking ones, since
+      -- you can filter the register by one), plus once more as its own
+      -- chip in the persistent Accounts Strip (Track UX Step UX-2) — 5
+      -- occurrences total — but deliberately not the spending picker: a
       -- 'Domain.Transaction.Categorized' transaction can never legally
       -- land on a tracking account.
-      liftIO (countOccurrences "Investments" response `shouldBe` 4)
+      liftIO (countOccurrences "Investments" response `shouldBe` 5)
 
   describe "POST /transactions/transfer" $ do
     it "creates both legs of a transfer and shows them in the register" $ do
@@ -445,15 +447,19 @@ spec = withTestApp $ do
           "/transactions/inflow"
           [("accountId", "1"), ("date", day), ("payee", "Salary"), ("amount", "100.00")]
       beforeToggle <- get "/transactions"
-      liftIO (bodyContains "uncleared" beforeToggle `shouldBe` True)
+      liftIO (bodyContains "status-badge status-uncleared" beforeToggle `shouldBe` True)
 
-      -- "uncleared" is a superstring of "cleared", so absence of
-      -- "uncleared" (not presence of "cleared") is the real assertion.
+      -- Scoped to the status *badge* specifically (not a bare
+      -- "uncleared" substring): the Track G Step G-1 search toolbar's
+      -- own @\<option value="uncleared"\>@ is always present regardless
+      -- of any transaction's actual status, so a page-wide "uncleared"
+      -- substring check would never go False.
       afterFirstToggle <- postHtmlForm "/transactions/1/clear" []
-      liftIO (bodyContains "uncleared" afterFirstToggle `shouldBe` False)
+      liftIO (bodyContains "status-badge status-uncleared" afterFirstToggle `shouldBe` False)
+      liftIO (bodyContains "status-badge status-cleared" afterFirstToggle `shouldBe` True)
 
       afterSecondToggle <- postHtmlForm "/transactions/1/clear" []
-      liftIO (bodyContains "uncleared" afterSecondToggle `shouldBe` True)
+      liftIO (bodyContains "status-badge status-uncleared" afterSecondToggle `shouldBe` True)
 
   describe "view-context snap-back fix: HX-Current-URL (fix/ux2-pico-and-cache)" $ do
     it "clearing a transaction while viewing ?month=2026-11&account=1 re-renders that exact month and account filter, not today's month" $ do
@@ -786,6 +792,58 @@ spec = withTestApp $ do
       liftIO (bodyContains "-40.00" response `shouldBe` True)
       liftIO (bodyContains "-10.00" response `shouldBe` False)
       liftIO (bodyContains "[Clear filters]" response `shouldBe` True)
+
+  describe "Track G Step G-1: transaction search, filtering & pagination" $ do
+    it "GET /transactions?q=... performs a global, cross-month, case-insensitive payee search and shows the match count" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("accountId", "1"), ("date", "2026-01-10"), ("payee", "Albert Heijn"), ("amount", "10.00")]
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("accountId", "1"), ("date", "2026-11-10"), ("payee", "ALBERT Markt"), ("amount", "5.00")]
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("accountId", "1"), ("date", "2026-11-11"), ("payee", "Lidl"), ("amount", "3.00")]
+      response <- get "/transactions?q=albert"
+      liftIO (bodyContains "Albert Heijn" response `shouldBe` True)
+      liftIO (bodyContains "ALBERT Markt" response `shouldBe` True)
+      liftIO (bodyContains "Lidl" response `shouldBe` False)
+      liftIO (bodyContains "2 matches" response `shouldBe` True)
+
+    it "preserves the active search/status/page context across a clear mutation via HX-Current-URL, instead of snapping back to an unfiltered month" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("accountId", "1"), ("date", "2026-01-10"), ("payee", "Albert Heijn"), ("amount", "10.00")]
+      response <-
+        postHtmlFormHxWithCurrentUrl
+          "http://localhost:8080/transactions?q=albert&status=uncleared&page=1"
+          "/transactions/1/clear"
+          []
+      liftIO (bodyContains "value=\"albert\"" response `shouldBe` True)
+      -- clearing moved it to Cleared, so it no longer matches
+      -- status=uncleared: the filtered register must not snap back to
+      -- an unfiltered view that would otherwise still show it.
+      liftIO (bodyContains "Albert Heijn" response `shouldBe` False)
+
+    it "degrades gracefully (200, no crash) on invalid combined query values" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      day <- liftIO today
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("accountId", "1"), ("date", day), ("payee", "Salary"), ("amount", "100.00")]
+      -- every garbage facet here (min/from/status) parses to "ignored",
+      -- so this stays scoped to today's own month (no cross-month
+      -- facet survives parsing) rather than searching globally.
+      response <- get "/transactions?min=-50&from=not-a-date&page=-3&status=bogus"
+      liftIO (simpleStatus response `shouldBe` status200)
+      liftIO (bodyContains "Salary" response `shouldBe` True)
 
   describe "the Daily Check-In triage bar (Track UX Step UX-4)" $ do
     it "shows no triage bar at all on a clean, empty register" $ do

@@ -112,6 +112,7 @@ library
       Domain.Recurring
       Domain.Report
       Domain.Transaction
+      Domain.Transaction.Filter
       Domain.Types
       Domain.Validation
       Infra.Trace
@@ -256,6 +257,7 @@ test-suite bucktracker-test
       Domain.ProjectionSpec
       Domain.RecurringSpec
       Domain.ReportSpec
+      Domain.TransactionFilterSpec
       Domain.TransactionSpec
       Domain.TypesSpec
       Domain.ValidationSpec

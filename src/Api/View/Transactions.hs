@@ -11,8 +11,7 @@ module Api.View.Transactions
   ( transactionsContent
   , TransactionsPageView (..)
   , quickAddPanel
-  , TransactionFilters (..)
-  , noFilters
+  , filterQuerySuffix
   , activeFiltersBanner
   , triageBar
   , transactionsTable
@@ -28,17 +27,30 @@ module Api.View.Transactions
 import Control.Monad (unless, when)
 import Data.List.NonEmpty (NonEmpty ((:|)), toList)
 import Data.Map.Strict (Map)
-import Data.Maybe (catMaybes)
+import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as TextEncoding
 import Data.Time (Day)
 import Lucid
+import Network.HTTP.Types.URI (urlEncode)
 
-import Api.Html (csrfForm_, errorBanner, hxConfirm_, hxPost_, hxSwap_, hxTarget_, successBanner)
+import Api.Html (ariaLabel_, csrfForm_, errorBanner, hxConfirm_, hxPost_, hxSwap_, hxTarget_, successBanner)
 import Api.Middleware (CsrfToken)
 import Api.Money (centsToEuroText)
-import Api.View.Common (accountNameMap, categoryIdText, categoryNameMap, lookupNameOrDash, monthNavWithSuffix, tableWrapper, transactionIdText)
-import Api.View.Transactions.Forms (newInflowForm, newSpendingForm, newTransferForm, editInflowForm, editSpendingForm, editTransferForm)
+import Api.View.Common (accountIdText, accountNameMap, categoryIdText, categoryNameMap, lookupNameOrDash, monthNavWithSuffix, tableWrapper, transactionIdText)
+import Api.View.Transactions.Forms
+  ( accountChoices
+  , accountOption
+  , categoryChoices
+  , categoryOption
+  , newInflowForm
+  , newSpendingForm
+  , newTransferForm
+  , editInflowForm
+  , editSpendingForm
+  , editTransferForm
+  )
 import Domain.Account (Account)
 import Domain.Category (Category)
 import Domain.Transaction
@@ -47,8 +59,14 @@ import Domain.Transaction
   , TransactionLine (..)
   , transactionAmount
   )
+import Domain.Transaction.Filter
+  ( FilteredPage (..)
+  , StatusFilter (AnyStatus, OnlyCleared, OnlyReconciled, OnlyUncleared)
+  , TransactionFilter (..)
+  , statusFilterToText
+  )
 import Domain.Types
-  ( AccountId (AccountId)
+  ( AccountId
   , Cents
   , CategoryId
   , TransactionStatus (Reconciled, Uncleared)
@@ -58,55 +76,65 @@ import Domain.Types
   , zeroCents
   )
 
--- | The three independent "scoped view" filters \/transactions supports
--- (Track UX Step UX-4) — bundled together since they always travel as
--- one unit: every mutation's re-render, every triage-bar link, and
--- every month-nav\/pagination link all need to preserve all three at
--- once, not just whichever one a particular caller happens to care
--- about.
-data TransactionFilters = TransactionFilters
-  { account  :: Maybe AccountId
-  , category :: Maybe CategoryId
-  , status   :: Maybe TransactionStatus
-  }
-
--- | The plain \/transactions view, with nothing scoped down.
-noFilters :: TransactionFilters
-noFilters = TransactionFilters Nothing Nothing Nothing
-
--- | The @&account=\/&category=\/&status=@ suffix every month-nav and
--- triage-bar link must carry to keep whichever filters are active
--- active after navigating — see 'Api.Transactions.viewedContextFromCurrentUrl',
--- which parses this same shape back out of @HX-Current-URL@.
-filterQuerySuffix :: TransactionFilters -> Text
+-- | The @&account=\/&category=\/&status=\/&q=\/&from=\/&to=\/&min=\/&max=@
+-- suffix every month-nav and pagination link must carry to keep
+-- whichever facets are active active after navigating (Track G Step
+-- G-1 — generalizes the old account\/category\/status-only version) —
+-- see 'Api.Transactions.viewedContextFromCurrentUrl', which parses this
+-- same shape back out of @HX-Current-URL@. Deliberately excludes
+-- @page@: a month-nav or @[Clear filters]@ link always lands on page 1
+-- of whatever it now shows; 'paginationLinks' appends its own @&page=@
+-- on top of this.
+filterQuerySuffix :: TransactionFilter -> Text
 filterQuerySuffix filters =
-  accountPart filters.account <> categoryPart filters.category <> statusPart filters.status
+  Text.concat
+    [ part "account" (accountIdText <$> filters.accountId)
+    , part "category" (categoryIdText <$> filters.categoryId)
+    , statusPart filters.status
+    , part "q" (encodeQueryValue <$> filters.queryText)
+    , part "from" (dayText <$> filters.dateFrom)
+    , part "to" (dayText <$> filters.dateTo)
+    , part "min" (encodeQueryValue . centsToEuroText <$> filters.minCents)
+    , part "max" (encodeQueryValue . centsToEuroText <$> filters.maxCents)
+    ]
   where
-    accountPart = maybe "" (\(AccountId i) -> "&account=" <> Text.pack (show i))
-    categoryPart = maybe "" (("&category=" <>) . categoryIdText)
-    statusPart = maybe "" (("&status=" <>) . transactionStatusToText)
+    part key = maybe "" (\v -> "&" <> key <> "=" <> v)
+    statusPart AnyStatus = ""
+    statusPart s = "&status=" <> statusFilterToText s
 
--- | @allTxsInMonth@ is deliberately *not* narrowed by any filter
--- (unlike @transactions@, the rows actually rendered): a transfer's two
--- legs share the same date, so both are always in the same month, but
--- filtering to one account would otherwise drop the very row
--- 'isLockedTransaction' needs to see to catch a part-reconciled
--- transfer (AUDIT-02.4) — the same reasoning now also covers a
--- @?category=@\/@?status=@ scope (Track UX Step UX-4).
--- | 'transactionsContent''s 10 arguments, bundled (MOD-3b) so its own
--- call site in 'Api.Transactions.renderFragment' doesn't have to line
--- up 10 positional arguments by hand.
+-- | Percent-encodes a query *value* (space, @&@, @#@, ...) before it's
+-- concatenated into a literal query string — 'href_' itself only
+-- HTML-entity-escapes the attribute value it's given (turning a
+-- literal @&@ between two params into @&amp;@, already relied on by
+-- the rest of this module), it never percent-encodes the query text
+-- itself, so a payee search containing a space or an @&@ would
+-- otherwise silently corrupt the very link it's embedded in.
+encodeQueryValue :: Text -> Text
+encodeQueryValue = TextEncoding.decodeUtf8 . urlEncode True . TextEncoding.encodeUtf8
+
+-- | @allTxsInMonth@ is the sibling-lookup context 'isLockedTransaction'
+-- checks for a reconciled transfer's *other* leg — deliberately never
+-- narrowed by any filter itself (unlike @resultPage.items@, the rows
+-- actually rendered): a transfer's two legs share the same date, so
+-- both are always in the same month, but filtering to one account
+-- would otherwise drop the very row 'isLockedTransaction' needs to see
+-- to catch a part-reconciled transfer (AUDIT-02.4). For a month-scoped
+-- view ('TransactionFilter.monthScope' is @Just@) this is that one
+-- month's transactions; for a global search (@monthScope == Nothing@,
+-- Track G Step G-1) it's instead *every* transaction, so a reconciled
+-- sibling outside the viewed month is still caught —
+-- 'Api.Transactions.renderFragmentWithCta' is what decides which.
 data TransactionsPageView = TransactionsPageView
   { csrf           :: CsrfToken
   , err            :: Maybe Text
   , cta            :: Html ()
   , today          :: Day
   , ym             :: YearMonth
-  , filters        :: TransactionFilters
+  , filters        :: TransactionFilter
   , accounts       :: [Account]
   , categories     :: [Category]
   , allTxsInMonth  :: [Transaction]
-  , transactions   :: [Transaction]
+  , resultPage     :: FilteredPage Transaction
   }
 
 transactionsContent :: TransactionsPageView -> Html ()
@@ -115,12 +143,14 @@ transactionsContent TransactionsPageView {..} =
     errorBanner err
     cta
     monthNavWithSuffix "/transactions" (filterQuerySuffix filters) ym
+    searchFilterToolbar ym filters accounts categories
     activeFiltersBanner ym accounts categories filters
     div_ [class_ "entry-toolbar"] $ do
       newSpendingForm csrf False today accounts categories
       newInflowForm csrf False today accounts
       newTransferForm csrf False today accounts
-    transactionsTable csrf accounts categories allTxsInMonth transactions
+    transactionsTable csrf accounts categories allTxsInMonth resultPage.items
+    paginationLinks ym filters resultPage
 
 -- | The global @+Transaction@ dialog's body (@GET \/transactions\/quick-add@,
 -- Track UX Step UX-2) — the same three entry forms as 'transactionsContent''s
@@ -138,14 +168,57 @@ quickAddPanel csrf err successMsg cta today accounts categories =
     newInflowForm csrf True today accounts
     newTransferForm csrf True today accounts
 
--- | "Showing: <account>, <category>, <status> [Clear filters]"
--- (Track UX Step UX-4 — generalizes the old account-only
--- @accountFilterBanner@), rendered only when at least one of the three
--- scoping filters is active. @[Clear filters]@ keeps the viewed @ym@
+-- | A plain, zero-JS @GET \/transactions@ @\<form\>@ (Track G Step G-1):
+-- payee search, account\/category\/status pickers, a date range and an
+-- amount range — every input's @name@ matches the query parameter
+-- 'Api.Transactions.buildTransactionFilter' already reads, so this
+-- degrades to an ordinary cross-page navigation with no JS required.
+-- The hidden @month@ field keeps the currently viewed month pinned:
+-- none of these facets' own inputs live inside 'monthNavWithSuffix''s
+-- Prev\/Next links, so without it a search submission would otherwise
+-- silently drop back to today's month. The account\/category pickers
+-- reuse 'Api.View.Transactions.Forms.accountChoices'\/'categoryChoices'
+-- (same "active, Checking-first when nothing's selected, plus the
+-- currently-selected one even if archived" shape the create forms
+-- already use) rather than the raw lists — an archived account\/category
+-- should stay filterable once it's already the active filter, but
+-- never leak into this dropdown just because it exists.
+searchFilterToolbar :: YearMonth -> TransactionFilter -> [Account] -> [Category] -> Html ()
+searchFilterToolbar ym filters accounts categories =
+  form_ [method_ "get", action_ "/transactions", class_ "filter-toolbar"] $ do
+    input_ [type_ "hidden", name_ "month", value_ (yearMonthToText ym)]
+    input_ [type_ "search", name_ "q", placeholder_ "Search payee", value_ (fromMaybe "" filters.queryText)]
+    select_ [name_ "account"] $ do
+      option_ [value_ ""] "All accounts"
+      mapM_ (accountOption filters.accountId) (accountChoices False filters.accountId accounts)
+    select_ [name_ "category"] $ do
+      option_ [value_ ""] "All categories"
+      mapM_ (categoryOption filters.categoryId) (categoryChoices filters.categoryId categories)
+    select_ [name_ "status"] (mapM_ (statusFilterOption filters.status) [AnyStatus, OnlyUncleared, OnlyCleared, OnlyReconciled])
+    input_ [type_ "date", name_ "from", value_ (maybe "" dayText filters.dateFrom)]
+    input_ [type_ "date", name_ "to", value_ (maybe "" dayText filters.dateTo)]
+    input_ [type_ "text", name_ "min", placeholder_ "Min \8364", value_ (maybe "" centsToEuroText filters.minCents)]
+    input_ [type_ "text", name_ "max", placeholder_ "Max \8364", value_ (maybe "" centsToEuroText filters.maxCents)]
+    button_ [type_ "submit", class_ "secondary outline btn-sm"] "Search"
+
+statusFilterOption :: StatusFilter -> StatusFilter -> Html ()
+statusFilterOption selectedStatus s =
+  option_ (value_ (statusFilterToText s) : [selected_ "" | s == selectedStatus]) (toHtml (statusFilterLabel s))
+
+statusFilterLabel :: StatusFilter -> Text
+statusFilterLabel AnyStatus      = "Any status"
+statusFilterLabel OnlyUncleared  = "Uncleared"
+statusFilterLabel OnlyCleared    = "Cleared"
+statusFilterLabel OnlyReconciled = "Reconciled"
+
+-- | "Showing: <account>, <category>, <status>, Search: <q>, ...
+-- [Clear filters]" (Track G Step G-1 — generalizes Track UX Step
+-- UX-4's account\/category\/status-only banner), rendered only when at
+-- least one facet is active. @[Clear filters]@ keeps the viewed @ym@
 -- (UX4-05): it used to link to the bare @\/transactions@, dropping the
 -- user back to today's month even while they were browsing a past or
 -- future one.
-activeFiltersBanner :: YearMonth -> [Account] -> [Category] -> TransactionFilters -> Html ()
+activeFiltersBanner :: YearMonth -> [Account] -> [Category] -> TransactionFilter -> Html ()
 activeFiltersBanner ym accounts categories filters
   | null descriptions = mempty
   | otherwise =
@@ -155,10 +228,39 @@ activeFiltersBanner ym accounts categories filters
   where
     descriptions =
       catMaybes
-        [ lookupNameOrDash (accountNameMap accounts) <$> filters.account
-        , lookupNameOrDash (categoryNameMap categories) <$> filters.category
-        , transactionStatusToText <$> filters.status
+        [ lookupNameOrDash (accountNameMap accounts) <$> filters.accountId
+        , lookupNameOrDash (categoryNameMap categories) <$> filters.categoryId
+        , statusDescription filters.status
+        , ("Search: " <>) <$> filters.queryText
+        , ("From: " <>) . dayText <$> filters.dateFrom
+        , ("To: " <>) . dayText <$> filters.dateTo
+        , ("Min: " <>) . centsToEuroText <$> filters.minCents
+        , ("Max: " <>) . centsToEuroText <$> filters.maxCents
         ]
+    statusDescription AnyStatus = Nothing
+    statusDescription s = Just (statusFilterToText s)
+
+-- | "Page X of Y (N matches)" plus Previous\/Next links, each
+-- preserving every active facet via 'filterQuerySuffix' (Track G Step
+-- G-1) — a plain @\<div\>@, never a @\<nav\>@: see
+-- 'Api.View.Common.monthNav''s own Haddock for why (fragment-vs-page
+-- tests tell the two apart by that element's absence).
+paginationLinks :: YearMonth -> TransactionFilter -> FilteredPage Transaction -> Html ()
+paginationLinks ym filters page =
+  div_ [class_ "pagination", ariaLabel_ "Transactions pagination"] $ do
+    when (page.currentPage > 1) (pageLink (page.currentPage - 1) "Previous")
+    span_ [class_ "pagination-indicator"] (toHtml indicator)
+    when (page.currentPage < page.totalPages) (pageLink (page.currentPage + 1) "Next")
+  where
+    indicator =
+      "Page " <> showInt page.currentPage <> " of " <> showInt page.totalPages
+        <> " (" <> showInt page.totalMatches <> " matches)"
+    pageLink p =
+      a_
+        [ href_ ("/transactions?month=" <> yearMonthToText ym <> filterQuerySuffix filters <> "&page=" <> showInt p)
+        , class_ "secondary outline btn-sm"
+        ]
+    showInt = Text.pack . show
 
 -- | The "Daily Check-In Triage" bar (Track UX Step UX-4): a quick row
 -- of actionable links near the top of \/transactions, rendered only

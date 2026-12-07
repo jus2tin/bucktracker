@@ -11,9 +11,10 @@
 -- accepting a sign at all. An inflow's amount is signed too (negative
 -- = an opening-balance correction, still never zero); a transfer's
 -- stays strictly positive (the direction is already chosen by which
--- account is "from"/"to"). A mutating action always returns to the
--- default view (today's month, no filter) rather than threading the
--- viewed month/filter back through every form.
+-- account is "from"/"to"). A mutating action re-renders whichever
+-- search\/filter\/pagination context ('Domain.Transaction.Filter.TransactionFilter',
+-- Track G Step G-1) the triggering page was actually viewing (see
+-- 'viewedContextFromCurrentUrl'), not always today's unfiltered month.
 --
 -- An edit form always keeps showing a transaction's *existing*
 -- account/category even if it's since been archived
@@ -33,7 +34,7 @@ import Control.Monad.IO.Class (MonadIO)
 import qualified Data.ByteString as BS
 import Data.List (find)
 import Data.List.NonEmpty (NonEmpty ((:|)), toList)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
@@ -49,7 +50,7 @@ import Api.Error (domainErrorText)
 import Api.Form (ensure, hoistEither, hoistMaybe, parsePositiveAccountId, parsePositiveCategoryId)
 import Api.Middleware (CsrfToken)
 import Api.Monad (ActionM, AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
-import Api.Money (parseNonZeroSignedEuros, parsePositiveEuros)
+import Api.Money (parseNonZeroSignedEuros, parsePositiveEuros, parseSignedEuros)
 import qualified Db.Account as Db
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
@@ -58,16 +59,25 @@ import Api.Nudge (overspendingBannerFor)
 import Api.Transactions.Form (NewInflowForm (..), NewSpendingForm (..), NewTransferForm (..))
 import Api.View.Common (accountsStripAside, pageOrFragmentWithStrip)
 import Api.View.Nudge (paydayCtaIfPositive)
-import Api.View.Transactions (TransactionFilters (..), TransactionsPageView (..), quickAddPanel, transactionsContent, triageBar)
+import Api.View.Transactions (TransactionsPageView (..), quickAddPanel, transactionsContent, triageBar)
 import Domain.Account (Account, buildAccountsStrip, isArchived)
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (..))
-import Domain.Parse (parseIsoDashedDate)
+import Domain.Parse (parseIsoDashedDate, parseStrictInt)
 import Domain.Transaction
   ( Categorization (Categorized, TransferLeg)
   , Transaction
   , TransactionLine (..)
+  )
+import Domain.Transaction.Filter
+  ( StatusFilter (AnyStatus)
+  , TransactionFilter (..)
+  , defaultTransactionFilter
+  , hasCrossMonthFacet
+  , matchesFilter
+  , paginateMatches
+  , statusFilterFromText
   )
 import Domain.Validation (validatePayee)
 import Domain.Types
@@ -80,7 +90,6 @@ import Domain.Types
   , dayToYearMonth
   , negateCents
   , parseYearMonth
-  , transactionStatusFromText
   , zeroCents
   )
 -- | @NamedRoutes@ (MOD-3b): every branch below used to repeat
@@ -92,7 +101,19 @@ import Domain.Types
 -- module's own Haddock for why that's safe despite three forms landing
 -- on one page.
 data TransactionsRoutes mode = TransactionsRoutes
-  { list :: mode :- QueryParam "month" Text :> QueryParam "account" Text :> QueryParam "category" CategoryId :> QueryParam "status" Text :> Get '[HTML] (Html ())
+  { list
+      :: mode
+        :- QueryParam "month" Text
+          :> QueryParam "account" Text
+          :> QueryParam "category" Text
+          :> QueryParam "status" Text
+          :> QueryParam "q" Text
+          :> QueryParam "from" Text
+          :> QueryParam "to" Text
+          :> QueryParam "min" Text
+          :> QueryParam "max" Text
+          :> QueryParam "page" Text
+          :> Get '[HTML] (Html ())
   , quickAdd :: mode :- "quick-add" :> Get '[HTML] (Html ())
   , createInflow :: mode :- Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "inflow" :> ReqBody '[FormUrlEncoded] NewInflowForm :> Post '[HTML] (Html ())
   , createSpending :: mode :- Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "spending" :> ReqBody '[FormUrlEncoded] NewSpendingForm :> Post '[HTML] (Html ())
@@ -125,16 +146,38 @@ transactionsServer =
     }
 
 -- | One pool checkout per request (Track B §1.4): 'renderFragment'
--- folds its several reads into one 'withReadSnapshot'.
-listTransactionsHandler :: Maybe Text -> Maybe Text -> Maybe CategoryId -> Maybe Text -> AppM (Html ())
-listTransactionsHandler monthParam accountParam categoryParam statusParam = do
+-- folds its several reads into one 'withReadSnapshot'. Every facet
+-- (Track G Step G-1) is assembled by the one shared
+-- 'buildTransactionFilter', so a real GET here and a mutation's own
+-- 'viewedContextFromCurrentUrl' read every query param exactly the
+-- same way.
+listTransactionsHandler
+  :: Maybe Text
+  -> Maybe Text
+  -> Maybe Text
+  -> Maybe Text
+  -> Maybe Text
+  -> Maybe Text
+  -> Maybe Text
+  -> Maybe Text
+  -> Maybe Text
+  -> Maybe Text
+  -> AppM (Html ())
+listTransactionsHandler monthParam accountParam categoryParam statusParam qParam fromParam toParam minParam maxParam pageParam = do
   ym <- resolveViewedMonth monthParam
   let filters =
-        TransactionFilters
-          { account = accountParam >>= parseAccountFilterText
-          , category = categoryParam
-          , status = statusParam >>= transactionStatusFromText
-          }
+        buildTransactionFilter
+          ym
+          monthParam
+          (accountParam >>= parseAccountFilterText)
+          (categoryParam >>= parsePositiveCategoryId)
+          (maybe AnyStatus statusFilterFromText statusParam)
+          qParam
+          fromParam
+          toParam
+          minParam
+          maxParam
+          pageParam
   withConnEnv (renderFragment Nothing ym filters Nothing)
 
 -- | @""@ (no @?account=@, or the "clear filter" link) means "no
@@ -144,6 +187,94 @@ parseAccountFilterText :: Text -> Maybe AccountId
 parseAccountFilterText t
   | Text.null (Text.strip t) = Nothing
   | otherwise = parsePositiveAccountId t
+
+-- | @?q=@: blank\/whitespace-only is the same as absent (Track G Step
+-- G-1) — see 'Domain.Transaction.Filter.matchesFilter''s own blank
+-- handling; this just keeps a pointless blank facet from counting as
+-- "active" in 'Domain.Transaction.Filter.hasCrossMonthFacet'.
+parseQueryFilterText :: Text -> Maybe Text
+parseQueryFilterText t
+  | Text.null (Text.strip t) = Nothing
+  | otherwise = Just t
+
+-- | @?min=@\/@?max=@: parses via 'Api.Money.parseSignedEuros', then
+-- rejects a negative bound (Track G Step G-1) — a magnitude filter is
+-- always compared against an ABS value (see
+-- 'Domain.Transaction.Filter.matchesFilter'), so @"-50.00"@ typed into
+-- either box would otherwise silently narrow nothing instead of being
+-- ignored outright. Blank\/garbage input is already 'Nothing' from
+-- 'parseSignedEuros' itself — the same leniency 'parseAccountFilterText'
+-- has.
+parseAmountFilterText :: Text -> Maybe Cents
+parseAmountFilterText t = do
+  amt <- parseSignedEuros t
+  if amt >= zeroCents then Just amt else Nothing
+
+-- | @?page=@: a plain decimal integer, optionally signed — total, no
+-- 'Prelude.read' (CLAUDE.md), the same sign-then-unsigned-digits shape
+-- 'Domain.Money.parseSignedEuros' uses. A negative or absurdly large
+-- value is never rejected here: 'Domain.Transaction.Filter.paginateMatches'
+-- clamps it into range regardless, so this only needs to parse without
+-- crashing, not to validate.
+parseFilterInt :: Text -> Maybe Int
+parseFilterInt raw0 = do
+  let raw = Text.strip raw0
+  (negative, unsigned) <- case Text.uncons raw of
+    Just ('-', rest) -> Just (True, rest)
+    Just _ -> Just (False, raw)
+    Nothing -> Nothing
+  n <- parseStrictInt 0 1000000000 unsigned
+  pure (if negative then negate n else n)
+
+-- | Assembles this request's full 'TransactionFilter' from its raw
+-- query-string facets (Track G Step G-1) — shared by
+-- 'listTransactionsHandler' (a real 'Servant.QueryParam' GET) and
+-- 'viewedContextFromCurrentUrl' (parsed back out of @HX-Current-URL@),
+-- so a mutation's re-render reads every facet exactly the same way a
+-- fresh page load would. @monthParam@ is the *raw*, not-yet-defaulted
+-- @?month=@ text purely so 'resolveMonthScope' can tell "explicitly
+-- scoped to one month" apart from "no @?month=@ at all" — the already
+-- resolved @ym@ alone can't distinguish the two.
+buildTransactionFilter
+  :: YearMonth
+  -> Maybe Text
+  -> Maybe AccountId
+  -> Maybe CategoryId
+  -> StatusFilter
+  -> Maybe Text
+  -> Maybe Text
+  -> Maybe Text
+  -> Maybe Text
+  -> Maybe Text
+  -> Maybe Text
+  -> TransactionFilter
+buildTransactionFilter ym monthParam account category status qParam fromParam toParam minParam maxParam pageParam =
+  flt {monthScope = resolveMonthScope monthParam ym flt}
+  where
+    flt =
+      (defaultTransactionFilter ym)
+        { accountId = account
+        , categoryId = category
+        , status = status
+        , queryText = qParam >>= parseQueryFilterText
+        , dateFrom = fromParam >>= parseIsoDashedDate
+        , dateTo = toParam >>= parseIsoDashedDate
+        , minCents = minParam >>= parseAmountFilterText
+        , maxCents = maxParam >>= parseAmountFilterText
+        , page = fromMaybe 1 (pageParam >>= parseFilterInt)
+        }
+
+-- | The month-scope-vs-global-search rule
+-- (@docs\/phases\/track-g-daily-driver-polish-spec.md@ §2.1): an
+-- explicit, valid @?month=@ always scopes to that month; absent that,
+-- any cross-month facet ('Domain.Transaction.Filter.hasCrossMonthFacet')
+-- switches the search to every month instead of defaulting to the
+-- viewed one.
+resolveMonthScope :: Maybe Text -> YearMonth -> TransactionFilter -> Maybe YearMonth
+resolveMonthScope monthParam ym flt
+  | isJust (monthParam >>= parseYearMonth) = Just ym
+  | hasCrossMonthFacet flt = Nothing
+  | otherwise = Just ym
 
 -- | Every mutating handler's single entry point (AUDIT-27) — same
 -- shape as 'Api.Accounts.renderOutcome'/'Api.Categories.renderOutcome':
@@ -155,38 +286,46 @@ parseAccountFilterText t
 -- see 'withError'\/'renderDefault'. Every non-create mutation
 -- (clear\/delete\/edit) always passes 'Nothing': none of those are
 -- reachable from the quick-add dialog. @viewedCtx@ is whichever
--- month\/account filter the triggering page was actually showing (see
--- 'viewedContextFromCurrentUrl'), so re-rendering after the mutation
--- lands back on that same view instead of always snapping to today's
--- month.
-renderOutcome :: Maybe Text -> (YearMonth, TransactionFilters) -> Maybe Text -> Either Text () -> ConnM (Html ())
+-- 'Domain.Transaction.Filter.TransactionFilter' the triggering page was
+-- actually showing (see 'viewedContextFromCurrentUrl'), so re-rendering
+-- after the mutation lands back on that same view instead of always
+-- snapping to today's unfiltered month.
+renderOutcome :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either Text () -> ConnM (Html ())
 renderOutcome hx viewedCtx qas (Left msg) = withError hx viewedCtx qas msg
 renderOutcome hx viewedCtx qas (Right ()) = renderDefault hx viewedCtx qas
 
--- | Resolves the month\/account filter a mutating request's own
--- triggering page was actually viewing, from HTMX's own
--- @HX-Current-URL@ request header (sent with every HTMX request,
--- carrying the full URL of the page HTMX is currently rendering) —
--- so clearing\/deleting\/editing\/adding a transaction while browsing
--- @?month=2026-11@ or @?month=2026-11&account=2@ re-renders that exact
--- view afterward, instead of always snapping back to today's month
--- the way a plain, non-HTMX fallback POST still reasonably does
--- (no @HX-Current-URL@ at all, since there's no HTMX request to carry
--- one). Malformed, absent, or query-less URLs all fall back the same
--- way 'resolveViewedMonth'\/'parseAccountFilterText' already do on
--- their own. Extended in Track UX Step UX-4 to also preserve
--- @&category=@\/@&status=@ the same way @&account=@ already was.
-viewedContextFromCurrentUrl :: MonadIO m => Maybe Text -> m (YearMonth, TransactionFilters)
+-- | Resolves the full search\/filter\/pagination context
+-- ('Domain.Transaction.Filter.TransactionFilter', Track G Step G-1) a
+-- mutating request's own triggering page was actually viewing, from
+-- HTMX's own @HX-Current-URL@ request header (sent with every HTMX
+-- request, carrying the full URL of the page HTMX is currently
+-- rendering) — so clearing\/deleting\/editing\/adding a transaction
+-- while browsing @?q=albert&status=uncleared@, or any other combination
+-- of facets, re-renders that exact view afterward, instead of always
+-- snapping back to today's unfiltered month the way a plain, non-HTMX
+-- fallback POST still reasonably does (no @HX-Current-URL@ at all,
+-- since there's no HTMX request to carry one). Malformed, absent, or
+-- query-less URLs all fall back the same way 'resolveViewedMonth'\/
+-- 'parseAccountFilterText' already do on their own.
+viewedContextFromCurrentUrl :: MonadIO m => Maybe Text -> m (YearMonth, TransactionFilter)
 viewedContextFromCurrentUrl currentUrl = do
   today <- localToday
   let queryItems = maybe [] (parseQuery . TextEncoding.encodeUtf8 . queryTextOf) currentUrl
-      ym = fromMaybe (dayToYearMonth today) (lookupQueryText "month" queryItems >>= parseYearMonth)
+      monthParam = lookupQueryText "month" queryItems
+      ym = fromMaybe (dayToYearMonth today) (monthParam >>= parseYearMonth)
       filters =
-        TransactionFilters
-          { account = lookupQueryText "account" queryItems >>= parseAccountFilterText
-          , category = lookupQueryText "category" queryItems >>= parsePositiveCategoryId
-          , status = lookupQueryText "status" queryItems >>= transactionStatusFromText
-          }
+        buildTransactionFilter
+          ym
+          monthParam
+          (lookupQueryText "account" queryItems >>= parseAccountFilterText)
+          (lookupQueryText "category" queryItems >>= parsePositiveCategoryId)
+          (maybe AnyStatus statusFilterFromText (lookupQueryText "status" queryItems))
+          (lookupQueryText "q" queryItems)
+          (lookupQueryText "from" queryItems)
+          (lookupQueryText "to" queryItems)
+          (lookupQueryText "min" queryItems)
+          (lookupQueryText "max" queryItems)
+          (lookupQueryText "page" queryItems)
   pure (ym, filters)
 
 -- | The @?...@ query-string suffix of a full URL (e.g.
@@ -399,13 +538,13 @@ defaultStatus = Uncleared
 -- | Every mutating handler's error path — a quick-add-dialog
 -- submission (@qas = Just "quick-add"@) re-renders just
 -- @#quick-add-panel@; everything else re-renders @viewedCtx@'s own
--- month\/account filter (see 'renderOutcome'), via 'renderFragment'.
-withError :: Maybe Text -> (YearMonth, TransactionFilters) -> Maybe Text -> Text -> ConnM (Html ())
+-- search\/filter context (see 'renderOutcome'), via 'renderFragment'.
+withError :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Text -> ConnM (Html ())
 withError _ _ (Just "quick-add") msg = renderQuickAddPanel (Just msg) Nothing
 withError hx (ym, filters) _ msg = renderFragment hx ym filters (Just msg)
 
 -- | Every mutating handler's success path — see 'withError'.
-renderDefault :: Maybe Text -> (YearMonth, TransactionFilters) -> Maybe Text -> ConnM (Html ())
+renderDefault :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> ConnM (Html ())
 renderDefault _ _ (Just "quick-add") = renderQuickAddPanel Nothing (Just "Transaction added.")
 renderDefault hx (ym, filters) _ = renderFragment hx ym filters Nothing
 
@@ -416,10 +555,10 @@ renderDefault hx (ym, filters) _ = renderFragment hx ym filters Nothing
 -- (which may differ from "today", if the inflow was back- or
 -- forward-dated) rather than just discarding it. The toolbar path
 -- (@qas@ not @"quick-add"@) still re-renders @viewedCtx@'s own
--- month\/account filter (see 'renderOutcome'\/'viewedContextFromCurrentUrl'),
+-- search\/filter context (see 'renderOutcome'\/'viewedContextFromCurrentUrl'),
 -- with the CTA folded in alongside it; the quick-add panel path has no
--- month\/account filter of its own to preserve.
-renderInflowOutcome :: Maybe Text -> (YearMonth, TransactionFilters) -> Maybe Text -> Either Text Day -> ConnM (Html ())
+-- filter context of its own to preserve.
+renderInflowOutcome :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either Text Day -> ConnM (Html ())
 renderInflowOutcome hx viewedCtx qas (Left msg) = withError hx viewedCtx qas msg
 renderInflowOutcome hx (ym, filters) qas (Right day) =
   case qas of
@@ -449,7 +588,7 @@ paydayCtaFor day = do
 -- 'overspendingNudgeFor' can check *those* categories specifically
 -- (not every category in the budget) for a now-negative balance.
 renderSpendingOutcome
-  :: Maybe Text -> (YearMonth, TransactionFilters) -> Maybe Text -> Either Text (Day, NonEmpty CategoryId) -> ConnM (Html ())
+  :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either Text (Day, NonEmpty CategoryId) -> ConnM (Html ())
 renderSpendingOutcome hx viewedCtx qas (Left msg) = withError hx viewedCtx qas msg
 renderSpendingOutcome hx (ym, filters) qas (Right (day, touchedCids)) =
   case qas of
@@ -480,9 +619,9 @@ overspendingNudgeFor day touchedCids = do
   where
     ym = dayToYearMonth day
 
--- | Renders the register, for both a freshly-viewed @?month=@/
--- @?account=@ and a mutation's default-view re-render, always on the
--- one checked-out 'Db.Handle.DbConn' — a plain request gets a full page
+-- | Renders the register, for both a freshly-viewed GET and a
+-- mutation's own search\/filter-context re-render, always on the one
+-- checked-out 'Db.Handle.DbConn' — a plain request gets a full page
 -- back, an HTMX request gets just the @#transactions-content@ fragment
 -- plus an out-of-band @#accounts-strip@ update (see
 -- 'Api.View.Common.pageOrFragmentWithStrip'). One read snapshot per
@@ -492,11 +631,11 @@ overspendingNudgeFor day touchedCids = do
 -- 'Db.Budget.loadBudgetHistory') into that one single
 -- 'Db.Budget.loadBudgetHistory' call — it already carries every
 -- account, category, and the *whole* transaction history (needed for
--- the rollover fold anyway), from which both @transactionsInMonth@
--- ('txsInYearMonth') and @stripItems@
--- ('Domain.Account.buildAccountsStrip') are now derived purely, in
--- memory, rather than re-querying the database for either.
-renderFragment :: Maybe Text -> YearMonth -> TransactionFilters -> Maybe Text -> ConnM (Html ())
+-- the rollover fold anyway), from which 'Domain.Transaction.Filter.matchesFilter'
+-- (Track G Step G-1) derives the rendered page purely, in memory,
+-- rather than re-querying the database for either a narrower month or
+-- a global search.
+renderFragment :: Maybe Text -> YearMonth -> TransactionFilter -> Maybe Text -> ConnM (Html ())
 renderFragment hx ym filters err = renderFragmentWithCta hx ym filters err NoOutcomeCta
 
 -- | What extra CTA\/nudge banner (if any) 'renderFragmentWithCta'
@@ -525,7 +664,19 @@ data OutcomeCta
 -- Step UX-4 triage bar — also computed here on *every* render (not
 -- just a mutation's), from the same 'Db.Budget.loadBudgetHistory' read
 -- 'Api.View.Common.paydayCtaIfPositive' already needed.
-renderFragmentWithCta :: Maybe Text -> YearMonth -> TransactionFilters -> Maybe Text -> OutcomeCta -> ConnM (Html ())
+--
+-- Track G Step G-1: @transactionsInMonth@ (used for the triage bar's
+-- own uncleared\/overspent counts, which always reflect the *viewed*
+-- month regardless of any active search) is kept separate from the
+-- register's actually-rendered rows, which instead run
+-- 'Domain.Transaction.Filter.matchesFilter' \/ 'paginateMatches' over
+-- the *whole* @allTxs@ snapshot — @filters.monthScope@ itself decides
+-- whether that narrows to one month or searches every month. The
+-- sibling-lookup context 'Api.View.Transactions.isLockedTransaction'
+-- needs (AUDIT-02.4) tracks that same scope: @transactionsInMonth@ when
+-- scoped to one month, the *whole* @allTxs@ when searching globally —
+-- see 'Api.View.Transactions.TransactionsPageView''s own Haddock.
+renderFragmentWithCta :: Maybe Text -> YearMonth -> TransactionFilter -> Maybe Text -> OutcomeCta -> ConnM (Html ())
 renderFragmentWithCta hx ym filters err outcomeCta = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
@@ -534,7 +685,9 @@ renderFragmentWithCta hx ym filters err outcomeCta = do
   let stripItems = buildAccountsStrip accounts allTxs
       transactionsInMonth = txsInYearMonth ym allTxs
       viewedBudget = budgetFor ym budgets
-      transactions = filterTransactions filters transactionsInMonth
+      matchedTxs = filter (matchesFilter filters) allTxs
+      resultPage = paginateMatches filters.page filters.pageSize matchedTxs
+      siblingCtx = maybe allTxs (const transactionsInMonth) filters.monthScope
       unclearedCount = length (filter ((== Uncleared) . (.status)) transactionsInMonth)
       overspentCount =
         length
@@ -562,8 +715,8 @@ renderFragmentWithCta hx ym filters err outcomeCta = do
               , filters
               , accounts
               , categories
-              , allTxsInMonth = transactionsInMonth
-              , transactions
+              , allTxsInMonth = siblingCtx
+              , resultPage
               }
         )
     )
@@ -576,27 +729,10 @@ outcomeCtaHtml _ _ budgets (PaydayCtaFor day) = paydayCtaIfPositive (dayToYearMo
 outcomeCtaHtml csrf categories budgets (SpendingNudgeFor day touchedCids) =
   overspendingBannerFor csrf "/transactions" (toList touchedCids) categories budgets (dayToYearMonth day)
 
--- | Narrows @transactionsInMonth@ to the rows actually rendered —
--- @allTxsInMonth@ itself must stay unfiltered (see
--- 'Api.View.Transactions.transactionsContent''s own note, AUDIT-02.4).
--- A category filter matches any line of a 'Categorized' transaction
--- (never an 'Domain.Transaction.Inflow'\/'Domain.Transaction.TransferLeg',
--- neither of which carries one at all).
-filterTransactions :: TransactionFilters -> [Transaction] -> [Transaction]
-filterTransactions filters = filter matches
-  where
-    matches tx =
-      maybe True (== tx.accountId) filters.account
-        && maybe True (hasCategoryLine tx) filters.category
-        && maybe True (== tx.status) filters.status
-    hasCategoryLine tx cid = case tx.categorization of
-      Categorized ls -> any ((== cid) . (.categoryId)) (toList ls)
-      _ -> False
-
 -- | Narrows an already-loaded transaction history down to one month
--- (MOD-3) — lets 'renderFragmentWithCta' derive @transactionsInMonth@
--- purely from the one 'Db.Budget.loadBudgetHistory' snapshot it already
--- needs for the rollover fold, instead of a second,
+-- (MOD-3) — lets 'renderFragmentWithCta' derive the triage bar's own
+-- month-scoped counts purely from the one 'Db.Budget.loadBudgetHistory'
+-- snapshot it already needs for the rollover fold, instead of a second,
 -- 'Db.Transaction.listTransactionsInMonth' database read for the same
 -- month.
 txsInYearMonth :: YearMonth -> [Transaction] -> [Transaction]

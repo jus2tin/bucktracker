@@ -143,6 +143,25 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
           , "/import"
           ]
 
+  describe "Track G Step G-1: global payee search stays CSP-clean with real multi-month results" $
+    it "GET /transactions?q=albert finds matches across past and current months, shows the match count, and stays CSP-clean" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- srequest' app (postForm csrf "/accounts" [("name", "Checking"), ("accountType", "checking")])
+        _ <-
+          srequest'
+            app
+            (postForm csrf "/transactions/inflow" [("accountId", "1"), ("date", "2026-01-10"), ("payee", "Albert Heijn"), ("amount", "12.34")])
+        _ <-
+          srequest'
+            app
+            (postForm csrf "/transactions/inflow" [("accountId", "1"), ("date", "2026-11-10"), ("payee", "ALBERT Markt"), ("amount", "5.00")])
+        resp <- get1 app "/transactions?q=albert" [hostHeader "localhost:8080"]
+        simpleStatus resp `shouldBe` status200
+        bodyContains "Albert Heijn" resp `shouldBe` True
+        bodyContains "ALBERT Markt" resp `shouldBe` True
+        bodyContains "2 matches" resp `shouldBe` True
+        assertCspClean resp
+
   describe "gzip response compression (MOD-4a)" $
     it "compresses a page response under Accept-Encoding: gzip while every security header stays intact" $
       withRawTestApp $ \(_, app) -> do
@@ -308,6 +327,16 @@ postAccounts headers nameValue =
   SRequest
     (mkRequest methodPost "/accounts" ((hContentType, "application/x-www-form-urlencoded") : headers))
     (LBS.fromStrict (renderSimpleQuery False [("name", nameValue), ("accountType", "checking")]))
+
+-- | A same-origin, CSRF-equipped POST to @path@ with arbitrary form
+-- fields — for tests that need more than 'postAccounts''s fixed
+-- @name@\/@accountType@ shape (e.g. Track G Step G-1's own multi-month
+-- fixture data).
+postForm :: CsrfToken -> BS.ByteString -> [(BS.ByteString, BS.ByteString)] -> SRequest
+postForm csrf path params =
+  SRequest
+    (mkRequest methodPost path [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf, (hContentType, "application/x-www-form-urlencoded")])
+    (LBS.fromStrict (renderSimpleQuery False params))
 
 hostHeader :: BS.ByteString -> Header
 hostHeader h = (hHost, h)
