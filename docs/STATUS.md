@@ -1,11 +1,11 @@
 # Bucktracker — Current Status & Next Step
 
-- **Updated:** 2026-12-04
+- **Updated:** 2026-12-07
 - **Full Roadmap:** [`docs/ROADMAP.md`](ROADMAP.md)
 
 ## Where We Are Right Now
 
-- **`main`:** Track UX (`Steps UX-1`..`UX-6`), **Codebase Modernization (`MOD-1`..`MOD-4`)**, and **Profiling & 10-Year Stress Benchmarks** shipped (`719` passing tests, `0` warnings under `-Werror`, `0` HLint hints, `14/14` untouched baseline benchmarks logged in [`2026-12-04-profiling-and-benchmarks-baseline.md`](handoffs/2026-12-04-profiling-and-benchmarks-baseline.md)).
+- **`main`:** Track UX (`Steps UX-1`..`UX-6`), **Codebase Modernization (`MOD-1`..`MOD-4`)**, **Profiling & 10-Year Stress Benchmarks**, and the **Retrospective QuickCheck Lawfulness + CI Hardening** pass shipped (`765` passing tests, `0` warnings under `-Werror`, `0` HLint hints, `14/14` untouched baseline benchmarks logged in [`2026-12-04-profiling-and-benchmarks-baseline.md`](handoffs/2026-12-04-profiling-and-benchmarks-baseline.md)).
 - **Next Up:** **Track F — Future Projections (`/forecast`)** ([`track-f-projections-spec.md`](phases/track-f-projections-spec.md)).
 
 ## Immediate Next Steps (In Order)

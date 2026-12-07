@@ -9,6 +9,9 @@ and this project adheres to the
 ## [Unreleased]
 
 ### Added
+- **Retrospective QuickCheck Lawfulness Suite & CI Hardening (`Domain.IdSpec`, `Api.FormSpec`, `Db.FieldSpec`, `Domain.{Account,Report}Spec`, `.github/workflows/ci.yml`, 765 tests):**
+  - Added QuickCheck law and round-trip property suites for every previously unpinned hand-written type class instance: `IdKey` `Int64`/`Int` bijections across all 6 IDs (`Domain.IdSpec`), `Semigroup`/`Monoid` associativity and identity on `StripAccumulator` and `SignSplit` (`Domain.AccountSpec`, `Domain.ReportSpec`), `FromHttpApiData`/`ToHttpApiData` round-trips + garbage/overflow/negative-ID assertions (`Api.FormSpec`), and SQLite `:memory:` `ToField`/`FromField`/`AsTextEnum` round-trips + invalid-value rejections for `Cents`, `Iban`, `AccountType`, `TransactionStatus`, and `RecurringCadence` (`Db.FieldSpec`).
+  - Hardened `.github/workflows/ci.yml` with a dedicated `frontend` TypeScript check job (`npm run typecheck`) and a `Compile-check benchmarks (-Werror)` step (`stack bench --no-run-benchmarks --fast --ghc-options="-Werror"`).
 - **Profiling, SQLite Query-Plan Gate & 10-Year Synthetic Benchmark Suite (`Infra.Trace`, `Config`, `Db.{Pool,Handle,Sql,Tx,Budget,Import}`, `test/Db/QueryPlanSpec.hs`, `bench/{BenchWorld,Main}.hs`, 719 tests):**
   - Enabled `-eventlog` alongside `-T -A32m -qn4` on `bucktracker-exe` (`package.yaml`), added sanctioned `Infra.Trace.withSpanIO` (`Debug.Trace.traceEventIO` whitelisted strictly `within: [Infra.Trace]` in `.hlint.yaml`), and instrumented `Db.Tx` (`sql:read-tx`/`sql:write-tx`), `Db.Budget.loadBudgetHistory`, and `Db.Import.commitImportBatch`.
   - Added opt-in PII-free `BUCKTRACKER_SQL_TRACE_MS` (`Config.validateSqlTraceMs`, `Db.Sql.traceSlowQuery` logging static `fromQuery sql` templates only) plus concrete unit tests in `ConfigSpec`, `PoolSpec`, and `TraceSpec`.

@@ -26,6 +26,18 @@ jobs:
           path: '["src/", "app/", "test/"]'
           fail-on: warning
 
+  frontend:
+    name: Frontend TypeScript Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run typecheck
+
   build-and-test:
     name: Build & Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -57,6 +69,9 @@ jobs:
 
       - name: Build and run test suite (-Werror)
         run: stack test --fast --ghc-options="-Werror" --test-arguments="--format=progress"
+
+      - name: Compile-check benchmarks (-Werror)
+        run: stack bench --no-run-benchmarks --fast --ghc-options="-Werror"
 
       - name: Verify CLI init-db, integrity-check, and backup flags on fresh DB
         shell: bash
