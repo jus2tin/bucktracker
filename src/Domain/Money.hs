@@ -13,14 +13,16 @@ module Domain.Money
   ( parseSignedEuros
   , parseNonZeroSignedEuros
   , parsePositiveEuros
+  , parsePercentToBasisPoints
   , centsToEuroText
   , basisPointsToPercentText
   ) where
 
+import Data.Int (Int64)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Domain.Parse (parseStrictInt64)
-import Domain.Percentage (BasisPoints, basisPointsValue)
+import Domain.Percentage (BasisPoints, basisPointsValue, mkRawBasisPoints)
 import Domain.Types (Cents, cents, centsValue, negateCents, zeroCents)
 
 -- | Parses a decimal euro amount with an optional leading @-@ and
@@ -73,6 +75,39 @@ centsFromParts wholePart fracPart
       whole <- parseStrictInt64 0 100000000000 wholePart
       frac <- parseStrictInt64 0 99 fracPart
       Just (cents (whole * 100 + frac))
+
+-- | Parses a decimal percent string (optional leading @-@, @.@ or @,@
+-- decimal separator — @"4.50"@, @"-2.5"@, @"12"@) into 'BasisPoints'
+-- (@100.00% == 10000bp@): the same scaled-by-100 shape as
+-- 'parseSignedEuros', just against hundredths of a percent instead of
+-- euro cents. Track F's own @[-50.00%, 50.00%]@ bound
+-- ('Domain.Projection.mkAccountGrowthRate') is enforced by the caller,
+-- not here — this parser itself accepts any decimal percent text, same
+-- division of labor as 'parsePositiveEuros' leaving
+-- 'Domain.Types.mkPositiveCents' to do its own bounds check.
+parsePercentToBasisPoints :: Text -> Maybe BasisPoints
+parsePercentToBasisPoints raw0 = do
+  let raw = Text.strip raw0
+  (negative, unsigned) <- case Text.uncons raw of
+    Just ('-', rest) -> Just (True, rest)
+    Just _ -> Just (False, raw)
+    Nothing -> Nothing
+  let normalized = Text.map (\c -> if c == ',' then '.' else c) unsigned
+  bpAbs <- case Text.splitOn "." normalized of
+    [wholePart] -> bpFromParts wholePart "00"
+    [wholePart, fracPart]
+      | Text.length fracPart == 1 -> bpFromParts wholePart (fracPart <> "0")
+      | Text.length fracPart == 2 -> bpFromParts wholePart fracPart
+    _ -> Nothing
+  Just (mkRawBasisPoints (if negative then negate bpAbs else bpAbs))
+  where
+    bpFromParts :: Text -> Text -> Maybe Int64
+    bpFromParts wholePart fracPart
+      | Text.null wholePart = Nothing
+      | otherwise = do
+          whole <- parseStrictInt64 0 1000000 wholePart
+          frac <- parseStrictInt64 0 99 fracPart
+          Just (whole * 100 + frac)
 
 -- | Formats a signed, scaled-by-100 'Integer' as @"-25.50"@\/@"12.00"@
 -- (MOD-1: the one shared formatter behind both 'centsToEuroText' and

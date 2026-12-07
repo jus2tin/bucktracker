@@ -139,6 +139,7 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
           , "/categories"
           , "/recurring"
           , "/reports"
+          , "/forecast"
           , "/import"
           ]
 

@@ -13,6 +13,7 @@ import WaiAppStatic.Types (MaxAge (NoMaxAge))
 import Api.Accounts (AccountsApi, accountsServer)
 import Api.Budget (BudgetApi, budgetServer)
 import Api.Categories (CategoriesApi, categoriesServer)
+import Api.Forecast (ForecastApi, forecastServer)
 import Api.Import (ImportApi, MultipartVaultKey (..), importServer)
 import Api.Middleware (SecurityConfig (..), securityMiddleware, staticCacheMiddleware)
 import Api.Monad (AppEnv (appCsrfToken, appMultipartVaultKey, appPort, appStaticDir), AppM, runAppM)
@@ -28,6 +29,7 @@ type RootApi =
     :<|> BudgetApi
     :<|> RecurringApi
     :<|> ReportsApi
+    :<|> ForecastApi
     :<|> ImportApi
     :<|> "static" :> Raw
 
@@ -57,6 +59,7 @@ server env =
     :<|> budgetServer
     :<|> recurringServer
     :<|> reportsServer
+    :<|> forecastServer
     :<|> importServer
     :<|> fmap staticCacheMiddleware (serveDirectoryWith (defaultWebAppSettings (appStaticDir env)) {ssMaxAge = NoMaxAge})
 

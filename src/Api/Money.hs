@@ -6,6 +6,7 @@ module Api.Money
   ( parseSignedEuros
   , parseNonZeroSignedEuros
   , parsePositiveEuros
+  , parsePercentToBasisPoints
   , centsToEuroText
   , basisPointsToPercentText
   ) where
@@ -14,6 +15,7 @@ import Domain.Money
   ( basisPointsToPercentText
   , centsToEuroText
   , parseNonZeroSignedEuros
+  , parsePercentToBasisPoints
   , parsePositiveEuros
   , parseSignedEuros
   )

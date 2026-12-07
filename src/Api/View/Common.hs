@@ -27,6 +27,8 @@ module Api.View.Common
   , categoryIdText
   , transactionIdText
   , recurringRuleIdText
+  , scenarioIdText
+  , forecastEventIdText
 
     -- * O(log N) name lookups
   , accountNameMap
@@ -77,7 +79,9 @@ import Domain.Types
   , CategoryGroupId (CategoryGroupId)
   , CategoryId (CategoryId)
   , Cents
+  , ForecastEventId (ForecastEventId)
   , RecurringRuleId (RecurringRuleId)
+  , ScenarioId (ScenarioId)
   , TransactionId (TransactionId)
   , YearMonth
   , centsValue
@@ -318,6 +322,12 @@ transactionIdText (TransactionId i) = idText i
 
 recurringRuleIdText :: RecurringRuleId -> Text
 recurringRuleIdText (RecurringRuleId i) = idText i
+
+scenarioIdText :: ScenarioId -> Text
+scenarioIdText (ScenarioId i) = idText i
+
+forecastEventIdText :: ForecastEventId -> Text
+forecastEventIdText (ForecastEventId i) = idText i
 
 -- | O(log N) name lookup, built once per render instead of the O(N)
 -- 'Data.List.find' every page used to run per table row.

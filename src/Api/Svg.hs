@@ -40,12 +40,16 @@ module Api.Svg
 
     -- * Geometry
   , scaleToRange
+
+    -- * Charts
+  , continuationChart
   ) where
 
+import Control.Monad (unless)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Lucid (Html)
-import Lucid.Base (Attribute, makeAttribute, makeElement, with)
+import Lucid (Attribute, Html, class_, id_, role_, svg_, title_, toHtml)
+import Lucid.Base (makeAttribute, makeElement, with)
 
 elementWith :: Text -> [Attribute] -> Html () -> Html ()
 elementWith name = with (makeElement name)
@@ -135,3 +139,41 @@ scaleToRange (domainMin, domainMax) (rangeMin, rangeMax) value
   | otherwise = rangeMin + ((clamped - domainMin) * (rangeMax - rangeMin)) `quot` (domainMax - domainMin)
   where
     clamped = max domainMin (min domainMax value)
+
+-- | A trailing-actual-into-projected-future line chart (Track F §5.4):
+-- a solid @.chart-line-actual@ polyline (historical, e.g. a trailing
+-- 6-12 months of real net worth) joined seamlessly to a dashed
+-- @.chart-line-projected@ one (the simulation), plus an optional second
+-- dashed @.chart-line-compare@ accent line for a comparison scenario —
+-- every actual presentation detail (color, @stroke-dasharray@) lives in
+-- a CSS class, never here (module header). Callers project their own
+-- domain values onto this module's plain 'Integer' coordinate space via
+-- 'scaleToRange' first, same as 'Api.View.Reports.netWorthChart' already
+-- does; for the join to read as one continuous line rather than a gap
+-- or a double-drawn point, @projectedPts@'s own first point is expected
+-- to equal @actualPts@'s last one. Either segment, or the whole chart,
+-- degrades to drawing nothing rather than a malformed @points@ attribute
+-- when its point list is empty (e.g. a brand new ledger with no
+-- historical months yet).
+continuationChart
+  :: Text
+  -> Text
+  -> Text
+  -> Integer
+  -> Integer
+  -> [(Integer, Integer)]
+  -> [(Integer, Integer)]
+  -> Maybe [(Integer, Integer)]
+  -> Html ()
+continuationChart idPrefix titleText descText chartW chartH actualPts projectedPts mComparePts =
+  svg_
+    [viewBox_ 0 0 chartW chartH, class_ "chart-forecast", role_ "img", ariaLabelledBy_ (titleId <> " " <> descId)]
+    $ do
+      title_ [id_ titleId] (toHtml titleText)
+      desc_ [id_ descId] (toHtml descText)
+      unless (null actualPts) (polyline_ [points_ actualPts, class_ "chart-line-actual"])
+      unless (null projectedPts) (polyline_ [points_ projectedPts, class_ "chart-line-projected"])
+      maybe mempty (\pts -> unless (null pts) (polyline_ [points_ pts, class_ "chart-line-compare"])) mComparePts
+  where
+    titleId = idPrefix <> "-title"
+    descId = idPrefix <> "-desc"
