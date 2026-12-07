@@ -1,17 +1,18 @@
 module Domain.ProjectionSpec (spec) where
 
+import Data.List.NonEmpty (NonEmpty ((:|)))
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isNothing, listToMaybe)
 import Data.Time (Day, fromGregorian, gregorianMonthLength, toGregorian)
 import Domain.Account (Account, isOnBudget, mkAccount)
-import Domain.Budget (budgetFor, monthsThrough, rolloverMonths)
-import Domain.Category (Category)
+import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), budgetFor, monthsThrough, rolloverMonths)
+import Domain.Category (Category, mkCategory)
 import Domain.Error (DomainError (..))
 import Domain.Gen (World (..), genAccount, genDayIn, genWorld, genYearMonth)
 import Domain.Percentage (BasisPoints, mkRawBasisPoints, zeroBp)
 import Domain.Projection
-import Domain.Recurring (clampDayInMonth)
-import Domain.Transaction (Transaction, mkInflowTransaction)
+import Domain.Recurring (RecurringRuleDraft (..), RecurringSchedule (ScheduleMonthly), clampDayInMonth, mkRecurringRule)
+import Domain.Transaction (Transaction, TransactionLine (..), mkInflowTransaction, mkSpendingTransaction)
 import Domain.Types
 import Test.Hspec
 import Test.QuickCheck
@@ -59,11 +60,28 @@ blankScenario events =
     , accountRates = Map.empty
     }
 
+balanceAtMonth :: AccountId -> YearMonth -> ProjectedWorld -> Cents
+balanceAtMonth aid ym w = case [pm.accountBalances | pm <- w.months, pm.month == ym] of
+  (bals : _) -> Map.findWithDefault zeroCents aid bals
+  []         -> zeroCents
+
+budgetAtMonth :: YearMonth -> ProjectedWorld -> MonthlyBudget
+budgetAtMonth ym w = case [pm.budget | pm <- w.months, pm.month == ym] of
+  (mb : _) -> mb
+  []       -> MonthlyBudget ym [] zeroCents
+
+activityFor :: CategoryId -> MonthlyBudget -> Cents
+activityFor cid mb = case [cm.activity | cm <- mb.categoryMonths, cm.categoryId == cid] of
+  (a : _) -> a
+  []      -> zeroCents
+
 spec :: Spec
 spec = do
   pureMathSpec
   smartConstructorSpec
   inFlightCutoffSpec
+  earlyPaidRuleSpec
+  dayLevelBoundarySpec
   invariantSpec
 
 -- * Pure math (§6.1.1 concrete examples)
@@ -164,6 +182,73 @@ inFlightCutoffSpec = describe "in-flight month cut-off (§3.3.4, §6.1.1 concret
               []       -> zeroCents
         balanceIn worldEarly `shouldBe` zeroCents
         balanceIn worldLate `shouldBe` cents 100000
+      _ -> expectationFailure "mkAccount/mkDayOfMonth should succeed for valid fixture input"
+
+-- * TF1-01: current-month cut-off conflated with isPaidInMonth
+
+earlyPaidRuleSpec :: Spec
+earlyPaidRuleSpec = describe "TF1-01: an early-paid current-month rule is not double-counted" $
+  it "with today = 2026-12-10, a rule due day 25 already paid on day 8 contributes no synthetic activity in December, but still fires normally in January" $
+    case ( mkAccount (AccountId 1) "Checking" Checking ""
+         , mkCategory (CategoryId 1) (CategoryGroupId 1) "Rent"
+         , mkDayOfMonth 25
+         , mkPositiveCents (cents 100000)
+         ) of
+      (Right acc, Right cat, Right expDay, Right amt) ->
+        case mkRecurringRule
+               (RecurringRuleId 1)
+               RecurringRuleDraft
+                 { name = "Landlord"
+                 , payeeMatch = "Landlord"
+                 , categoryId = cat.id
+                 , amount = amt
+                 , schedule = ScheduleMonthly
+                 , expectedDay = expDay
+                 , isFixedObligation = True
+                 } of
+          Right rule -> do
+            let today = fromGregorian 2026 12 10
+                paidTx =
+                  mkSpendingTransaction (TransactionId 1) acc.id (fromGregorian 2026 12 8) "Landlord Payment" Cleared
+                    (TransactionLine cat.id (cents (-100000)) :| []) Nothing
+                world = projectScenario today (MonthlyRunway 2) [acc] [cat] [] [paidTx] [rule] (blankScenario [])
+                decBudget = budgetAtMonth (dayToYearMonth today) world
+                janBudget = budgetAtMonth (dayToYearMonth (fromGregorian 2027 1 1)) world
+            activityFor cat.id decBudget `shouldBe` cents (-100000)
+            activityFor cat.id janBudget `shouldBe` cents (-100000)
+          Left e -> expectationFailure ("expected a valid rule, got " ++ show e)
+      _ -> expectationFailure "mkAccount/mkCategory/mkDayOfMonth/mkPositiveCents should succeed for valid fixture input"
+
+-- * TF1-04: day-level [startDate, endDate] precision
+
+dayLevelBoundarySpec :: Spec
+dayLevelBoundarySpec = describe "TF1-04: eventOccursInMonth enforces day-level [startDate, endDate] bounds" $ do
+  it "a monthly event due before its own startDate's day-of-month doesn't fire in its start month, but fires normally the month after" $
+    case (mkAccount (AccountId 1) "Checking" Checking "", mkDayOfMonth 5) of
+      (Right acc, Right domEarly) -> do
+        let today = fromGregorian 2025 12 1
+            draft = ForecastEventDraft "Payday" PlannedInflow (cents 1000) ForecastMonthly (fromGregorian 2026 1 20) Nothing domEarly
+        case mkForecastEvent (ForecastEventId 1) (ScenarioId 1) acc Nothing draft of
+          Right ev -> do
+            let world = projectScenario today (MonthlyRunway 3) [acc] [] [] [] [] (blankScenario [ev])
+            balanceAtMonth acc.id (dayToYearMonth (fromGregorian 2026 1 1)) world `shouldBe` zeroCents
+            balanceAtMonth acc.id (dayToYearMonth (fromGregorian 2026 2 1)) world `shouldBe` cents 1000
+          Left e -> expectationFailure ("expected a valid event, got " ++ show e)
+      _ -> expectationFailure "mkAccount/mkDayOfMonth should succeed for valid fixture input"
+
+  it "a monthly event due after its own endDate's day-of-month doesn't fire in its end month, even though the month itself is in range" $
+    case (mkAccount (AccountId 1) "Checking" Checking "", mkDayOfMonth 15) of
+      (Right acc, Right domMid) -> do
+        let today = fromGregorian 2025 12 1
+            draft = ForecastEventDraft "Payday" PlannedInflow (cents 1000) ForecastMonthly (fromGregorian 2026 1 1) (Just (fromGregorian 2026 6 10)) domMid
+        case mkForecastEvent (ForecastEventId 1) (ScenarioId 1) acc Nothing draft of
+          Right ev -> do
+            let world = projectScenario today (MonthlyRunway 8) [acc] [] [] [] [] (blankScenario [ev])
+            -- Jan, Feb, Mar, Apr, May each fire once (1000 apiece); June's own
+            -- occurrence (day 15) falls after endDate (day 10) and must not.
+            balanceAtMonth acc.id (dayToYearMonth (fromGregorian 2026 5 1)) world `shouldBe` cents 5000
+            balanceAtMonth acc.id (dayToYearMonth (fromGregorian 2026 6 1)) world `shouldBe` cents 5000
+          Left e -> expectationFailure ("expected a valid event, got " ++ show e)
       _ -> expectationFailure "mkAccount/mkDayOfMonth should succeed for valid fixture input"
 
 -- * QuickCheck invariants (track-f-projections-spec.md §6, F-1..F-6)

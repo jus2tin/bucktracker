@@ -55,3 +55,5 @@ domainErrorText (InvalidGrowthRateBp _) = "Growth rate must be between -50.00% a
 domainErrorText ForecastEventEndBeforeStart = "End date must be on or after the start date."
 domainErrorText CannotDeleteBaselineScenario = "Cannot delete the Baseline scenario."
 domainErrorText DuplicateScenarioName = "A scenario with this name already exists."
+domainErrorText (UnknownScenarioId _) = "Unknown scenario."
+domainErrorText (UnknownRecurringRuleId _) = "Unknown recurring rule."

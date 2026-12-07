@@ -70,7 +70,7 @@ import Domain.Category (Category)
 import Domain.Error (DomainError (..))
 import Domain.Id (AccountId, CategoryId, ForecastEventId, RecurringRuleId, ScenarioId)
 import Domain.Percentage (BasisPoints, basisPointsValue, zeroBp)
-import Domain.Recurring (RecurringRule, baselineMonthlyAmountWith, clampDayInMonth, isArchivedRecurringRule, isDueInMonth)
+import Domain.Recurring (RecurringRule, baselineMonthlyAmountWith, clampDayInMonth, isArchivedRecurringRule, isDueInMonth, isPaidInMonth)
 import Domain.Transaction (Transaction, TransactionLine (..), mkInflowTransaction, mkSpendingTransaction)
 import Domain.Types
   ( Cents
@@ -461,20 +461,27 @@ cutoffOk today m fireDate = m /= dayToYearMonth today || fireDate > today
 -- @ev.expectedDay@ (never re-implemented), due every month, every third
 -- month (quarterly, phased off @startDate@'s own month), or the same
 -- calendar month every year (annual) — always within
--- @[startDate, endDate]@ at month granularity.
+-- @[startDate, endDate]@, checked at *both* month and day granularity
+-- (TF1-04: the boundary month's own clamped 'fireDate' can fall before
+-- @startDate@ or after @endDate@ even though the month itself is in
+-- range, e.g. @startDate = 2026-01-20, expectedDay = 5@ would otherwise
+-- fire on 2026-01-05, five days before the event even starts).
 eventOccursInMonth :: ForecastEvent -> YearMonth -> Maybe Day
 eventOccursInMonth ev m
   | not inRange = Nothing
   | otherwise = case ev.cadence of
       ForecastOnce      -> if m == startMonth then Just ev.startDate else Nothing
-      ForecastMonthly    -> Just fireDate
-      ForecastQuarterly -> if (m.month - anchorMonth) `mod` 3 == 0 then Just fireDate else Nothing
-      ForecastAnnual    -> if m.month == anchorMonth then Just fireDate else Nothing
+      ForecastMonthly    -> fireIfInDayRange
+      ForecastQuarterly -> if (m.month - anchorMonth) `mod` 3 == 0 then fireIfInDayRange else Nothing
+      ForecastAnnual    -> if m.month == anchorMonth then fireIfInDayRange else Nothing
   where
     startMonth = dayToYearMonth ev.startDate
     anchorMonth = startMonth.month
     fireDate = clampDayInMonth m (dayOfMonthToInt ev.expectedDay)
     inRange = startMonth <= m && maybe True (\e -> m <= dayToYearMonth e) ev.endDate
+    fireIfInDayRange
+      | fireDate >= ev.startDate && maybe True (fireDate <=) ev.endDate = Just fireDate
+      | otherwise = Nothing
 
 -- | A flat, deterministic list of synthetic 'Transaction's standing in
 -- for every recurring-rule due charge and category-affecting
@@ -489,15 +496,22 @@ eventOccursInMonth ev m
 -- 'Domain.Transaction.TransferLeg'. Negative, strictly descending
 -- synthetic 'TransactionId's (never persisted — these values exist only
 -- for this one in-memory fold) keep every synthetic row distinct from
--- any real one, which only ever has a positive id.
+-- any real one, which only ever has a positive id. @realTxs@ is the
+-- real ledger, consulted only for 'Domain.Recurring.isPaidInMonth'
+-- (TF1-01): the current calendar month's own cut-off (@> today@) alone
+-- isn't enough to rule out a rule whose bill was already paid *early*
+-- this month (e.g. rent due the 25th, paid the 8th, @today@ the 10th)
+-- — without this, 'projectScenario' would inject a second synthetic
+-- expense on top of the real one already posted, double-counting it.
 syntheticBudgetTxs
   :: Day
   -> [YearMonth]
   -> Maybe AccountId
+  -> [Transaction]
   -> [(RecurringRule, Cents)]
   -> [ForecastEvent]
   -> [Transaction]
-syntheticBudgetTxs today months mDummyAcc effectiveRules events =
+syntheticBudgetTxs today months mDummyAcc realTxs effectiveRules events =
   zipWith toTx [1 ..] (concatMap ruleOccurrences months ++ concatMap eventOccurrences months)
   where
     toTx idx (day, Left (aid, amt)) = mkInflowTransaction (TransactionId (negate idx)) aid day "Forecast" Uncleared amt Nothing
@@ -510,6 +524,7 @@ syntheticBudgetTxs today months mDummyAcc effectiveRules events =
       , (r, amt) <- effectiveRules
       , isDueInMonth r m
       , cutoffOk today m (clampDayInMonth m (dayOfMonthToInt r.expectedDay))
+      , not (m == dayToYearMonth today && isPaidInMonth m realTxs r)
       ]
 
     eventOccurrences m =
@@ -616,7 +631,7 @@ projectScenario today horizon accounts categories assignments txs rules scenario
     fixedBaseline = scenarioFixedBaseline scenario rules
     liquidOnBudgetCash = max zeroCents (mconcat [accountBalanceOf a.id txs | a <- accounts, not (isArchived a), isOnBudget a])
 
-    syntheticTxs = syntheticBudgetTxs today projMonths dummyAcc effectiveRules scenario.events
+    syntheticTxs = syntheticBudgetTxs today projMonths dummyAcc txs effectiveRules scenario.events
     categoryIds = map (.id) categories
     budgetRange = monthsThrough lastProjMonth assignments (txs ++ syntheticTxs)
     allBudgets = rolloverMonths accounts categoryIds budgetRange assignments (txs ++ syntheticTxs)

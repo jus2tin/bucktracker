@@ -28,6 +28,7 @@ module Domain.Recurring
   , clampDayInMonth
   , cadencePeriodMonths
   , isDueInMonth
+  , isPaidInMonth
   , monthlyAccrualForMonth
 
     -- * Month-independent baselines

@@ -1,3 +1,6 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE NoFieldSelectors #-}
+
 -- | Track F scenario repository: the baseline seed, scenario
 -- create\/clone\/delete, event\/rule-override\/account-rate CRUD, and
 -- the one read-snapshot 'loadForecastSnapshot' needs.
@@ -13,11 +16,12 @@ module Db.Forecast
   , deleteAccountRate
   , upsertRuleOverride
   , deleteRuleOverride
+  , ForecastSnapshot (..)
   , loadForecastSnapshot
   ) where
 
 import Control.Exception (Exception, throwIO)
-import Control.Monad (when)
+import Control.Monad (unless, when)
 import Control.Monad.Except (ExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
 import qualified Data.Map.Strict as Map
@@ -35,6 +39,7 @@ import Database.SQLite.Simple
   , (:.) (..)
   )
 import Db.Account (getAccount)
+import Db.Assignment (listAllAssignmentsTx)
 import Db.Budget (loadBudgetHistoryTx)
 import Db.Field ()
 import Db.Handle (DbConn, unwrapDbConn)
@@ -42,7 +47,7 @@ import Db.Recurring (listRecurringRulesTx)
 import Db.Sql (queryExists, requireActiveCategory)
 import Db.Tx (ReadTx, readTxConn, withImmediateTransaction, withImmediateTransactionE, withReadTx)
 import Domain.Account (Account, isArchived)
-import Domain.Budget (MonthlyBudget)
+import Domain.Budget (Assignment, MonthlyBudget)
 import Domain.Category (Category, CategoryGroup)
 import Domain.Error (DomainError (..))
 import Domain.Percentage (BasisPoints, basisPointsValue, mkRawBasisPoints)
@@ -220,6 +225,31 @@ requireActiveAccount dbConn aid = do
       | isArchived acc -> throwError ArchivedAccount
       | otherwise -> pure acc
 
+-- | Validates @sid@ exists and isn't archived, inside the caller's own
+-- open write transaction (TF1-03) — shared by 'insertForecastEvent',
+-- 'upsertAccountRate' and 'upsertRuleOverride', all of which write a
+-- child row carrying @scenario_id@ as a foreign key. Without this, an
+-- unknown\/stale @ScenarioId@ (e.g. a scenario deleted in another tab)
+-- would otherwise surface as an uncaught SQLite @FOREIGN KEY constraint
+-- failed@ exception — an unhandled @500@ in Step F-2 — instead of an
+-- ordinary, catchable 'DomainError'.
+requireActiveScenario :: Connection -> ScenarioId -> ExceptT DomainError IO ()
+requireActiveScenario conn sid = do
+  exists <- liftIO (queryExists conn "SELECT 1 FROM forecast_scenarios WHERE id = ? AND archived_at IS NULL" (Only sid))
+  unless exists (throwError (UnknownScenarioId sid))
+
+-- | Validates @rid@ exists at all, inside the caller's own open write
+-- transaction (TF1-03) — shared by 'upsertRuleOverride'. Existence-only
+-- (unlike 'requireActiveScenario'\/'requireActiveAccount'): overriding
+-- an already-archived rule is harmless — 'Domain.Projection.scenarioActiveRules'
+-- already excludes every archived rule regardless of any override —
+-- and rejecting it outright would just make un-pausing a rule you
+-- already archived needlessly awkward.
+requireExistingRecurringRule :: Connection -> RecurringRuleId -> ExceptT DomainError IO ()
+requireExistingRecurringRule conn rid = do
+  exists <- liftIO (queryExists conn "SELECT 1 FROM recurring_rules WHERE id = ?" (Only rid))
+  unless exists (throwError (UnknownRecurringRuleId rid))
+
 -- | Validates @draft@ against the resolved account(s) via
 -- 'Domain.Projection.mkForecastEvent' (which also validates
 -- name\/amount\/date-range\/action structurally), then additionally
@@ -231,6 +261,7 @@ requireActiveAccount dbConn aid = do
 -- 'Domain.Recurring.mkRecurringRule' pre-insert for the same reason).
 insertForecastEvent :: DbConn -> ScenarioId -> AccountId -> ForecastEventDraft -> IO (Either DomainError ForecastEvent)
 insertForecastEvent dbConn sid aid draft = withImmediateTransactionE conn $ do
+  requireActiveScenario conn sid
   acc <- requireActiveAccount dbConn aid
   mCounterpart <- case draft.action of
     PlannedTransfer cpId -> Just <$> requireActiveAccount dbConn cpId
@@ -257,8 +288,14 @@ insertForecastEvent dbConn sid aid draft = withImmediateTransactionE conn $ do
   where
     conn = unwrapDbConn dbConn
 
-deleteForecastEvent :: DbConn -> ForecastEventId -> IO ()
-deleteForecastEvent dbConn eid = execute (unwrapDbConn dbConn) "DELETE FROM forecast_events WHERE id = ?" (Only eid)
+-- | Scoped by @(scenario_id, id)@ (TF1-03), not just @id@ — otherwise a
+-- @POST \/forecast\/scenarios\/:sid\/events\/:eventId\/delete@ route
+-- could delete an event belonging to a *different* scenario (including
+-- Baseline) just by guessing\/reusing an 'ForecastEventId' from another
+-- scenario's own page. A no-op if @eid@ doesn't belong to @sid@.
+deleteForecastEvent :: DbConn -> ScenarioId -> ForecastEventId -> IO ()
+deleteForecastEvent dbConn sid eid =
+  execute (unwrapDbConn dbConn) "DELETE FROM forecast_events WHERE id = ? AND scenario_id = ?" (eid, sid)
 
 -- | Upserts @aid@'s growth\/interest rate for scenario @sid@, rejecting
 -- a rate outside @[-5000, 5000]@ basis points via
@@ -266,15 +303,18 @@ deleteForecastEvent dbConn eid = execute (unwrapDbConn dbConn) "DELETE FROM fore
 -- storage (migration 0007's own @CHECK@ is the same bound, enforced a
 -- second time at the schema level).
 upsertAccountRate :: DbConn -> ScenarioId -> AccountId -> BasisPoints -> IO (Either DomainError ())
-upsertAccountRate dbConn sid aid bp = case mkAccountGrowthRate aid bp of
-  Left err -> pure (Left err)
-  Right _ -> do
+upsertAccountRate dbConn sid aid bp = withImmediateTransactionE conn $ do
+  requireActiveScenario conn sid
+  _ <- requireActiveAccount dbConn aid
+  _ <- either throwError pure (mkAccountGrowthRate aid bp)
+  liftIO $
     execute
-      (unwrapDbConn dbConn)
+      conn
       "INSERT INTO forecast_account_rates (scenario_id, account_id, annual_rate_bp) VALUES (?, ?, ?) \
         \ON CONFLICT (scenario_id, account_id) DO UPDATE SET annual_rate_bp = excluded.annual_rate_bp"
       (sid, aid, basisPointsValue bp)
-    pure (Right ())
+  where
+    conn = unwrapDbConn dbConn
 
 deleteAccountRate :: DbConn -> ScenarioId -> AccountId -> IO ()
 deleteAccountRate dbConn sid aid =
@@ -282,14 +322,18 @@ deleteAccountRate dbConn sid aid =
 
 -- | Upserts a scenario-local tweak ('PauseRule' or an 'OverrideAmount')
 -- for @rid@ inside scenario @sid@.
-upsertRuleOverride :: DbConn -> ScenarioId -> RecurringRuleId -> ForecastRuleOverride -> IO ()
-upsertRuleOverride dbConn sid rid override =
-  execute
-    (unwrapDbConn dbConn)
-    "INSERT INTO forecast_rule_overrides (scenario_id, recurring_rule_id, is_paused, override_amount) VALUES (?, ?, ?, ?) \
-      \ON CONFLICT (scenario_id, recurring_rule_id) DO UPDATE SET is_paused = excluded.is_paused, override_amount = excluded.override_amount"
-    (sid, rid, isPaused, overrideAmt)
+upsertRuleOverride :: DbConn -> ScenarioId -> RecurringRuleId -> ForecastRuleOverride -> IO (Either DomainError ())
+upsertRuleOverride dbConn sid rid override = withImmediateTransactionE conn $ do
+  requireActiveScenario conn sid
+  requireExistingRecurringRule conn rid
+  liftIO $
+    execute
+      conn
+      "INSERT INTO forecast_rule_overrides (scenario_id, recurring_rule_id, is_paused, override_amount) VALUES (?, ?, ?, ?) \
+        \ON CONFLICT (scenario_id, recurring_rule_id) DO UPDATE SET is_paused = excluded.is_paused, override_amount = excluded.override_amount"
+      (sid, rid, isPaused, overrideAmt)
   where
+    conn = unwrapDbConn dbConn
     (isPaused, overrideAmt) = case override of
       PauseRule -> (True, Nothing :: Maybe Cents)
       OverrideAmount amt -> (False, Just (positiveCentsToCents amt))
@@ -397,18 +441,47 @@ assembleScenario tx (sid, nm, isBase, excl) = do
       , accountRates = rates
       }
 
--- | 'Api.Forecast''s one read-snapshot: 'Db.Budget.loadBudgetHistoryTx''s
--- usual five-table rollover fold, Track E's rules, and every (unarchived)
+-- | 'Api.Forecast''s one read-snapshot (TF1-02): a plain view record
+-- (no cross-field invariant of its own — each piece inside it is
+-- already individually sealed), so its fields are plain and
+-- unprefixed under 'DuplicateRecordFields'\/'NoFieldSelectors', the
+-- same convention as 'Domain.Projection.ForecastScenario'.
+-- 'Domain.Projection.projectScenario' needs every field here —
+-- including @assignments@, previously missing (TF1-02): without it, a
+-- Step F-2 handler would need a *second*, unsnapshotted DB checkout
+-- just to fetch assignments, breaking the single-snapshot-per-request
+-- invariant (Track B §1.4).
+data ForecastSnapshot = ForecastSnapshot
+  { accounts       :: [Account]
+  , categoryGroups :: [CategoryGroup]
+  , categories     :: [Category]
+  , budgets        :: [MonthlyBudget]
+  , transactions   :: [Transaction]
+  , rules          :: [RecurringRule]
+  , assignments    :: [Assignment]
+  , scenarios      :: [ForecastScenario]
+  } deriving stock (Eq, Show)
+
+-- | 'Db.Budget.loadBudgetHistoryTx''s usual five-table rollover fold,
+-- Track E's rules, every assignment ever made, and every (unarchived)
 -- 'Domain.Projection.ForecastScenario' — each fully assembled with its
 -- own events\/overrides\/rates — all on the very same 'Db.Tx.withReadTx'
 -- snapshot (mirrors 'Db.Recurring.loadRecurringSnapshot').
-loadForecastSnapshot
-  :: DbConn
-  -> YearMonth
-  -> IO ([Account], [CategoryGroup], [Category], [MonthlyBudget], [Transaction], [RecurringRule], [ForecastScenario])
+loadForecastSnapshot :: DbConn -> YearMonth -> IO ForecastSnapshot
 loadForecastSnapshot dbConn ym = withReadTx (unwrapDbConn dbConn) $ \tx -> do
-  (accounts, groups, categories, budgets, txs) <- loadBudgetHistoryTx tx ym
+  (accs, groups, cats, budgets, txs) <- loadBudgetHistoryTx tx ym
   rules <- listRecurringRulesTx tx
+  assigns <- listAllAssignmentsTx tx
   scenarioRows <- listScenarioRowsTx tx
   scenarios <- traverse (assembleScenario tx) scenarioRows
-  pure (accounts, groups, categories, budgets, txs, rules, scenarios)
+  pure
+    ForecastSnapshot
+      { accounts = accs
+      , categoryGroups = groups
+      , categories = cats
+      , budgets = budgets
+      , transactions = txs
+      , rules = rules
+      , assignments = assigns
+      , scenarios = scenarios
+      }
