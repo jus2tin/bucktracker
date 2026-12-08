@@ -27,10 +27,19 @@ import Db.Account (listAccounts)
 import Db.Assignment (listAllAssignments)
 import Db.Category (archiveCategory, hasActiveRecurringRules, listCategories, listCategoryGroups)
 import Db.Handle (DbConn, unwrapDbConn, wrapDbConn)
+import Db.Settings (getUserSettings)
 import Db.Transaction (listAllTransactionsTx)
 import Db.Tx (ReadTx, readTxConn, withReadTx, withWriteTxE, writeTxAsReadTx, writeTxConn)
 import Domain.Account (Account)
-import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, monthsThrough, rolloverMonths)
+import Domain.Budget
+  ( CategoryMonth (..)
+  , MonthlyBudget (..)
+  , available
+  , defaultCategoryRolloverPolicy
+  , effectivePolicy
+  , monthsThrough
+  , rolloverMonthsWith
+  )
 import Domain.Category (Category, CategoryGroup)
 import Domain.Error (DomainError (..))
 import Domain.Transaction (Transaction)
@@ -64,9 +73,11 @@ loadBudgetHistoryTx tx ym = do
   categories <- listCategories conn
   assignments <- listAllAssignments conn
   txs <- listAllTransactionsTx tx
+  settings <- getUserSettings conn
   let categoryIds = map (.id) categories
       months = monthsThrough ym assignments txs
-      budgets = rolloverMonths accounts categoryIds months assignments txs
+      policyFor qcid = maybe defaultCategoryRolloverPolicy (effectivePolicy settings) (find ((== qcid) . (.id)) categories)
+      budgets = rolloverMonthsWith policyFor accounts categoryIds months assignments txs
   pure (accounts, groups, categories, budgets, txs)
 
 -- | Atomic form (Wave 3 audit follow-up) of what
@@ -94,9 +105,11 @@ archiveCategoryIfClean dbConn ym cid = withWriteTxE (unwrapDbConn dbConn) $ \tx 
   categories <- liftIO (listCategories conn)
   assignments <- liftIO (listAllAssignments conn)
   txs <- liftIO (listAllTransactionsTx (writeTxAsReadTx tx))
+  settings <- liftIO (getUserSettings conn)
   let categoryIds = map (.id) categories
       months = monthsThrough ym assignments txs
-      budgets = rolloverMonths accounts categoryIds months assignments txs
+      policyFor qcid = maybe defaultCategoryRolloverPolicy (effectivePolicy settings) (find ((== qcid) . (.id)) categories)
+      budgets = rolloverMonthsWith policyFor accounts categoryIds months assignments txs
       fromNowOn = filter ((>= ym) . (.month)) budgets
       balanceIn mb = maybe zeroCents available (find ((== cid) . (.categoryId)) mb.categoryMonths)
   when (any ((/= zeroCents) . balanceIn) fromNowOn) (throwError CategoryHasNonZeroBalance)

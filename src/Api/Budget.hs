@@ -40,7 +40,7 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
-import Api.Form (ensure, hoistMaybe, parsePositiveCategoryGroupId, parsePositiveCategoryId)
+import Api.Form (ensure, hoistEither, hoistMaybe, parsePositiveCategoryGroupId, parsePositiveCategoryId)
 import Api.Monad (AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
 import Api.Money (centsToEuroText, parsePositiveEuros, parseSignedEuros)
 import Api.View.Budget (BudgetPageView (..), budgetContent)
@@ -57,12 +57,19 @@ import Domain.Budget
   , MonthlyBudget (..)
   , MoveSource (..)
   , budgetFor
+  , carriedDebtTotal
   , copyAssignmentsFromPreviousMonth
   , coverOverspentPlan
   )
 import Domain.Category (ReorderDirection (MoveDown, MoveUp), isArchivedCategory)
 import Domain.Recurring (FundMode (FundAll))
-import Domain.Settings (UserSettings (..))
+import Domain.Settings
+  ( OverspendPolicy
+  , SurplusPolicy
+  , UserSettings (..)
+  , mkSurplusPolicy
+  , overspendPolicyFromText
+  )
 import Domain.Types (CategoryGroupId, CategoryId, PositiveCents, YearMonth, dayToYearMonth, mkPositiveCents, zeroCents)
 import Web.FormUrlEncoded (FromForm)
 
@@ -85,6 +92,7 @@ data BudgetRoutes mode = BudgetRoutes
   , reorderCategory :: mode :- Header "HX-Request" Text :> "categories" :> Capture "id" CategoryId :> "reorder" :> ReqBody '[FormUrlEncoded] ReorderForm :> Post '[HTML] (Html ())
   , archiveCategory :: mode :- Header "HX-Request" Text :> "categories" :> Capture "id" CategoryId :> "archive" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
   , unarchiveCategory :: mode :- Header "HX-Request" Text :> "categories" :> Capture "id" CategoryId :> "unarchive" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
+  , categoryPolicy :: mode :- Header "HX-Request" Text :> "categories" :> Capture "id" CategoryId :> "policy" :> ReqBody '[FormUrlEncoded] CategoryPolicyForm :> Post '[HTML] (Html ())
   , copyPrevious :: mode :- Header "HX-Request" Text :> "copy-previous" :> ReqBody '[FormUrlEncoded] CopyPreviousForm :> Post '[HTML] (Html ())
   , coverOverspent :: mode :- Header "HX-Request" Text :> "cover-overspent" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
   , fundRecurring :: mode :- Header "HX-Request" Text :> "fund-recurring" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
@@ -157,6 +165,22 @@ newtype MonthContextForm = MonthContextForm
   deriving stock (Generic)
   deriving anyclass (FromForm)
 
+-- | Field names must match 'Api.View.Budget.categoryPolicyToggle'
+-- (Step SET-2). @policyOverspend@\/@policySurplus@ are each either
+-- @""@ (no override — fall back to the user's own
+-- 'Domain.Settings.UserSettings' default) or one of
+-- 'Domain.Settings.overspendPolicyFromText'\/'Domain.Settings.mkSurplusPolicy''s
+-- own tags; @policySurplusCap@ is only read back when @policySurplus@
+-- is exactly @"cap_carry_at"@ — see 'parseCategoryPolicyForm'.
+data CategoryPolicyForm = CategoryPolicyForm
+  { policyOverspend  :: Text
+  , policySurplus    :: Text
+  , policySurplusCap :: Text
+  , returnMonth      :: Text
+  }
+  deriving stock (Generic)
+  deriving anyclass (FromForm)
+
 -- | Field names must match 'Api.View.Budget.copyPreviousForm'\/
 -- 'Api.View.Budget.copyPreviousOverwriteForm' (Track G Step G-3).
 -- @copyMode@ is @Nothing@ or anything other than @"overwrite"@ for
@@ -206,6 +230,7 @@ budgetServer =
     , reorderCategory = reorderBudgetCategoryHandler
     , archiveCategory = archiveBudgetCategoryHandler
     , unarchiveCategory = unarchiveBudgetCategoryHandler
+    , categoryPolicy = categoryPolicyHandler
     , copyPrevious = copyPreviousHandler
     , coverOverspent = coverOverspentHandler
     , fundRecurring = fundRecurringHandler
@@ -340,6 +365,43 @@ unarchiveBudgetCategoryHandler hx cid form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
     db (`Db.unarchiveCategory` cid)
+    pure Nothing
+
+-- | @""@ -> no override; otherwise one of 'overspendPolicyFromText''s
+-- own tags — see 'CategoryPolicyForm'.
+parseOverspendOverride :: Text -> Either Text (Maybe OverspendPolicy)
+parseOverspendOverride "" = Right Nothing
+parseOverspendOverride t = maybe (Left "Invalid overspend policy.") (Right . Just) (overspendPolicyFromText t)
+
+-- | @""@ -> no override; otherwise validated via 'mkSurplusPolicy' —
+-- the cap field is only read back when @tag@ is exactly @"cap_carry_at"@
+-- (SET1-02's own lesson, see 'Api.Settings.updateSettingsHandler'): a
+-- stale cap left over from a previous save must never block switching
+-- to @"keep_in_category"@\/@"sweep_to_rta"@, both of which reject any
+-- cap at all.
+parseSurplusOverride :: Text -> Text -> Either Text (Maybe SurplusPolicy)
+parseSurplusOverride "" _ = Right Nothing
+parseSurplusOverride tag capRaw = do
+  mCap <- case (tag, Text.strip capRaw) of
+    ("cap_carry_at", "") -> Right Nothing
+    ("cap_carry_at", raw) -> Just <$> maybe (Left "Invalid surplus cap amount.") Right (parseSignedEuros raw)
+    (_, _) -> Right Nothing
+  policy <- first domainErrorText (mkSurplusPolicy tag mCap)
+  Right (Just policy)
+
+-- | Sets or clears a category's own Step SET-2 rollover policy override
+-- (@\/budget\/categories\/:id\/policy@, 'Api.View.Budget.categoryPolicyToggle')
+-- — both fields are parsed\/validated here, in one place, before
+-- 'Db.Category.setCategoryRolloverPolicy' ever writes anything, so an
+-- invalid tag or a negative cap renders a friendly error banner instead
+-- of either a generic @400@ or a silently-wrong write.
+categoryPolicyHandler :: Maybe Text -> CategoryId -> CategoryPolicyForm -> AppM (Html ())
+categoryPolicyHandler hx cid form = do
+  ym <- resolveViewedMonth (Just form.returnMonth)
+  runConnMutation (renderOutcome hx ym) $ do
+    overspendOverride <- hoistEither (parseOverspendOverride form.policyOverspend)
+    surplusOverride <- hoistEither (parseSurplusOverride form.policySurplus form.policySurplusCap)
+    db (\conn -> Db.setCategoryRolloverPolicy conn cid overspendOverride surplusOverride)
     pure Nothing
 
 -- | @Just "overwrite"@ -> 'OverwriteAllActive', anything else
@@ -505,6 +567,7 @@ renderFragment hx ym err successMsg = do
               , categories
               , categoryMonths = viewedBudget.categoryMonths
               , rta = viewedBudget.readyToAssign
+              , carriedDebt = carriedDebtTotal viewedBudget
               , locale = settings.numberLocale
               }
         )

@@ -18,6 +18,7 @@ module Domain.Category
 import Data.Text (Text)
 import Data.Time (UTCTime)
 import Domain.Error (DomainError)
+import Domain.Settings (OverspendPolicy, SurplusPolicy)
 import Domain.Types (CategoryGroupId, CategoryId)
 import Domain.Validation (nonEmptyName)
 import GHC.Records (HasField (getField))
@@ -73,11 +74,13 @@ isArchivedGroup cg = case cg.archivedAt of
 -- unexported; read via the 'HasField' instances below
 -- ('OverloadedRecordDot').
 data Category = Category
-  { _catId         :: CategoryId
-  , _catGroupId    :: CategoryGroupId
-  , _catName       :: Text
-  , _catArchivedAt :: Maybe UTCTime
-  , _catSortOrder  :: Int
+  { _catId                :: CategoryId
+  , _catGroupId           :: CategoryGroupId
+  , _catName              :: Text
+  , _catArchivedAt        :: Maybe UTCTime
+  , _catSortOrder         :: Int
+  , _catOverspendOverride :: Maybe OverspendPolicy
+  , _catSurplusOverride   :: Maybe SurplusPolicy
   } deriving stock (Eq, Show)
 
 instance HasField "id" Category CategoryId where
@@ -103,14 +106,27 @@ instance HasField "sortOrder" Category Int where
   {-# INLINE getField #-}
   getField Category {_catSortOrder = x} = x
 
+-- | A category's own override of the user's default overspend policy
+-- (Step SET-2) — 'Nothing' means "use 'Domain.Settings.UserSettings''s
+-- own 'Domain.Settings.defaultOverspendPolicy'", resolved by
+-- 'Domain.Budget.effectivePolicy'.
+instance HasField "overspendOverride" Category (Maybe OverspendPolicy) where
+  {-# INLINE getField #-}
+  getField Category {_catOverspendOverride = x} = x
+
+-- | Like 'overspendOverride', for the user's default surplus policy.
+instance HasField "surplusOverride" Category (Maybe SurplusPolicy) where
+  {-# INLINE getField #-}
+  getField Category {_catSurplusOverride = x} = x
+
 mkCategory :: CategoryId -> CategoryGroupId -> Text -> Either DomainError Category
 mkCategory cid gid name =
-  (\n -> Category cid gid n Nothing 0) <$> nonEmptyName "category" name
+  (\n -> Category cid gid n Nothing 0 Nothing Nothing) <$> nonEmptyName "category" name
 
 -- | Rebuilds a 'Category' from data that's already valid — see
 -- 'Domain.Account.unsafeReconstructAccount' for why this exists instead
 -- of exporting the raw constructor (DECISIONS.md §8, M-10).
-unsafeReconstructCategory :: CategoryId -> CategoryGroupId -> Text -> Maybe UTCTime -> Int -> Category
+unsafeReconstructCategory :: CategoryId -> CategoryGroupId -> Text -> Maybe UTCTime -> Int -> Maybe OverspendPolicy -> Maybe SurplusPolicy -> Category
 unsafeReconstructCategory = Category
 
 isArchivedCategory :: Category -> Bool
