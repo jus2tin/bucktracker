@@ -32,3 +32,4 @@ spec = describe "IdKey (Int64 <-> Int bijection)" $ do
   it "RecurringRuleId" $ property (idKeyIsBijective RecurringRuleId)
   it "ScenarioId" $ property (idKeyIsBijective ScenarioId)
   it "ForecastEventId" $ property (idKeyIsBijective ForecastEventId)
+  it "PayeeRuleId" $ property (idKeyIsBijective PayeeRuleId)

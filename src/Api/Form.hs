@@ -18,6 +18,7 @@ module Api.Form
   , parsePositiveTransactionId
   , parsePositiveRecurringRuleId
   , parsePositiveScenarioId
+  , parsePositivePayeeRuleId
   ) where
 
 import Control.Monad (unless)
@@ -32,6 +33,7 @@ import Domain.Types
   , CategoryGroupId (CategoryGroupId)
   , CategoryId (CategoryId)
   , ForecastEventId (ForecastEventId)
+  , PayeeRuleId (PayeeRuleId)
   , RecurringRuleId (RecurringRuleId)
   , ScenarioId (ScenarioId)
   , TransactionId (TransactionId)
@@ -121,6 +123,12 @@ instance FromHttpApiData ForecastEventId where
 instance ToHttpApiData ForecastEventId where
   toUrlPiece (ForecastEventId i) = toUrlPiece i
 
+instance FromHttpApiData PayeeRuleId where
+  parseUrlPiece = fmap PayeeRuleId . parseInt64Piece
+
+instance ToHttpApiData PayeeRuleId where
+  toUrlPiece (PayeeRuleId i) = toUrlPiece i
+
 instance FromHttpApiData YearMonth where
   parseUrlPiece t = maybe (Left "invalid YearMonth (expected YYYY-MM)") Right (parseYearMonth t)
 
@@ -162,3 +170,6 @@ parsePositiveRecurringRuleId t = RecurringRuleId <$> parseStrictInt64 1 maxBound
 
 parsePositiveScenarioId :: Text -> Maybe ScenarioId
 parsePositiveScenarioId t = ScenarioId <$> parseStrictInt64 1 maxBound t
+
+parsePositivePayeeRuleId :: Text -> Maybe PayeeRuleId
+parsePositivePayeeRuleId t = PayeeRuleId <$> parseStrictInt64 1 maxBound t

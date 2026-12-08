@@ -21,6 +21,7 @@ import Database.SQLite.Simple.FromField (FromField, ResultError)
 import Database.SQLite.Simple.ToField (ToField)
 import Db.Field ()
 import Domain.Gen (genCents)
+import Domain.Import.Rules (PayeeMatchMode)
 import Domain.Projection (ForecastCadence (..))
 import Domain.Types
 import Test.Hspec
@@ -128,3 +129,14 @@ spec = do
 
     it "ForecastEventId round-trips through an INTEGER column" $
       property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (ForecastEventId i))
+
+    it "PayeeRuleId round-trips through an INTEGER column" $
+      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (PayeeRuleId i))
+
+  describe "AsTextEnum PayeeMatchMode (SQLite round-trip)" $ do
+    it "round-trips every PayeeMatchMode through a TEXT column" $
+      property $ forAll (elements [minBound .. maxBound]) $ \m ->
+        ioProperty (roundTripsViaSql "CREATE TABLE t (v TEXT)" (m :: PayeeMatchMode))
+
+    it "rejects a column holding an unknown enum value" $
+      ioProperty (rejectsRawText @PayeeMatchMode "CREATE TABLE t (v TEXT)" "bogus-match-mode")

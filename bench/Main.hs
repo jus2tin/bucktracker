@@ -294,6 +294,7 @@ toCommitRow n row =
     , criPayee = row.suggestedPayee
     , criHash = suffixImportHash n row.importHash
     , criAction = CommitInflow
+    , criSaveRule = False
     }
 
 -- | Appends @-\<n\>@ to an 'ImportHash''s underlying text — see

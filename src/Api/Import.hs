@@ -77,15 +77,25 @@ import Api.Import.Form (invalidRowsMessage, lookupAccount, lookupParam, parseInt
 import Api.Monad (AppM, askAssetManifest, askCsrfToken, localToday, withConn)
 import Api.Nudge (overspendingBannerFor)
 import Api.View.Nudge (paydayCtaIfPositive)
-import Api.View.Import (previewTable, uploadForm, wrapPage)
+import Api.View.Import (payeeRulesSection, previewTable, uploadForm, wrapPage)
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
+import Db.Handle (DbConn)
+import qualified Db.PayeeRule as PayeeRule
 import qualified Db.Transaction as Db
-import Db.Import (CommitAction (..), CommitRowInput (..), commitImportBatch, loadImportContext, preparePreview)
+import Db.Import
+  ( CommitAction (..)
+  , CommitRowInput (..)
+  , commitImportBatch
+  , loadImportContext
+  , loadImportPageSnapshot
+  , preparePreview
+  )
 import Api.Middleware (CsrfToken)
 import Domain.Account (Account, buildAccountsStrip, isArchived)
 import Domain.Budget (MonthlyBudget)
 import Domain.Category (Category)
+import Domain.Id (fromListIdSet)
 import Domain.Import
   ( ImportParseError (..)
   , ParsedStatement (..)
@@ -95,15 +105,25 @@ import Domain.Import
   )
 import Domain.Import.AbnTab (parseAbnTab)
 import Domain.Import.Camt053 (parseCamt053)
-import Domain.Types (CategoryId, YearMonth, dayToYearMonth, ibanToText, zeroCents)
+import Domain.Import.Rules (findMatchingRule)
+import Domain.Types (CategoryId, PayeeRuleId, YearMonth, dayToYearMonth, ibanToText, zeroCents)
 
 type ImportApi =
   "import" :> Get '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "import" :> "preview" :> VaultMultipart 1 10 :> Post '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "import" :> "commit" :> VaultMultipart 0 10 :> Post '[HTML] (Html ())
+    :<|> "import" :> "rules" :> Capture "id" PayeeRuleId :> "archive" :> Post '[HTML] (Html ())
+    :<|> "import" :> "rules" :> Capture "id" PayeeRuleId :> "unarchive" :> Post '[HTML] (Html ())
+    :<|> "import" :> "rules" :> Capture "id" PayeeRuleId :> "delete" :> Post '[HTML] (Html ())
 
 importServer :: ServerT ImportApi AppM
-importServer = importShowFormHandler :<|> importPreviewHandler :<|> importCommitHandler
+importServer =
+  importShowFormHandler
+    :<|> importPreviewHandler
+    :<|> importCommitHandler
+    :<|> archivePayeeRuleHandler
+    :<|> unarchivePayeeRuleHandler
+    :<|> deletePayeeRuleHandler
 
 -- * The 'VaultMultipart' combinator
 --
@@ -185,10 +205,54 @@ importShowFormHandler :: AppM (Html ())
 importShowFormHandler = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
+  withConn (\conn -> renderImportPageConn manifest csrf conn Nothing)
+
+-- | `TG2-02`: the actual page render, run on a 'DbConn' the caller has
+-- *already* checked out of the pool — never checks one out itself, so
+-- every caller below gets exactly one 'withConn' per request (Track B
+-- §1.4's single-checkout invariant) instead of one for its own
+-- mutation and a second, separate one for this render. Reads
+-- 'Db.Import.loadImportPageSnapshot''s one consistent
+-- 'Db.Tx.withReadTx' snapshot (accounts, every transaction, every
+-- category, every payee rule) rather than three independent,
+-- uncoordinated queries that could each observe a different point in
+-- time.
+renderImportPageConn :: AssetManifest -> CsrfToken -> DbConn -> Maybe Text -> IO (Html ())
+renderImportPageConn manifest csrf conn err = do
+  (accounts, txs, categories, rules) <- loadImportPageSnapshot conn
+  let stripItems = buildAccountsStrip accounts txs
+      content = uploadForm csrf accounts Nothing >> payeeRulesSection csrf categories accounts rules
+  pure (wrapPage manifest csrf Nothing stripItems mempty err Nothing content)
+
+-- | Idempotent no-op on an unknown id (mirrors
+-- 'Api.Recurring.archiveRecurringHandler').
+archivePayeeRuleHandler :: PayeeRuleId -> AppM (Html ())
+archivePayeeRuleHandler rid = do
+  csrf <- askCsrfToken
+  manifest <- askAssetManifest
   withConn $ \conn -> do
-    (accounts, txs) <- Db.loadAccountsSnapshot conn
-    let stripItems = buildAccountsStrip accounts txs
-    pure (wrapPage manifest csrf Nothing stripItems mempty Nothing Nothing (uploadForm csrf accounts Nothing))
+    PayeeRule.archivePayeeRule conn rid
+    renderImportPageConn manifest csrf conn Nothing
+
+-- | Unlike 'archivePayeeRuleHandler', this has a real failure case
+-- (mirrors 'Api.Recurring.unarchiveRecurringHandler'): 'Db.PayeeRule.unarchivePayeeRule'
+-- rejects unarchiving onto a target category\/account that's itself
+-- archived or missing.
+unarchivePayeeRuleHandler :: PayeeRuleId -> AppM (Html ())
+unarchivePayeeRuleHandler rid = do
+  csrf <- askCsrfToken
+  manifest <- askAssetManifest
+  withConn $ \conn -> do
+    result <- PayeeRule.unarchivePayeeRule conn rid
+    renderImportPageConn manifest csrf conn (either (Just . domainErrorText) (const Nothing) result)
+
+deletePayeeRuleHandler :: PayeeRuleId -> AppM (Html ())
+deletePayeeRuleHandler rid = do
+  csrf <- askCsrfToken
+  manifest <- askAssetManifest
+  withConn $ \conn -> do
+    PayeeRule.deletePayeeRule conn rid
+    renderImportPageConn manifest csrf conn Nothing
 
 parseStatement :: LBS.ByteString -> Either ImportParseError ParsedStatement
 parseStatement bytes
@@ -241,8 +305,11 @@ previewSteps manifest csrf hx (params, files) = do
   case ibanConflict acc stmt of
     Just msg -> throwError (errorForm (Just msg))
     Nothing -> do
-      (categories, classified) <- lift (withConn (\conn -> preparePreview conn aid stmt.rows))
-      pure (wrapPage manifest csrf hx stripItems mempty Nothing Nothing (previewTable csrf acc accounts categories classified))
+      (categories, rules, classified) <- lift (withConn (\conn -> preparePreview conn aid stmt.rows))
+      let activeCategoryIds = fromListIdSet [c.id | c <- categories]
+          activeAccountIds = fromListIdSet [a.id | a <- accounts, not (isArchived a)]
+          payeeDefault payee = (.action) <$> findMatchingRule activeCategoryIds activeAccountIds payee rules
+      pure (wrapPage manifest csrf hx stripItems mempty Nothing Nothing (previewTable csrf acc accounts categories payeeDefault classified))
 
 -- * POST /import/commit
 

@@ -74,6 +74,7 @@ spec = do
     it "RecurringRuleId" $ property $ forAll genNonNegativeInt64 $ roundTrips . RecurringRuleId
     it "ScenarioId" $ property $ forAll genNonNegativeInt64 $ roundTrips . ScenarioId
     it "ForecastEventId" $ property $ forAll genNonNegativeInt64 $ roundTrips . ForecastEventId
+    it "PayeeRuleId" $ property $ forAll genNonNegativeInt64 $ roundTrips . PayeeRuleId
     it "YearMonth" $ property $ forAll genYearMonth roundTrips
 
     it "a negative AccountId does not round-trip (decimal parsing never accepts a leading '-')" $
@@ -94,6 +95,8 @@ spec = do
       property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid id" :: Either Text ScenarioId)
     it "ForecastEventId rejects garbage" $
       property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid id" :: Either Text ForecastEventId)
+    it "PayeeRuleId rejects garbage" $
+      property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid id" :: Either Text PayeeRuleId)
     it "YearMonth rejects garbage" $
       property $ forAll garbageUrlPieces $ \t -> isLeft (parseUrlPiece t :: Either Text YearMonth)
     it "YearMonth rejects a non-YYYY-MM string" $
@@ -128,3 +131,10 @@ spec = do
         parsePositiveTransactionId (toUrlPiece (n :: Int64)) == Just (TransactionId n)
     it "rejects zero and every negative value" $
       property $ \n -> n <= 0 ==> isNothing (parsePositiveTransactionId (toUrlPiece (n :: Int64)))
+
+  describe "parsePositivePayeeRuleId" $ do
+    it "round-trips every positive Int64" $
+      property $ forAll (getPositive <$> arbitrary) $ \n ->
+        parsePositivePayeeRuleId (toUrlPiece (n :: Int64)) == Just (PayeeRuleId n)
+    it "rejects zero and every negative value" $
+      property $ \n -> n <= 0 ==> isNothing (parsePositivePayeeRuleId (toUrlPiece (n :: Int64)))

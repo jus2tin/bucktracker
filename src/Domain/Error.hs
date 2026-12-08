@@ -17,6 +17,13 @@ import Data.Int (Int64)
 import Data.Text (Text)
 import Domain.Id (AccountId, RecurringRuleId, ScenarioId)
 
+-- Note: 'PayeeRuleId' is deliberately not imported here — no
+-- 'DomainError' constructor below needs to carry one (an unknown\/
+-- archived payee rule id never arises on a Track G Step G-2 write path:
+-- 'Db.PayeeRule' only ever archives\/unarchives\/deletes by an id a
+-- caller already fetched, so there is nothing analogous to
+-- 'UnknownScenarioId'\/'UnknownRecurringRuleId' to report here).
+
 data DomainError
   = -- | An account/category(group) name was empty or whitespace-only.
     -- The field names the kind of entity, for a decent error message.
@@ -177,4 +184,20 @@ data DomainError
     -- 'Domain.Id.RecurringRuleId' that doesn't exist at all (TF1-03) —
     -- same reasoning as 'UnknownScenarioId'.
     UnknownRecurringRuleId RecurringRuleId
+  | -- | Track G Step G-2's 'Domain.Import.Rules.mkPayeeRuleAction'
+    -- rejected an @(action_kind, target_category_id, target_account_id)@
+    -- combination that doesn't match migration @0008_payee_rules.sql@'s
+    -- own @CHECK@ constraint (§3.1) — e.g. a @"category"@ action with no
+    -- target category, or a target set for an @"inflow"@ action. Mirrors
+    -- 'InvalidAnchorMonth': re-validated on the way back out of storage
+    -- (defense in depth), even though the schema's own @CHECK@ should
+    -- make this unreachable for a row this application wrote.
+    InvalidPayeeRuleAction
+  | -- | 'Db.PayeeRule.insertPayeeRule'\/'Db.PayeeRule.upsertPayeeRuleForPayeeTx'
+    -- targeted a 'Domain.Import.Rules.ActionTransfer' account that
+    -- doesn't exist, or that's already archived — the
+    -- 'Domain.Id.AccountId' counterpart to 'ArchivedTargetCategory', for
+    -- a payee rule's transfer target instead of a recurring rule's
+    -- category target.
+    ArchivedTargetAccount
   deriving stock (Eq, Show)

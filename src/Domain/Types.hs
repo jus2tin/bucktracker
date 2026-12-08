@@ -43,6 +43,7 @@ module Domain.Types
   , RecurringRuleId (..)
   , ScenarioId (..)
   , ForecastEventId (..)
+  , PayeeRuleId (..)
 
     -- * Enums
   , AccountType (..)
@@ -79,7 +80,7 @@ import qualified Data.Text as Text
 import Domain.Algebra (Cents, PositiveCents, cents, centsValue, mkPositiveCents, negateCents, positiveCentsToCents, scaleCents, splitEvenly, zeroCents)
 import Domain.Calendar (YearMonth, dayToYearMonth, mkYearMonth, nextYearMonth, parseYearMonth, prevYearMonth, yearMonthToText)
 import Domain.Error (DomainError (..))
-import Domain.Id (AccountId (..), CategoryGroupId (..), CategoryId (..), ForecastEventId (..), RecurringRuleId (..), ScenarioId (..), TransactionId (..), TransferId (..))
+import Domain.Id (AccountId (..), CategoryGroupId (..), CategoryId (..), ForecastEventId (..), PayeeRuleId (..), RecurringRuleId (..), ScenarioId (..), TransactionId (..), TransferId (..))
 
 -- | Hash of an imported source transaction (CSV/CAMT.053, a later
 -- phase), used to deduplicate re-imports. Still unused in v0.1.
