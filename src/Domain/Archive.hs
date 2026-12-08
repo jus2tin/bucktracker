@@ -34,7 +34,7 @@ module Domain.Archive
   , validateAndVerifyArchive
   ) where
 
-import Control.Monad (unless)
+import Control.Monad (unless, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value, encode, object, withObject, (.:), (.:?), (.=))
 import Data.Aeson.Types (Pair, Parser)
 import qualified Data.ByteString.Lazy as LBS
@@ -43,7 +43,7 @@ import qualified Data.List.NonEmpty as NE
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
-import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (UTCTime)
@@ -51,14 +51,13 @@ import Data.Time (UTCTime)
 import Domain.Account (Account, isOnBudget, unsafeReconstructAccount)
 import Domain.Budget
   ( Assignment (..)
-  , CategoryMonth (..)
   , MonthlyBudget (..)
   , available
   , defaultCategoryRolloverPolicy
   , effectivePolicy
   , monthsThrough
   , onBudgetBalanceTotal
-  , rolloverMonthsWith
+  , rolloverMonthsWithDeltas
   )
 import Domain.Calendar (parseYearMonth, yearMonthToText)
 import Domain.Category (Category, CategoryGroup, unsafeReconstructCategory, unsafeReconstructCategoryGroup)
@@ -323,7 +322,11 @@ accountFromJSON = withObject "Account" $ \o -> do
   lastReconciledAt <- o .:? "lastReconciledAt"
   paymentCategoryId <- fmap (CategoryId . fromIntegral @Int) <$> o .:? "paymentCategoryId"
   name <- either (fail . show) pure (nonEmptyName "account" rawName)
-  let iban = ibanText >>= mkIban
+  iban <- case ibanText of
+    Nothing -> pure Nothing
+    Just t -> case mkIban t of
+      Just i  -> pure (Just i)
+      Nothing -> fail ("invalid IBAN: " <> Text.unpack t)
   pure (unsafeReconstructAccount aid name ty archivedAt iban lastReconciledAt paymentCategoryId)
 
 -- ** CategoryGroup
@@ -487,6 +490,7 @@ transactionFromJSON = withObject "Transaction" $ \o -> do
       transferId <- TransferId . fromIntegral <$> (o .: "transferId" :: Parser Int)
       counterAccountId <- AccountId . fromIntegral <$> (o .: "counterAccountId" :: Parser Int)
       amt <- o .: "amountCents"
+      when (amt == 0) (fail "a transfer leg amount must not be zero")
       pure (TransferLeg transferId counterAccountId (cents amt))
     other -> fail ("unknown transaction kind: " <> Text.unpack other)
   payee <- either (fail . show) pure (validatePayee rawPayee)
@@ -660,12 +664,13 @@ forecastScenarioToJSON scenario =
     , "events" .= map forecastEventToJSON scenario.events
     , "ruleOverrides" .= map ruleOverridePairToJSON (Map.toList scenario.ruleOverrides)
     , "accountRates" .= map accountRatePairToJSON (Map.toList scenario.accountRates)
+    , "archivedAt" .= scenario.archivedAt
     ]
 
 forecastScenarioFromJSON :: Value -> Parser ForecastScenario
 forecastScenarioFromJSON = withObject "ForecastScenario" $ \o -> do
   sid <- ScenarioId . fromIntegral <$> (o .: "id" :: Parser Int)
-  name' <- o .: "name"
+  rawName <- o .: "name"
   isBaseline' <- o .: "isBaseline"
   excludeDiscretionary' <- o .: "excludeDiscretionary"
   eventsV <- o .: "events"
@@ -674,6 +679,8 @@ forecastScenarioFromJSON = withObject "ForecastScenario" $ \o -> do
   overrides' <- traverse ruleOverridePairFromJSON overridesV
   ratesV <- o .: "accountRates"
   rates' <- traverse accountRatePairFromJSON ratesV
+  archivedAt' <- o .:? "archivedAt"
+  name' <- either (fail . show) pure (nonEmptyName "forecast scenario" rawName)
   pure
     ForecastScenario
       { id = sid
@@ -683,6 +690,7 @@ forecastScenarioFromJSON = withObject "ForecastScenario" $ \o -> do
       , events = events'
       , ruleOverrides = Map.fromList overrides'
       , accountRates = Map.fromList rates'
+      , archivedAt = archivedAt'
       }
 
 -- ** UserSettings
@@ -743,6 +751,9 @@ data ArchiveError
   | ArchiveMixedBudgetStatusTransfer TransferId
   | ArchiveCreditCardCouplingInvalid AccountId Text
   | ArchiveConservationLawViolated Text
+  | ArchiveDuplicateAssignment CategoryId Text
+  | ArchiveDuplicateImportHash AccountId Text
+  | ArchiveMultipleBaselineScenarios
   | ArchiveTargetNotEmpty
   deriving stock (Eq, Show)
 
@@ -793,6 +804,9 @@ validateAndVerifyArchive ledger' =
           ledger'.categories
           ledger'.assignments
           ledger'.transactions
+        ++ checkDuplicateAssignments ledger'.assignments
+        ++ checkDuplicateImportHashes ledger'.transactions
+        ++ checkBaselineScenarios ledger'.forecastScenarios
 
     accountsById = Map.fromList [(a.id, a) | a <- ledger'.accounts]
     allEvents = concatMap (.events) ledger'.forecastScenarios
@@ -886,6 +900,35 @@ checkUniquePositive label ids =
   where
     duplicateInts = [NE.head grp | grp <- NE.group (sort (map idKeyInt ids)), length grp > 1]
 
+-- | No two assignments may target the same @(categoryId, month)@ pair
+-- (mirrors @migrations\/0001_initial_schema.sql@'s own @UNIQUE (category_id,
+-- year, month)@ index) — AUDIT T71-03.
+checkDuplicateAssignments :: [Assignment] -> [ArchiveError]
+checkDuplicateAssignments as =
+  [ ArchiveDuplicateAssignment cid (yearMonthToText ym)
+  | grp <- NE.group (sort [(a.categoryId, a.month) | a <- as])
+  , length grp > 1
+  , let (cid, ym) = NE.head grp
+  ]
+
+-- | No two transactions on the same account may share an
+-- 'Domain.Types.ImportHash' (mirrors @migrations\/0002_transaction_import_hash.sql@'s
+-- own unique index) — AUDIT T71-03.
+checkDuplicateImportHashes :: [Transaction] -> [ArchiveError]
+checkDuplicateImportHashes txs =
+  [ ArchiveDuplicateImportHash aid h
+  | grp <- NE.group (sort [(tx.accountId, h) | tx <- txs, Just (ImportHash h) <- [tx.importHash]])
+  , length grp > 1
+  , let (aid, h) = NE.head grp
+  ]
+
+-- | At most one 'Domain.Projection.ForecastScenario' may be the
+-- baseline — AUDIT T71-03.
+checkBaselineScenarios :: [ForecastScenario] -> [ArchiveError]
+checkBaselineScenarios scenarios
+  | length (filter (.isBaseline) scenarios) > 1 = [ArchiveMultipleBaselineScenarios]
+  | otherwise = []
+
 -- | No 'Domain.Transaction.Categorized' transaction on a 'Domain.Types.Tracking'
 -- account (Invariant 1's own on-budget requirement).
 checkCategorizedOnBudget :: Map AccountId Account -> [Transaction] -> [ArchiveError]
@@ -898,19 +941,25 @@ checkCategorizedOnBudget accountsById txs =
   ]
 
 -- | Every 'Domain.Types.TransferId' has exactly 2 legs, on two distinct
--- accounts of matching budget status, summing to 'Domain.Types.zeroCents'.
+-- accounts of matching budget status, summing to 'Domain.Types.zeroCents',
+-- and each leg's own @counterAccountId@ actually names the *other*
+-- leg's real account (not merely some other, unrelated account that
+-- happens to make the leg count/sum/budget-status checks pass —
+-- AUDIT T71-03).
 checkTransfers :: Map AccountId Account -> [Transaction] -> [ArchiveError]
 checkTransfers accountsById txs = concatMap checkGroup (Map.toList grouped)
   where
-    legs = [(tid, tx) | tx <- txs, TransferLeg tid _ _ <- [tx.categorization]]
-    grouped = Map.fromListWith (++) [(tid, [tx]) | (tid, tx) <- legs]
+    legs = [(tid, tx, otherAcc) | tx <- txs, TransferLeg tid otherAcc _ <- [tx.categorization]]
+    grouped = Map.fromListWith (++) [(tid, [(tx, otherAcc)]) | (tid, tx, otherAcc) <- legs]
     checkGroup (tid, legGroup)
       | length legGroup /= 2 = [ArchiveInvalidTransfer tid "must have exactly 2 legs"]
       | otherwise = case legGroup of
-          [a, b]
+          [(a, otherA), (b, otherB)]
             | a.accountId == b.accountId -> [ArchiveInvalidTransfer tid "both legs share the same account"]
-            | mconcat (map transactionAmount legGroup) /= zeroCents ->
+            | mconcat (map (transactionAmount . fst) legGroup) /= zeroCents ->
                 [ArchiveInvalidTransfer tid "legs do not sum to zero"]
+            | otherA /= b.accountId || otherB /= a.accountId ->
+                [ArchiveInvalidTransfer tid "a leg's counterAccountId does not name the other leg's own account"]
             | not (sameBudgetStatusOf a.accountId b.accountId) -> [ArchiveMixedBudgetStatusTransfer tid]
             | otherwise -> []
           _ -> []
@@ -945,20 +994,28 @@ checkCreditCardCoupling accounts validCategoryIds =
   where
     paymentCategoryCounts = Map.fromListWith (+) [(pcid, 1 :: Int) | a <- accounts, Just pcid <- [a.paymentCategoryId]]
 
--- | Folds 'Domain.Budget.rolloverMonthsWith' (with 'Domain.Budget.effectivePolicy')
--- across every historical month and checks the Track 6 Step SET-4
--- generalized conservation law, which reduces to
--- 'Domain.Budget.budgetBalancesAccounts' when no credit cards exist:
--- @onBudgetBalanceTotal + sum(available(each card's payment category))
--- == sum(available(every category)) + readyToAssign@, every month.
+-- | Folds 'Domain.Budget.rolloverMonthsWithDeltas' (with
+-- 'Domain.Budget.effectivePolicy') across every historical month and
+-- checks the Track 6 Step SET-4 generalized conservation law, which
+-- reduces to 'Domain.Budget.budgetBalancesAccounts' when no credit
+-- cards exist: @onBudgetBalanceTotal + cumulativeEnvelopeDelta ==
+-- sum(available(every category)) + readyToAssign@, every month, where
+-- @cumulativeEnvelopeDelta@ is the running sum (across months) of only
+-- the *raw* credit-card reservation\/payoff deltas — never
+-- @available(each card's payment category)@, which also absorbs any
+-- unrelated manual 'Assignment' made directly onto that category and
+-- so would falsely report a violation for one (AUDIT T71-02).
 checkConservation :: UserSettings -> [Account] -> [Category] -> [Assignment] -> [Transaction] -> [ArchiveError]
 checkConservation settings accounts categories assignments txs
   | null allMonths = []
-  | otherwise = [ArchiveConservationLawViolated (yearMonthToText mb.month) | mb <- budgets, not (holds mb)]
+  | otherwise =
+      [ ArchiveConservationLawViolated (yearMonthToText mb.month)
+      | (mb, cum) <- zip budgets cumulativeDeltas
+      , not (holds mb cum)
+      ]
   where
     categoriesById = Map.fromList [(c.id, c) | c <- categories]
     policyFor cid = maybe defaultCategoryRolloverPolicy (effectivePolicy settings) (Map.lookup cid categoriesById)
-    paymentCategoryIds = fromListIdSet (mapMaybe (.paymentCategoryId) accounts)
 
     categoryIdList = map (.id) categories
     activityMonths = map (.month) assignments ++ map (dayToYearMonth . (.date)) txs
@@ -966,11 +1023,13 @@ checkConservation settings accounts categories assignments txs
       [] -> []
       (m0 : ms) -> monthsThrough (foldl' max m0 ms) assignments txs
 
-    budgets = rolloverMonthsWith policyFor accounts categoryIdList allMonths assignments txs
+    budgetsWithDeltas = rolloverMonthsWithDeltas policyFor accounts categoryIdList allMonths assignments txs
+    budgets = map fst budgetsWithDeltas
+    monthDeltaTotals = [mconcat (Map.elems d) | (_, d) <- budgetsWithDeltas]
+    cumulativeDeltas = scanl1 (<>) monthDeltaTotals
 
     txsThrough m = filter ((<= m) . dayToYearMonth . (.date)) txs
 
-    holds mb =
-      onBudgetBalanceTotal accounts (txsThrough mb.month)
-        <> mconcat [available cm | cm <- mb.categoryMonths, memberIdSet cm.categoryId paymentCategoryIds]
+    holds mb cum =
+      onBudgetBalanceTotal accounts (txsThrough mb.month) <> cum
         == foldMap available mb.categoryMonths <> mb.readyToAssign

@@ -40,9 +40,9 @@ eraseAllLedgerData conn = do
     execute_ conn "DELETE FROM transactions"
     execute_ conn "DELETE FROM transfers"
     execute_ conn "DELETE FROM category_goals"
+    execute_ conn "DELETE FROM accounts" -- before categories: a CreditCard account's own payment_category_id (ON DELETE RESTRICT) still references one
     execute_ conn "DELETE FROM categories"
     execute_ conn "DELETE FROM category_groups"
-    execute_ conn "DELETE FROM accounts"
     execute_ conn "DELETE FROM user_settings"
   execute_ conn "VACUUM"
   execute_ conn "PRAGMA wal_checkpoint(TRUNCATE)"

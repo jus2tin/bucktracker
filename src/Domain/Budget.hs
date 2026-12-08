@@ -29,6 +29,7 @@ module Domain.Budget
   , MonthlyBudget (..)
   , rolloverMonths
   , rolloverMonthsWith
+  , rolloverMonthsWithDeltas
   , monthsThrough
   , budgetFor
   , CopyAssignmentMode (..)
@@ -516,7 +517,24 @@ rolloverMonths = rolloverMonthsWith (const defaultCategoryRolloverPolicy)
 rolloverMonthsWith
   :: (CategoryId -> CategoryRolloverPolicy)
   -> [Account] -> [CategoryId] -> [YearMonth] -> [Assignment] -> [Transaction] -> [MonthlyBudget]
-rolloverMonthsWith policyFor accounts categoryIds months assignments txs = snd (mapAccumL stepRollover initialCarry months)
+rolloverMonthsWith policyFor accounts categoryIds months assignments txs =
+  map fst (rolloverMonthsWithDeltas policyFor accounts categoryIds months assignments txs)
+
+-- | Like 'rolloverMonthsWith', but alongside each month's 'MonthlyBudget'
+-- also returns that same month's own, raw credit-card envelope delta
+-- (every payment category's reservation\/payoff for that month, before
+-- it was folded into 'CategoryMonth.activity') — sharing this exact
+-- @mapAccumL@\/@buildMonth@ code path rather than recomputing it
+-- separately. This is what "Domain.Archive.checkConservation" needs to
+-- sum cumulatively for its generalized conservation law (AUDIT T71-02):
+-- a manual 'Assignment' made directly onto a payment category must
+-- *not* leak into that sum, which rules out using @available@ on the
+-- resulting 'MonthlyBudget.categoryMonths' instead (that also counts
+-- the manual assignment).
+rolloverMonthsWithDeltas
+  :: (CategoryId -> CategoryRolloverPolicy)
+  -> [Account] -> [CategoryId] -> [YearMonth] -> [Assignment] -> [Transaction] -> [(MonthlyBudget, Map.Map CategoryId Cents)]
+rolloverMonthsWithDeltas policyFor accounts categoryIds months assignments txs = snd (mapAccumL stepRollover initialCarry months)
   where
     onBudgetIds = Set.fromList [a.id | a <- accounts, isOnBudget a]
     cardPayCats = creditCardPaymentCategories accounts
@@ -558,24 +576,25 @@ rolloverMonthsWith policyFor accounts categoryIds months assignments txs = snd (
     -- forward across @months@ (ascending), emitting each month's
     -- 'MonthlyBudget' as we go — no @reverse@ needed afterwards, since
     -- 'mapAccumL' already preserves the input list's order.
-    stepRollover carry month' = (nextCarry, mb)
+    stepRollover carry month' = (nextCarry, (mb, envelopeDelta))
       where
-        mb = buildMonth month' carry
+        (mb, envelopeDelta) = buildMonth month' carry
         rolloverFor cm = rolloverCategoryMonthWith (policyFor cm.categoryId) cm
         nextCarry = RolloverCarry
           { carryIndex = fromListId [ (cm.categoryId, (rolloverFor cm).carry) | cm <- mb.categoryMonths ]
           , rtaCarry   = mb.readyToAssign <> foldMap ((.rtaAdjustment) . rolloverFor) mb.categoryMonths
           }
 
-    buildMonth month' carry = MonthlyBudget
-      { month          = month'
-      , categoryMonths = adjustedCategoryMonths
-      , readyToAssign =
-          carry.rtaCarry
-            <> Map.findWithDefault zeroCents month' buckets.ledgerInflow
-            <> negateCents (Map.findWithDefault zeroCents month' assignedByMonthIndex)
-      }
+    buildMonth month' carry = (mb, envelopeDelta)
       where
+        mb = MonthlyBudget
+          { month          = month'
+          , categoryMonths = adjustedCategoryMonths
+          , readyToAssign =
+              carry.rtaCarry
+                <> Map.findWithDefault zeroCents month' buckets.ledgerInflow
+                <> negateCents (Map.findWithDefault zeroCents month' assignedByMonthIndex)
+          }
         -- Every category's own carry/assigned/activity, entirely
         -- oblivious to credit cards: a card purchase is still counted
         -- exactly once here, as a perfectly ordinary 'Categorized' line

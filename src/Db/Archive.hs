@@ -14,7 +14,9 @@ module Db.Archive
   , restoreLedgerArchive
   ) where
 
-import Control.Monad (forM_)
+import Control.Monad (forM_, unless)
+import Control.Monad.Except (ExceptT, throwError)
+import Control.Monad.IO.Class (liftIO)
 import qualified Data.List.NonEmpty as NE
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map.Strict as Map
@@ -35,7 +37,7 @@ import qualified Db.PayeeRule as PayeeRule
 import qualified Db.Recurring as Recurring
 import qualified Db.Settings as Settings
 import qualified Db.Transaction as Transaction
-import Db.Tx (ReadTx, readTxConn, withImmediateTransaction, withReadTx)
+import Db.Tx (ReadTx, readTxConn, withImmediateTransactionE, withReadTx)
 
 import Domain.Account (Account)
 import Domain.Archive
@@ -150,28 +152,28 @@ data RestoreError
 -- (1) 'Domain.Archive.verifyPayloadSha256' — a tampered\/corrupted file
 -- is rejected outright; (2) 'Domain.Archive.validateAndVerifyArchive' —
 -- every cross-entity invariant ("Domain.Archive"'s own ticket) must
--- hold; (3) the target is actually empty ('IntoEmpty'), or a verified
--- backup is made and the target wiped via 'Db.Maintenance.eraseAllLedgerData'
--- ('ReplaceWithBackup'). Only then does it insert every table, in
--- dependency order, preserving every original id exactly, inside one
--- 'Db.Tx.withImmediateTransaction'.
+-- hold; (3) for 'ReplaceWithBackup', a verified backup is made and the
+-- target wiped via 'Db.Maintenance.eraseAllLedgerData'. Only then does
+-- it insert every table, in dependency order, preserving every
+-- original id exactly — and for 'IntoEmpty', the "is the target
+-- actually empty" check itself runs *inside* that very same
+-- 'Db.Tx.withImmediateTransactionE', alongside the inserts, rather than
+-- as a separate check beforehand: two concurrent restores could
+-- otherwise both pass a standalone emptiness check before either had
+-- written a row (AUDIT T71-03).
 restoreLedgerArchive :: Connection -> FilePath -> RestoreMode -> ArchiveEnvelope -> IO (Either RestoreError ())
 restoreLedgerArchive conn dbPath mode envelope
   | not (verifyPayloadSha256 envelope) = pure (Left RestoreHashMismatch)
   | otherwise = case validateAndVerifyArchive envelope.ledger of
       Left errs -> pure (Left (RestoreValidationFailed errs))
       Right verified -> do
-        prep <- preparetarget
+        prep <- prepareTarget
         case prep of
           Left err -> pure (Left err)
-          Right () -> do
-            insertVerifiedLedger conn envelope.exportedAt (verifiedLedger verified)
-            pure (Right ())
+          Right () -> withImmediateTransactionE conn (insertIntoEmptiedTarget (verifiedLedger verified))
   where
-    preparetarget = case mode of
-      IntoEmpty -> do
-        isEmpty <- isLedgerEmpty conn
-        pure (if isEmpty then Right () else Left RestoreTargetNotEmpty)
+    prepareTarget = case mode of
+      IntoEmpty -> pure (Right ())
       ReplaceWithBackup -> do
         backupResult <-
           Backup.createTimestampedBackup conn Backup.offlineStepPages Backup.offlineYieldMicros dbPath "pre-restore" 20
@@ -180,6 +182,15 @@ restoreLedgerArchive conn dbPath mode envelope
           Right _backupPath -> do
             Maintenance.eraseAllLedgerData conn
             pure (Right ())
+
+    insertIntoEmptiedTarget :: LedgerArchiveV1 -> ExceptT RestoreError IO ()
+    insertIntoEmptiedTarget ledger' = do
+      case mode of
+        IntoEmpty -> do
+          isEmpty <- liftIO (isLedgerEmpty conn)
+          unless isEmpty (throwError RestoreTargetNotEmpty)
+        ReplaceWithBackup -> pure ()
+      liftIO (insertVerifiedLedger conn envelope.exportedAt ledger')
 
 -- | 'True' iff every ledger table 'exportLedgerArchive' reads is empty
 -- — a single scalar aggregate query, so there is nothing to parse
@@ -205,9 +216,12 @@ isLedgerEmpty conn = do
 -- domain type here carries (@transfers.created_at@, @forecast_scenarios.created_at@):
 -- the archive's own 'Domain.Archive.exportedAt' timestamp, since the
 -- original value was never part of what "Domain.Archive" models and so
--- was never preserved losslessly in the first place.
+-- was never preserved losslessly in the first place. Runs no
+-- transaction of its own — the caller ('restoreLedgerArchive') always
+-- runs this inside its own 'Db.Tx.withImmediateTransactionE', alongside
+-- the 'IntoEmpty' emptiness check.
 insertVerifiedLedger :: Connection -> UTCTime -> LedgerArchiveV1 -> IO ()
-insertVerifiedLedger conn asOf ledger' = withImmediateTransaction conn $ do
+insertVerifiedLedger conn asOf ledger' = do
   forM_ ledger'.categoryGroups insertCategoryGroup
   forM_ ledger'.categories insertCategory
   forM_ ledger'.accounts insertAccount
@@ -315,8 +329,8 @@ insertVerifiedLedger conn asOf ledger' = withImmediateTransaction conn $ do
       execute
         conn
         "INSERT INTO forecast_scenarios (id, name, is_baseline, exclude_discretionary, created_at, archived_at) \
-          \VALUES (?, ?, ?, ?, ?, NULL)"
-        (scenario.id, scenario.name, scenario.isBaseline, scenario.excludeDiscretionary, asOf)
+          \VALUES (?, ?, ?, ?, ?, ?)"
+        (scenario.id, scenario.name, scenario.isBaseline, scenario.excludeDiscretionary, asOf, scenario.archivedAt)
       forM_ scenario.events insertForecastEvent
       forM_ (Map.toList scenario.ruleOverrides) (insertRuleOverride scenario.id)
       forM_ (Map.toList scenario.accountRates) (insertAccountRate scenario.id)

@@ -7,7 +7,7 @@ import Data.List (isPrefixOf)
 import Data.Text (Text)
 import Data.Text.Encoding (encodeUtf8)
 import Data.Time (UTCTime (..), fromGregorian)
-import Database.SQLite.Simple (Connection, close, execute_, open)
+import Database.SQLite.Simple (Connection, Only (..), close, execute, execute_, open, query_)
 import qualified Db.Account as Account
 import Db.Account (insertAccount)
 import Db.Archive
@@ -18,13 +18,15 @@ import Db.Archive
   )
 import Db.Assignment (setAssignment)
 import Db.Category (insertCategory, insertCategoryGroup)
+import qualified Db.Forecast as Forecast
 import Db.Handle (wrapDbConn)
 import Db.Maintenance (eraseAllLedgerData)
 import Db.Migrations (runMigrations)
 import Db.Setup (expectRight, withTestDb)
 import Db.Transaction (insertInflow)
 import Domain.Archive (ArchiveEnvelope (..), LedgerArchiveV1 (..))
-import Domain.Types (AccountType (Checking), TransactionStatus (Cleared), cents, mkYearMonth)
+import Domain.Projection (ForecastScenario (..))
+import Domain.Types (AccountType (Checking, CreditCard), TransactionStatus (Cleared), cents, mkYearMonth)
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -119,6 +121,44 @@ spec = do
           [backupFile] <- pure backupFiles
           backedUpAccounts <- bracket (open (backupsDir </> backupFile)) close (Account.listAccounts . wrapDbConn)
           map (.name) backedUpAccounts `shouldBe` ["Old Savings"]
+
+      it "ReplaceWithBackup erases a target containing a CreditCard account without a foreign-key violation (T71-01)" $ \sourceConn -> do
+        seedLedger sourceConn
+        importedEnvelope <- exportLedgerArchive sourceConn asOf
+        withSystemTempDirectory "bucktracker-archive-restore-cc-test" $ \tmpDir -> do
+          let dbPath = tmpDir </> "target.db"
+          bracket (open dbPath) close $ \targetConn -> do
+            execute_ targetConn "PRAGMA foreign_keys = ON"
+            runMigrations targetConn
+            card <- insertAccount (wrapDbConn targetConn) "Old Visa" CreditCard "" >>= expectRight
+            _tx <- insertInflow (wrapDbConn targetConn) card.id (fromGregorian 2026 1 5) "Old purchase" Cleared (cents 5000) Nothing >>= expectRight
+            result <- restoreLedgerArchive targetConn dbPath ReplaceWithBackup importedEnvelope
+            result `shouldBe` Right ()
+            reExported <- exportLedgerArchive targetConn asOf
+            reExported.ledger `shouldBe` importedEnvelope.ledger
+
+      it "preserves an archived forecast scenario's archived status across export and restore (T71-03)" $ \conn -> do
+        seedLedger conn
+        sid <- Forecast.insertScenario (wrapDbConn conn) "Old Plan" >>= expectRight
+        execute conn "UPDATE forecast_scenarios SET archived_at = ? WHERE id = ?" (asOf, sid)
+        envelope <- exportLedgerArchive conn asOf
+        case envelope.ledger.forecastScenarios of
+          [scenario] -> scenario.archivedAt `shouldBe` Just asOf
+          _ -> expectationFailure "expected exactly one forecast scenario"
+        withTestDb $ \targetConn -> do
+          result <- restoreLedgerArchive targetConn ":memory:" IntoEmpty envelope
+          result `shouldBe` Right ()
+          reExported <- exportLedgerArchive targetConn asOf
+          reExported.ledger `shouldBe` envelope.ledger
+
+  around withTestDb $
+    describe "Db.Maintenance.eraseAllLedgerData with a CreditCard account (T71-01)" $
+      it "erases ledger data without a foreign-key violation when a CreditCard account's payment category still has rows" $ \conn -> do
+        card <- insertAccount (wrapDbConn conn) "ICS Visa" CreditCard "" >>= expectRight
+        _tx <- insertInflow (wrapDbConn conn) card.id (fromGregorian 2026 1 5) sentinelPayee Cleared (cents 10000) Nothing >>= expectRight
+        eraseAllLedgerData conn
+        rows <- query_ conn "SELECT COUNT(*) FROM accounts"
+        rows `shouldBe` [Only (0 :: Int)]
 
   describe "Db.Maintenance.eraseAllLedgerData (GDPR right to erasure)" $
     it "leaves no trace of a sentinel IBAN or payee anywhere in the on-disk file" $

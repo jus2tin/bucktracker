@@ -442,6 +442,10 @@ assembleScenario tx (sid, nm, isBase, excl) = do
   events <- listForecastEventsForScenarioTx tx sid
   overrides <- listRuleOverridesForScenarioTx tx sid
   rates <- listAccountRatesForScenarioTx tx sid
+  archivedRows <- query (readTxConn tx) "SELECT archived_at FROM forecast_scenarios WHERE id = ?" (Only sid)
+  let archivedAt' = case archivedRows of
+        (Only a : _) -> a
+        []           -> Nothing
   pure
     ForecastScenario
       { id = sid
@@ -451,6 +455,7 @@ assembleScenario tx (sid, nm, isBase, excl) = do
       , events = events
       , ruleOverrides = overrides
       , accountRates = rates
+      , archivedAt = archivedAt'
       }
 
 -- | 'Api.Forecast''s one read-snapshot (TF1-02): a plain view record
