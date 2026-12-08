@@ -82,6 +82,7 @@ import qualified Db.Budget as Db
 import qualified Db.Category as Db
 import Db.Handle (DbConn)
 import qualified Db.PayeeRule as PayeeRule
+import qualified Db.Settings as Db
 import qualified Db.Transaction as Db
 import Db.Import
   ( CommitAction (..)
@@ -220,10 +221,11 @@ importShowFormHandler = do
 -- time.
 renderImportPageConn :: AssetManifest -> CsrfToken -> DbConn -> Maybe Text -> IO (Html ())
 renderImportPageConn manifest csrf conn err = do
+  settings <- Db.getUserSettings conn
   (accounts, txs, categories, rules) <- loadImportPageSnapshot conn
   let stripItems = buildAccountsStrip accounts txs
       content = uploadForm csrf accounts Nothing >> payeeRulesSection csrf categories accounts rules
-  pure (wrapPage manifest csrf Nothing stripItems mempty err Nothing content)
+  pure (wrapPage manifest csrf settings Nothing stripItems mempty err Nothing content)
 
 -- | Idempotent no-op on an unknown id (mirrors
 -- 'Api.Recurring.archiveRecurringHandler').
@@ -330,9 +332,10 @@ importPreviewHandler hx multipart = do
 -- up front stays accurate for every branch here.
 previewSteps :: AssetManifest -> CsrfToken -> Maybe Text -> ([Param], [File LBS.ByteString]) -> ExceptT (Html ()) AppM (Html ())
 previewSteps manifest csrf hx (params, files) = do
-  (accounts, stripItems) <- lift (withConn (\conn -> (,) <$> loadImportContext conn <*> Db.loadAccountsStripSnapshot conn))
-  let errorForm msg = wrapPage manifest csrf hx stripItems mempty msg Nothing (uploadForm csrf accounts Nothing)
-      reparseErrorPage parseErr = wrapPage manifest csrf hx stripItems mempty Nothing Nothing (uploadForm csrf accounts (Just parseErr))
+  (accounts, stripItems, settings) <-
+    lift (withConn (\conn -> (,,) <$> loadImportContext conn <*> Db.loadAccountsStripSnapshot conn <*> Db.getUserSettings conn))
+  let errorForm msg = wrapPage manifest csrf settings hx stripItems mempty msg Nothing (uploadForm csrf accounts Nothing)
+      reparseErrorPage parseErr = wrapPage manifest csrf settings hx stripItems mempty Nothing Nothing (uploadForm csrf accounts (Just parseErr))
   aid <- hoistMaybe (errorForm (Just "Choose a target account.")) (lookupParam "targetAccountId" params >>= parsePositiveAccountId)
   acc <- hoistMaybe (errorForm (Just "Choose a target account.")) (lookupAccount aid accounts)
   when (isArchived acc) (throwError (errorForm (Just "This account is archived and can no longer receive imports.")))
@@ -346,7 +349,7 @@ previewSteps manifest csrf hx (params, files) = do
       let activeCategoryIds = fromListIdSet [c.id | c <- categories]
           activeAccountIds = fromListIdSet [a.id | a <- accounts, not (isArchived a)]
           payeeDefault payee = (.action) <$> findMatchingRule activeCategoryIds activeAccountIds payee rules
-      pure (wrapPage manifest csrf hx stripItems mempty Nothing Nothing (previewTable csrf acc accounts categories payeeDefault classified))
+      pure (wrapPage manifest csrf settings hx stripItems mempty Nothing Nothing (previewTable csrf acc accounts categories payeeDefault classified))
 
 -- * POST /import/commit
 
@@ -382,9 +385,12 @@ importCommitHandler hx multipart = do
 -- that changes account balances.
 commitSteps :: AssetManifest -> CsrfToken -> Maybe Text -> ([Param], [File LBS.ByteString]) -> ExceptT (Int, Html ()) AppM (Html ())
 commitSteps manifest csrf hx (params, _files) = do
-  (accounts, categories, stripItems) <-
-    lift (withConn (\conn -> (,,) <$> loadImportContext conn <*> Db.listCategories conn <*> Db.loadAccountsStripSnapshot conn))
-  let errorForm msg = wrapPage manifest csrf hx stripItems mempty msg Nothing (uploadForm csrf accounts Nothing)
+  (accounts, categories, stripItems, settings) <-
+    lift
+      ( withConn
+          (\conn -> (,,,) <$> loadImportContext conn <*> Db.listCategories conn <*> Db.loadAccountsStripSnapshot conn <*> Db.getUserSettings conn)
+      )
+  let errorForm msg = wrapPage manifest csrf settings hx stripItems mempty msg Nothing (uploadForm csrf accounts Nothing)
       invalidSubmission = (200, errorForm (Just "Invalid import submission."))
   aid <- maybe (throwError invalidSubmission) pure (lookupParam "targetAccountId" params >>= parsePositiveAccountId)
   rowCount <- maybe (throwError invalidSubmission) pure (lookupParam "rowCount" params >>= parseIntParam)
@@ -440,6 +446,7 @@ commitSteps manifest csrf hx (params, _files) = do
         ( wrapPage
             manifest
             csrf
+            settings
             hx
             freshStripItems
             (ctaHtml <> nudgeHtml)

@@ -51,10 +51,11 @@ import Domain.Category
   , isArchivedCategory
   , isArchivedGroup
   )
+import Domain.Settings (NumberLocale, formatMoney)
 import Domain.Types (Cents, CategoryGroupId, CategoryId, YearMonth, negateCents, yearMonthToText, zeroCents)
 
--- | 'budgetContent''s 8 arguments, bundled (MOD-3b) so its own call
--- site in 'Api.Budget.renderFragment' doesn't have to line up 8
+-- | 'budgetContent''s 9 arguments, bundled (MOD-3b) so its own call
+-- site in 'Api.Budget.renderFragment' doesn't have to line up 9
 -- positional arguments by hand.
 data BudgetPageView = BudgetPageView
   { csrf           :: CsrfToken
@@ -65,18 +66,31 @@ data BudgetPageView = BudgetPageView
   , categories     :: [Category]
   , categoryMonths :: [CategoryMonth]
   , rta            :: Cents
+  , locale         :: NumberLocale
   }
 
 -- | The page\/fragment body for @\/budget@ — see
--- 'Api.Budget.renderFragment'.
+-- 'Api.Budget.renderFragment'. Every *display-only* euro figure
+-- rendered directly in this module (the RTA bar, carried-in,
+-- activity, available) goes through @locale@\/'formatMoney' rather
+-- than the plain, ungrouped 'Api.Money.centsToEuroText' every other
+-- page still uses (Track Settings SET-1 §6.1.1's concrete acceptance
+-- target is specifically @GET \/budget@) — with one deliberate
+-- exception, 'assignedCell''s own @displayText@ (SET1-01): that one
+-- also feeds the editable @assignAmount@ input's
+-- @data-initial-value@, which gets posted straight back to
+-- 'Api.Money.parseSignedEuros', so it stays on the plain formatter
+-- even here. 'Api.View.Nudge.coverDrawer''s own inline amounts are a
+-- separate, similarly deliberate exception (see its own module
+-- header), left on the plain formatter for this step.
 budgetContent :: BudgetPageView -> Html ()
 budgetContent BudgetPageView {..} = div_ [id_ "budget-content"] $ do
   errorBanner err
   successBanner successMsg
   monthNav "/budget" ym
-  rtaBar csrf ym rta
+  rtaBar locale csrf ym rta
   manageCategoriesDrawer csrf ym groups categories
-  budgetTable csrf ym groups categories categoryMonths rta
+  budgetTable locale csrf ym groups categories categoryMonths rta
 
 -- | The sticky Ready to Assign bar (Track UX Step UX-3, replacing the
 -- old static @.rta-banner@): a calm, color-and-shape-coded summary of
@@ -87,17 +101,17 @@ budgetContent BudgetPageView {..} = div_ [id_ "budget-content"] $ do
 -- empty category, can both use either button just as well), but
 -- withheld when overassigned, where the only sensible next step is
 -- reducing an assignment, not adding another one.
-rtaBar :: CsrfToken -> YearMonth -> Cents -> Html ()
-rtaBar csrf ym rta
+rtaBar :: NumberLocale -> CsrfToken -> YearMonth -> Cents -> Html ()
+rtaBar locale csrf ym rta
   | rta > zeroCents = section_ [class_ "rta-bar rta-positive", role_ "status"] $ do
-      p_ [class_ "rta-bar-label"] (toHtml ("Ready to Assign: " <> centsToEuroText rta))
+      p_ [class_ "rta-bar-label"] (toHtml ("Ready to Assign: " <> formatMoney locale rta))
       payActions
   | rta == zeroCents = section_ [class_ "rta-bar rta-zero", role_ "status"] $ do
-      p_ [class_ "rta-bar-label"] "All money assigned — Ready to Assign: €0.00 ✓"
+      p_ [class_ "rta-bar-label"] (toHtml ("All money assigned — Ready to Assign: " <> formatMoney locale rta <> " ✓"))
       payActions
   | otherwise = section_ [class_ "rta-bar rta-overassigned", role_ "alert"] $ do
       p_ [class_ "rta-bar-label"]
-        (toHtml ("Overassigned by " <> centsToEuroText (negateCents rta) <> " — reduce category assignments"))
+        (toHtml ("Overassigned by " <> formatMoney locale (negateCents rta) <> " — reduce category assignments"))
       coverOverspentActions
   where
     payActions = div_ [class_ "rta-actions"] $ do
@@ -228,8 +242,8 @@ unarchiveCategoryForm csrf ym cid =
 -- in @categoryMonths@ (built from *every* category, archived or not)
 -- so invariant 1 keeps holding over the full ledger regardless of
 -- what's currently on screen.
-budgetTable :: CsrfToken -> YearMonth -> [CategoryGroup] -> [Category] -> [CategoryMonth] -> Cents -> Html ()
-budgetTable csrf ym groups categories categoryMonths rta =
+budgetTable :: NumberLocale -> CsrfToken -> YearMonth -> [CategoryGroup] -> [Category] -> [CategoryMonth] -> Cents -> Html ()
+budgetTable locale csrf ym groups categories categoryMonths rta =
   div_ [class_ "table-wrapper", tabindex_ "0", role_ "region", ariaLabel_ "Budget categories"] $
     table_ [class_ "ledger-table"] $ do
       thead_ $
@@ -257,7 +271,7 @@ budgetTable csrf ym groups categories categoryMonths rta =
       tr_ [class_ "group-header"] $ do
         th_ [colspan_ "5"] (toHtml g.name)
         th_ (groupRowActions csrf ym g)
-      mapM_ (categoryMonthRow csrf ym catNameMap categories rta categoryMonths) rows
+      mapM_ (categoryMonthRow locale csrf ym catNameMap categories rta categoryMonths) rows
 
 isVisible :: [Category] -> CategoryMonth -> Bool
 isVisible categories cm = not (archived && allZero)
@@ -318,26 +332,26 @@ reorderDirectionText :: ReorderDirection -> Text
 reorderDirectionText MoveUp   = "up"
 reorderDirectionText MoveDown = "down"
 
-categoryMonthRow :: CsrfToken -> YearMonth -> Map CategoryId Text -> [Category] -> Cents -> [CategoryMonth] -> CategoryMonth -> Html ()
-categoryMonthRow csrf ym catNameMap categories rta categoryMonths cm = tr_ $ do
+categoryMonthRow :: NumberLocale -> CsrfToken -> YearMonth -> Map CategoryId Text -> [Category] -> Cents -> [CategoryMonth] -> CategoryMonth -> Html ()
+categoryMonthRow locale csrf ym catNameMap categories rta categoryMonths cm = tr_ $ do
   td_ (toHtml (lookupNameOrDash catNameMap cm.categoryId))
-  td_ [class_ "amount"] (toHtml (centsToEuroText cm.carriedIn))
+  td_ [class_ "amount"] (toHtml (formatMoney locale cm.carriedIn))
   td_ [class_ "amount"] (assignedCell csrf ym cm)
-  td_ [class_ "amount"] (activityCell ym cm)
-  td_ [class_ "amount"] (availableCell csrf ym categories rta categoryMonths cm)
+  td_ [class_ "amount"] (activityCell locale ym cm)
+  td_ [class_ "amount"] (availableCell locale csrf ym categories rta categoryMonths cm)
   td_ (categoryRowActions csrf ym categories cm.categoryId)
 
 -- | The "Activity" column's deep-link (Track UX Step UX-4): a non-zero
 -- figure is a shortcut straight to the register, pre-scoped to this
 -- category and month (@\/transactions?category=<id>&month=YYYY-MM@) —
 -- a zero stays plain text, since there's nothing to drill into.
-activityCell :: YearMonth -> CategoryMonth -> Html ()
-activityCell ym cm
-  | cm.activity == zeroCents = toHtml (centsToEuroText cm.activity)
+activityCell :: NumberLocale -> YearMonth -> CategoryMonth -> Html ()
+activityCell locale ym cm
+  | cm.activity == zeroCents = toHtml (formatMoney locale cm.activity)
   | otherwise =
       a_
         [class_ "activity-link", href_ ("/transactions?category=" <> categoryIdText cm.categoryId <> "&month=" <> yearMonthToText ym)]
-        (toHtml (centsToEuroText cm.activity))
+        (toHtml (formatMoney locale cm.activity))
 
 -- | The "Available" column: @.avail-neg@\/@.avail-zero@\/@.avail-pos@
 -- (Track UX Step UX-4\/UX-5) tell the three states apart at a glance;
@@ -348,13 +362,13 @@ activityCell ym cm
 -- 'categoryRowActions'): 'Domain.Budget.planMoveMoney''s target must be
 -- active, so a click there could only ever come back as
 -- 'Domain.Error.ArchivedCategory'.
-availableCell :: CsrfToken -> YearMonth -> [Category] -> Cents -> [CategoryMonth] -> CategoryMonth -> Html ()
-availableCell csrf ym categories rta categoryMonths cm
+availableCell :: NumberLocale -> CsrfToken -> YearMonth -> [Category] -> Cents -> [CategoryMonth] -> CategoryMonth -> Html ()
+availableCell locale csrf ym categories rta categoryMonths cm
   | avail < zeroCents = do
-      span_ [class_ "avail-pill avail-neg"] (toHtml (centsToEuroText avail))
+      span_ [class_ "avail-pill avail-neg"] (toHtml (formatMoney locale avail))
       unless archived (coverDrawer True csrf ym "" categories rta categoryMonths cm.categoryId (negateCents avail))
-  | avail == zeroCents = span_ [class_ "avail-pill avail-zero"] (toHtml (centsToEuroText avail))
-  | otherwise = span_ [class_ "avail-pill avail-pos"] (toHtml (centsToEuroText avail))
+  | avail == zeroCents = span_ [class_ "avail-pill avail-zero"] (toHtml (formatMoney locale avail))
+  | otherwise = span_ [class_ "avail-pill avail-pos"] (toHtml (formatMoney locale avail))
   where
     avail = available cm
     archived = maybe False isArchivedCategory (find ((== cm.categoryId) . (.id)) categories)
@@ -428,7 +442,7 @@ archiveCategoryButton csrf ym cid =
 -- passed via @data-initial-value@ instead, read by the component's own
 -- @init()@ (matching 'Api.View.Accounts.reconcileForm'\/@reconcileCalc@)
 -- — never interpolate a dynamic string into an @x-*@ attribute. Only
--- 'Api.Money.centsToEuroText' ever reaches @displayText@ here, so
+-- 'Domain.Settings.formatMoney' ever reaches @displayText@ here, so
 -- nothing in it actually needed escaping yet, but the *pattern* of
 -- building an @x-data@ expression by string-pasting server data is
 -- itself the bug: the Alpine CSP build parses whatever ends up inside
@@ -470,6 +484,16 @@ assignedCell csrf ym cm =
         , xOn_ "keydown.arrow-up.prevent" "moveRow(-1)"
         ]
   where
+    -- | Deliberately plain, ungrouped 'Api.Money.centsToEuroText'
+    -- (SET1-01), not 'formatMoney locale': this is also what
+    -- @data-initial-value@ feeds the editable @assignAmount@ input's
+    -- own Alpine state (see 'dataInitialValue_' below), which gets
+    -- posted straight back to @\/budget\/assign@'s
+    -- 'Api.Money.parseSignedEuros' — a locale-grouped thousands
+    -- separator there (@"1,200.00"@\/@"1.200,00"@) turns into 3
+    -- dot-separated parts after comma\/dot normalization and fails to
+    -- parse. Every other, display-only cell on this page still uses
+    -- 'formatMoney locale'.
     displayText = centsToEuroText cm.assigned
 
 -- | @data-initial-value@ — see the AUDIT-06.1 note on 'assignedCell'.

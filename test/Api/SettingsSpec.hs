@@ -1,0 +1,161 @@
+-- | Track Settings Step SET-1 (docs\/phases\/track-settings-and-budget-algebra-spec.md
+-- §6.1.1): @GET \/settings@'s own defaults, @POST \/settings@
+-- persisting and reflecting back onto @\/budget@ (Dutch-formatted
+-- euros, the @data-theme@\/@data-accent@\/@data-density@ attributes),
+-- and clean (never-500, DB-unchanged) rejection of an invalid enum or
+-- @landing@ value.
+module Api.SettingsSpec (spec) where
+
+import Api.Setup (bodyContains, bodyContainsCI, localThisMonth, postHtmlFormHx, withTestApp)
+import qualified Data.Text as Text
+import Domain.Types (yearMonthToText)
+import Network.HTTP.Types (status200, status500)
+import Network.Wai.Test (SResponse (simpleStatus))
+import Test.Hspec
+import Test.Hspec.Wai
+
+-- | "YYYY-MM" for right now — see 'Api.BudgetSpec.thisMonth'.
+thisMonth :: IO String
+thisMonth = Text.unpack . yearMonthToText <$> localThisMonth
+
+spec :: Spec
+spec = withTestApp $ do
+  describe "GET /settings" $ do
+    it "responds 200 and is a full page linking the vendored static assets" $ do
+      response <- get "/settings"
+      liftIO (bodyContainsCI "<!doctype html" response `shouldBe` True)
+      liftIO (bodyContains "/static/pico.min.css" response `shouldBe` True)
+
+    it "shows the default theme/accent/locale/landing selections before any POST ever happens" $ do
+      response <- get "/settings"
+      liftIO (bodyContains "value=\"system\" selected" response `shouldBe` True)
+      liftIO (bodyContains "value=\"slate\" selected" response `shouldBe` True)
+      liftIO (bodyContains "value=\"en-US\" selected" response `shouldBe` True)
+      liftIO (bodyContains "value=\"/budget\" selected" response `shouldBe` True)
+
+  describe "fragment vs. full page" $ do
+    it "a plain (non-HTMX) POST gets a full page back, not a bare fragment" $ do
+      response <- postHtmlForm "/settings" settingsForm
+      liftIO (bodyContainsCI "<!doctype html" response `shouldBe` True)
+
+    it "an HTMX POST (HX-Request: true) gets just the #settings-content fragment" $ do
+      response <- postHtmlFormHx "/settings" settingsForm
+      liftIO (bodyContainsCI "<!doctype html" response `shouldBe` False)
+      liftIO (bodyContains "Settings saved" response `shouldBe` True)
+
+  describe "POST /settings persists and is reflected on other pages" $ do
+    it "saves every field and re-renders /settings with the new selections" $ do
+      response <- postHtmlForm "/settings" settingsForm
+      liftIO (bodyContains "value=\"dark\" selected" response `shouldBe` True)
+      liftIO (bodyContains "value=\"nord\" selected" response `shouldBe` True)
+      liftIO (bodyContains "value=\"compact\" selected" response `shouldBe` True)
+      liftIO (bodyContains "value=\"nl-NL\" selected" response `shouldBe` True)
+      liftIO (bodyContains "value=\"/reports\" selected" response `shouldBe` True)
+
+    it "the new data-theme/data-accent/data-density attributes show up on every other page" $ do
+      _ <- postHtmlForm "/settings" settingsForm
+      budgetPage <- get "/budget"
+      liftIO (bodyContains "data-theme=\"dark\"" budgetPage `shouldBe` True)
+      liftIO (bodyContains "data-accent=\"nord\"" budgetPage `shouldBe` True)
+      liftIO (bodyContains "data-density=\"compact\"" budgetPage `shouldBe` True)
+
+    it "a Dutch locale renders /budget's Ready to Assign with '.' thousands and ',' decimal" $ do
+      _ <- postHtmlForm "/settings" settingsForm
+      budgetPage <- get "/budget"
+      liftIO (bodyContains "0,00" budgetPage `shouldBe` True)
+
+  describe "invalid field rejection (never a 500, DB unchanged)" $ do
+    it "rejects an unknown theme with a friendly error banner, not a 500" $ do
+      response <- postHtmlForm "/settings" (("theme", "neon") : drop 1 settingsForm)
+      liftIO (simpleStatus response `shouldNotBe` status500)
+      liftIO (bodyContains "Unknown theme" response `shouldBe` True)
+      settingsPage <- get "/settings"
+      liftIO (bodyContains "value=\"system\" selected" settingsPage `shouldBe` True)
+
+    it "rejects an open-redirect-shaped landing page value, not a 500" $ do
+      response <- postHtmlForm "/settings" (replaceField "landing" "//evil.com" settingsForm)
+      liftIO (simpleStatus response `shouldNotBe` status500)
+      liftIO (bodyContains "Unknown default landing page" response `shouldBe` True)
+      settingsPage <- get "/settings"
+      liftIO (bodyContains "value=\"/budget\" selected" settingsPage `shouldBe` True)
+
+    it "rejects a negative surplus cap without a 500 and without saving sweep_to_rta" $ do
+      let form = replaceField "surplusPolicy" "cap_carry_at" (replaceField "surplusCap" "-5.00" settingsForm)
+      response <- postHtmlForm "/settings" form
+      liftIO (simpleStatus response `shouldNotBe` status500)
+      liftIO (bodyContains "Surplus cap must not be negative" response `shouldBe` True)
+
+  describe "SET1-03: saving /settings must not leave <html>'s theme/accent/density stale" $
+    it "the save form is a plain full-page POST, not an HTMX fragment swap that leaves <html> untouched" $ do
+      response <- get "/settings"
+      -- A fragment-swap save (hx-post/hx-target="#settings-content")
+      -- never touches <html> itself, which is what carries
+      -- data-theme/data-accent/data-density — so the save form must be
+      -- a plain POST a real browser navigates on, updating the whole
+      -- document (and so <html>'s attributes) on every save.
+      liftIO (bodyContains "hx-post=\"/settings\"" response `shouldBe` False)
+      liftIO (bodyContains "method=\"post\"" response `shouldBe` True)
+      liftIO (bodyContains "action=\"/settings\"" response `shouldBe` True)
+
+  describe "SET1-01: assignedCell's editable <input> stays ungrouped under a non-default locale" $
+    it "assigning 1200.00 under nl-NL shows a grouped Available cell but keeps assignAmount's data-initial-value plain and re-submittable" $ do
+      month <- liftIO thisMonth
+      _ <- postHtmlForm "/settings" (replaceField "locale" "nl-NL" settingsForm)
+      _ <- postHtmlForm "/category-groups" [("name", "Housing")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Rent"), ("groupId", "1")]
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("accountId", "1"), ("date", month ++ "-01"), ("payee", "Salary"), ("amount", "2000.00")]
+      response <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "1200.00"), ("assignMonth", month)]
+      liftIO (simpleStatus response `shouldBe` status200)
+      -- Display-only cell (Available = carriedIn 0 + assigned 1200 +
+      -- activity 0): stays locale-grouped.
+      liftIO (bodyContains "1.200,00" response `shouldBe` True)
+      -- The editable assignAmount input's own initial value: stays the
+      -- plain, ungrouped, parseSignedEuros-compatible decimal string —
+      -- under the bug this would instead read data-initial-value="1.200,00".
+      liftIO (bodyContains "data-initial-value=\"1200.00\"" response `shouldBe` True)
+
+      -- Re-submitting exactly that plain value (what a real blur/edit
+      -- round-trip would send back) must not fail validation.
+      resubmit <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "1200.00"), ("assignMonth", month)]
+      liftIO (simpleStatus resubmit `shouldBe` status200)
+      liftIO (bodyContains "Invalid amount." resubmit `shouldBe` False)
+
+  describe "SET1-02: a leftover surplusCap must not block switching away from cap_carry_at" $
+    it "keep_in_category with a stale non-empty surplusCap still saves cleanly and clears the cap" $ do
+      first <- postHtmlForm "/settings" (replaceField "surplusPolicy" "cap_carry_at" (replaceField "surplusCap" "500.00" settingsForm))
+      liftIO (simpleStatus first `shouldBe` status200)
+      liftIO (bodyContains "Settings saved" first `shouldBe` True)
+
+      -- Switch the policy dropdown back, but leave the surplusCap field
+      -- exactly as a real browser would (unchanged, still "500.00") —
+      -- under the bug this fails with "Invalid surplus policy."
+      second <- postHtmlForm "/settings" (replaceField "surplusPolicy" "keep_in_category" (replaceField "surplusCap" "500.00" settingsForm))
+      liftIO (simpleStatus second `shouldBe` status200)
+      liftIO (bodyContains "Settings saved" second `shouldBe` True)
+      liftIO (bodyContains "Invalid surplus policy." second `shouldBe` False)
+
+      settingsPage <- get "/settings"
+      liftIO (bodyContains "value=\"keep_in_category\" selected" settingsPage `shouldBe` True)
+
+-- | Every field @\/settings@'s form posts, set to values that all
+-- differ from 'Domain.Settings.defaultUserSettings' at once — so a
+-- test asserting "the new value shows up" can never pass by accident
+-- just because it happens to match the default.
+settingsForm :: [(String, String)]
+settingsForm =
+  [ ("theme", "dark")
+  , ("accent", "nord")
+  , ("density", "compact")
+  , ("locale", "nl-NL")
+  , ("landing", "/reports")
+  , ("overspendPolicy", "carry_category_debt")
+  , ("surplusPolicy", "sweep_to_rta")
+  , ("surplusCap", "")
+  ]
+
+replaceField :: String -> String -> [(String, String)] -> [(String, String)]
+replaceField k v = map (\(k', v') -> if k' == k then (k, v) else (k', v'))

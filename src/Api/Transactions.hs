@@ -54,6 +54,7 @@ import Api.Money (parseNonZeroSignedEuros, parsePositiveEuros, parseSignedEuros)
 import qualified Db.Account as Db
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
+import qualified Db.Settings as Db
 import qualified Db.Transaction as Db
 import Api.Nudge (overspendingBannerFor)
 import Api.Transactions.Form (NewInflowForm (..), NewSpendingForm (..), NewTransferForm (..))
@@ -680,6 +681,7 @@ renderFragmentWithCta :: Maybe Text -> YearMonth -> TransactionFilter -> Maybe T
 renderFragmentWithCta hx ym filters err outcomeCta = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
+  settings <- db Db.getUserSettings
   today <- localToday
   (accounts, _groups, categories, budgets, allTxs) <- db (`Db.loadBudgetHistory` ym)
   let stripItems = buildAccountsStrip accounts allTxs
@@ -702,6 +704,7 @@ renderFragmentWithCta hx ym filters err outcomeCta = do
     ( pageOrFragmentWithStrip
         manifest
         csrf
+        settings
         hx
         "Transactions"
         stripItems

@@ -31,6 +31,7 @@ import Api.Monad (AppM, askAssetManifest, askCsrfToken, db, withConnEnv)
 import Api.View.Common (pageWithStrip)
 import Api.View.Export (exportContent)
 import qualified Db.Export as Db
+import qualified Db.Settings as Db
 import Domain.Account (buildAccountsStrip)
 import Domain.Export
   ( LedgerExport
@@ -81,9 +82,10 @@ exportShowFormHandler :: AppM (Html ())
 exportShowFormHandler = withConnEnv $ do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
+  settings <- db Db.getUserSettings
   snapshot <- db Db.loadExportSnapshot
   let stripItems = buildAccountsStrip snapshot.accounts snapshot.transactions
-  pure (pageWithStrip manifest csrf "Export" stripItems exportContent)
+  pure (pageWithStrip manifest csrf settings "Export" stripItems exportContent)
 
 exportLedgerCsvHandler :: AppM (Headers '[Header "Content-Disposition" Text] Text)
 exportLedgerCsvHandler = withConnEnv $ do

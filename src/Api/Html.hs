@@ -46,11 +46,17 @@ import Lucid.Base (makeAttribute)
 
 import Api.Assets (AssetManifest, assetUrl)
 import Api.Middleware (CsrfToken (CsrfToken))
+import Domain.Settings
+  ( ThemeMode (ThemeDark, ThemeLight, ThemeSystem)
+  , UserSettings (..)
+  , accentPaletteToText
+  , uiDensityToText
+  )
 
 -- | Every page's full HTML shell, with an empty Accounts Strip slot —
 -- see 'pageShell'.
-page :: AssetManifest -> CsrfToken -> Text -> Html () -> Html ()
-page manifest csrf title = pageShell manifest csrf title mempty
+page :: AssetManifest -> CsrfToken -> UserSettings -> Text -> Html () -> Html ()
+page manifest csrf settings title = pageShell manifest csrf settings title mempty
 
 -- | 'page', generalized with an extra slot between the header\/nav and
 -- @\<main\>@ for the persistent Accounts Strip (Track UX Step UX-2,
@@ -64,8 +70,8 @@ page manifest csrf title = pageShell manifest csrf title mempty
 -- an import cycle. 'Api.View.Common.pageWithStrip'\/'pageOrFragmentWithStrip'
 -- are what actually fill this slot in for every page that renders the
 -- strip.
-pageShell :: AssetManifest -> CsrfToken -> Text -> Html () -> Html () -> Html ()
-pageShell manifest (CsrfToken tok) title stripHtml content = doctypehtml_ $ do
+pageShell :: AssetManifest -> CsrfToken -> UserSettings -> Text -> Html () -> Html () -> Html ()
+pageShell manifest (CsrfToken tok) settings title stripHtml content = doctype_ <> html_ htmlAttrs (do
   head_ $ do
     meta_ [charset_ "utf-8"]
     meta_ [name_ "viewport", content_ "width=device-width, initial-scale=1"]
@@ -128,9 +134,18 @@ pageShell manifest (CsrfToken tok) title stripHtml content = doctypehtml_ $ do
     stripHtml
     main_ [class_ "container"] content
     globalTxDialog
-    commandPaletteDialog
+    commandPaletteDialog)
   where
     asset = assetUrl manifest
+    -- @data-theme@ only for 'ThemeLight'\/'ThemeDark' — 'ThemeSystem'
+    -- omits it entirely, so Pico CSS v2's own @light-dark()@ support
+    -- keeps following @prefers-color-scheme@ (§2.2).
+    htmlAttrs =
+      [dataAccent_ (accentPaletteToText settings.accentPalette), dataDensity_ (uiDensityToText settings.uiDensity)]
+        ++ case settings.themeMode of
+          ThemeSystem -> []
+          ThemeLight -> [dataTheme_ "light"]
+          ThemeDark -> [dataTheme_ "dark"]
 
 -- | One top-level nav link, marked @aria-current="page"@ when @title@
 -- (the page currently being rendered, see 'pageShell') is this link's
@@ -162,6 +177,7 @@ navMoreMenu title =
       li_ (toolsNavLink title "Import" "/import" "Import")
       li_ (toolsNavLink title "Export" "/export" "Export")
       li_ (toolsNavLink title "Accounts" "/accounts" "Accounts & Backups")
+      li_ (toolsNavLink title "Settings" "/settings" "Settings")
   where
     dropdownClasses
       | title `elem` toolsTitles = "dropdown nav-more nav-more-active"
@@ -177,7 +193,7 @@ toolsNavLink currentTitle matchTitle href label
   | otherwise = a_ [href_ href] (toHtml label)
 
 toolsTitles :: [Text]
-toolsTitles = ["Recurring", "Import", "Export", "Accounts"]
+toolsTitles = ["Recurring", "Import", "Export", "Accounts", "Settings"]
 
 -- | Opens 'globalTxDialog' via @static\/app.js@, which reads this
 -- button's own @data-quick-add-url@ rather than a hardcoded path.
@@ -262,9 +278,9 @@ commandPaletteDialog =
 -- have to duplicate that branch (and can't accidentally always return
 -- a full page into an @hx-swap="morph:outerHTML"@ target, which is
 -- what happened before — see ARCHITECTURE.md "Request lifecycle").
-pageOrFragment :: AssetManifest -> CsrfToken -> Maybe Text -> Text -> Html () -> Html ()
-pageOrFragment _        _    (Just "true") _     content = content
-pageOrFragment manifest csrf _             title content = page manifest csrf title content
+pageOrFragment :: AssetManifest -> CsrfToken -> UserSettings -> Maybe Text -> Text -> Html () -> Html ()
+pageOrFragment _        _    _        (Just "true") _     content = content
+pageOrFragment manifest csrf settings _             title content = page manifest csrf settings title content
 
 -- | Every mutating @POST \<form\>@ in Bucktracker goes through
 -- 'csrfForm_' rather than bare 'Lucid.form_' so non-JS
@@ -409,6 +425,24 @@ dataQuickAddUrl_ = makeAttribute "data-quick-add-url"
 -- needing its own inline handler.
 dataCloseDialog_ :: Text -> Attribute
 dataCloseDialog_ = makeAttribute "data-close-dialog"
+
+-- | @data-theme="light"\/"dark"@ on @\<html\>@ (Track Settings SET-1
+-- §2.2) — Pico CSS v2's own, built-in dark-mode hook; 'pageShell' only
+-- ever emits this for 'Domain.Settings.ThemeLight'\/'ThemeDark',
+-- never 'Domain.Settings.ThemeSystem'.
+dataTheme_ :: Text -> Attribute
+dataTheme_ = makeAttribute "data-theme"
+
+-- | @data-accent="..."@ on @\<html\>@ — matched by one
+-- @[data-accent="..."]@ rule per 'Domain.Settings.AccentPalette' in
+-- @frontend\/css\/themes.css@.
+dataAccent_ :: Text -> Attribute
+dataAccent_ = makeAttribute "data-accent"
+
+-- | @data-density="comfortable"\/"compact"@ on @\<html\>@ — matched by
+-- @frontend\/css\/themes.css@'s own @[data-density="compact"]@ rule.
+dataDensity_ :: Text -> Attribute
+dataDensity_ = makeAttribute "data-density"
 
 -- | @popovertarget="<id>"@ on a @\<button\>@ (MOD-4b §3.2) — pairs
 -- with a @\<div popover="auto" id="<id>"\>@ elsewhere on the page

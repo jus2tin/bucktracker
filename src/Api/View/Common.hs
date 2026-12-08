@@ -71,6 +71,7 @@ import Api.Html
 import Api.Middleware (CsrfToken)
 import Api.Money (centsToEuroText)
 import Db.Transaction (AccountStripItem (..))
+import Domain.Settings (UserSettings)
 import Domain.Account (Account)
 import qualified Domain.Account as Account (isArchived, isOnBudget)
 import Domain.Category (Category, CategoryGroup)
@@ -158,8 +159,8 @@ tableWrapper label =
 -- between the header\/nav and @\<main\>@ — every full-page load on
 -- @\/budget@\/@\/transactions@\/@\/reports@\/@\/accounts@\/@\/recurring@\/
 -- @\/import@ goes through this instead of 'Api.Html.page' directly.
-pageWithStrip :: AssetManifest -> CsrfToken -> Text -> [AccountStripItem] -> Html () -> Html ()
-pageWithStrip manifest csrf title items = pageShell manifest csrf title (accountsStripAside False csrf items)
+pageWithStrip :: AssetManifest -> CsrfToken -> UserSettings -> Text -> [AccountStripItem] -> Html () -> Html ()
+pageWithStrip manifest csrf settings title items = pageShell manifest csrf settings title (accountsStripAside False csrf items)
 
 -- | Like 'Api.Html.pageOrFragment', but for a page that also carries
 -- the Accounts Strip: a full (non-HTMX) load gets 'pageWithStrip';
@@ -168,9 +169,9 @@ pageWithStrip manifest csrf title items = pageShell manifest csrf title (account
 -- from @\/accounts\/*@\/@\/transactions\/*@\/@\/import\/commit@ keeps
 -- @#accounts-strip@ in sync without that strip ever being the
 -- triggering form's own @hx-target@.
-pageOrFragmentWithStrip :: AssetManifest -> CsrfToken -> Maybe Text -> Text -> [AccountStripItem] -> Html () -> Html ()
-pageOrFragmentWithStrip _        csrf (Just "true") _     items content = content <> accountsStripAside True csrf items
-pageOrFragmentWithStrip manifest csrf _             title items content = pageWithStrip manifest csrf title items content
+pageOrFragmentWithStrip :: AssetManifest -> CsrfToken -> UserSettings -> Maybe Text -> Text -> [AccountStripItem] -> Html () -> Html ()
+pageOrFragmentWithStrip _        csrf _        (Just "true") _     items content = content <> accountsStripAside True csrf items
+pageOrFragmentWithStrip manifest csrf settings _             title items content = pageWithStrip manifest csrf settings title items content
 
 -- | The @\<aside id="accounts-strip"\>@ itself — every active (and
 -- every archived-but-still-non-zero, per 'Db.Transaction.loadAccountsStripSnapshot')

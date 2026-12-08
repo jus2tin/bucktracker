@@ -33,6 +33,7 @@ import Api.Money (centsToEuroText, parseSignedEuros)
 import Api.View.Accounts (accountsContent)
 import Api.View.Common (accountsStripAsideWithBanner, pageOrFragmentWithStrip)
 import qualified Db.Account as Db
+import qualified Db.Settings as Db
 import qualified Db.Transaction as Db
 import Domain.Account (buildAccountsStrip)
 import Domain.Error (DomainError (EmptyName))
@@ -237,9 +238,10 @@ renderFragment hx returnToSel err successMsg = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
   canBackUp <- isJust <$> askCreateBackup
+  settings <- db Db.getUserSettings
   (accounts, txs) <- db Db.loadAccountsSnapshot
   let stripItems = buildAccountsStrip accounts txs
   pure $ case (hx, returnToSel) of
     (Just "true", Just "accounts-strip") ->
       accountsStripAsideWithBanner False csrf err successMsg stripItems
-    _ -> pageOrFragmentWithStrip manifest csrf hx "Accounts" stripItems (accountsContent csrf err successMsg canBackUp accounts txs)
+    _ -> pageOrFragmentWithStrip manifest csrf settings hx "Accounts" stripItems (accountsContent csrf err successMsg canBackUp accounts txs)

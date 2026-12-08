@@ -129,7 +129,11 @@ mainSpec = do
       liftIO (bodyContains "Funded 1 categories for 2026-11." afterFund `shouldBe` True)
 
       budgetAfterFirst <- get "/budget?month=2026-11"
-      liftIO (bodyContains "1000.00" budgetAfterFirst `shouldBe` True)
+      -- Track Settings SET-1: /budget's own amounts go through
+      -- 'Domain.Settings.formatMoney' (default locale en-US), which
+      -- groups thousands — unlike /recurring's plain, ungrouped
+      -- 'Api.Money.centsToEuroText' above.
+      liftIO (bodyContains "1,000.00" budgetAfterFirst `shouldBe` True)
 
       -- A second click is a no-op: nothing left to fund, and the
       -- budget page (in particular Ready to Assign) is byte-identical.
@@ -170,11 +174,13 @@ mainSpec = do
       liftIO (lookup hLocation (simpleHeaders fundResp) `shouldBe` Just "/recurring?month=2026-11&funded=2")
 
       budgetAfter <- get "/budget?month=2026-11"
-      liftIO (bodyContains "1000.00" budgetAfter `shouldBe` True)
+      -- Track Settings SET-1: /budget groups thousands (default locale
+      -- en-US) — see the same note on the single-rule test above.
+      liftIO (bodyContains "1,000.00" budgetAfter `shouldBe` True)
       liftIO (bodyContains "500.00" budgetAfter `shouldBe` True)
       -- budgetBalancesAccounts (Invariant 1): 3000.00 inflow - 1000.00
       -- - 500.00 assigned leaves exactly 1500.00 Ready to Assign.
-      liftIO (bodyContains "Ready to Assign: 1500.00" budgetAfter `shouldBe` True)
+      liftIO (bodyContains "Ready to Assign: 1,500.00" budgetAfter `shouldBe` True)
 
   describe "POST /recurring targeting an archived category (AUDIT-35)" $
     it "is rejected with a 400 and a clear error banner" $ do

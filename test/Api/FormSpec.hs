@@ -24,6 +24,7 @@ import Web.HttpApiData (FromHttpApiData (parseUrlPiece), ToHttpApiData (toUrlPie
 
 import Api.Form
 import Domain.Gen (genYearMonth)
+import Domain.Settings (AccentPalette, DefaultLanding, NumberLocale, ThemeMode, UiDensity)
 import Domain.Types
 import Test.Hspec
 import Test.QuickCheck
@@ -76,6 +77,11 @@ spec = do
     it "ForecastEventId" $ property $ forAll genNonNegativeInt64 $ roundTrips . ForecastEventId
     it "PayeeRuleId" $ property $ forAll genNonNegativeInt64 $ roundTrips . PayeeRuleId
     it "YearMonth" $ property $ forAll genYearMonth roundTrips
+    it "ThemeMode" $ property $ \m -> roundTrips (m :: ThemeMode)
+    it "AccentPalette" $ property $ \p -> roundTrips (p :: AccentPalette)
+    it "UiDensity" $ property $ \d -> roundTrips (d :: UiDensity)
+    it "NumberLocale" $ property $ \l -> roundTrips (l :: NumberLocale)
+    it "DefaultLanding" $ property $ \l -> roundTrips (l :: DefaultLanding)
 
     it "a negative AccountId does not round-trip (decimal parsing never accepts a leading '-')" $
       property $ \(Positive i :: Positive Int64) -> isLeft (parseUrlPiece (toUrlPiece (AccountId (negate i))) :: Either Text AccountId)
@@ -103,6 +109,16 @@ spec = do
       (parseUrlPiece "not-a-month" :: Either Text YearMonth) `shouldBe` Left "invalid YearMonth (expected YYYY-MM)"
     it "YearMonth rejects a month outside [1,12]" $
       parseYearMonth "2026-13" `shouldBe` Nothing
+    it "ThemeMode rejects garbage" $
+      property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid theme mode" :: Either Text ThemeMode)
+    it "AccentPalette rejects garbage" $
+      property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid accent palette" :: Either Text AccentPalette)
+    it "UiDensity rejects garbage" $
+      property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid density" :: Either Text UiDensity)
+    it "NumberLocale rejects garbage" $
+      property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid locale" :: Either Text NumberLocale)
+    it "DefaultLanding rejects garbage" $
+      property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid default landing page" :: Either Text DefaultLanding)
 
   describe "parsePositiveAccountId" $ do
     it "round-trips every positive Int64" $

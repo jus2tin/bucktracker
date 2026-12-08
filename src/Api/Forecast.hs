@@ -52,6 +52,7 @@ import Api.Money (parsePercentToBasisPoints, parsePositiveEuros)
 import Api.View.Common (pageOrFragmentWithStrip)
 import Api.View.Forecast (ForecastPageView (..), forecastContent)
 import qualified Db.Forecast as Db
+import qualified Db.Settings as Db
 import Domain.Account (buildAccountsStrip)
 import Domain.Parse (parseIsoDashedDate, parseStrictInt)
 import Domain.Projection
@@ -202,6 +203,7 @@ renderPage :: Maybe Text -> Day -> Maybe ScenarioId -> Maybe ScenarioId -> Maybe
 renderPage hx today scenarioParam compareParam horizonParam err = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
+  settings <- db Db.getUserSettings
   snap0 <- db (`Db.loadForecastSnapshot` dayToYearMonth today)
   (baseId, snap) <- case find (.isBaseline) snap0.scenarios of
     Just baseline -> pure (baseline.id, snap0)
@@ -215,7 +217,7 @@ renderPage hx today scenarioParam compareParam horizonParam err = do
       project = projectScenario today horizon snap.accounts snap.categories snap.assignments snap.transactions snap.rules
   case resolveScenario scenarioParam baseId scenarios of
     Nothing ->
-      pure (pageOrFragmentWithStrip manifest csrf hx "Forecast" stripItems (errorBanner (Just "No forecast scenario available.")))
+      pure (pageOrFragmentWithStrip manifest csrf settings hx "Forecast" stripItems (errorBanner (Just "No forecast scenario available.")))
     Just viewed -> do
       let world = project viewed
           mCompareWorld = do
@@ -225,7 +227,7 @@ renderPage hx today scenarioParam compareParam horizonParam err = do
           diff = (\(_, cw) -> compareScenarios world cw) <$> mCompareWorld
           actualNetWorth = buildNetWorthSeries snap.accounts (trailingMonths today) snap.transactions
       pure
-        ( pageOrFragmentWithStrip manifest csrf hx "Forecast" stripItems
+        ( pageOrFragmentWithStrip manifest csrf settings hx "Forecast" stripItems
             ( forecastContent
                 ForecastPageView
                   { csrf = csrf

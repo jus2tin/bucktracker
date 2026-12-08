@@ -200,4 +200,14 @@ data DomainError
     -- a payee rule's transfer target instead of a recurring rule's
     -- category target.
     ArchivedTargetAccount
+  | -- | Track Settings SET-1's 'Domain.Settings.mkSurplusPolicy' got a
+    -- @(tag, cap)@ pair migration @0009_user_settings.sql@'s own
+    -- @CHECK@ already rules out — an unknown tag, a @cap_carry_at@ tag
+    -- with no cap, or a non-@cap_carry_at@ tag carrying a stray one.
+    InvalidSurplusPolicy
+  | -- | 'Domain.Settings.mkSurplusPolicy' rejected a @cap_carry_at@
+    -- cap below 'Domain.Types.zeroCents' (the spec's §3.1 "cap >=
+    -- zeroCents" guard, enforced here so Step SET-2's rollover algebra
+    -- never has to clamp a negative cap itself).
+    SurplusCapMustBeNonNegative
   deriving stock (Eq, Show)

@@ -56,6 +56,7 @@ import Domain.Report
   , buildNetWorthSeries
   , buildSpendingBreakdown
   )
+import Domain.Settings (NumberLocale (LocaleEnUs))
 import Domain.Transaction (Transaction)
 import Domain.Types (ImportHash (ImportHash), YearMonth, centsValue)
 import Lucid (renderBS)
@@ -317,6 +318,7 @@ loadAndRenderBudget pool ym = withDbConn pool $ \conn -> do
           , categories = categories
           , categoryMonths = viewedBudget.categoryMonths
           , rta = viewedBudget.readyToAssign
+          , locale = LocaleEnUs
           }
   pure (renderBS (budgetContent view))
 
