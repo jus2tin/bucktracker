@@ -8,7 +8,7 @@ module Api.View.Settings
 import Data.Text (Text)
 import Lucid
 
-import Api.Html (csrfForm_, errorBanner, hxPost_, hxSwap_, hxTarget_, inputmode_, successBanner)
+import Api.Html (csrfForm_, errorBanner, inputmode_, successBanner)
 import Api.Middleware (CsrfToken)
 import Api.Money (centsToEuroText)
 import Domain.Settings
@@ -29,14 +29,16 @@ settingsContent csrf settings err successMsg = div_ [id_ "settings-content"] $ d
   errorBanner err
   successBanner successMsg
   h1_ "Settings"
+  -- SET1-03: a plain full-page POST, deliberately *not* an HTMX
+  -- fragment swap (unlike every other mutating form on this page) —
+  -- <html> itself (which carries data-theme/data-accent/data-density,
+  -- see 'Api.Html.pageShell') sits outside #settings-content, so a
+  -- fragment-only swap would leave the page showing the old
+  -- theme/accent/density until a manual reload. A real full navigation
+  -- re-renders the whole document, <html> attributes included.
   csrfForm_
     csrf
-    [ method_ "post"
-    , action_ "/settings"
-    , hxPost_ "/settings"
-    , hxTarget_ "#settings-content"
-    , hxSwap_ "morph:outerHTML"
-    ]
+    [method_ "post", action_ "/settings"]
     $ do
       fieldset_ $ do
         legend_ "Appearance"

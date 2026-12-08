@@ -40,6 +40,7 @@ import Api.Html
   , xText_
   )
 import Api.Middleware (CsrfToken)
+import Api.Money (centsToEuroText)
 import Api.View.Common (categoryGroupIdText, categoryIdText, categoryNameMap, groupNameMap, lookupNameOrDash, monthNav)
 import Api.View.Nudge (coverDrawer)
 import Domain.Budget (CategoryMonth (..), available)
@@ -69,14 +70,19 @@ data BudgetPageView = BudgetPageView
   }
 
 -- | The page\/fragment body for @\/budget@ — see
--- 'Api.Budget.renderFragment'. Every euro figure rendered directly in
--- this module (the RTA bar, and every table cell below) goes through
--- @locale@\/'formatMoney' rather than the plain, ungrouped
--- 'Api.Money.centsToEuroText' every other page still uses (Track
--- Settings SET-1 §6.1.1's concrete acceptance target is specifically
--- @GET \/budget@) — 'Api.View.Nudge.coverDrawer''s own inline amounts
--- are a deliberate, documented exception (see its own module header),
--- left on the plain formatter for this step.
+-- 'Api.Budget.renderFragment'. Every *display-only* euro figure
+-- rendered directly in this module (the RTA bar, carried-in,
+-- activity, available) goes through @locale@\/'formatMoney' rather
+-- than the plain, ungrouped 'Api.Money.centsToEuroText' every other
+-- page still uses (Track Settings SET-1 §6.1.1's concrete acceptance
+-- target is specifically @GET \/budget@) — with one deliberate
+-- exception, 'assignedCell''s own @displayText@ (SET1-01): that one
+-- also feeds the editable @assignAmount@ input's
+-- @data-initial-value@, which gets posted straight back to
+-- 'Api.Money.parseSignedEuros', so it stays on the plain formatter
+-- even here. 'Api.View.Nudge.coverDrawer''s own inline amounts are a
+-- separate, similarly deliberate exception (see its own module
+-- header), left on the plain formatter for this step.
 budgetContent :: BudgetPageView -> Html ()
 budgetContent BudgetPageView {..} = div_ [id_ "budget-content"] $ do
   errorBanner err
@@ -330,7 +336,7 @@ categoryMonthRow :: NumberLocale -> CsrfToken -> YearMonth -> Map CategoryId Tex
 categoryMonthRow locale csrf ym catNameMap categories rta categoryMonths cm = tr_ $ do
   td_ (toHtml (lookupNameOrDash catNameMap cm.categoryId))
   td_ [class_ "amount"] (toHtml (formatMoney locale cm.carriedIn))
-  td_ [class_ "amount"] (assignedCell locale csrf ym cm)
+  td_ [class_ "amount"] (assignedCell csrf ym cm)
   td_ [class_ "amount"] (activityCell locale ym cm)
   td_ [class_ "amount"] (availableCell locale csrf ym categories rta categoryMonths cm)
   td_ (categoryRowActions csrf ym categories cm.categoryId)
@@ -445,8 +451,8 @@ archiveCategoryButton csrf ym cid =
 -- ever runs — so the very first field here that *can* contain a quote
 -- (a payee, an account/category name) would have broken out of the
 -- @'...'@ argument straight into that parser.
-assignedCell :: NumberLocale -> CsrfToken -> YearMonth -> CategoryMonth -> Html ()
-assignedCell locale csrf ym cm =
+assignedCell :: CsrfToken -> YearMonth -> CategoryMonth -> Html ()
+assignedCell csrf ym cm =
   csrfForm_
     csrf
     [ method_ "post"
@@ -478,7 +484,17 @@ assignedCell locale csrf ym cm =
         , xOn_ "keydown.arrow-up.prevent" "moveRow(-1)"
         ]
   where
-    displayText = formatMoney locale cm.assigned
+    -- | Deliberately plain, ungrouped 'Api.Money.centsToEuroText'
+    -- (SET1-01), not 'formatMoney locale': this is also what
+    -- @data-initial-value@ feeds the editable @assignAmount@ input's
+    -- own Alpine state (see 'dataInitialValue_' below), which gets
+    -- posted straight back to @\/budget\/assign@'s
+    -- 'Api.Money.parseSignedEuros' — a locale-grouped thousands
+    -- separator there (@"1,200.00"@\/@"1.200,00"@) turns into 3
+    -- dot-separated parts after comma\/dot normalization and fails to
+    -- parse. Every other, display-only cell on this page still uses
+    -- 'formatMoney locale'.
+    displayText = centsToEuroText cm.assigned
 
 -- | @data-initial-value@ — see the AUDIT-06.1 note on 'assignedCell'.
 dataInitialValue_ :: Text -> Attribute

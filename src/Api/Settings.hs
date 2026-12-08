@@ -78,9 +78,16 @@ updateSettingsHandler hx form = runConnMutation (renderOutcome hx) $ do
   locale' <- hoistMaybe "Unknown locale." (numberLocaleFromText form.locale)
   landing' <- hoistMaybe "Unknown default landing page." (defaultLandingFromText form.landing)
   overspend' <- hoistMaybe "Unknown overspend policy." (overspendPolicyFromText form.overspendPolicy)
-  mCap <- case Text.strip form.surplusCap of
-    "" -> pure Nothing
-    raw -> Just <$> hoistMaybe "Invalid surplus cap amount." (parseSignedEuros raw)
+  -- SET1-02: only read the cap field back when the submitted tag is
+  -- actually "cap_carry_at" — a stale, non-empty surplusCap left over
+  -- from a previous save (the <input> has no reason to self-clear
+  -- when the <select> next to it changes) must never block switching
+  -- to "keep_in_category"/"sweep_to_rta", both of which reject any
+  -- cap at all (see 'Domain.Settings.mkSurplusPolicy').
+  mCap <- case (form.surplusPolicy, Text.strip form.surplusCap) of
+    ("cap_carry_at", "") -> pure Nothing
+    ("cap_carry_at", raw) -> Just <$> hoistMaybe "Invalid surplus cap amount." (parseSignedEuros raw)
+    (_, _) -> pure Nothing
   surplus' <- hoistEither (first domainErrorText (mkSurplusPolicy form.surplusPolicy mCap))
   _ <-
     dbE

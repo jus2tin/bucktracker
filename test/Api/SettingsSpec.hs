@@ -6,11 +6,17 @@
 -- @landing@ value.
 module Api.SettingsSpec (spec) where
 
-import Api.Setup (bodyContains, bodyContainsCI, postHtmlFormHx, withTestApp)
-import Network.HTTP.Types (status500)
+import Api.Setup (bodyContains, bodyContainsCI, localThisMonth, postHtmlFormHx, withTestApp)
+import qualified Data.Text as Text
+import Domain.Types (yearMonthToText)
+import Network.HTTP.Types (status200, status500)
 import Network.Wai.Test (SResponse (simpleStatus))
 import Test.Hspec
 import Test.Hspec.Wai
+
+-- | "YYYY-MM" for right now — see 'Api.BudgetSpec.thisMonth'.
+thisMonth :: IO String
+thisMonth = Text.unpack . yearMonthToText <$> localThisMonth
 
 spec :: Spec
 spec = withTestApp $ do
@@ -78,6 +84,62 @@ spec = withTestApp $ do
       response <- postHtmlForm "/settings" form
       liftIO (simpleStatus response `shouldNotBe` status500)
       liftIO (bodyContains "Surplus cap must not be negative" response `shouldBe` True)
+
+  describe "SET1-03: saving /settings must not leave <html>'s theme/accent/density stale" $
+    it "the save form is a plain full-page POST, not an HTMX fragment swap that leaves <html> untouched" $ do
+      response <- get "/settings"
+      -- A fragment-swap save (hx-post/hx-target="#settings-content")
+      -- never touches <html> itself, which is what carries
+      -- data-theme/data-accent/data-density — so the save form must be
+      -- a plain POST a real browser navigates on, updating the whole
+      -- document (and so <html>'s attributes) on every save.
+      liftIO (bodyContains "hx-post=\"/settings\"" response `shouldBe` False)
+      liftIO (bodyContains "method=\"post\"" response `shouldBe` True)
+      liftIO (bodyContains "action=\"/settings\"" response `shouldBe` True)
+
+  describe "SET1-01: assignedCell's editable <input> stays ungrouped under a non-default locale" $
+    it "assigning 1200.00 under nl-NL shows a grouped Available cell but keeps assignAmount's data-initial-value plain and re-submittable" $ do
+      month <- liftIO thisMonth
+      _ <- postHtmlForm "/settings" (replaceField "locale" "nl-NL" settingsForm)
+      _ <- postHtmlForm "/category-groups" [("name", "Housing")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Rent"), ("groupId", "1")]
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("accountId", "1"), ("date", month ++ "-01"), ("payee", "Salary"), ("amount", "2000.00")]
+      response <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "1200.00"), ("assignMonth", month)]
+      liftIO (simpleStatus response `shouldBe` status200)
+      -- Display-only cell (Available = carriedIn 0 + assigned 1200 +
+      -- activity 0): stays locale-grouped.
+      liftIO (bodyContains "1.200,00" response `shouldBe` True)
+      -- The editable assignAmount input's own initial value: stays the
+      -- plain, ungrouped, parseSignedEuros-compatible decimal string —
+      -- under the bug this would instead read data-initial-value="1.200,00".
+      liftIO (bodyContains "data-initial-value=\"1200.00\"" response `shouldBe` True)
+
+      -- Re-submitting exactly that plain value (what a real blur/edit
+      -- round-trip would send back) must not fail validation.
+      resubmit <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "1200.00"), ("assignMonth", month)]
+      liftIO (simpleStatus resubmit `shouldBe` status200)
+      liftIO (bodyContains "Invalid amount." resubmit `shouldBe` False)
+
+  describe "SET1-02: a leftover surplusCap must not block switching away from cap_carry_at" $
+    it "keep_in_category with a stale non-empty surplusCap still saves cleanly and clears the cap" $ do
+      first <- postHtmlForm "/settings" (replaceField "surplusPolicy" "cap_carry_at" (replaceField "surplusCap" "500.00" settingsForm))
+      liftIO (simpleStatus first `shouldBe` status200)
+      liftIO (bodyContains "Settings saved" first `shouldBe` True)
+
+      -- Switch the policy dropdown back, but leave the surplusCap field
+      -- exactly as a real browser would (unchanged, still "500.00") —
+      -- under the bug this fails with "Invalid surplus policy."
+      second <- postHtmlForm "/settings" (replaceField "surplusPolicy" "keep_in_category" (replaceField "surplusCap" "500.00" settingsForm))
+      liftIO (simpleStatus second `shouldBe` status200)
+      liftIO (bodyContains "Settings saved" second `shouldBe` True)
+      liftIO (bodyContains "Invalid surplus policy." second `shouldBe` False)
+
+      settingsPage <- get "/settings"
+      liftIO (bodyContains "value=\"keep_in_category\" selected" settingsPage `shouldBe` True)
 
 -- | Every field @\/settings@'s form posts, set to values that all
 -- differ from 'Domain.Settings.defaultUserSettings' at once — so a
