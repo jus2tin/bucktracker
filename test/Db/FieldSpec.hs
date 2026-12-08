@@ -23,6 +23,7 @@ import Db.Field ()
 import Domain.Gen (genCents)
 import Domain.Import.Rules (PayeeMatchMode)
 import Domain.Projection (ForecastCadence (..))
+import Domain.Settings (AccentPalette, DefaultLanding, NumberLocale, OverspendPolicy, ThemeMode, UiDensity)
 import Domain.Types
 import Test.Hspec
 import Test.QuickCheck
@@ -140,3 +141,51 @@ spec = do
 
     it "rejects a column holding an unknown enum value" $
       ioProperty (rejectsRawText @PayeeMatchMode "CREATE TABLE t (v TEXT)" "bogus-match-mode")
+
+  describe "AsTextEnum ThemeMode (SQLite round-trip)" $ do
+    it "round-trips every ThemeMode through a TEXT column" $
+      property $ forAll (elements [minBound .. maxBound]) $ \m ->
+        ioProperty (roundTripsViaSql "CREATE TABLE t (v TEXT)" (m :: ThemeMode))
+
+    it "rejects a column holding an unknown enum value" $
+      ioProperty (rejectsRawText @ThemeMode "CREATE TABLE t (v TEXT)" "bogus-theme")
+
+  describe "AsTextEnum AccentPalette (SQLite round-trip)" $ do
+    it "round-trips every AccentPalette through a TEXT column" $
+      property $ forAll (elements [minBound .. maxBound]) $ \p ->
+        ioProperty (roundTripsViaSql "CREATE TABLE t (v TEXT)" (p :: AccentPalette))
+
+    it "rejects a column holding an unknown enum value" $
+      ioProperty (rejectsRawText @AccentPalette "CREATE TABLE t (v TEXT)" "bogus-accent")
+
+  describe "AsTextEnum UiDensity (SQLite round-trip)" $ do
+    it "round-trips every UiDensity through a TEXT column" $
+      property $ forAll (elements [minBound .. maxBound]) $ \d ->
+        ioProperty (roundTripsViaSql "CREATE TABLE t (v TEXT)" (d :: UiDensity))
+
+    it "rejects a column holding an unknown enum value" $
+      ioProperty (rejectsRawText @UiDensity "CREATE TABLE t (v TEXT)" "bogus-density")
+
+  describe "AsTextEnum NumberLocale (SQLite round-trip)" $ do
+    it "round-trips every NumberLocale through a TEXT column" $
+      property $ forAll (elements [minBound .. maxBound]) $ \l ->
+        ioProperty (roundTripsViaSql "CREATE TABLE t (v TEXT)" (l :: NumberLocale))
+
+    it "rejects a column holding an unknown enum value" $
+      ioProperty (rejectsRawText @NumberLocale "CREATE TABLE t (v TEXT)" "bogus-locale")
+
+  describe "AsTextEnum DefaultLanding (SQLite round-trip)" $ do
+    it "round-trips every DefaultLanding through a TEXT column" $
+      property $ forAll (elements [minBound .. maxBound]) $ \l ->
+        ioProperty (roundTripsViaSql "CREATE TABLE t (v TEXT)" (l :: DefaultLanding))
+
+    it "rejects a column holding an unknown enum value" $
+      ioProperty (rejectsRawText @DefaultLanding "CREATE TABLE t (v TEXT)" "bogus-landing")
+
+  describe "AsTextEnum OverspendPolicy (SQLite round-trip)" $ do
+    it "round-trips every OverspendPolicy through a TEXT column" $
+      property $ forAll (elements [minBound .. maxBound]) $ \p ->
+        ioProperty (roundTripsViaSql "CREATE TABLE t (v TEXT)" (p :: OverspendPolicy))
+
+    it "rejects a column holding an unknown enum value" $
+      ioProperty (rejectsRawText @OverspendPolicy "CREATE TABLE t (v TEXT)" "bogus-overspend-policy")

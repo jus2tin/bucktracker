@@ -3,6 +3,7 @@ module Api
   ( application
   ) where
 
+import Data.Text.Encoding (encodeUtf8)
 import Lucid (Html)
 import Network.Wai.Application.Static (defaultWebAppSettings, ssMaxAge)
 import Network.Wai.Middleware.Gzip (defaultGzipSettings, gzip)
@@ -17,10 +18,13 @@ import Api.Export (ExportApi, exportServer)
 import Api.Forecast (ForecastApi, forecastServer)
 import Api.Import (ImportApi, MultipartVaultKey (..), importServer)
 import Api.Middleware (SecurityConfig (..), securityMiddleware, staticCacheMiddleware)
-import Api.Monad (AppEnv (appCsrfToken, appMultipartVaultKey, appPort, appStaticDir), AppM, runAppM)
+import Api.Monad (AppEnv (appCsrfToken, appMultipartVaultKey, appPort, appStaticDir), AppM, runAppM, withConn)
 import Api.Recurring (RecurringApi, recurringServer)
 import Api.Reports (ReportsApi, reportsServer)
+import Api.Settings (SettingsApi, settingsServer)
 import Api.Transactions (TransactionsApi, transactionsServer)
+import qualified Db.Settings as Db
+import Domain.Settings (UserSettings (..), defaultLandingToText)
 
 type RootApi =
   Get '[HTML] (Html ())
@@ -33,6 +37,7 @@ type RootApi =
     :<|> ForecastApi
     :<|> ImportApi
     :<|> ExportApi
+    :<|> SettingsApi
     :<|> "static" :> Raw
 
 rootApi :: Proxy RootApi
@@ -64,11 +69,16 @@ server env =
     :<|> forecastServer
     :<|> importServer
     :<|> exportServer
+    :<|> settingsServer
     :<|> fmap staticCacheMiddleware (serveDirectoryWith (defaultWebAppSettings (appStaticDir env)) {ssMaxAge = NoMaxAge})
 
--- | "/" redirects to "/budget", the closest thing to a dashboard today.
+-- | "/" redirects to the user's own chosen landing page (Track
+-- Settings SET-1, default @\/budget@ — see
+-- 'Domain.Settings.defaultUserSettings').
 rootHandler :: AppM (Html ())
-rootHandler = throwError err303 {errHeaders = [("Location", "/budget")]}
+rootHandler = do
+  landing <- withConn (fmap (defaultLandingToText . (.defaultLanding)) . Db.getUserSettings)
+  throwError err303 {errHeaders = [("Location", encodeUtf8 landing)]}
 
 -- | Wraps the Servant 'Application' directly in 'securityMiddleware'
 -- (Track B §2.2) so @app\/Main.hs@ and every @test\/Api\/*@ spec

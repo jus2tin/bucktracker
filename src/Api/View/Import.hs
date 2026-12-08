@@ -25,6 +25,7 @@ import Api.View.Common (pageOrFragmentWithStrip, tableWrapper)
 import Db.Transaction (AccountStripItem)
 import Domain.Account (Account, isArchived, isOnBudget, sameBudgetStatus)
 import Domain.Category (Category)
+import Domain.Settings (UserSettings)
 import Domain.Import
   ( DuplicateStatus (..)
   , ImportParseError (..)
@@ -57,9 +58,9 @@ import Domain.Types
 -- UX-3) is the Payday Allocation CTA banner — empty for every call but
 -- 'Api.Import.handleCommit''s own success path, see
 -- 'Api.View.Common.paydayCtaIfPositive'.
-wrapPage :: AssetManifest -> CsrfToken -> Maybe Text -> [AccountStripItem] -> Html () -> Maybe Text -> Maybe Text -> Html () -> Html ()
-wrapPage manifest csrf hx stripItems cta err successMsg content =
-  pageOrFragmentWithStrip manifest csrf hx "Import" stripItems fragment
+wrapPage :: AssetManifest -> CsrfToken -> UserSettings -> Maybe Text -> [AccountStripItem] -> Html () -> Maybe Text -> Maybe Text -> Html () -> Html ()
+wrapPage manifest csrf settings hx stripItems cta err successMsg content =
+  pageOrFragmentWithStrip manifest csrf settings hx "Import" stripItems fragment
   where
     fragment = div_ [id_ "import-content"] $ do
       errorBanner err

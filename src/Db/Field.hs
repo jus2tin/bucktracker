@@ -31,6 +31,26 @@ import Database.SQLite.Simple.Ok (Ok (Errors, Ok))
 import Database.SQLite.Simple.ToField (ToField (..))
 import Domain.Import.Rules (PayeeMatchMode (..), payeeMatchModeFromText, payeeMatchModeToText)
 import Domain.Projection (ForecastCadence (..), forecastCadenceFromText, forecastCadenceToText)
+import Domain.Settings
+  ( AccentPalette (..)
+  , DefaultLanding (..)
+  , NumberLocale (..)
+  , OverspendPolicy (..)
+  , ThemeMode (..)
+  , UiDensity (..)
+  , accentPaletteFromText
+  , accentPaletteToText
+  , defaultLandingFromText
+  , defaultLandingToText
+  , numberLocaleFromText
+  , numberLocaleToText
+  , overspendPolicyFromText
+  , overspendPolicyToText
+  , themeModeFromText
+  , themeModeToText
+  , uiDensityFromText
+  , uiDensityToText
+  )
 import Domain.Types
 
 -- * IDs and money amounts: plain newtypes over an already-supported
@@ -149,6 +169,30 @@ instance TextEnum PayeeMatchMode where
   textEnumToText = payeeMatchModeToText
   textEnumFromText = payeeMatchModeFromText
 
+instance TextEnum ThemeMode where
+  textEnumToText = themeModeToText
+  textEnumFromText = themeModeFromText
+
+instance TextEnum AccentPalette where
+  textEnumToText = accentPaletteToText
+  textEnumFromText = accentPaletteFromText
+
+instance TextEnum UiDensity where
+  textEnumToText = uiDensityToText
+  textEnumFromText = uiDensityFromText
+
+instance TextEnum NumberLocale where
+  textEnumToText = numberLocaleToText
+  textEnumFromText = numberLocaleFromText
+
+instance TextEnum DefaultLanding where
+  textEnumToText = defaultLandingToText
+  textEnumFromText = defaultLandingFromText
+
+instance TextEnum OverspendPolicy where
+  textEnumToText = overspendPolicyToText
+  textEnumFromText = overspendPolicyFromText
+
 deriving via AsTextEnum AccountType instance ToField AccountType
 deriving via AsTextEnum AccountType instance FromField AccountType
 
@@ -163,6 +207,24 @@ deriving via AsTextEnum ForecastCadence instance FromField ForecastCadence
 
 deriving via AsTextEnum PayeeMatchMode instance ToField PayeeMatchMode
 deriving via AsTextEnum PayeeMatchMode instance FromField PayeeMatchMode
+
+deriving via AsTextEnum ThemeMode instance ToField ThemeMode
+deriving via AsTextEnum ThemeMode instance FromField ThemeMode
+
+deriving via AsTextEnum AccentPalette instance ToField AccentPalette
+deriving via AsTextEnum AccentPalette instance FromField AccentPalette
+
+deriving via AsTextEnum UiDensity instance ToField UiDensity
+deriving via AsTextEnum UiDensity instance FromField UiDensity
+
+deriving via AsTextEnum NumberLocale instance ToField NumberLocale
+deriving via AsTextEnum NumberLocale instance FromField NumberLocale
+
+deriving via AsTextEnum DefaultLanding instance ToField DefaultLanding
+deriving via AsTextEnum DefaultLanding instance FromField DefaultLanding
+
+deriving via AsTextEnum OverspendPolicy instance ToField OverspendPolicy
+deriving via AsTextEnum OverspendPolicy instance FromField OverspendPolicy
 
 -- 'Day' and 'UTCTime' already have a 'FromField'/'ToField' in
 -- sqlite-simple itself (as TEXT, "YYYY-MM-DD" resp. ISO8601-ish, so

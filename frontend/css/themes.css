@@ -14,3 +14,76 @@
   --bt-avail-neg-bg: color-mix(in oklab, var(--pico-del-color) 18%, transparent);
   --bt-warn-color: light-dark(#9a5b00, #f0b44c);
 }
+
+/* Track Settings SET-1 §2.2: 'Api.Html.pageShell' emits @data-accent@
+   on <html> from the user's own 'Domain.Settings.AccentPalette' —
+   "slate" is Pico's own default primary, so it gets no override here;
+   the other 4 remap Pico's own --pico-primary-* custom properties
+   (every button/link/focus-ring color Pico itself derives from them),
+   one light-dark() pair per palette so both color schemes stay legible. */
+[data-accent="emerald"] {
+  --pico-primary: light-dark(#0b815a, #3dd68c);
+  --pico-primary-background: light-dark(#0b815a, #1f6f49);
+  --pico-primary-border: var(--pico-primary-background);
+  --pico-primary-underline: light-dark(color-mix(in oklab, #0b815a 50%, transparent), color-mix(in oklab, #3dd68c 50%, transparent));
+  --pico-primary-hover: light-dark(#09694a, #5be0a3);
+  --pico-primary-hover-background: light-dark(#09694a, #2a8259);
+  --pico-primary-hover-border: var(--pico-primary-hover-background);
+  --pico-primary-focus: color-mix(in oklab, #0b815a 25%, transparent);
+  --pico-primary-inverse: #fff;
+}
+
+[data-accent="nord"] {
+  --pico-primary: light-dark(#4c6ef5, #81a1f7);
+  --pico-primary-background: light-dark(#4c6ef5, #3a5bd9);
+  --pico-primary-border: var(--pico-primary-background);
+  --pico-primary-underline: light-dark(color-mix(in oklab, #4c6ef5 50%, transparent), color-mix(in oklab, #81a1f7 50%, transparent));
+  --pico-primary-hover: light-dark(#3a5bd9, #a2bdf9);
+  --pico-primary-hover-background: light-dark(#3a5bd9, #4c6ef5);
+  --pico-primary-hover-border: var(--pico-primary-hover-background);
+  --pico-primary-focus: color-mix(in oklab, #4c6ef5 25%, transparent);
+  --pico-primary-inverse: #fff;
+}
+
+[data-accent="amber"] {
+  --pico-primary: light-dark(#a3690a, #f0b44c);
+  --pico-primary-background: light-dark(#a3690a, #8a5a08);
+  --pico-primary-border: var(--pico-primary-background);
+  --pico-primary-underline: light-dark(color-mix(in oklab, #a3690a 50%, transparent), color-mix(in oklab, #f0b44c 50%, transparent));
+  --pico-primary-hover: light-dark(#8a5a08, #f5c974);
+  --pico-primary-hover-background: light-dark(#8a5a08, #a3690a);
+  --pico-primary-hover-border: var(--pico-primary-hover-background);
+  --pico-primary-focus: color-mix(in oklab, #a3690a 25%, transparent);
+  --pico-primary-inverse: #fff;
+}
+
+/* "contrast" (AAA-leaning, near-maximum text/background contrast) also
+   tightens the muted/border tones Pico derives for secondary text and
+   dividers, not just the primary accent. */
+[data-accent="contrast"] {
+  --pico-primary: light-dark(#000, #fff);
+  --pico-primary-background: light-dark(#000, #fff);
+  --pico-primary-border: var(--pico-primary-background);
+  --pico-primary-underline: light-dark(#000, #fff);
+  --pico-primary-hover: light-dark(#000, #fff);
+  --pico-primary-hover-background: light-dark(#262626, #e6e6e6);
+  --pico-primary-hover-border: var(--pico-primary-hover-background);
+  --pico-primary-focus: light-dark(rgba(0, 0, 0, 0.35), rgba(255, 255, 255, 0.35));
+  --pico-primary-inverse: light-dark(#fff, #000);
+  --pico-muted-border-color: light-dark(#8c8c8c, #a6a6a6);
+}
+
+/* @data-density="compact"@: every page's own tables/forms already use
+   Pico's shared spacing tokens, so overriding them here is enough to
+   tighten every page at once rather than threading a density prop
+   through each one. */
+[data-density="compact"] {
+  --pico-spacing: 0.75rem;
+  --pico-form-element-spacing-vertical: 0.5rem;
+  --pico-form-element-spacing-horizontal: 0.75rem;
+}
+
+[data-density="compact"] table th,
+[data-density="compact"] table td {
+  padding: calc(var(--pico-spacing) * 0.35) calc(var(--pico-spacing) * 0.5);
+}

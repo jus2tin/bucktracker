@@ -21,6 +21,7 @@ import Api.Monad (AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localTod
 import Api.View.Categories (categoriesContent)
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
+import qualified Db.Settings as Db
 import Domain.Error (DomainError (EmptyName))
 import Domain.Types (CategoryGroupId, CategoryId, dayToYearMonth)
 import Web.FormUrlEncoded (FromForm)
@@ -138,5 +139,6 @@ renderFragment :: Maybe Text -> Maybe Text -> ConnM (Html ())
 renderFragment hx err = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
+  settings <- db Db.getUserSettings
   (groups, categories) <- db Db.loadCategoriesSnapshot
-  pure (pageOrFragment manifest csrf hx "Categories" (categoriesContent csrf err groups categories))
+  pure (pageOrFragment manifest csrf settings hx "Categories" (categoriesContent csrf err groups categories))

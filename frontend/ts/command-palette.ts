@@ -15,6 +15,7 @@ const ROUTES: ReadonlyArray<readonly [string, string]> = [
   ['Import', '/import'],
   ['Export', '/export'],
   ['Accounts & Backups', '/accounts'],
+  ['Settings', '/settings'],
 ];
 
 function buildRouteItems(): PaletteItem[] {

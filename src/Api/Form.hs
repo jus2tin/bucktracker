@@ -28,6 +28,23 @@ import Data.Text (Text)
 import Web.HttpApiData (FromHttpApiData (parseUrlPiece), ToHttpApiData (toUrlPiece))
 
 import Domain.Parse (parseStrictInt64)
+import Domain.Settings
+  ( AccentPalette
+  , DefaultLanding
+  , NumberLocale
+  , ThemeMode
+  , UiDensity
+  , accentPaletteFromText
+  , accentPaletteToText
+  , defaultLandingFromText
+  , defaultLandingToText
+  , numberLocaleFromText
+  , numberLocaleToText
+  , themeModeFromText
+  , themeModeToText
+  , uiDensityFromText
+  , uiDensityToText
+  )
 import Domain.Types
   ( AccountId (AccountId)
   , CategoryGroupId (CategoryGroupId)
@@ -128,6 +145,42 @@ instance FromHttpApiData PayeeRuleId where
 
 instance ToHttpApiData PayeeRuleId where
   toUrlPiece (PayeeRuleId i) = toUrlPiece i
+
+-- | Track Settings SET-1's 5 enum codecs (§2.3): not wired into
+-- @\/settings@'s own 'Web.FormUrlEncoded.FromForm' (every field there
+-- stays plain 'Data.Text.Text', parsed by hand into a friendly error
+-- banner — never Servant's generic 400, see 'Api.Settings'), but still
+-- part of the codec's own public, lawful surface, same as every
+-- 'FromHttpApiData'\/'ToHttpApiData' instance above.
+instance FromHttpApiData ThemeMode where
+  parseUrlPiece t = maybe (Left "invalid theme mode") Right (themeModeFromText t)
+
+instance ToHttpApiData ThemeMode where
+  toUrlPiece = themeModeToText
+
+instance FromHttpApiData AccentPalette where
+  parseUrlPiece t = maybe (Left "invalid accent palette") Right (accentPaletteFromText t)
+
+instance ToHttpApiData AccentPalette where
+  toUrlPiece = accentPaletteToText
+
+instance FromHttpApiData UiDensity where
+  parseUrlPiece t = maybe (Left "invalid density") Right (uiDensityFromText t)
+
+instance ToHttpApiData UiDensity where
+  toUrlPiece = uiDensityToText
+
+instance FromHttpApiData NumberLocale where
+  parseUrlPiece t = maybe (Left "invalid locale") Right (numberLocaleFromText t)
+
+instance ToHttpApiData NumberLocale where
+  toUrlPiece = numberLocaleToText
+
+instance FromHttpApiData DefaultLanding where
+  parseUrlPiece t = maybe (Left "invalid default landing page") Right (defaultLandingFromText t)
+
+instance ToHttpApiData DefaultLanding where
+  toUrlPiece = defaultLandingToText
 
 instance FromHttpApiData YearMonth where
   parseUrlPiece t = maybe (Left "invalid YearMonth (expected YYYY-MM)") Right (parseYearMonth t)

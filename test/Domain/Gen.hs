@@ -30,6 +30,15 @@ import Domain.Account (Account, mkAccount, unsafeReconstructAccount)
 import Domain.Budget (Assignment (..), CategoryMonth (..))
 import Domain.Category (Category, mkCategory, unsafeReconstructCategory)
 import Domain.Import.Rules (PayeeMatchMode (..))
+import Domain.Settings
+  ( AccentPalette
+  , DefaultLanding
+  , NumberLocale
+  , OverspendPolicy
+  , SurplusPolicy (..)
+  , ThemeMode
+  , UiDensity
+  )
 import Domain.Transaction
   ( Categorization (..)
   , Transaction
@@ -134,6 +143,38 @@ instance Arbitrary PayeeRuleId where
 
 instance Arbitrary PayeeMatchMode where
   arbitrary = elements [minBound .. maxBound]
+
+instance Arbitrary ThemeMode where
+  arbitrary = elements [minBound .. maxBound]
+
+instance Arbitrary AccentPalette where
+  arbitrary = elements [minBound .. maxBound]
+
+instance Arbitrary UiDensity where
+  arbitrary = elements [minBound .. maxBound]
+
+instance Arbitrary NumberLocale where
+  arbitrary = elements [minBound .. maxBound]
+
+instance Arbitrary DefaultLanding where
+  arbitrary = elements [minBound .. maxBound]
+
+instance Arbitrary OverspendPolicy where
+  arbitrary = elements [minBound .. maxBound]
+
+-- | 'CapCarryAt''s payload is always non-negative (unlike 'genCents'):
+-- a negatively-capped value could never itself come back out of
+-- 'Domain.Settings.mkSurplusPolicy' (its own "cap >= zeroCents" guard),
+-- so generating one here would make a round-trip property over this
+-- instance fail for reasons that have nothing to do with the law under
+-- test.
+instance Arbitrary SurplusPolicy where
+  arbitrary =
+    oneof
+      [ pure KeepInCategory
+      , pure SweepToRta
+      , CapCarryAt . cents <$> choose (0, 100000000)
+      ]
 
 instance Arbitrary TransactionLine where
   arbitrary = TransactionLine <$> arbitrary <*> arbitrary

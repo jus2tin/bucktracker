@@ -49,6 +49,7 @@ import qualified Db.Assignment as Db
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
 import qualified Db.Recurring as Db
+import qualified Db.Settings as Db
 import Domain.Account (buildAccountsStrip)
 import Domain.Budget
   ( CopyAssignmentMode (FillEmptyOnly, OverwriteAllActive)
@@ -61,6 +62,7 @@ import Domain.Budget
   )
 import Domain.Category (ReorderDirection (MoveDown, MoveUp), isArchivedCategory)
 import Domain.Recurring (FundMode (FundAll))
+import Domain.Settings (UserSettings (..))
 import Domain.Types (CategoryGroupId, CategoryId, PositiveCents, YearMonth, dayToYearMonth, mkPositiveCents, zeroCents)
 import Web.FormUrlEncoded (FromForm)
 
@@ -481,6 +483,7 @@ renderFragment :: Maybe Text -> YearMonth -> Maybe Text -> Maybe Text -> ConnM (
 renderFragment hx ym err successMsg = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
+  settings <- db Db.getUserSettings
   (accounts, groups, categories, budgets, txs) <- db (`Db.loadBudgetHistory` ym)
   let stripItems = buildAccountsStrip accounts txs
       viewedBudget = budgetFor ym budgets
@@ -488,6 +491,7 @@ renderFragment hx ym err successMsg = do
     ( pageOrFragmentWithStrip
         manifest
         csrf
+        settings
         hx
         "Budget"
         stripItems
@@ -501,6 +505,7 @@ renderFragment hx ym err successMsg = do
               , categories
               , categoryMonths = viewedBudget.categoryMonths
               , rta = viewedBudget.readyToAssign
+              , locale = settings.numberLocale
               }
         )
     )

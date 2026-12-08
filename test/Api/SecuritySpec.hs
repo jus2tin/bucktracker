@@ -142,6 +142,7 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
           , "/forecast"
           , "/import"
           , "/export"
+          , "/settings"
           ]
 
   describe "Track G Step G-1: global payee search stays CSP-clean with real multi-month results" $
@@ -280,6 +281,31 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
                 (LBS.fromStrict (renderSimpleQuery False [("returnMonth", "2026-02")]))
         resp <- srequest' app sreq
         simpleStatus resp `shouldBe` status403
+
+  describe "CSRF enforcement on POST /settings (Track Settings SET-1)" $
+    it "rejects a POST with no CSRF cookie/token at all, without changing the stored settings" $
+      withRawTestApp $ \(_, app) -> do
+        let sreq =
+              SRequest
+                (mkRequest methodPost "/settings" [hostHeader "localhost:8080", (hContentType, "application/x-www-form-urlencoded")])
+                ( LBS.fromStrict
+                    ( renderSimpleQuery
+                        False
+                        [ ("theme", "dark")
+                        , ("accent", "nord")
+                        , ("density", "compact")
+                        , ("locale", "nl-NL")
+                        , ("landing", "/reports")
+                        , ("overspendPolicy", "carry_category_debt")
+                        , ("surplusPolicy", "sweep_to_rta")
+                        , ("surplusCap", "")
+                        ]
+                    )
+                )
+        resp <- srequest' app sreq
+        simpleStatus resp `shouldBe` status403
+        settingsPage <- get1 app "/settings" [hostHeader "localhost:8080"]
+        bodyContains "value=\"dark\" selected" settingsPage `shouldBe` False
 
   describe "streaming request body size limit" $
     it "returns 413 for a body over 64KB on a POST route" $
