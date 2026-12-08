@@ -77,7 +77,8 @@ resolveCommitRow targetAccount accounts categories params i
       hashRaw <- maybe (Left "missing row hash") Right (field "hash")
       actionText <- maybe (Left "missing action") Right (field "action")
       action <- resolveAction actionText
-      pure (CommitRowInput day amount payee (ImportHash hashRaw) action)
+      let saveRule = field "saveRule" == Just "on"
+      pure (CommitRowInput day amount payee (ImportHash hashRaw) action saveRule)
 
     resolveAction :: Text -> Either Text CommitAction
     resolveAction actionText

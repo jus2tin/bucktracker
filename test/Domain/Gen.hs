@@ -29,6 +29,7 @@ import Data.Time (Day, UTCTime (UTCTime), fromGregorian, gregorianMonthLength)
 import Domain.Account (Account, mkAccount, unsafeReconstructAccount)
 import Domain.Budget (Assignment (..), CategoryMonth (..))
 import Domain.Category (Category, mkCategory, unsafeReconstructCategory)
+import Domain.Import.Rules (PayeeMatchMode (..))
 import Domain.Transaction
   ( Categorization (..)
   , Transaction
@@ -127,6 +128,12 @@ instance Arbitrary TransactionId where
 
 instance Arbitrary TransferId where
   arbitrary = TransferId <$> choose (1, 1000)
+
+instance Arbitrary PayeeRuleId where
+  arbitrary = PayeeRuleId <$> choose (1, 1000)
+
+instance Arbitrary PayeeMatchMode where
+  arbitrary = elements [minBound .. maxBound]
 
 instance Arbitrary TransactionLine where
   arbitrary = TransactionLine <$> arbitrary <*> arbitrary

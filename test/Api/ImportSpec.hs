@@ -494,6 +494,177 @@ spec = describe "Api.Import (Track C §4.2)" $ do
         bodyContains "Row 1" resp `shouldBe` True
         bodyContains "missing category selection" resp `shouldBe` True
 
+  describe "POST /import/commit 'Save rule' checkbox (Track G Step G-2)" $
+    it "a checked saveRule row creates a rule that pre-selects the same category for that payee on a later preview" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        _ <- createCategoryGroup app csrf "Everyday"
+        _ <- createCategory app csrf "Groceries" "1"
+        commitResp <-
+          srequest'
+            app
+            ( commitRequest
+                [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf]
+                [ ("targetAccountId", "1")
+                , ("rowCount", "1")
+                , ("row0_selected", "on")
+                , ("row0_date", "2026-11-15")
+                , ("row0_amount", "-25.00")
+                , ("row0_payee", "Jumbo")
+                , ("row0_hash", "save-rule-hash")
+                , ("row0_action", "category:1")
+                , ("row0_existingId", "")
+                , ("row0_saveRule", "on")
+                ]
+            )
+        simpleStatus commitResp `shouldBe` status200
+        -- A brand new statement, same payee, no matching prior
+        -- transaction and no IBAN at all: the saved rule is the only
+        -- thing that can pre-select anything for this row.
+        previewResp <-
+          srequest'
+            app
+            ( previewRequestWithFile
+                [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf]
+                [("targetAccountId", "1")]
+                "417164300\tEUR\t20261116\t100,00\t75,00\t20261116\t-25,00\tJumbo"
+            )
+        simpleStatus previewResp `shouldBe` status200
+        let bodyText = TLE.decodeUtf8 (simpleBody previewResp)
+            selectBlock = fst (TL.breakOn "</select>" (snd (TL.breakOn "<select" bodyText)))
+        optionIsSelected "category:1" selectBlock `shouldBe` True
+        -- AUDIT-13: still exactly one selected option, even with a
+        -- rule-based default now in the mix.
+        (length (TL.splitOn "selected" selectBlock) - 1) `shouldBe` 1
+
+    -- G2-01: a payee rule is only ever a default -- it must never win
+    -- over an AUDIT-14 IBAN-matched internal transfer, even when the
+    -- rule's own pattern happens to match that same row's payee text.
+  describe "POST /import/preview payee-rule default never overrides an IBAN transfer match (Track G Step G-2)" $
+    it "keeps the IBAN-matched transfer pre-selected over a same-payee rule's own category default" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf -- id 1: Checking (on-budget), the import target
+        _ <- createAccountWithIban app csrf "Savings" "checking" "NL11ABNA0417164311" -- id 2: Checking (on-budget), a valid transfer target
+        _ <- createCategoryGroup app csrf "Everyday"
+        _ <- createCategory app csrf "Misc" "1"
+        -- Saves a rule mapping payee "Savings" to the "Misc" category --
+        -- deliberately the same text as the transfer counterparty's name
+        -- below, so the two defaults genuinely compete for this row.
+        _ <-
+          srequest'
+            app
+            ( commitRequest
+                [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf]
+                [ ("targetAccountId", "1")
+                , ("rowCount", "1")
+                , ("row0_selected", "on")
+                , ("row0_date", "2026-11-10")
+                , ("row0_amount", "-10.00")
+                , ("row0_payee", "Savings")
+                , ("row0_hash", "unrelated-rule-seed-hash")
+                , ("row0_action", "category:1")
+                , ("row0_existingId", "")
+                , ("row0_saveRule", "on")
+                ]
+            )
+        let tabLine =
+              "417164300\tEUR\t20261120\t100000,00\t99000,00\t20261120\t-1000,00\t/TRTP/SEPA Overboeking/IBAN/NL11ABNA0417164311/BIC/ABNANL2A/NAME/Savings/REMI/test/EREF/NOTPROVIDED"
+        resp <-
+          srequest'
+            app
+            (previewRequestWithFile [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf] [("targetAccountId", "1")] tabLine)
+        simpleStatus resp `shouldBe` status200
+        bodyContains "Transfer -&gt; Savings" resp `shouldBe` True
+        let bodyText = TLE.decodeUtf8 (simpleBody resp)
+            selectBlock = fst (TL.breakOn "</select>" (snd (TL.breakOn "<select" bodyText)))
+        optionIsSelected "category:1" selectBlock `shouldBe` False
+        (length (TL.splitOn "selected" selectBlock) - 1) `shouldBe` 1
+
+  describe "POST /import/rules/{id}/{archive,unarchive,delete} (Track G Step G-2 rule management)" $ do
+    it "archive then unarchive round-trips a rule's own listing between the active and archived sections" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        _ <- createCategoryGroup app csrf "Everyday"
+        _ <- createCategory app csrf "Groceries" "1"
+        _ <-
+          srequest'
+            app
+            ( commitRequest
+                [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf]
+                [ ("targetAccountId", "1")
+                , ("rowCount", "1")
+                , ("row0_selected", "on")
+                , ("row0_date", "2026-11-15")
+                , ("row0_amount", "-25.00")
+                , ("row0_payee", "Jumbo")
+                , ("row0_hash", "rule-mgmt-hash")
+                , ("row0_action", "category:1")
+                , ("row0_existingId", "")
+                , ("row0_saveRule", "on")
+                ]
+            )
+        archiveResp <- postRuleAction app csrf "1" "archive"
+        simpleStatus archiveResp `shouldBe` status200
+        bodyContains "Unarchive" archiveResp `shouldBe` True
+
+        unarchiveResp <- postRuleAction app csrf "1" "unarchive"
+        simpleStatus unarchiveResp `shouldBe` status200
+        bodyContains "Unarchive" unarchiveResp `shouldBe` False
+
+    it "a CSRF-less POST to a rule management route is rejected, same as every other mutating /import route" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        resp <-
+          srequest'
+            app
+            (SRequest (mkRequest methodPost "/import/rules/1/archive" [hostHeader "localhost:8080", cookieHeader csrf]) "")
+        simpleStatus resp `shouldBe` status403
+
+    it "delete removes the rule from the management section entirely" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        _ <- createCategoryGroup app csrf "Everyday"
+        _ <- createCategory app csrf "Groceries" "1"
+        _ <-
+          srequest'
+            app
+            ( commitRequest
+                [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf]
+                [ ("targetAccountId", "1")
+                , ("rowCount", "1")
+                , ("row0_selected", "on")
+                , ("row0_date", "2026-11-15")
+                , ("row0_amount", "-25.00")
+                , ("row0_payee", "Jumbo")
+                , ("row0_hash", "rule-delete-hash")
+                , ("row0_action", "category:1")
+                , ("row0_existingId", "")
+                , ("row0_saveRule", "on")
+                ]
+            )
+        deleteResp <- postRuleAction app csrf "1" "delete"
+        simpleStatus deleteResp `shouldBe` status200
+        bodyContains "Jumbo" deleteResp `shouldBe` False
+
+-- | Grabs from @marker@ (e.g. @"category:1"@) up to the end of that
+-- @\<option\>@'s own opening tag, and checks whether @"selected"@
+-- occurs inside it -- robust to Lucid's exact empty-attribute
+-- rendering (bare @selected@ vs @selected=\"\"@, see the AUDIT-13 test
+-- above), since it only looks at this one option's own tag rather than
+-- the raw text of the whole page.
+optionIsSelected :: Text.Text -> TL.Text -> Bool
+optionIsSelected marker selectBlock =
+  TL.isInfixOf "selected" optionTag
+  where
+    afterMarker = snd (TL.breakOn (TL.fromStrict marker) selectBlock)
+    optionTag = fst (TL.breakOn ">" afterMarker)
+
+postRuleAction :: Application -> CsrfToken -> BS.ByteString -> BS.ByteString -> IO SResponse
+postRuleAction app csrf ruleId action =
+  srequest'
+    app
+    (SRequest (mkRequest methodPost ("/import/rules/" <> ruleId <> "/" <> action) [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf]) "")
+
 -- | Creates "Checking" (id 1, since this is a fresh test database) so
 -- the preview tests have a real target account to post against.
 createAccount :: Application -> CsrfToken -> IO SResponse

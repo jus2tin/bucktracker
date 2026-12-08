@@ -29,6 +29,7 @@ import Database.SQLite.Simple.FromField
 import Database.SQLite.Simple.FromRow (RowParser, fieldWith)
 import Database.SQLite.Simple.Ok (Ok (Errors, Ok))
 import Database.SQLite.Simple.ToField (ToField (..))
+import Domain.Import.Rules (PayeeMatchMode (..), payeeMatchModeFromText, payeeMatchModeToText)
 import Domain.Projection (ForecastCadence (..), forecastCadenceFromText, forecastCadenceToText)
 import Domain.Types
 
@@ -65,6 +66,9 @@ deriving via Int64 instance FromField ScenarioId
 
 deriving via Int64 instance ToField ForecastEventId
 deriving via Int64 instance FromField ForecastEventId
+
+deriving via Int64 instance ToField PayeeRuleId
+deriving via Int64 instance FromField PayeeRuleId
 
 -- 'Cents' is the one simple-newtype exception left as a manual
 -- instance: its constructor is deliberately unexported
@@ -141,6 +145,10 @@ instance TextEnum ForecastCadence where
   textEnumToText = forecastCadenceToText
   textEnumFromText = forecastCadenceFromText
 
+instance TextEnum PayeeMatchMode where
+  textEnumToText = payeeMatchModeToText
+  textEnumFromText = payeeMatchModeFromText
+
 deriving via AsTextEnum AccountType instance ToField AccountType
 deriving via AsTextEnum AccountType instance FromField AccountType
 
@@ -152,6 +160,9 @@ deriving via AsTextEnum RecurringCadence instance FromField RecurringCadence
 
 deriving via AsTextEnum ForecastCadence instance ToField ForecastCadence
 deriving via AsTextEnum ForecastCadence instance FromField ForecastCadence
+
+deriving via AsTextEnum PayeeMatchMode instance ToField PayeeMatchMode
+deriving via AsTextEnum PayeeMatchMode instance FromField PayeeMatchMode
 
 -- 'Day' and 'UTCTime' already have a 'FromField'/'ToField' in
 -- sqlite-simple itself (as TEXT, "YYYY-MM-DD" resp. ISO8601-ish, so

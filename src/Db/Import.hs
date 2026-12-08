@@ -12,7 +12,7 @@ module Db.Import
   , preparePreview
   ) where
 
-import Control.Monad (foldM, unless)
+import Control.Monad (foldM, unless, when)
 import Control.Monad.Except (ExceptT (ExceptT), throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.List (sortOn)
@@ -26,6 +26,7 @@ import Database.SQLite.Simple (Connection, Only (Only), query)
 import qualified Db.Account as Account
 import Db.Category (listCategories)
 import Db.Handle (DbConn, unwrapDbConn, wrapDbConn)
+import qualified Db.PayeeRule as PayeeRule
 import qualified Db.Transaction as Transaction
 import Db.Tx (ReadTx, WriteTx, readTxConn, withReadTx, withWriteTxE, writeTxConn)
 import Domain.Account (Account, isOnBudget)
@@ -33,6 +34,7 @@ import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (ArchivedCategory, CategorizedTransactionRequiresOnBudgetAccount))
 import Domain.Id (IdSet, fromListIdSet, memberIdSet)
 import Domain.Import (DuplicateStatus (..), ImportedRow (..))
+import Domain.Import.Rules (PayeeRule, PayeeRuleAction (ActionCategory, ActionInflow, ActionTransfer))
 import Domain.Transaction (Transaction, TransactionLine (TransactionLine), transactionAmount)
 import Infra.Trace (withSpanIO)
 import Domain.Types
@@ -146,15 +148,18 @@ loadImportContext = Account.listAccounts
 
 -- | @POST \/import\/preview@'s own read, once the uploaded statement has
 -- already been parsed (DECOUPLE-01): classifies every row against the
--- target account's existing transactions, and fetches the active
--- category list the preview table's per-row picker offers — both on
--- one 'Db.Tx.withReadTx' (Carbon's Level 1 audit), so neither can
--- see a write (e.g. a category archived) land in between them.
-preparePreview :: DbConn -> AccountId -> [ImportedRow] -> IO ([Category], [(ImportedRow, DuplicateStatus)])
+-- target account's existing transactions, fetches the active category
+-- list the preview table's per-row picker offers, and (Track G Step
+-- G-2) the full payee-rule list the preview's default pre-selection is
+-- computed from — all three on one 'Db.Tx.withReadTx' (Carbon's Level 1
+-- audit), so none of them can see a write (e.g. a category archived, a
+-- rule saved by a concurrent commit) land in between them.
+preparePreview :: DbConn -> AccountId -> [ImportedRow] -> IO ([Category], [PayeeRule], [(ImportedRow, DuplicateStatus)])
 preparePreview dbConn aid rows = withReadTx (unwrapDbConn dbConn) $ \tx -> do
   classified <- classifyDuplicatesTx tx aid rows
   categories <- filter (not . isArchivedCategory) <$> listCategories (wrapDbConn (readTxConn tx))
-  pure (categories, classified)
+  rules <- PayeeRule.listPayeeRulesTx tx
+  pure (categories, rules, classified)
 
 -- * Committing a batch (AUDIT-10)
 
@@ -176,11 +181,12 @@ data CommitAction
 -- a non-empty payee, a non-zero amount, and an action whose target
 -- (category\/account) is confirmed to exist and be active.
 data CommitRowInput = CommitRowInput
-  { criDay    :: Day
-  , criAmount :: Cents
-  , criPayee  :: Text
-  , criHash   :: ImportHash
-  , criAction :: CommitAction
+  { criDay      :: Day
+  , criAmount   :: Cents
+  , criPayee    :: Text
+  , criHash     :: ImportHash
+  , criAction   :: CommitAction
+  , criSaveRule :: Bool -- ^ Track G Step G-2's per-row "Save rule for payee" checkbox.
   } deriving stock (Eq, Show)
 
 -- | The whole @POST \/import\/commit@ batch, in one 'Db.Tx.withWriteTxE'
@@ -243,7 +249,33 @@ commitOneRow
   -> (Int, Set.Set ImportHash)
   -> CommitRowInput
   -> ExceptT DomainError IO (Int, Set.Set ImportHash)
-commitOneRow tx targetAcc activeCategoryIds (imported, hashes) row
+commitOneRow tx targetAcc activeCategoryIds (imported, hashes) row = do
+  -- Track G Step G-2: runs before the dup-check\/action write below, but
+  -- inside the very same 'withWriteTxE' as the rest of this batch — if a
+  -- later archived-target check in this row throws, the whole
+  -- transaction (including this upsert) rolls back with it, so there is
+  -- no need to gate this on the row's own outcome.
+  when (criSaveRule row) (liftIO (PayeeRule.upsertPayeeRuleForPayeeTx (writeTxConn tx) (criPayee row) (commitActionToRuleAction (criAction row))))
+  commitOneRowAction tx targetAcc activeCategoryIds (imported, hashes) row
+
+-- | Track G Step G-2: the exact action a "Save rule for payee" checkbox
+-- commits to memory for next time — 'CommitTransfer''s own
+-- @existingLegId@ (only ever meaningful for *this* row's write, see
+-- 'CommitAction''s own Haddock) carries no information a saved rule
+-- needs, so it's dropped here.
+commitActionToRuleAction :: CommitAction -> PayeeRuleAction
+commitActionToRuleAction CommitInflow = ActionInflow
+commitActionToRuleAction (CommitCategory cid) = ActionCategory cid
+commitActionToRuleAction (CommitTransfer aid _) = ActionTransfer aid
+
+commitOneRowAction
+  :: WriteTx
+  -> Account
+  -> IdSet CategoryId
+  -> (Int, Set.Set ImportHash)
+  -> CommitRowInput
+  -> ExceptT DomainError IO (Int, Set.Set ImportHash)
+commitOneRowAction tx targetAcc activeCategoryIds (imported, hashes) row
   | Set.member (criHash row) hashes = pure (imported, hashes)
   | otherwise = case criAction row of
       CommitInflow -> do

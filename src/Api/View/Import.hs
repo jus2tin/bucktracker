@@ -5,18 +5,20 @@ module Api.View.Import
   , uploadForm
   , parseErrorMessage
   , previewTable
+  , payeeRulesSection
   ) where
 
+import Control.Applicative ((<|>))
 import Control.Monad (when)
-import Data.List (find)
-import Data.Maybe (isNothing)
+import Data.List (find, partition, sortOn)
+import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Lucid
 import Lucid.Base (makeAttribute)
 
 import Api.Assets (AssetManifest)
-import Api.Html (csrfForm_, errorBanner, successBanner, xData_, xOn_)
+import Api.Html (ariaLabel_, csrfForm_, errorBanner, successBanner, xData_, xOn_)
 import Api.Middleware (CsrfToken)
 import Api.Money (centsToEuroText)
 import Api.View.Common (pageOrFragmentWithStrip, tableWrapper)
@@ -29,10 +31,17 @@ import Domain.Import
   , ImportedRow (..)
   , normalizeAccountId
   )
+import Domain.Import.Rules
+  ( PayeeMatchMode (..)
+  , PayeeRule
+  , PayeeRuleAction (..)
+  , isArchivedPayeeRule
+  )
 import Domain.Types
   ( AccountId (AccountId)
   , CategoryId (CategoryId)
   , ImportHash (ImportHash)
+  , PayeeRuleId (PayeeRuleId)
   , TransactionId (TransactionId)
   , ibanToText
   , zeroCents
@@ -89,8 +98,19 @@ parseErrorMessage err = case err of
   InvalidTabAmount lineNum field' -> "Line " <> Text.pack (show lineNum) <> " has an invalid amount: " <> field'
   EmptyStatement -> "This file has no transaction rows to import."
 
-previewTable :: CsrfToken -> Account -> [Account] -> [Category] -> [(ImportedRow, DuplicateStatus)] -> Html ()
-previewTable csrf targetAccount otherAccounts categories classified =
+-- | What one preview row's @\<select\>@ marks @selected=""@ on — see
+-- 'previewTable''s own @rowSelection@ for how this is decided.
+data RowSelection = SelTransfer Account | SelInflow | SelCategory CategoryId
+  deriving stock (Eq)
+
+-- | @payeeDefault@ (Track G Step G-2): the active, non-archived-target
+-- payee rule's action matched against a row's own 'suggestedPayee', if
+-- any — computed once by "Api.Import" via
+-- 'Domain.Import.Rules.findMatchingRule' over the active rule list, and
+-- threaded through purely from here so this module never needs to know
+-- about 'Domain.Import.Rules.PayeeRule' lookups itself.
+previewTable :: CsrfToken -> Account -> [Account] -> [Category] -> (Text -> Maybe PayeeRuleAction) -> [(ImportedRow, DuplicateStatus)] -> Html ()
+previewTable csrf targetAccount otherAccounts categories payeeDefault classified =
   csrfForm_ csrf [method_ "post", action_ "/import/commit", xData_ "importPreview()"] $ do
     input_ [type_ "hidden", name_ "targetAccountId", value_ (idText targetAccount.id)]
     input_ [type_ "hidden", name_ "rowCount", value_ (Text.pack (show (length submittable)))]
@@ -103,6 +123,7 @@ previewTable csrf targetAccount otherAccounts categories classified =
             th_ [class_ "amount"] "Amount"
             th_ "Payee"
             th_ "Action"
+            th_ "Save rule?"
         tbody_ $ do
           mapM_ (duplicateRow . fst) duplicates
           mapM_ (uncurry previewRow) (zip [0 ..] submittable)
@@ -118,6 +139,7 @@ previewTable csrf targetAccount otherAccounts categories classified =
       td_ [class_ "amount"] (toHtml (centsToEuroText row.amount))
       td_ (toHtml row.suggestedPayee)
       td_ "Already imported — skipped"
+      td_ ""
 
     previewRow :: Int -> (ImportedRow, DuplicateStatus) -> Html ()
     previewRow i (row, status) = tr_ $ do
@@ -132,6 +154,7 @@ previewTable csrf targetAccount otherAccounts categories classified =
           then actionSelect i row
           else input_ [type_ "hidden", name_ (fieldName i "action"), value_ "inflow"]
         possibleDuplicateNote status
+      td_ (input_ [type_ "checkbox", name_ (fieldName i "saveRule"), value_ "on"])
 
     isNewEntry :: DuplicateStatus -> Bool
     isNewEntry NewEntry = True
@@ -146,28 +169,64 @@ previewTable csrf targetAccount otherAccounts categories classified =
       p_ ("Matches existing " <> toHtml payee <> " on " <> toHtml (show day))
     possibleDuplicateNote _ = mempty
 
-    -- | AUDIT-13: at most one @\<option\>@ ever carries @selected=""@
-    -- — the matched transfer target, the "Inflow" option, or (when
-    -- neither applies and the amount is negative) a disabled
-    -- placeholder forcing an explicit category choice. Categories
-    -- themselves are never auto-selected, so @mapM_ categoryOption@
-    -- below can never add a second @selected@ to the same @\<select\>@.
+    -- | What this row's @\<select\>@ should mark @selected=""@, in
+    -- priority order (Track G Step G-2 §3.2: a matched payee rule is
+    -- only ever a *default pre-selection*, and never overrides an
+    -- AUDIT-14 IBAN internal-transfer match):
+    --
+    -- 1. The IBAN-matched transfer target ('matchingAccount'), if any.
+    -- 2. A matched payee rule's own action — only when it's actually
+    --    usable here: its category is among the active ones offered
+    --    (@categories@), its 'ActionInflow' only when "Inflow" is even
+    --    an offered option (@row.amount > zeroCents@), or its transfer
+    --    target is a genuinely valid one (not archived, not this same
+    --    account, matching budget status — the exact same rule
+    --    'matchingAccount' itself already enforces).
+    -- 3. The pre-existing fallback: "Inflow" when positive, otherwise
+    --    nothing (the disabled placeholder renders instead).
+    --
+    -- Always at most one of the three 'Html' branches in 'actionSelect'
+    -- actually renders a @selected=""@ option (AUDIT-13): 'rowSelection'
+    -- is one 'Maybe' value, and every branch checks it, never
+    -- independently.
+    rowSelection :: ImportedRow -> Maybe RowSelection
+    rowSelection row =
+      (SelTransfer <$> matchingAccount row)
+        <|> ruleSelection row
+        <|> (if row.amount > zeroCents then Just SelInflow else Nothing)
+
+    ruleSelection :: ImportedRow -> Maybe RowSelection
+    ruleSelection row
+      | isJust (matchingAccount row) = Nothing
+      | otherwise = case payeeDefault row.suggestedPayee of
+          Just (ActionCategory cid) | any ((== cid) . (.id)) categories -> Just (SelCategory cid)
+          Just ActionInflow | row.amount > zeroCents -> Just SelInflow
+          Just (ActionTransfer aid) -> SelTransfer <$> validTransferTarget aid
+          _ -> Nothing
+
+    validTransferTarget :: AccountId -> Maybe Account
+    validTransferTarget aid =
+      find
+        (\acc -> acc.id == aid && acc.id /= targetAccount.id && not (isArchived acc) && sameBudgetStatus acc targetAccount)
+        otherAccounts
+
+    -- | AUDIT-13: at most one @\<option\>@ ever carries @selected=""@.
     actionSelect :: Int -> ImportedRow -> Html ()
     actionSelect i row = select_ [name_ (fieldName i "action"), dataPayee_ row.suggestedPayee, xOn_ "change" "applyToSamePayee($event)"] $ do
-      case matchingAccount row of
-        Just other ->
+      let selection = rowSelection row
+      case selection of
+        Just (SelTransfer other) ->
           option_ [value_ ("transfer:" <> idText other.id), selected_ ""] (toHtml ("Transfer -> " <> other.name))
-        Nothing -> mempty
-      let noTransferMatch = isNothing (matchingAccount row)
-      if row.amount > zeroCents
-        then option_ (value_ "inflow" : [selected_ "" | noTransferMatch]) "Inflow (Ready to Assign)"
-        else mempty
-      when (noTransferMatch && row.amount <= zeroCents) $
+        _ -> mempty
+      when (row.amount > zeroCents) $
+        option_ (value_ "inflow" : [selected_ "" | selection == Just SelInflow]) "Inflow (Ready to Assign)"
+      when (isNothing selection) $
         option_ [value_ "", selected_ "", disabled_ ""] "-- Choose a category --"
-      mapM_ categoryOption categories
+      mapM_ (categoryOption selection) categories
 
-    categoryOption :: Category -> Html ()
-    categoryOption cat = option_ [value_ ("category:" <> categoryIdText cat.id)] (toHtml cat.name)
+    categoryOption :: Maybe RowSelection -> Category -> Html ()
+    categoryOption selection cat =
+      option_ (value_ ("category:" <> categoryIdText cat.id) : [selected_ "" | selection == Just (SelCategory cat.id)]) (toHtml cat.name)
 
     -- | AUDIT-14: a counterparty-IBAN match only pre-selects
     -- "Transfer -> ..." when the other account is genuinely a usable
@@ -208,3 +267,93 @@ idText (AccountId i) = Text.pack (show i)
 
 categoryIdText :: CategoryId -> Text
 categoryIdText (CategoryId i) = Text.pack (show i)
+
+payeeRuleIdText :: PayeeRuleId -> Text
+payeeRuleIdText (PayeeRuleId i) = Text.pack (show i)
+
+matchModeText :: PayeeMatchMode -> Text
+matchModeText MatchContains = "Contains"
+matchModeText MatchExact = "Exact"
+matchModeText MatchPrefix = "Prefix"
+
+-- | A short, human-readable summary of what a rule does — "Category:
+-- Groceries", "Inflow (Ready to Assign)", or "Transfer -> Savings" (or
+-- "(unknown)" for a target that's since disappeared entirely, which
+-- 'Db.PayeeRule''s own re-validation on the way out of storage should
+-- already make unreachable for anything but a hand-edited database).
+ruleActionText :: [Category] -> [Account] -> PayeeRuleAction -> Text
+ruleActionText categories _ (ActionCategory cid) =
+  "Category: " <> maybe "(unknown)" (.name) (find ((== cid) . (.id)) categories)
+ruleActionText _ _ ActionInflow = "Inflow (Ready to Assign)"
+ruleActionText _ accounts (ActionTransfer aid) =
+  "Transfer -> " <> maybe "(unknown)" (.name) (find ((== aid) . (.id)) accounts)
+
+-- | Track G Step G-2's rule-management section on @\/import@: every
+-- active rule (lowest priority number first, matching
+-- 'Domain.Import.Rules.findMatchingRule''s own precedence order), plus
+-- a collapsible archived section — mirrors
+-- 'Api.View.Recurring.archivedSection''s own "only shown when
+-- non-empty" convention.
+payeeRulesSection :: CsrfToken -> [Category] -> [Account] -> [PayeeRule] -> Html ()
+payeeRulesSection csrf categories accounts rules =
+  div_ [id_ "payee-rules"] $
+    tableWrapper "Payee rules" $ do
+      table_ $ do
+        thead_ $
+          tr_ $ do
+            th_ "Pattern"
+            th_ "Match"
+            th_ "Action"
+            th_ [class_ "amount"] "Priority"
+            th_ "Actions"
+        tbody_ (mapM_ (activeRuleRow csrf categories accounts) activeRules)
+      archivedPayeeRulesSection csrf categories accounts archivedRules
+  where
+    (archivedRules, activeRules) = partition isArchivedPayeeRule (sortOn (.priority) rules)
+
+activeRuleRow :: CsrfToken -> [Category] -> [Account] -> PayeeRule -> Html ()
+activeRuleRow csrf categories accounts rule = tr_ $ do
+  td_ (toHtml rule.rulePattern)
+  td_ (toHtml (matchModeText rule.matchMode))
+  td_ (toHtml (ruleActionText categories accounts rule.action))
+  td_ [class_ "amount"] (toHtml (Text.pack (show rule.priority)))
+  td_ (div_ [class_ "row-actions"] (payeeRuleToggleForm csrf rule >> payeeRuleDeleteForm csrf rule))
+
+archivedPayeeRulesSection :: CsrfToken -> [Category] -> [Account] -> [PayeeRule] -> Html ()
+archivedPayeeRulesSection _ _ _ [] = mempty
+archivedPayeeRulesSection csrf categories accounts archived =
+  details_ [] $ do
+    summary_ [role_ "button", class_ "outline secondary"] "Archived payee rules"
+    div_ [class_ "table-wrapper", tabindex_ "0", role_ "region", ariaLabel_ "Archived payee rules"] $
+      table_ $ do
+        thead_ $
+          tr_ $ do
+            th_ "Pattern"
+            th_ "Match"
+            th_ "Action"
+            th_ "Actions"
+        tbody_ (mapM_ (archivedRuleRow csrf categories accounts) archived)
+
+archivedRuleRow :: CsrfToken -> [Category] -> [Account] -> PayeeRule -> Html ()
+archivedRuleRow csrf categories accounts rule = tr_ $ do
+  td_ (toHtml rule.rulePattern)
+  td_ (toHtml (matchModeText rule.matchMode))
+  td_ (toHtml (ruleActionText categories accounts rule.action))
+  td_ (div_ [class_ "row-actions"] (payeeRuleToggleForm csrf rule >> payeeRuleDeleteForm csrf rule))
+
+payeeRuleToggleForm :: CsrfToken -> PayeeRule -> Html ()
+payeeRuleToggleForm csrf rule
+  | isArchivedPayeeRule rule =
+      csrfForm_ csrf [method_ "post", action_ (payeeRulePath rule "unarchive")] $
+        button_ [type_ "submit", class_ "secondary outline btn-sm"] "Unarchive"
+  | otherwise =
+      csrfForm_ csrf [method_ "post", action_ (payeeRulePath rule "archive")] $
+        button_ [type_ "submit", class_ "secondary outline btn-sm"] "Archive"
+
+payeeRuleDeleteForm :: CsrfToken -> PayeeRule -> Html ()
+payeeRuleDeleteForm csrf rule =
+  csrfForm_ csrf [method_ "post", action_ (payeeRulePath rule "delete")] $
+    button_ [type_ "submit", class_ "secondary outline btn-sm"] "Delete"
+
+payeeRulePath :: PayeeRule -> Text -> Text
+payeeRulePath rule suffix = "/import/rules/" <> payeeRuleIdText rule.id <> "/" <> suffix

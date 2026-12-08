@@ -77,15 +77,17 @@ import Api.Import.Form (invalidRowsMessage, lookupAccount, lookupParam, parseInt
 import Api.Monad (AppM, askAssetManifest, askCsrfToken, localToday, withConn)
 import Api.Nudge (overspendingBannerFor)
 import Api.View.Nudge (paydayCtaIfPositive)
-import Api.View.Import (previewTable, uploadForm, wrapPage)
+import Api.View.Import (payeeRulesSection, previewTable, uploadForm, wrapPage)
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
+import qualified Db.PayeeRule as PayeeRule
 import qualified Db.Transaction as Db
 import Db.Import (CommitAction (..), CommitRowInput (..), commitImportBatch, loadImportContext, preparePreview)
 import Api.Middleware (CsrfToken)
 import Domain.Account (Account, buildAccountsStrip, isArchived)
 import Domain.Budget (MonthlyBudget)
 import Domain.Category (Category)
+import Domain.Id (fromListIdSet)
 import Domain.Import
   ( ImportParseError (..)
   , ParsedStatement (..)
@@ -95,15 +97,25 @@ import Domain.Import
   )
 import Domain.Import.AbnTab (parseAbnTab)
 import Domain.Import.Camt053 (parseCamt053)
-import Domain.Types (CategoryId, YearMonth, dayToYearMonth, ibanToText, zeroCents)
+import Domain.Import.Rules (findMatchingRule)
+import Domain.Types (CategoryId, PayeeRuleId, YearMonth, dayToYearMonth, ibanToText, zeroCents)
 
 type ImportApi =
   "import" :> Get '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "import" :> "preview" :> VaultMultipart 1 10 :> Post '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "import" :> "commit" :> VaultMultipart 0 10 :> Post '[HTML] (Html ())
+    :<|> "import" :> "rules" :> Capture "id" PayeeRuleId :> "archive" :> Post '[HTML] (Html ())
+    :<|> "import" :> "rules" :> Capture "id" PayeeRuleId :> "unarchive" :> Post '[HTML] (Html ())
+    :<|> "import" :> "rules" :> Capture "id" PayeeRuleId :> "delete" :> Post '[HTML] (Html ())
 
 importServer :: ServerT ImportApi AppM
-importServer = importShowFormHandler :<|> importPreviewHandler :<|> importCommitHandler
+importServer =
+  importShowFormHandler
+    :<|> importPreviewHandler
+    :<|> importCommitHandler
+    :<|> archivePayeeRuleHandler
+    :<|> unarchivePayeeRuleHandler
+    :<|> deletePayeeRuleHandler
 
 -- * The 'VaultMultipart' combinator
 --
@@ -182,13 +194,42 @@ extractMultipart key opts req = case Vault.lookup key (vault req) of
 -- * GET /import
 
 importShowFormHandler :: AppM (Html ())
-importShowFormHandler = do
+importShowFormHandler = renderImportPage Nothing
+
+-- | Shared by 'importShowFormHandler' and every Track G Step G-2 rule
+-- management mutation below (archive\/unarchive\/delete): none of those
+-- are HTMX-swapped (they're plain, non-@hx-post@ forms — see
+-- 'Api.View.Import.payeeRuleToggleForm'\/'payeeRuleDeleteForm'), so each
+-- just re-renders the whole @\/import@ page directly, the same way
+-- 'importCommitHandler''s own success path does.
+renderImportPage :: Maybe Text -> AppM (Html ())
+renderImportPage err = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
   withConn $ \conn -> do
     (accounts, txs) <- Db.loadAccountsSnapshot conn
+    categories <- Db.listCategories conn
+    rules <- PayeeRule.listPayeeRules conn
     let stripItems = buildAccountsStrip accounts txs
-    pure (wrapPage manifest csrf Nothing stripItems mempty Nothing Nothing (uploadForm csrf accounts Nothing))
+        content = uploadForm csrf accounts Nothing >> payeeRulesSection csrf categories accounts rules
+    pure (wrapPage manifest csrf Nothing stripItems mempty err Nothing content)
+
+-- | Idempotent no-op on an unknown id (mirrors
+-- 'Api.Recurring.archiveRecurringHandler').
+archivePayeeRuleHandler :: PayeeRuleId -> AppM (Html ())
+archivePayeeRuleHandler rid = withConn (`PayeeRule.archivePayeeRule` rid) >> renderImportPage Nothing
+
+-- | Unlike 'archivePayeeRuleHandler', this has a real failure case
+-- (mirrors 'Api.Recurring.unarchiveRecurringHandler'): 'Db.PayeeRule.unarchivePayeeRule'
+-- rejects unarchiving onto a target category\/account that's itself
+-- archived or missing.
+unarchivePayeeRuleHandler :: PayeeRuleId -> AppM (Html ())
+unarchivePayeeRuleHandler rid = do
+  result <- withConn (`PayeeRule.unarchivePayeeRule` rid)
+  renderImportPage (either (Just . domainErrorText) (const Nothing) result)
+
+deletePayeeRuleHandler :: PayeeRuleId -> AppM (Html ())
+deletePayeeRuleHandler rid = withConn (`PayeeRule.deletePayeeRule` rid) >> renderImportPage Nothing
 
 parseStatement :: LBS.ByteString -> Either ImportParseError ParsedStatement
 parseStatement bytes
@@ -241,8 +282,11 @@ previewSteps manifest csrf hx (params, files) = do
   case ibanConflict acc stmt of
     Just msg -> throwError (errorForm (Just msg))
     Nothing -> do
-      (categories, classified) <- lift (withConn (\conn -> preparePreview conn aid stmt.rows))
-      pure (wrapPage manifest csrf hx stripItems mempty Nothing Nothing (previewTable csrf acc accounts categories classified))
+      (categories, rules, classified) <- lift (withConn (\conn -> preparePreview conn aid stmt.rows))
+      let activeCategoryIds = fromListIdSet [c.id | c <- categories]
+          activeAccountIds = fromListIdSet [a.id | a <- accounts, not (isArchived a)]
+          payeeDefault payee = (.action) <$> findMatchingRule activeCategoryIds activeAccountIds payee rules
+      pure (wrapPage manifest csrf hx stripItems mempty Nothing Nothing (previewTable csrf acc accounts categories payeeDefault classified))
 
 -- * POST /import/commit
 

@@ -61,7 +61,7 @@ spec = around withTestDbConn $ do
       checking <- insertAccount conn "Checking" Checking "" >>= expectRight
       savings <- insertAccount conn "Savings" Checking "" >>= expectRight
       let hash = ImportHash "incoming-transfer-hash"
-          row = CommitRowInput (fromGregorian 2026 11 20) (cents 50000) "Transfer" hash (CommitTransfer checking.id Nothing)
+          row = CommitRowInput (fromGregorian 2026 11 20) (cents 50000) "Transfer" hash (CommitTransfer checking.id Nothing) False
       (imported, skipped) <- commitImportBatch conn savings.id [row] >>= expectRight
       (imported, skipped) `shouldBe` (1, 0)
       savingsTxs <- Db.listTransactionsForAccount conn savings.id
@@ -73,14 +73,14 @@ spec = around withTestDbConn $ do
       checking <- insertAccount conn "Checking" Checking "" >>= expectRight
       savings <- insertAccount conn "Savings" Checking "" >>= expectRight
       let hash = "incoming-transfer-hash-2"
-          row = CommitRowInput (fromGregorian 2026 11 20) (cents 50000) "Transfer" (ImportHash hash) (CommitTransfer checking.id Nothing)
+          row = CommitRowInput (fromGregorian 2026 11 20) (cents 50000) "Transfer" (ImportHash hash) (CommitTransfer checking.id Nothing) False
       _ <- commitImportBatch conn savings.id [row] >>= expectRight
       [(_, status)] <- classifyDuplicates conn savings.id [mkRow (fromGregorian 2026 11 20) (cents 50000) hash]
       status `shouldBe` ExactDuplicate
 
     it "AUDIT-10: double-submitting the same batch is idempotent (skipped, not a crash or a duplicate row)" $ \conn -> do
       acc <- insertAccount conn "Checking" Checking "" >>= expectRight
-      let row = CommitRowInput (fromGregorian 2026 11 15) (cents (-340)) "Coffee" (ImportHash "double-submit-hash") CommitInflow
+      let row = CommitRowInput (fromGregorian 2026 11 15) (cents (-340)) "Coffee" (ImportHash "double-submit-hash") CommitInflow False
       result1 <- commitImportBatch conn acc.id [row] >>= expectRight
       result2 <- commitImportBatch conn acc.id [row] >>= expectRight
       result1 `shouldBe` (1, 0)
@@ -90,8 +90,8 @@ spec = around withTestDbConn $ do
 
     it "a mixed batch of one new row and one already-imported row imports exactly one and skips the other" $ \conn -> do
       acc <- insertAccount conn "Checking" Checking "" >>= expectRight
-      let already = CommitRowInput (fromGregorian 2026 11 15) (cents (-340)) "Coffee" (ImportHash "mix-a") CommitInflow
-          fresh = CommitRowInput (fromGregorian 2026 11 16) (cents (-500)) "Lunch" (ImportHash "mix-b") CommitInflow
+      let already = CommitRowInput (fromGregorian 2026 11 15) (cents (-340)) "Coffee" (ImportHash "mix-a") CommitInflow False
+          fresh = CommitRowInput (fromGregorian 2026 11 16) (cents (-500)) "Lunch" (ImportHash "mix-b") CommitInflow False
       _ <- commitImportBatch conn acc.id [already] >>= expectRight
       result <- commitImportBatch conn acc.id [already, fresh] >>= expectRight
       result `shouldBe` (1, 1)
@@ -99,8 +99,8 @@ spec = around withTestDbConn $ do
     it "MOD-2: two rows in the SAME batch sharing a hash import exactly once (the running hash set, not a fresh query, catches it)" $ \conn -> do
       acc <- insertAccount conn "Checking" Checking "" >>= expectRight
       let hash = ImportHash "same-batch-hash"
-          row1 = CommitRowInput (fromGregorian 2026 11 15) (cents (-340)) "Coffee" hash CommitInflow
-          row2 = CommitRowInput (fromGregorian 2026 11 16) (cents (-500)) "Lunch" hash CommitInflow
+          row1 = CommitRowInput (fromGregorian 2026 11 15) (cents (-340)) "Coffee" hash CommitInflow False
+          row2 = CommitRowInput (fromGregorian 2026 11 16) (cents (-500)) "Lunch" hash CommitInflow False
       result <- commitImportBatch conn acc.id [row1, row2] >>= expectRight
       result `shouldBe` (1, 1)
       txs <- Db.listTransactionsForAccount conn acc.id
@@ -112,9 +112,9 @@ spec = around withTestDbConn $ do
       group <- insertCategoryGroup conn "Groceries" >>= expectRight
       cat <- insertCategory conn group.id "Supermarket" >>= expectRight
       let rows =
-            [ CommitRowInput (fromGregorian 2026 11 1) (cents 100000) "Salary" (ImportHash "batch-inflow") CommitInflow
-            , CommitRowInput (fromGregorian 2026 11 2) (cents (-250)) "Supermarket" (ImportHash "batch-cat") (CommitCategory cat.id)
-            , CommitRowInput (fromGregorian 2026 11 3) (cents (-9900)) "Transfer" (ImportHash "batch-transfer") (CommitTransfer other.id Nothing)
+            [ CommitRowInput (fromGregorian 2026 11 1) (cents 100000) "Salary" (ImportHash "batch-inflow") CommitInflow False
+            , CommitRowInput (fromGregorian 2026 11 2) (cents (-250)) "Supermarket" (ImportHash "batch-cat") (CommitCategory cat.id) False
+            , CommitRowInput (fromGregorian 2026 11 3) (cents (-9900)) "Transfer" (ImportHash "batch-transfer") (CommitTransfer other.id Nothing) False
             ]
       result <- commitImportBatch conn acc.id rows >>= expectRight
       result `shouldBe` (3, 0)
@@ -125,8 +125,8 @@ spec = around withTestDbConn $ do
       tracking <- insertAccount conn "Investments" Tracking "" >>= expectRight
       group <- insertCategoryGroup conn "Groceries" >>= expectRight
       cat <- insertCategory conn group.id "Supermarket" >>= expectRight
-      let fresh = CommitRowInput (fromGregorian 2026 11 16) (cents (-500)) "Lunch" (ImportHash "track-a") CommitInflow
-          categorized = CommitRowInput (fromGregorian 2026 11 17) (cents (-100)) "Snack" (ImportHash "track-b") (CommitCategory cat.id)
+      let fresh = CommitRowInput (fromGregorian 2026 11 16) (cents (-500)) "Lunch" (ImportHash "track-a") CommitInflow False
+          categorized = CommitRowInput (fromGregorian 2026 11 17) (cents (-100)) "Snack" (ImportHash "track-b") (CommitCategory cat.id) False
       result <- commitImportBatch conn tracking.id [fresh, categorized]
       result `shouldBe` Left CategorizedTransactionRequiresOnBudgetAccount
       -- the whole batch rolled back, including the row that would
@@ -139,8 +139,8 @@ spec = around withTestDbConn $ do
       group <- insertCategoryGroup conn "Groceries" >>= expectRight
       cat <- insertCategory conn group.id "Supermarket" >>= expectRight
       archiveCategory conn cat.id
-      let fresh = CommitRowInput (fromGregorian 2026 11 16) (cents (-500)) "Lunch" (ImportHash "rollback-a") CommitInflow
-          categorized = CommitRowInput (fromGregorian 2026 11 17) (cents (-100)) "Snack" (ImportHash "rollback-b") (CommitCategory cat.id)
+      let fresh = CommitRowInput (fromGregorian 2026 11 16) (cents (-500)) "Lunch" (ImportHash "rollback-a") CommitInflow False
+          categorized = CommitRowInput (fromGregorian 2026 11 17) (cents (-100)) "Snack" (ImportHash "rollback-b") (CommitCategory cat.id) False
       result <- commitImportBatch conn acc.id [fresh, categorized]
       result `shouldBe` Left ArchivedCategory
       -- the whole batch rolled back, including the row that would

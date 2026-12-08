@@ -57,3 +57,5 @@ domainErrorText CannotDeleteBaselineScenario = "Cannot delete the Baseline scena
 domainErrorText DuplicateScenarioName = "A scenario with this name already exists."
 domainErrorText (UnknownScenarioId _) = "Unknown scenario."
 domainErrorText (UnknownRecurringRuleId _) = "Unknown recurring rule."
+domainErrorText InvalidPayeeRuleAction = "Invalid payee rule action."
+domainErrorText ArchivedTargetAccount = "Cannot target an archived account."

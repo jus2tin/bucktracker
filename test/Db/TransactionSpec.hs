@@ -684,6 +684,7 @@ walConcurrencySpec =
                   , criPayee = "Imported " <> Text.pack (show n)
                   , criHash = ImportHash ("concurrency-" <> Text.pack (show n))
                   , criAction = CommitCategory cat.id
+                  , criSaveRule = False
                   }
               commitLoop :: Int -> IO ()
               commitLoop n = forM_ [1 .. n] $ \i ->

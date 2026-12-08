@@ -16,6 +16,7 @@ module Domain.Id
   , RecurringRuleId (..)
   , ScenarioId (..)
   , ForecastEventId (..)
+  , PayeeRuleId (..)
 
     -- * Generic entity -> id association
   , HasId (..)
@@ -70,6 +71,10 @@ newtype ScenarioId = ScenarioId Int64
 newtype ForecastEventId = ForecastEventId Int64
   deriving stock (Eq, Ord, Show)
 
+-- | A Track G 'Domain.Import.Rules.PayeeRule''s identity.
+newtype PayeeRuleId = PayeeRuleId Int64
+  deriving stock (Eq, Ord, Show)
+
 -- | Generic "this entity's id is that field" association (MOD-1):
 -- lets a future generic helper fetch an id off any entity (an
 -- 'Domain.Account.Account', a 'Domain.Category.Category', ...) without
@@ -116,6 +121,9 @@ instance IdKey ScenarioId where
 
 instance IdKey ForecastEventId where
   idKeyInt (ForecastEventId i) = fromIntegral i
+
+instance IdKey PayeeRuleId where
+  idKeyInt (PayeeRuleId i) = fromIntegral i
 
 -- | An 'Data.IntMap.Strict.IntMap' keyed by one of the id newtypes
 -- above instead of a bare 'Int' — every per-id accumulator in

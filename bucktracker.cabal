@@ -28,6 +28,7 @@ data-files:
     migrations/0005_schema_check_constraints.sql
     migrations/0006_ux_ordering_and_reconciled_at.sql
     migrations/0007_forecast_scenarios.sql
+    migrations/0008_payee_rules.sql
     static/app.min.css
     static/pico.min.css
     static/alpine-csp.min.js
@@ -85,6 +86,7 @@ library
       Db.Handle
       Db.Import
       Db.Migrations
+      Db.PayeeRule
       Db.Pool
       Db.Recurring
       Db.Sql
@@ -105,6 +107,7 @@ library
       Domain.Import
       Domain.Import.AbnTab
       Domain.Import.Camt053
+      Domain.Import.Rules
       Domain.Money
       Domain.Parse
       Domain.Percentage
@@ -239,6 +242,7 @@ test-suite bucktracker-test
       Db.ForecastSpec
       Db.ImportSpec
       Db.MigrationsSpec
+      Db.PayeeRuleSpec
       Db.PoolSpec
       Db.QueryPlanSpec
       Db.RecurringSpec
@@ -253,6 +257,7 @@ test-suite bucktracker-test
       Domain.Gen
       Domain.IdSpec
       Domain.ImportSpec
+      Domain.PayeeRuleSpec
       Domain.PercentageSpec
       Domain.ProjectionSpec
       Domain.RecurringSpec
