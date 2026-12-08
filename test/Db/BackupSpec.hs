@@ -18,6 +18,7 @@ import Db.Setup (expectRight, withTestDb)
 import Domain.Types (AccountType (Checking))
 import System.Directory (doesFileExist, listDirectory)
 import System.FilePath ((<.>), (</>))
+import System.Info (os)
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
@@ -91,13 +92,25 @@ spec = do
           result <- backupTo conn offlineStepPages offlineYieldMicros path path
           result `shouldBe` Left BackupDestinationMatchesSource
 
-    it "rejects a case-different spelling of the same path as self-overwrite (Windows path case-insensitivity)" $
+    -- Only the file name's case is flipped, never the temp directory's:
+    -- flipping the whole path turned @/tmp/...@ into @/TMP/...@ on Linux,
+    -- a different (non-existent, root-owned) directory that
+    -- 'backupTo''s 'createDirectoryIfMissing' then failed to create.
+    -- The expectation follows the platform's own path semantics
+    -- ('equalFilePath'): on Windows the case-flipped name is the very
+    -- same file and must be refused; on case-sensitive POSIX it is a
+    -- genuinely distinct file, so the backup goes ahead and lands there.
+    it "treats a case-different file name as self-overwrite only where paths are case-insensitive (Windows)" $
       withSystemTempDirectory "bucktracker-backup-selfcase-test" $ \tmpDir -> do
         let path = tmpDir </> "selfcase.db"
-            differentCasePath = map flipCase path
+            differentCasePath = tmpDir </> map flipCase "selfcase.db"
         bracket (open path) close $ \conn -> do
           result <- backupTo conn offlineStepPages offlineYieldMicros path differentCasePath
-          result `shouldBe` Left BackupDestinationMatchesSource
+          if isWindows
+            then result `shouldBe` Left BackupDestinationMatchesSource
+            else do
+              result `shouldBe` Right ()
+              doesFileExist differentCasePath `shouldReturn` True
 
   describe "Db.Backup.backupTo (concurrent staging isolation, AUDIT-25)" $
     it "two overlapping backups never share a .tmp staging file, even when racing to the same destPath" $
@@ -124,6 +137,10 @@ spec = do
 
 unique :: Eq a => [a] -> [a]
 unique = foldr (\x acc -> if x `elem` acc then acc else x : acc) []
+
+-- | GHC reports Windows as @mingw32@ regardless of the toolchain.
+isWindows :: Bool
+isWindows = os == "mingw32"
 
 flipCase :: Char -> Char
 flipCase c
