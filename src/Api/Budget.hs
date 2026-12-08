@@ -64,7 +64,7 @@ import Domain.Budget
   , coverOverspentPlan
   )
 import Domain.Category (ReorderDirection (MoveDown, MoveUp), isArchivedCategory)
-import Domain.Goal (fundUnderfundedGoals, goalKindFromText, mkCategoryGoal)
+import Domain.Goal (GoalKind (TargetByMonth), fundUnderfundedGoals, goalKindFromText, mkCategoryGoal)
 import Domain.Parse (parseStrictInt)
 import Domain.Recurring (FundMode (FundAll))
 import Domain.Settings
@@ -445,10 +445,19 @@ parseOptionalBoundedField lo hi errMsg mt = case Text.strip <$> mt of
 -- blank @formGoalKind@ clears any existing goal outright
 -- ('Db.Goal.deleteCategoryGoal'); otherwise every field is parsed and
 -- sealed via 'Domain.Goal.mkCategoryGoal' here, in one place, before
--- 'Db.Goal.setCategoryGoal' ever writes anything, so an invalid kind,
--- amount, or a target month missing\/present for the wrong kind renders
--- a friendly error banner instead of either a generic @400@ or a
--- silently-wrong write.
+-- 'Db.Goal.setCategoryGoal' ever writes anything, so an invalid kind or
+-- amount renders a friendly error banner instead of either a generic
+-- @400@ or a silently-wrong write.
+--
+-- @formGoalYear@\/@formGoalMonth@ are only parsed when @kind ==
+-- 'TargetByMonth'@ (SET3-01, mirroring 'parseSurplusOverride''s own
+-- SET1-02 lesson): the popover pre-fills both fields once a
+-- @target_by_month@ goal has ever been saved, so switching the
+-- @\<select\>@ to @monthly_funding@\/@target_balance@ without first
+-- clearing them would otherwise still submit their stale, non-empty
+-- values — 'mkCategoryGoal' rejects *any* year\/month on those two
+-- kinds, which used to turn an ordinary kind switch into a spurious
+-- @InvalidGoalTargetMonth@ error.
 categoryGoalHandler :: Maybe Text -> CategoryId -> CategoryGoalForm -> AppM (Html ())
 categoryGoalHandler hx cid form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
@@ -460,8 +469,12 @@ categoryGoalHandler hx cid form = do
       kindText -> do
         kind <- hoistMaybe "Invalid goal kind." (goalKindFromText kindText)
         amt <- hoistMaybe "Invalid amount." (parsePositiveEuros form.formGoalTarget)
-        mYear <- hoistEither (parseOptionalBoundedField 1900 2200 "Target year must be between 1900 and 2200." form.formGoalYear)
-        mMonth <- hoistEither (parseOptionalBoundedField 1 12 "Target month must be between 1 and 12." form.formGoalMonth)
+        (mYear, mMonth) <- case kind of
+          TargetByMonth -> do
+            y <- hoistEither (parseOptionalBoundedField 1900 2200 "Target year must be between 1900 and 2200." form.formGoalYear)
+            m <- hoistEither (parseOptionalBoundedField 1 12 "Target month must be between 1 and 12." form.formGoalMonth)
+            pure (y, m)
+          _ -> pure (Nothing, Nothing)
         goal <- hoistEither (first domainErrorText (mkCategoryGoal kind amt mYear mMonth))
         _ <- dbE domainErrorText (\conn -> Db.setCategoryGoal conn cid goal)
         pure Nothing

@@ -452,6 +452,35 @@ spec = withTestApp $ do
             `shouldBe` True
         )
 
+    it "SET3-01: switching a saved target_by_month goal to monthly_funding succeeds despite stale formGoalYear/formGoalMonth still being submitted (as the popover does)" $ do
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", "2026-01")]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("returnMonth", "2026-01")]
+      _ <-
+        postHtmlForm
+          "/budget/categories/1/goal"
+          [ ("formGoalKind", "target_by_month")
+          , ("formGoalTarget", "600.00")
+          , ("formGoalYear", "2026")
+          , ("formGoalMonth", "6")
+          , ("returnMonth", "2026-01")
+          ]
+      response <-
+        postHtmlForm
+          "/budget/categories/1/goal"
+          [ ("formGoalKind", "monthly_funding")
+          , ("formGoalTarget", "400.00")
+          , ("formGoalYear", "2026") -- stale, left over from the target_by_month save above
+          , ("formGoalMonth", "6") -- stale, left over from the target_by_month save above
+          , ("returnMonth", "2026-01")
+          ]
+      liftIO
+        ( bodyContains
+            "Target month must be set for a target-by-month goal, and absent for any other goal kind."
+            response
+            `shouldBe` False
+        )
+      liftIO (bodyContains "400.00" response `shouldBe` True)
+
     it "POST /budget/fund-underfunded funds every goal-carrying category's shortfall this month" $ do
       month <- liftIO thisMonth
       _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", month)]
