@@ -105,6 +105,7 @@ import Domain.Import
   )
 import Domain.Import.AbnTab (parseAbnTab)
 import Domain.Import.Camt053 (parseCamt053)
+import qualified Domain.Import.Csv as Csv
 import Domain.Import.Rules (findMatchingRule)
 import Domain.Types (CategoryId, PayeeRuleId, YearMonth, dayToYearMonth, ibanToText, zeroCents)
 
@@ -254,10 +255,26 @@ deletePayeeRuleHandler rid = do
     PayeeRule.deletePayeeRule conn rid
     renderImportPageConn manifest csrf conn Nothing
 
-parseStatement :: LBS.ByteString -> Either ImportParseError ParsedStatement
-parseStatement bytes
+-- | Dispatches a @\/import\/preview@ upload to the right pure parser —
+-- CAMT.053 auto-detected by sniffing for an XML prolog\/@\<Document@
+-- element, a CSV (Track G Step G-4) either forced by @csvFormatHint@
+-- (the upload form's own format-selector radio: @Just "generic"@\/
+-- @Just "ynab"@) or auto-detected by its header row
+-- ('Domain.Import.Csv.detectCsvPreset'), and everything else falling
+-- back to the original ABN AMRO @.TAB@ parser — unchanged from before
+-- Step G-4, so neither existing auto-detection path is disturbed by
+-- the new one slotting in between them.
+parseStatement :: Maybe Text -> LBS.ByteString -> Either ImportParseError ParsedStatement
+parseStatement csvFormatHint bytes
   | looksLikeXml bytes = parseCamt053 bytes
+  | Just preset <- explicitCsvPreset csvFormatHint = Csv.parseCsv preset bytes
+  | Just preset <- Csv.detectCsvPreset bytes = Csv.parseCsv preset bytes
   | otherwise = parseAbnTab bytes
+
+explicitCsvPreset :: Maybe Text -> Maybe Csv.CsvPreset
+explicitCsvPreset (Just "generic") = Just Csv.PresetGenericEuBank
+explicitCsvPreset (Just "ynab") = Just Csv.PresetYnabRegister
+explicitCsvPreset _ = Nothing
 
 looksLikeXml :: LBS.ByteString -> Bool
 looksLikeXml bytes = "<?xml" `LBS8.isPrefixOf` trimmed || "<Document" `LBS8.isPrefixOf` trimmed
@@ -274,6 +291,14 @@ ibanConflict acc stmt = do
   let normalize = case stmt.format of
         FormatCamt053 -> normalizeAccountId
         FormatAbnAmroTab -> normalizeAccountDigits
+        -- Track G Step G-4: neither CSV preset has a stable digits-only
+        -- account identifier the way a @.TAB@ export does — a Generic
+        -- CSV row's own account column is usually already an IBAN
+        -- (ING NL's "Rekening"), and YNAB's "Account" column is free
+        -- text, not an IBAN at all, so this falls back to
+        -- 'normalizeAccountId''s own plain-text behavior either way.
+        FormatCsv -> normalizeAccountId
+        FormatYnab -> normalizeAccountId
   if normalize stmt.accountRef == normalize (ibanToText accountIban)
     then Nothing
     else
@@ -301,7 +326,8 @@ previewSteps manifest csrf hx (params, files) = do
   acc <- hoistMaybe (errorForm (Just "Choose a target account.")) (lookupAccount aid accounts)
   when (isArchived acc) (throwError (errorForm (Just "This account is archived and can no longer receive imports.")))
   fileInfo <- hoistMaybe (errorForm (Just "Choose a file to upload.")) (lookup "statementFile" files)
-  stmt <- either (throwError . reparseErrorPage) pure (parseStatement (fileContent fileInfo))
+  let csvFormatHint = lookupParam "csvFormat" params
+  stmt <- either (throwError . reparseErrorPage) pure (parseStatement csvFormatHint (fileContent fileInfo))
   case ibanConflict acc stmt of
     Just msg -> throwError (errorForm (Just msg))
     Nothing -> do

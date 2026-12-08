@@ -18,6 +18,13 @@ import Domain.Import
 import Domain.Gen (genOverflowDigits)
 import Domain.Import.AbnTab (decodeBytesTotal, parseAbnTab)
 import Domain.Import.Camt053 (parseCamt053)
+import Domain.Import.Csv
+  ( CsvPreset (..)
+  , detectCsvPreset
+  , parseCsvDate
+  , parseGenericCsv
+  , parseYnabCsv
+  )
 import Domain.Money (centsToEuroText)
 import Domain.Parse (parseIsoDashedDate)
 import Domain.Types (Cents, cents)
@@ -28,6 +35,11 @@ camt053Path, sampleTabPath, overlapTabPath :: FilePath
 camt053Path = "test/fixtures/abn-amro/abn_amro_sample.camt053.xml"
 sampleTabPath = "test/fixtures/abn-amro/abn_amro_sample.tab"
 overlapTabPath = "test/fixtures/abn-amro/abn_amro_overlap_window2.tab"
+
+ingCsvPath, ynabCsvPath, rabobankCamt053Path :: FilePath
+ingCsvPath = "test/fixtures/eu-banks/ing_nl_sample.csv"
+ynabCsvPath = "test/fixtures/eu-banks/ynab_register_sample.csv"
+rabobankCamt053Path = "test/fixtures/eu-banks/rabobank_sample.camt053.xml"
 
 spec :: Spec
 spec = do
@@ -149,6 +161,145 @@ spec = do
       length newRows `shouldBe` 2
       map (.suggestedPayee) newRows `shouldMatchList` ["Albert Heijn 1492", "Kruidvat 7412"]
       mapM_ (\r -> r.importHash `shouldNotSatisfy` (`elem` sampleHashes)) newRows
+
+  describe "parseCamt053 (golden fixture: eu-banks/rabobank_sample.camt053.xml, Track G Step G-4)" $ do
+    it "parses both entries (a single DBIT + a 2-way TxDtls batch) into 3 rows, with the statement's own IBAN and PRCD/CLBD balances" $ do
+      bytes <- LBS.readFile rabobankCamt053Path
+      case parseCamt053 bytes of
+        Left err -> expectationFailure ("expected a successful parse, got " <> show err)
+        Right stmt -> do
+          stmt.accountRef `shouldBe` "NL44RABO0123456789"
+          stmt.openingBalance `shouldBe` Just (cents 120000)
+          stmt.closingBalance `shouldBe` Just (cents 106240)
+          length stmt.rows `shouldBe` 3
+
+    it "the single-entry SEPA Direct Debit row carries its Cdtr payee/IBAN and <DtTm>-only booking date" $ do
+      rows <- parsedCamt053Rows rabobankCamt053Path
+      row <- findRowOrFail (fromGregorian 2026 11 3) (cents (-9500)) rows
+      row.suggestedPayee `shouldBe` "Vattenfall Klantenservice"
+      row.counterpartyIban `shouldBe` Just "NL32INGB0000112233"
+      row.remittance `shouldBe` "Voorschot energie november 2026"
+
+    it "a 2-way batched entry becomes two separate rows, each with its own merchant and amount" $ do
+      rows <- parsedCamt053Rows rabobankCamt053Path
+      jumbo <- findRowOrFail (fromGregorian 2026 11 12) (cents (-2710)) rows
+      kruidvat <- findRowOrFail (fromGregorian 2026 11 12) (cents (-1550)) rows
+      jumbo.suggestedPayee `shouldBe` "Jumbo Supermarkten"
+      kruidvat.suggestedPayee `shouldBe` "Kruidvat 4412"
+      jumbo.importHash `shouldNotBe` kruidvat.importHash
+
+  describe "Domain.Import.Csv.detectCsvPreset (Track G Step G-4)" $ do
+    it "recognizes the Generic CSV preset from the ING NL golden fixture's own header row" $ do
+      bytes <- LBS.readFile ingCsvPath
+      detectCsvPreset bytes `shouldBe` Just PresetGenericEuBank
+
+    it "recognizes the YNAB Register CSV preset from the YNAB golden fixture's own header row" $ do
+      bytes <- LBS.readFile ynabCsvPath
+      detectCsvPreset bytes `shouldBe` Just PresetYnabRegister
+
+    it "recognizes neither preset for a CAMT.053 XML document" $ do
+      bytes <- LBS.readFile camt053Path
+      detectCsvPreset bytes `shouldBe` Nothing
+
+    it "recognizes neither preset for an ABN AMRO .TAB document (no header row at all)" $ do
+      bytes <- LBS.readFile sampleTabPath
+      detectCsvPreset bytes `shouldBe` Nothing
+
+  describe "parseGenericCsv (golden fixture: eu-banks/ing_nl_sample.csv, Track G Step G-4)" $ do
+    it "parses all 7 data rows, with the statement's own IBAN from the 'Rekening' column" $ do
+      bytes <- LBS.readFile ingCsvPath
+      case parseGenericCsv bytes of
+        Left err -> expectationFailure ("expected a successful parse, got " <> show err)
+        Right stmt -> do
+          stmt.accountRef `shouldBe` "NL91INGB0001234567"
+          length stmt.rows `shouldBe` 7
+
+    it "a 'Bij' (credit) row carries a positive amount, the counterparty IBAN, and the Mededelingen remittance" $ do
+      rows <- parsedGenericCsvRows ingCsvPath
+      row <- findRowOrFail (fromGregorian 2026 11 2) (cents 325000) rows
+      row.suggestedPayee `shouldBe` "Werkgever BV"
+      row.counterpartyIban `shouldBe` Just "NL44RABO0123456789"
+      row.remittance `shouldBe` "Salaris november 2026"
+
+    it "an 'Af' (debit) row with no Tegenrekening value carries a negative amount and no counterparty IBAN" $ do
+      rows <- parsedGenericCsvRows ingCsvPath
+      row <- findRowOrFail (fromGregorian 2026 11 4) (cents (-6435)) rows
+      row.suggestedPayee `shouldBe` "Albert Heijn 1492>AMSTERDAM"
+      row.counterpartyIban `shouldBe` Nothing
+      row.remittance `shouldBe` "Pasvolgnr: 001 04-11-2026 18:12 Transactie: P019283"
+
+    it "an RFC 4180-quoted, formula-injection-shaped payee (\"=HYPERLINK(...)\") still parses as plain row data, unescaped exactly once" $ do
+      rows <- parsedGenericCsvRows ingCsvPath
+      row <- findRowOrFail (fromGregorian 2026 11 18) (cents (-1200)) rows
+      row.suggestedPayee `shouldBe` "=HYPERLINK(\"https://evil.example\",\"Fake Promo\")"
+      row.remittance `shouldBe` "CSV formula-injection test row"
+
+    it "two identical same-day rows (same date/amount/payee/remittance) never collapse onto the same ImportHash" $ do
+      let csv =
+            TextEncoding.encodeUtf8
+              "Datum,Naam / Omschrijving,Rekening,Bedrag (EUR),Af Bij,Mededelingen\r\n\
+              \20261115,Coffee Shop,NL91INGB0001234567,340,Af,Coffee\r\n\
+              \20261115,Coffee Shop,NL91INGB0001234567,340,Af,Coffee\r\n"
+      case parseGenericCsv (LBS.fromStrict csv) of
+        Left err -> expectationFailure ("expected a successful parse, got " <> show err)
+        Right stmt -> do
+          length stmt.rows `shouldBe` 2
+          length (nub (map (.importHash) stmt.rows)) `shouldBe` 2
+
+    it "rejects a CSV whose header row matches neither built-in preset" $
+      parseGenericCsv (LBS8.pack "Foo,Bar\r\n1,2\r\n") `shouldBe` Left UnrecognizedCsvHeaders
+
+    it "never throws for an arbitrary ByteString, malformed or not (AUDIT-33-style crash freedom)" $
+      property $ \ws -> ioProperty $ do
+        result <- try (evaluate (forceStatement (parseGenericCsv (LBS.pack ws)))) :: IO (Either SomeException Int)
+        pure (either (const False) (const True) result)
+
+  describe "parseYnabCsv (golden fixture: eu-banks/ynab_register_sample.csv, Track G Step G-4)" $ do
+    it "parses all 4 data rows, with the statement's own account name from the 'Account' column" $ do
+      bytes <- LBS.readFile ynabCsvPath
+      case parseYnabCsv bytes of
+        Left err -> expectationFailure ("expected a successful parse, got " <> show err)
+        Right stmt -> do
+          stmt.accountRef `shouldBe` "Checking"
+          length stmt.rows `shouldBe` 4
+
+    it "an Inflow-only row (the opening balance) carries a positive amount" $ do
+      rows <- parsedYnabCsvRows ynabCsvPath
+      row <- findRowOrFail (fromGregorian 2026 11 1) (cents 250000) rows
+      row.suggestedPayee `shouldBe` "Starting Balance"
+      row.remittance `shouldBe` "Opening balance"
+
+    it "an Outflow-only row carries a negative amount, stripping the leading euro sign" $ do
+      rows <- parsedYnabCsvRows ynabCsvPath
+      row <- findRowOrFail (fromGregorian 2026 11 4) (cents (-7840)) rows
+      row.suggestedPayee `shouldBe` "Albert Heijn"
+      row.remittance `shouldBe` "Weekly groceries"
+
+    it "a YNAB-style 'Transfer : X' payee is still just a plain payee row (no automatic transfer detection)" $ do
+      rows <- parsedYnabCsvRows ynabCsvPath
+      row <- findRowOrFail (fromGregorian 2026 11 15) (cents (-40000)) rows
+      row.suggestedPayee `shouldBe` "Transfer : Savings"
+
+    it "rejects a CSV whose header row matches neither built-in preset" $
+      parseYnabCsv (LBS8.pack "Foo,Bar\r\n1,2\r\n") `shouldBe` Left UnrecognizedCsvHeaders
+
+    it "never throws for an arbitrary ByteString, malformed or not (AUDIT-33-style crash freedom)" $
+      property $ \ws -> ioProperty $ do
+        result <- try (evaluate (forceStatement (parseYnabCsv (LBS.pack ws)))) :: IO (Either SomeException Int)
+        pure (either (const False) (const True) result)
+
+  describe "parseCsvDate (Track G Step G-4: ISO/EU/bare-digit dates)" $ do
+    it "parses a bare YYYYMMDD date (ING NL's own convention)" $
+      parseCsvDate "20261115" `shouldBe` Just (fromGregorian 2026 11 15)
+
+    it "parses an ISO YYYY-MM-DD date" $
+      parseCsvDate "2026-11-15" `shouldBe` Just (fromGregorian 2026 11 15)
+
+    it "parses a EU DD-MM-YYYY date" $
+      parseCsvDate "15-11-2026" `shouldBe` Just (fromGregorian 2026 11 15)
+
+    it "rejects a year outside [1900, 2200], same bound as every other date parser here" $
+      parseCsvDate "22010101" `shouldBe` Nothing
 
   describe "parseIsoDashedDate (AUDIT-10: bounded to [1900, 2200])" $ do
     it "accepts a year within [1900, 2200]" $
@@ -381,6 +532,22 @@ parsedRows path = do
     Right stmt -> pure stmt.rows
   where
     isSuffix suf s = suf == drop (length s - length suf) s
+
+-- | Like 'parsedRows', fixed to one specific parser — used by the
+-- Track G Step G-4 golden-fixture tests above, which (unlike
+-- 'parsedRows''s CAMT.053-vs-.TAB dispatch) never need to guess which
+-- parser a path implies.
+parsedWith :: (LBS.ByteString -> Either ImportParseError ParsedStatement) -> FilePath -> IO [ImportedRow]
+parsedWith parser path = do
+  bytes <- LBS.readFile path
+  case parser bytes of
+    Left err -> fail ("expected a successful parse of " <> path <> ", got " <> show err)
+    Right stmt -> pure stmt.rows
+
+parsedCamt053Rows, parsedGenericCsvRows, parsedYnabCsvRows :: FilePath -> IO [ImportedRow]
+parsedCamt053Rows = parsedWith parseCamt053
+parsedGenericCsvRows = parsedWith parseGenericCsv
+parsedYnabCsvRows = parsedWith parseYnabCsv
 
 findRowOrFail :: Day -> Cents -> [ImportedRow] -> IO ImportedRow
 findRowOrFail day amt rows = case findRowOrFail' day amt rows of

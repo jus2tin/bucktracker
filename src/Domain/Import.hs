@@ -22,6 +22,8 @@ module Domain.Import
   , camt053Hash
   , camt053FallbackHash
   , abnTabHash
+  , csvRowHash
+  , ynabRowHash
   ) where
 
 import qualified Crypto.Hash.SHA256 as SHA256
@@ -36,11 +38,14 @@ import Data.Time (Day)
 import Domain.Account (normalizeIban)
 import Domain.Types (Cents, ImportHash (..), TransactionId, centsValue)
 
--- | Which of the two ABN AMRO export formats a @POST \/import\/preview@
--- upload turned out to be — auto-detected in "Api.Import" by sniffing
--- the first bytes (@\<Document@ vs. anything else), not chosen by the
--- user.
-data StatementFormat = FormatCamt053 | FormatAbnAmroTab
+-- | Which bank-statement format a @POST \/import\/preview@ upload
+-- turned out to be — auto-detected in "Api.Import" by sniffing the
+-- first bytes (@\<Document@, a recognized CSV header row, or anything
+-- else), not chosen by the user. @FormatCsv@\/@FormatYnab@ (Track G
+-- Step G-4, "Domain.Import.Csv") cover the two built-in CSV presets:
+-- a generic EU-bank CSV export (header-name-driven column mapping)
+-- and YNAB's own "Register" CSV export.
+data StatementFormat = FormatCamt053 | FormatAbnAmroTab | FormatCsv | FormatYnab
   deriving stock (Eq, Show, Enum, Bounded)
 
 -- | What 'Db.Import.classifyDuplicates' decided about one parsed row,
@@ -67,6 +72,16 @@ data ImportParseError
   | InvalidTabDate Int Text -- ^ line number, the offending field
   | InvalidTabAmount Int Text -- ^ line number, the offending field
   | EmptyStatement
+  | -- | Track G Step G-4: neither the exact YNAB Register CSV header
+    -- set nor the Generic CSV preset's own required columns (a
+    -- date\/payee column plus either a signed amount column or a
+    -- Credit\/Debit pair) could be found in the uploaded file's header
+    -- row.
+    UnrecognizedCsvHeaders
+  | -- | Track G Step G-4: one data row's own date\/amount\/required
+    -- column was missing or unparseable — line number (1-based, not
+    -- counting the header row), plus a short, specific reason.
+    InvalidCsvRow Int Text
   deriving stock (Eq, Show)
 
 -- | One parsed, not-yet-persisted statement line — already carrying
@@ -193,3 +208,42 @@ isoDate = Text.pack . show
 
 showCents :: Cents -> Text
 showCents = Text.pack . show . centsValue
+
+-- | Generic CSV rule (Track G Step G-4, @csv:v1:...@): unlike CAMT.053/
+-- @.TAB@, an arbitrary bank's CSV export carries no stable per-row bank
+-- reference and no running balance pair to key a Primary rule off of —
+-- every row therefore takes this one, unconditional
+-- "fallback"-shaped rule, keyed on the target account plus the row's
+-- own (date, amount, payee, remittance) tuple and an ordinal
+-- ("Domain.Import.Csv"'s caller sorts/groups identical tuples and hands
+-- back each one's position within its own group, the same
+-- @sameDayOrdinal@ idea 'camt053FallbackHash' uses) so two genuinely
+-- identical same-day rows (e.g. two identical coffees) still hash
+-- differently.
+csvRowHash :: Text -> Day -> Cents -> Text -> Text -> Int -> ImportHash
+csvRowHash accountRef bookingDate amountCents payee remittance ordinal =
+  hashFields
+    "csv:v1:"
+    [ normalizeAccountId accountRef
+    , isoDate bookingDate
+    , showCents amountCents
+    , canonicalWhitespace payee
+    , canonicalWhitespace remittance
+    , Text.pack (show ordinal)
+    ]
+
+-- | YNAB Register CSV rule (Track G Step G-4, @ynab:v1:...@) — same
+-- shape as 'csvRowHash', just its own hash namespace so a YNAB export
+-- and a Generic CSV export of the very same underlying bank data never
+-- collide on 'ImportHash' by coincidence.
+ynabRowHash :: Text -> Day -> Cents -> Text -> Text -> Int -> ImportHash
+ynabRowHash accountRef bookingDate amountCents payee memo ordinal =
+  hashFields
+    "ynab:v1:"
+    [ normalizeAccountId accountRef
+    , isoDate bookingDate
+    , showCents amountCents
+    , canonicalWhitespace payee
+    , canonicalWhitespace memo
+    , Text.pack (show ordinal)
+    ]

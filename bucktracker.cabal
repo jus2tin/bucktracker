@@ -49,6 +49,7 @@ library
       Api.Budget
       Api.Categories
       Api.Error
+      Api.Export
       Api.Forecast
       Api.Form
       Api.Html
@@ -67,6 +68,7 @@ library
       Api.View.Budget
       Api.View.Categories
       Api.View.Common
+      Api.View.Export
       Api.View.Forecast
       Api.View.Import
       Api.View.Nudge
@@ -81,6 +83,7 @@ library
       Db.Backup
       Db.Budget
       Db.Category
+      Db.Export
       Db.Field
       Db.Forecast
       Db.Handle
@@ -103,10 +106,12 @@ library
       Domain.Calendar
       Domain.Category
       Domain.Error
+      Domain.Export
       Domain.Id
       Domain.Import
       Domain.Import.AbnTab
       Domain.Import.Camt053
+      Domain.Import.Csv
       Domain.Import.Rules
       Domain.Money
       Domain.Parse
@@ -143,7 +148,8 @@ library
       FunctionalDependencies
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages
   build-depends:
-      base >=4.7 && <5
+      aeson
+    , base >=4.7 && <5
     , base16-bytestring
     , bytestring
     , containers
@@ -155,6 +161,7 @@ library
     , filepath
     , groups
     , http-api-data
+    , http-media
     , http-types
     , lucid
     , mtl
@@ -221,6 +228,7 @@ test-suite bucktracker-test
       Api.AssetsSpec
       Api.BudgetSpec
       Api.CategoriesSpec
+      Api.ExportSpec
       Api.ForecastSpec
       Api.FormSpec
       Api.ImportSpec
@@ -254,6 +262,7 @@ test-suite bucktracker-test
       Domain.BudgetSpec
       Domain.CalendarSpec
       Domain.CategorySpec
+      Domain.ExportSpec
       Domain.Gen
       Domain.IdSpec
       Domain.ImportSpec
@@ -293,6 +302,7 @@ test-suite bucktracker-test
       hspec-discover:hspec-discover
   build-depends:
       QuickCheck
+    , aeson
     , async
     , base >=4.7 && <5
     , bucktracker
