@@ -105,8 +105,9 @@ import Domain.Import
   )
 import Domain.Import.AbnTab (parseAbnTab)
 import Domain.Import.Camt053 (parseCamt053)
+import qualified Domain.Import.Csv as Csv
 import Domain.Import.Rules (findMatchingRule)
-import Domain.Types (CategoryId, PayeeRuleId, YearMonth, dayToYearMonth, ibanToText, zeroCents)
+import Domain.Types (CategoryId, PayeeRuleId, YearMonth, dayToYearMonth, ibanToText, mkIban, zeroCents)
 
 type ImportApi =
   "import" :> Get '[HTML] (Html ())
@@ -254,10 +255,26 @@ deletePayeeRuleHandler rid = do
     PayeeRule.deletePayeeRule conn rid
     renderImportPageConn manifest csrf conn Nothing
 
-parseStatement :: LBS.ByteString -> Either ImportParseError ParsedStatement
-parseStatement bytes
+-- | Dispatches a @\/import\/preview@ upload to the right pure parser —
+-- CAMT.053 auto-detected by sniffing for an XML prolog\/@\<Document@
+-- element, a CSV (Track G Step G-4) either forced by @csvFormatHint@
+-- (the upload form's own format-selector radio: @Just "generic"@\/
+-- @Just "ynab"@) or auto-detected by its header row
+-- ('Domain.Import.Csv.detectCsvPreset'), and everything else falling
+-- back to the original ABN AMRO @.TAB@ parser — unchanged from before
+-- Step G-4, so neither existing auto-detection path is disturbed by
+-- the new one slotting in between them.
+parseStatement :: Maybe Text -> LBS.ByteString -> Either ImportParseError ParsedStatement
+parseStatement csvFormatHint bytes
   | looksLikeXml bytes = parseCamt053 bytes
+  | Just preset <- explicitCsvPreset csvFormatHint = Csv.parseCsv preset bytes
+  | Just preset <- Csv.detectCsvPreset bytes = Csv.parseCsv preset bytes
   | otherwise = parseAbnTab bytes
+
+explicitCsvPreset :: Maybe Text -> Maybe Csv.CsvPreset
+explicitCsvPreset (Just "generic") = Just Csv.PresetGenericEuBank
+explicitCsvPreset (Just "ynab") = Just Csv.PresetYnabRegister
+explicitCsvPreset _ = Nothing
 
 looksLikeXml :: LBS.ByteString -> Bool
 looksLikeXml bytes = "<?xml" `LBS8.isPrefixOf` trimmed || "<Document" `LBS8.isPrefixOf` trimmed
@@ -269,16 +286,35 @@ looksLikeXml bytes = "<?xml" `LBS8.isPrefixOf` trimmed || "<Document" `LBS8.isPr
 -- is almost certainly the wrong account (e.g. importing Savings'
 -- statement onto Checking by mistake), per §4.1.
 ibanConflict :: Account -> ParsedStatement -> Maybe Text
-ibanConflict acc stmt = do
-  accountIban <- acc.iban
-  let normalize = case stmt.format of
-        FormatCamt053 -> normalizeAccountId
-        FormatAbnAmroTab -> normalizeAccountDigits
-  if normalize stmt.accountRef == normalize (ibanToText accountIban)
-    then Nothing
-    else
-      Just
-        (acc.name <> " is linked to a different IBAN than this statement (" <> stmt.accountRef <> "). Nothing was imported.")
+ibanConflict acc stmt = case stmt.format of
+  -- TG4-02: a YNAB "Account" column is always free text (e.g.
+  -- "Checking"), never an IBAN — comparing it against a linked
+  -- account's real IBAN rejected every YNAB upload unconditionally.
+  FormatYnab -> Nothing
+  FormatCsv
+    -- A Generic CSV's own account column is usually already an IBAN
+    -- (ING NL's "Rekening"), but it can also be blank or free text
+    -- (no "Rekening"/"account"/"iban" header at all) — only enforce
+    -- the mismatch check when stmt.accountRef actually parses as an
+    -- IBAN in the first place.
+    | Nothing <- mkIban stmt.accountRef -> Nothing
+  _ -> checkIbanMatch
+  where
+    -- Only ever reached for FormatCamt053, FormatAbnAmroTab, or a
+    -- FormatCsv row whose own accountRef already parsed as a real IBAN
+    -- (the outer case above sends every other case straight to
+    -- Nothing) — never FormatYnab, whose "Account" column is always
+    -- free text.
+    checkIbanMatch = do
+      accountIban <- acc.iban
+      let normalize = case stmt.format of
+            FormatAbnAmroTab -> normalizeAccountDigits
+            _ -> normalizeAccountId
+      if normalize stmt.accountRef == normalize (ibanToText accountIban)
+        then Nothing
+        else
+          Just
+            (acc.name <> " is linked to a different IBAN than this statement (" <> stmt.accountRef <> "). Nothing was imported.")
 
 -- * POST /import/preview
 
@@ -301,7 +337,8 @@ previewSteps manifest csrf hx (params, files) = do
   acc <- hoistMaybe (errorForm (Just "Choose a target account.")) (lookupAccount aid accounts)
   when (isArchived acc) (throwError (errorForm (Just "This account is archived and can no longer receive imports.")))
   fileInfo <- hoistMaybe (errorForm (Just "Choose a file to upload.")) (lookup "statementFile" files)
-  stmt <- either (throwError . reparseErrorPage) pure (parseStatement (fileContent fileInfo))
+  let csvFormatHint = lookupParam "csvFormat" params
+  stmt <- either (throwError . reparseErrorPage) pure (parseStatement csvFormatHint (fileContent fileInfo))
   case ibanConflict acc stmt of
     Just msg -> throwError (errorForm (Just msg))
     Nothing -> do

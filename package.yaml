@@ -71,6 +71,7 @@ ghc-options:
 library:
   source-dirs: src
   dependencies:
+  - aeson             # Domain.Export/Api.Export: GET /export/ledger.json's Generic-derived ToJSON instances (Track G Step G-4)
   - base16-bytestring # Domain.Import.sha256Hex: hex-encode the SHA-256 digest without a hand-rolled loop
   - bytestring
   - containers
@@ -82,6 +83,7 @@ library:
   - filepath
   - groups            # Domain.Algebra/Domain.Calendar/Domain.Percentage: Group/Abelian instances (Cents, Months, BasisPoints)
   - http-api-data     # Web.FormUrlEncoded (FromForm) for HTMX forms
+  - http-media        # Api.Export: custom text/csv;charset=utf-8 and application/json;charset=utf-8 Accept instances (Track G Step G-4)
   - http-types        # Api.Middleware: Host/Origin/Cookie header handling
   - lucid
   - mtl
@@ -149,6 +151,7 @@ tests:
     - containers
     - mtl
     - vault
+    - aeson      # Api.ExportSpec: decoding GET /export/ledger.json's body back for round-trip assertions
     - optparse-applicative # CliSpec: execParserPure against Cli.cliParserInfo
     - servant-server  # Api.MonadSpec: runHandler, to unwrap AppM/Handler down to IO for ActionM/runConnMutation tests
     - async      # AUDIT-33: concurrently_ for multi-threaded WAL contention tests

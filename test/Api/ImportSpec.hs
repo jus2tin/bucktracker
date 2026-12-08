@@ -646,6 +646,42 @@ spec = describe "Api.Import (Track C §4.2)" $ do
         simpleStatus deleteResp `shouldBe` status200
         bodyContains "Jumbo" deleteResp `shouldBe` False
 
+  describe "POST /import/preview onto an IBAN-linked account: ibanConflict only blocks a real IBAN mismatch (TG4-02)" $ do
+    it "accepts ynab_register_sample.csv (a free-text YNAB account name, never an IBAN) without an IBAN-conflict rejection" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccountWithIban app csrf "Checking" "checking" "NL91INGB0001234567"
+        ynabCsv <- BS.readFile "test/fixtures/eu-banks/ynab_register_sample.csv"
+        resp <-
+          srequest'
+            app
+            (previewRequestWithFile [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf] [("targetAccountId", "1")] ynabCsv)
+        simpleStatus resp `shouldBe` status200
+        bodyContains "linked to a different IBAN" resp `shouldBe` False
+        bodyContains "Albert Heijn" resp `shouldBe` True
+
+    it "accepts an IBAN-less Generic CSV (blank accountRef) without an IBAN-conflict rejection" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccountWithIban app csrf "Checking" "checking" "NL91INGB0001234567"
+        let genericCsvNoIban = "Date,Payee,Amount\r\n2026-11-05,Coffee Shop,-4.50\r\n"
+        resp <-
+          srequest'
+            app
+            (previewRequestWithFile [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf] [("targetAccountId", "1")] genericCsvNoIban)
+        simpleStatus resp `shouldBe` status200
+        bodyContains "linked to a different IBAN" resp `shouldBe` False
+        bodyContains "Coffee Shop" resp `shouldBe` True
+
+    it "still rejects ing_nl_sample.csv (which does carry its own IBAN) when that IBAN doesn't match the target account's" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccountWithIban app csrf "Checking" "checking" "NL11ABNA0417164311"
+        ingCsv <- BS.readFile "test/fixtures/eu-banks/ing_nl_sample.csv"
+        resp <-
+          srequest'
+            app
+            (previewRequestWithFile [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf] [("targetAccountId", "1")] ingCsv)
+        simpleStatus resp `shouldBe` status200
+        bodyContains "linked to a different IBAN" resp `shouldBe` True
+
 -- | Grabs from @marker@ (e.g. @"category:1"@) up to the end of that
 -- @\<option\>@'s own opening tag, and checks whether @"selected"@
 -- occurs inside it -- robust to Lucid's exact empty-attribute

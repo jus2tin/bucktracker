@@ -79,11 +79,34 @@ uploadForm csrf accounts parseErr = do
     [method_ "post", action_ "/import/preview", enctype_ "multipart/form-data"]
     $ div_ [class_ "form-grid"] $ do
       select_ [name_ "targetAccountId"] (mapM_ accountOption (filter (not . isArchived) accounts))
-      input_ [type_ "file", name_ "statementFile", accept_ ".xml,.tab,.txt"]
+      input_ [type_ "file", name_ "statementFile", accept_ ".xml,.tab,.txt,.csv"]
+      csvFormatFieldset
       button_ [type_ "submit"] "Preview import"
   where
     accountOption :: Account -> Html ()
     accountOption acc = option_ [value_ (idText acc.id)] (toHtml acc.name)
+
+-- | Track G Step G-4's CSV format selector — only consulted (by
+-- "Api.Import"'s own @lookupParam \"csvFormat\"@) when the uploaded
+-- file is actually a @.csv@; a CAMT.053\/@.TAB@ upload ignores this
+-- field entirely, auto-detected exactly as before. "Auto-detect" lets
+-- "Domain.Import.Csv.detectCsvPreset" pick between the two built-in
+-- presets by header name; the other two force one preset explicitly,
+-- for a file whose own header row happens not to match either
+-- synonym list.
+csvFormatFieldset :: Html ()
+csvFormatFieldset =
+  fieldset_ $ do
+    legend_ "CSV format (only used for a .csv upload)"
+    csvFormatRadio "" "Auto-detect" True
+    csvFormatRadio "generic" "Generic CSV" False
+    csvFormatRadio "ynab" "YNAB Register CSV" False
+  where
+    csvFormatRadio :: Text -> Text -> Bool -> Html ()
+    csvFormatRadio val label isDefault =
+      label_ $ do
+        input_ ([type_ "radio", name_ "csvFormat", value_ val] ++ [checked_ | isDefault])
+        toHtml (" " <> label)
 
 parseErrorMessage :: ImportParseError -> Text
 parseErrorMessage err = case err of
@@ -97,6 +120,8 @@ parseErrorMessage err = case err of
   InvalidTabDate lineNum field' -> "Line " <> Text.pack (show lineNum) <> " has an invalid date: " <> field'
   InvalidTabAmount lineNum field' -> "Line " <> Text.pack (show lineNum) <> " has an invalid amount: " <> field'
   EmptyStatement -> "This file has no transaction rows to import."
+  UnrecognizedCsvHeaders -> "Could not recognize this CSV file's columns as either the Generic CSV or YNAB Register CSV format."
+  InvalidCsvRow lineNum reason -> "Row " <> Text.pack (show lineNum) <> " of this CSV file is invalid: " <> reason
 
 -- | What one preview row's @\<select\>@ marks @selected=""@ on — see
 -- 'previewTable''s own @rowSelection@ for how this is decided.

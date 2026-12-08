@@ -142,8 +142,8 @@ topNavLink currentTitle label href
   | currentTitle == label = a_ [href_ href, ariaCurrent_ "page"] (toHtml label)
   | otherwise = a_ [href_ href] (toHtml label)
 
--- | The @Tools@ disclosure menu folding the three less-frequent pages
--- (Recurring\/Import\/Accounts & Backups) out of the top-level nav —
+-- | The @Tools@ disclosure menu folding the less-frequent pages
+-- (Recurring\/Import\/Export\/Accounts & Backups) out of the top-level nav —
 -- a plain, semantic @\<details\>@\/@\<summary\>@, no JS needed to open
 -- or close it. Pico CSS v2's own @.dropdown@ class (alongside
 -- @.nav-more@) is what makes it float as a proper dropdown menu
@@ -160,6 +160,7 @@ navMoreMenu title =
     ul_ $ do
       li_ (toolsNavLink title "Recurring" "/recurring" "Recurring")
       li_ (toolsNavLink title "Import" "/import" "Import")
+      li_ (toolsNavLink title "Export" "/export" "Export")
       li_ (toolsNavLink title "Accounts" "/accounts" "Accounts & Backups")
   where
     dropdownClasses
@@ -176,7 +177,7 @@ toolsNavLink currentTitle matchTitle href label
   | otherwise = a_ [href_ href] (toHtml label)
 
 toolsTitles :: [Text]
-toolsTitles = ["Recurring", "Import", "Accounts"]
+toolsTitles = ["Recurring", "Import", "Export", "Accounts"]
 
 -- | Opens 'globalTxDialog' via @static\/app.js@, which reads this
 -- button's own @data-quick-add-url@ rather than a hardcoded path.

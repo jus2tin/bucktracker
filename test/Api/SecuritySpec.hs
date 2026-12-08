@@ -141,6 +141,7 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
           , "/reports"
           , "/forecast"
           , "/import"
+          , "/export"
           ]
 
   describe "Track G Step G-1: global payee search stays CSP-clean with real multi-month results" $

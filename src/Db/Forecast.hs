@@ -18,6 +18,8 @@ module Db.Forecast
   , deleteRuleOverride
   , ForecastSnapshot (..)
   , loadForecastSnapshot
+  , listScenarioRowsTx
+  , assembleScenario
   ) where
 
 import Control.Exception (Exception, throwIO)
@@ -390,6 +392,12 @@ assembleForecastEvent raw = do
     requireRight label = either (\_ -> throwIO (CorruptForecastEventRow label)) pure
     requireJust label = maybe (throwIO (CorruptForecastEventRow label)) pure
 
+-- | Every (unarchived) scenario's own four plain columns, in display
+-- order (baseline first) — not yet assembled with its events\/
+-- overrides\/rates; see 'assembleScenario'. Exported alongside it
+-- (Track G Step G-4) so "Db.Export" can fold both into its own
+-- @\/export\/ledger.json@ snapshot, on the very same 'ReadTx'
+-- 'loadForecastSnapshot' already uses them on.
 listScenarioRowsTx :: ReadTx -> IO [(ScenarioId, Text, Bool, Bool)]
 listScenarioRowsTx tx =
   query_ (readTxConn tx) "SELECT id, name, is_baseline, exclude_discretionary FROM forecast_scenarios WHERE archived_at IS NULL ORDER BY is_baseline DESC, id"
@@ -425,6 +433,10 @@ listAccountRatesForScenarioTx tx sid = do
     query (readTxConn tx) "SELECT account_id, annual_rate_bp FROM forecast_account_rates WHERE scenario_id = ?" (Only sid)
   pure (Map.fromList [(aid, mkRawBasisPoints bp) | (aid, bp) <- rows])
 
+-- | Fills in one 'listScenarioRowsTx' row's own events\/overrides\/
+-- rates — the full 'ForecastScenario' 'Domain.Projection.projectScenario'
+-- needs, and (Track G Step G-4) "Db.Export" also folds into
+-- @\/export\/ledger.json@.
 assembleScenario :: ReadTx -> (ScenarioId, Text, Bool, Bool) -> IO ForecastScenario
 assembleScenario tx (sid, nm, isBase, excl) = do
   events <- listForecastEventsForScenarioTx tx sid
