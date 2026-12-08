@@ -107,7 +107,7 @@ import Domain.Import.AbnTab (parseAbnTab)
 import Domain.Import.Camt053 (parseCamt053)
 import qualified Domain.Import.Csv as Csv
 import Domain.Import.Rules (findMatchingRule)
-import Domain.Types (CategoryId, PayeeRuleId, YearMonth, dayToYearMonth, ibanToText, zeroCents)
+import Domain.Types (CategoryId, PayeeRuleId, YearMonth, dayToYearMonth, ibanToText, mkIban, zeroCents)
 
 type ImportApi =
   "import" :> Get '[HTML] (Html ())
@@ -286,24 +286,35 @@ looksLikeXml bytes = "<?xml" `LBS8.isPrefixOf` trimmed || "<Document" `LBS8.isPr
 -- is almost certainly the wrong account (e.g. importing Savings'
 -- statement onto Checking by mistake), per §4.1.
 ibanConflict :: Account -> ParsedStatement -> Maybe Text
-ibanConflict acc stmt = do
-  accountIban <- acc.iban
-  let normalize = case stmt.format of
-        FormatCamt053 -> normalizeAccountId
-        FormatAbnAmroTab -> normalizeAccountDigits
-        -- Track G Step G-4: neither CSV preset has a stable digits-only
-        -- account identifier the way a @.TAB@ export does — a Generic
-        -- CSV row's own account column is usually already an IBAN
-        -- (ING NL's "Rekening"), and YNAB's "Account" column is free
-        -- text, not an IBAN at all, so this falls back to
-        -- 'normalizeAccountId''s own plain-text behavior either way.
-        FormatCsv -> normalizeAccountId
-        FormatYnab -> normalizeAccountId
-  if normalize stmt.accountRef == normalize (ibanToText accountIban)
-    then Nothing
-    else
-      Just
-        (acc.name <> " is linked to a different IBAN than this statement (" <> stmt.accountRef <> "). Nothing was imported.")
+ibanConflict acc stmt = case stmt.format of
+  -- TG4-02: a YNAB "Account" column is always free text (e.g.
+  -- "Checking"), never an IBAN — comparing it against a linked
+  -- account's real IBAN rejected every YNAB upload unconditionally.
+  FormatYnab -> Nothing
+  FormatCsv
+    -- A Generic CSV's own account column is usually already an IBAN
+    -- (ING NL's "Rekening"), but it can also be blank or free text
+    -- (no "Rekening"/"account"/"iban" header at all) — only enforce
+    -- the mismatch check when stmt.accountRef actually parses as an
+    -- IBAN in the first place.
+    | Nothing <- mkIban stmt.accountRef -> Nothing
+  _ -> checkIbanMatch
+  where
+    -- Only ever reached for FormatCamt053, FormatAbnAmroTab, or a
+    -- FormatCsv row whose own accountRef already parsed as a real IBAN
+    -- (the outer case above sends every other case straight to
+    -- Nothing) — never FormatYnab, whose "Account" column is always
+    -- free text.
+    checkIbanMatch = do
+      accountIban <- acc.iban
+      let normalize = case stmt.format of
+            FormatAbnAmroTab -> normalizeAccountDigits
+            _ -> normalizeAccountId
+      if normalize stmt.accountRef == normalize (ibanToText accountIban)
+        then Nothing
+        else
+          Just
+            (acc.name <> " is linked to a different IBAN than this statement (" <> stmt.accountRef <> "). Nothing was imported.")
 
 -- * POST /import/preview
 

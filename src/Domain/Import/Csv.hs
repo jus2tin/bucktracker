@@ -342,14 +342,17 @@ genericRowFrom cols lineNum row = do
     resolveAmount
       | Just ai <- gcAmount cols = do
           magText <- requireField ai
-          mag <-
+          signedAmt <-
             maybe
               (Left (InvalidCsvRow lineNum ("unparseable amount: " <> magText)))
-              (Right . centsAbs)
+              Right
               (parseSignedEuros (stripEuroSign magText))
           case gcDirection cols of
-            Nothing -> Right mag
-            Just di -> requireField di >>= applyDirection lineNum mag
+            -- No direction column at all: the Amount column is already
+            -- signed (TG4-01) -- taking its magnitude here silently
+            -- turned every negative expense into a positive inflow.
+            Nothing -> Right signedAmt
+            Just di -> requireField di >>= applyDirection lineNum (centsAbs signedAmt)
       | Just ci <- gcCredit cols, Just di <- gcDebit cols = do
           creditAmt <- parseMagnitudeOrZero lineNum (fromMaybe "" (rowField ci row))
           debitAmt <- parseMagnitudeOrZero lineNum (fromMaybe "" (rowField di row))

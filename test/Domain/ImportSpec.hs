@@ -254,6 +254,31 @@ spec = do
         result <- try (evaluate (forceStatement (parseGenericCsv (LBS.pack ws)))) :: IO (Either SomeException Int)
         pure (either (const False) (const True) result)
 
+    describe "a single signed Amount column (TG4-01: no Af/Bij-style direction column at all)" $ do
+      it "preserves a negative expense's own sign instead of taking its magnitude" $ do
+        let csv = TextEncoding.encodeUtf8 "Date,Payee,Amount\r\n2026-11-05,Coffee Shop,-42.50\r\n"
+        rows <- either (fail . show) (pure . (.rows)) (parseGenericCsv (LBS.fromStrict csv))
+        row <- findRowOrFail (fromGregorian 2026 11 5) (cents (-4250)) rows
+        row.suggestedPayee `shouldBe` "Coffee Shop"
+
+      it "preserves a positive inflow's own sign" $ do
+        let csv = TextEncoding.encodeUtf8 "Date,Payee,Amount\r\n2026-11-06,Employer,2500.00\r\n"
+        rows <- either (fail . show) (pure . (.rows)) (parseGenericCsv (LBS.fromStrict csv))
+        _ <- findRowOrFail (fromGregorian 2026 11 6) (cents 250000) rows
+        pure ()
+
+    it "a separate Credit/Debit column pair still nets to the right signed amount" $ do
+      let csv =
+            TextEncoding.encodeUtf8
+              "Date,Payee,Credit,Debit\r\n\
+              \2026-11-05,Coffee Shop,,42.50\r\n\
+              \2026-11-06,Employer,2500.00,\r\n"
+      rows <- either (fail . show) (pure . (.rows)) (parseGenericCsv (LBS.fromStrict csv))
+      debitRow <- findRowOrFail (fromGregorian 2026 11 5) (cents (-4250)) rows
+      creditRow <- findRowOrFail (fromGregorian 2026 11 6) (cents 250000) rows
+      debitRow.suggestedPayee `shouldBe` "Coffee Shop"
+      creditRow.suggestedPayee `shouldBe` "Employer"
+
   describe "parseYnabCsv (golden fixture: eu-banks/ynab_register_sample.csv, Track G Step G-4)" $ do
     it "parses all 4 data rows, with the statement's own account name from the 'Account' column" $ do
       bytes <- LBS.readFile ynabCsvPath

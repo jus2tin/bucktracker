@@ -77,30 +77,35 @@ spec = do
 
     it "flattens an Inflow transaction with no category and a positive amount" $ do
       let tx = mkInflowTransaction (TransactionId 1) (AccountId 1) day "Salary" Cleared (cents 10000) Nothing
-          [row] = transactionsToLedgerRows accountNames categoryNames [tx]
-      row.kind `shouldBe` "inflow"
-      row.category `shouldBe` ""
-      row.account `shouldBe` "Checking"
-      row.amountEur `shouldBe` "100.00"
+      case transactionsToLedgerRows accountNames categoryNames [tx] of
+        [row] -> do
+          row.kind `shouldBe` "inflow"
+          row.category `shouldBe` ""
+          row.account `shouldBe` "Checking"
+          row.amountEur `shouldBe` "100.00"
+        rows -> expectationFailure ("expected exactly 1 row, got " <> show (length rows))
 
     it "joins a split Categorized transaction's several category names with '; '" $ do
       let linesNE = TransactionLine (CategoryId 1) (cents (-500)) :| [TransactionLine (CategoryId 2) (cents (-300))]
           tx = mkSpendingTransaction (TransactionId 2) (AccountId 1) day "Supermarket" Cleared linesNE Nothing
-          [row] = transactionsToLedgerRows accountNames categoryNames [tx]
-      row.kind `shouldBe` "categorized"
-      row.category `shouldBe` "Groceries; Dining"
-      row.amountEur `shouldBe` "-8.00"
+      case transactionsToLedgerRows accountNames categoryNames [tx] of
+        [row] -> do
+          row.kind `shouldBe` "categorized"
+          row.category `shouldBe` "Groceries; Dining"
+          row.amountEur `shouldBe` "-8.00"
+        rows -> expectationFailure ("expected exactly 1 row, got " <> show (length rows))
 
     it "carries the transfer id and a signed amount on both legs of a transfer" $ do
       case mkTransferPair (TransferId 7) (TransactionId 3, AccountId 1) (TransactionId 4, AccountId 2) day Cleared (cents 20000) of
         Left err -> expectationFailure ("expected a successful transfer pair, got " <> show err)
-        Right (legFrom, legTo) -> do
-          let [rowFrom, rowTo] = transactionsToLedgerRows accountNames categoryNames [legFrom, legTo]
-          rowFrom.kind `shouldBe` "transfer"
-          rowFrom.transferId `shouldBe` "7"
-          rowFrom.amountEur `shouldBe` "-200.00"
-          rowTo.transferId `shouldBe` "7"
-          rowTo.amountEur `shouldBe` "200.00"
+        Right (legFrom, legTo) -> case transactionsToLedgerRows accountNames categoryNames [legFrom, legTo] of
+          [rowFrom, rowTo] -> do
+            rowFrom.kind `shouldBe` "transfer"
+            rowFrom.transferId `shouldBe` "7"
+            rowFrom.amountEur `shouldBe` "-200.00"
+            rowTo.transferId `shouldBe` "7"
+            rowTo.amountEur `shouldBe` "200.00"
+          rows -> expectationFailure ("expected exactly 2 rows, got " <> show (length rows))
 
   describe "buildLedgerExport / exportVersion" $ do
     it "always carries exportVersion 1" $
