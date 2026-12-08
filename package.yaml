@@ -40,10 +40,8 @@ language: GHC2021
 default-extensions:
 - OverloadedStrings
 - StrictData
-- DeriveGeneric
 - DataKinds
 - TypeOperators
-- DerivingStrategies
 - DerivingVia
 - DeriveAnyClass
 - OverloadedRecordDot
@@ -51,7 +49,6 @@ default-extensions:
 - LambdaCase
 - MultiWayIf
 - ViewPatterns
-- StandaloneDeriving
 - PatternSynonyms
 - RecordWildCards
 - FunctionalDependencies
@@ -67,6 +64,15 @@ ghc-options:
 - -Wpartial-fields
 - -Wredundant-constraints
 - -Wunused-packages
+- -Wmissing-deriving-strategies
+- -Wderiving-defaults
+- -Wunused-type-patterns
+
+flags:
+  release:
+    description: Build with full optimization (-O2) for a production binary, at a slower compile time. Off by default so `stack test --fast` stays -O0 for fast TDD.
+    manual: true
+    default: false
 
 library:
   source-dirs: src
@@ -102,6 +108,11 @@ library:
   - wai-app-static
   - wai-extra         # Network.Wai.Parse.parseRequestBodyEx: multipart /import uploads + CSRF
   - xml-conduit       # Text.XML.parseLBS/Text.XML.Cursor: pure CAMT.053 XML parsing, no TemplateHaskell
+  when:
+  - condition: flag(release)
+    ghc-options:
+    - -O2
+    - -split-sections
 
 executables:
   bucktracker-exe:
@@ -114,7 +125,12 @@ executables:
     # separate -eventlog-only build) -- passing -eventlog explicitly is
     # now a hard -Werror=deprecated-flags failure. +RTS -l still works
     # unconditionally at runtime without it.
-    - '"-with-rtsopts=-N -T -A32m -qn4"'
+    - '"-with-rtsopts=-N4 -T -A16m -n2m -qn4"'
+    when:
+    - condition: flag(release)
+      ghc-options:
+      - -O2
+      - -optl-s
     dependencies:
     - bucktracker
     - filepath
@@ -167,6 +183,7 @@ benchmarks:
     - -threaded
     - -rtsopts
     - '"-with-rtsopts=-N -T -A32m -qn4"'
+    - -O2 # benchmarks should always measure optimized code, regardless of flag(release)
     dependencies:
     - bucktracker
     - tasty

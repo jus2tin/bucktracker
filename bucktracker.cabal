@@ -41,6 +41,11 @@ source-repository head
   type: git
   location: https://github.com/jus2tin/bucktracker
 
+flag release
+  description: Build with full optimization (-O2) for a production binary, at a slower compile time. Off by default so `stack test --fast` stays -O0 for fast TDD.
+  manual: True
+  default: False
+
 library
   exposed-modules:
       Api
@@ -131,10 +136,8 @@ library
   default-extensions:
       OverloadedStrings
       StrictData
-      DeriveGeneric
       DataKinds
       TypeOperators
-      DerivingStrategies
       DerivingVia
       DeriveAnyClass
       OverloadedRecordDot
@@ -142,11 +145,10 @@ library
       LambdaCase
       MultiWayIf
       ViewPatterns
-      StandaloneDeriving
       PatternSynonyms
       RecordWildCards
       FunctionalDependencies
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns
   build-depends:
       aeson
     , base >=4.7 && <5
@@ -182,6 +184,8 @@ library
     , wai-extra
     , xml-conduit
   default-language: GHC2021
+  if flag(release)
+    ghc-options: -O2 -split-sections
 
 executable bucktracker-exe
   main-is: Main.hs
@@ -192,10 +196,8 @@ executable bucktracker-exe
   default-extensions:
       OverloadedStrings
       StrictData
-      DeriveGeneric
       DataKinds
       TypeOperators
-      DerivingStrategies
       DerivingVia
       DeriveAnyClass
       OverloadedRecordDot
@@ -203,11 +205,10 @@ executable bucktracker-exe
       LambdaCase
       MultiWayIf
       ViewPatterns
-      StandaloneDeriving
       PatternSynonyms
       RecordWildCards
       FunctionalDependencies
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -threaded -rtsopts "-with-rtsopts=-N -T -A32m -qn4"
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -threaded -rtsopts "-with-rtsopts=-N4 -T -A16m -n2m -qn4"
   build-depends:
       base >=4.7 && <5
     , bucktracker
@@ -219,6 +220,8 @@ executable bucktracker-exe
     , wai
     , warp
   default-language: GHC2021
+  if flag(release)
+    ghc-options: -O2 -optl-s
 
 test-suite bucktracker-test
   type: exitcode-stdio-1.0
@@ -282,10 +285,8 @@ test-suite bucktracker-test
   default-extensions:
       OverloadedStrings
       StrictData
-      DeriveGeneric
       DataKinds
       TypeOperators
-      DerivingStrategies
       DerivingVia
       DeriveAnyClass
       OverloadedRecordDot
@@ -293,11 +294,10 @@ test-suite bucktracker-test
       LambdaCase
       MultiWayIf
       ViewPatterns
-      StandaloneDeriving
       PatternSynonyms
       RecordWildCards
       FunctionalDependencies
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -threaded -rtsopts -with-rtsopts=-N
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -threaded -rtsopts -with-rtsopts=-N
   build-tool-depends:
       hspec-discover:hspec-discover
   build-depends:
@@ -339,10 +339,8 @@ benchmark bucktracker-bench
   default-extensions:
       OverloadedStrings
       StrictData
-      DeriveGeneric
       DataKinds
       TypeOperators
-      DerivingStrategies
       DerivingVia
       DeriveAnyClass
       OverloadedRecordDot
@@ -350,11 +348,10 @@ benchmark bucktracker-bench
       LambdaCase
       MultiWayIf
       ViewPatterns
-      StandaloneDeriving
       PatternSynonyms
       RecordWildCards
       FunctionalDependencies
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -threaded -rtsopts "-with-rtsopts=-N -T -A32m -qn4"
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -threaded -rtsopts "-with-rtsopts=-N -T -A32m -qn4" -O2
   build-depends:
       base >=4.7 && <5
     , bucktracker
