@@ -1,11 +1,9 @@
 # Engineering Specification — User Settings, Parametric Rollover Algebra, Category Goals & Credit-Card Envelopes
 
-- **Date:** 2026-12-02
+- **Date:** 2026-12-02 (Refined 2026-12-08 for post-Track G execution)
 - **Author:** Carbon / Gemini (Architect), for Justin (Product Owner) & Claude (Developer)
-- **Prerequisites:** [`codebase-modernization-spec.md`](codebase-modernization-spec.md) (`Domain.Algebra` Jordan split / monus) and [`schema-squash-v1-spec.md`](schema-squash-v1-spec.md) (`user_settings`, `category_goals`, `accounts.payment_category_id`).
+- **Sequencing & Migration Gate:** Track G is complete. Execute **before** Track 7 (`gdpr-portable-bundle-spec.md`) and Track 8 (`schema-squash-v1-spec.md`). Use incremental numbered SQL migrations starting at **`migrations/0009_user_settings.sql`** for Step `SET-1` (followed by `0010_*` for `SET-2`/`SET-3`/`SET-4` — Track 8 folds all `0001..000N` migrations cleanly later).
 - **Parent Audit:** [`../reviews/2026-12-02-deep-maintenance-and-vision-audit.md`](../reviews/2026-12-02-deep-maintenance-and-vision-audit.md) §§6, 11–12
-
-> **Note for Claude:** Do NOT execute this spec while finishing Track UX on `feat/track-ux-step4`.
 
 ---
 
@@ -51,6 +49,10 @@ data UserSettings = UserSettings
   *(When `themeMode == ThemeSystem`, omit `data-theme` so Pico CSS v2 + `light-dark()` automatically follow `prefers-color-scheme`!)*
 - Define all 5 accent palettes (`[data-accent="emerald"] { --pico-primary: ...; }`) and `[data-density="compact"] { --bt-row-pad-y: 0.22rem; font-size: 0.92rem; }` in `themes.css` — **zero inline `<style>` tags, zero dynamic CSS generation, 100% CSP `style-src 'self'` compliant**.
 - Update `formatMoney :: NumberLocale -> Cents -> Text` so `LocaleNl` renders `1.234,56` (while `Domain.Money.parseSignedEuros` already accepts both `,` and `.` decimals seamlessly!).
+
+### 2.3 Singleton Persistence (`migrations/0009_user_settings.sql`, `src/Db/Settings.hs`, `src/Api/Settings.hs`)
+- Store singleton settings in `user_settings (id INTEGER PRIMARY KEY CHECK (id = 1), theme_mode TEXT NOT NULL CHECK (...), accent_palette TEXT NOT NULL CHECK (...), ui_density TEXT NOT NULL CHECK (...), number_locale TEXT NOT NULL CHECK (...), default_landing TEXT NOT NULL CHECK (...), default_overspend_policy TEXT NOT NULL CHECK (...), default_surplus_policy TEXT NOT NULL CHECK (...))` seeded idempotently with `(1, 'system', 'slate', 'comfortable', 'en-US', '/budget', 'strict_rta_reset', 'keep_in_category')` (mirroring Track F's `ensureBaselineScenario` lazy/cold-start pattern so read-only `GET` requests never acquire write locks once row `1` exists, `TF2-01`).
+- Seal enum text codecs (`ThemeMode`, `AccentPalette`, `UiDensity`, `NumberLocale`, `DefaultLanding`) in `Domain.Settings` with `TextEnum` / `FromHttpApiData` / `ToHttpApiData` + QuickCheck round-trip properties (`CLAUDE.md` QuickCheck Lawfulness), and never leak raw `SQLError` `500`s on invalid `POST /settings` form inputs.
 
 ---
 
@@ -145,3 +147,23 @@ Let $T = \text{posCents}(goal)$:
 - [ ] QuickCheck Property `ALG-1`: For arbitrary `MultiMonthWorld` and arbitrary per-category `(OverspendPolicy, SurplusPolicy)` combinations, `rolloverCarry <> rolloverRtaAdjustment == available` and `budgetBalancesAccounts` hold at every month.
 - [ ] QuickCheck Property `GOAL-1`: Applying `fundUnderfundedGoals` leaves `goalUnderfunded == zeroCents` for every active goal and is idempotent (`f . f == f`).
 - [ ] Switching theme, accent palette, density, and `nl-NL` number formatting on `/settings` updates all pages with zero CSP violations (`style-src 'self'`).
+
+### 6.1 Concrete Pre-Committed Assertions, QuickCheck Lawfulness & Mutation Spot-Checks (`GEMINI.md` §6)
+
+Claude must capture Red-Green proof (`stack test` failing *before* implementation) and run at least one temporary post-implementation mutation spot-check on every step (`CLAUDE.md`):
+
+1. **Step `SET-1` — User Presentation & Locale Settings (`/settings`):**
+   - *Pure Domain (`test/Domain/SettingsSpec.hs`, `Db.FieldSpec`, `Api.FormSpec`):*
+     - `formatMoney LocaleNl (cents 123456)` renders `"1.234,56"` (and negative `-123456` → `"-1.234,56"`, `< 1000` `950` → `"9,50"`); `formatMoney LocaleEnUs (cents 123456)` renders `"1,234.56"`.
+     - QuickCheck round-trip laws for every non-derived `TextEnum`/`FromField`/`ToField` and `FromHttpApiData`/`ToHttpApiData` codec (`ThemeMode`, `AccentPalette`, `UiDensity`, `NumberLocale`, `DefaultLanding`, plus invalid-value rejection).
+   - *Persistence & HTTP / CSP (`test/Db/SettingsSpec.hs`, `test/Api/SettingsSpec.hs`, `test/Api/SecuritySpec.hs`):*
+     - `GET /settings` loads defaults on cold start (`200`, `assertCspClean`, no `data-theme` attribute when `ThemeSystem` is active).
+     - `POST /settings` with `theme=dark`, `accent=emerald`, `density=compact`, `locale=nl-NL`, `landing=/forecast` persists cleanly, subsequent `GET /budget` emits `<html ... data-theme="dark" data-accent="emerald" data-density="compact">` and Dutch-formatted euro numbers, and all pages pass `assertCspClean`.
+     - Invalid enum/landing values (`theme=neon`, `landing=//evil.com`) reject cleanly (error banner, never `500`, DB unchanged); CSRF-less `POST /settings` returns `403`.
+   - *Mutation spot-check:* Omit `data-theme="dark"` (or swap `.` and `,` in `formatMoney LocaleNl`), confirm `stack test` fails loudly, and revert cleanly.
+2. **Step `SET-2` — Parametric Rollover Algebra (`test/Domain/BudgetSpec.hs`, `test/Api/BudgetSpec.hs`):**
+   - QuickCheck `ALG-1` (`rolloverCarry <> rolloverRtaAdjustment == available`) across arbitrary `(OverspendPolicy, SurplusPolicy)` pairs including negative `CapCarryAt` clamping guard (`cap >= zeroCents`), plus concrete "Red Arrow Right" negative-carry vs `SweepToRta` vs `CapCarryAt` assertions, `carriedDebtTotal`, and mutation spot-check.
+3. **Step `SET-3` — Category Goals (`test/Domain/GoalSpec.hs`, `test/Db/GoalSpec.hs`, `test/Api/BudgetSpec.hs`):**
+   - Concrete `goalUnderfunded` positive/zero/already-funded assertions for `MonthlyFundingGoal`, `TargetBalanceGoal`, and `TargetByMonthGoal` (including past-due `targetYm < ym` safety `k = 1`), join-semilattice `max goalTarget recurringAccrual`, QuickCheck `GOAL-1`, and mutation spot-check.
+4. **Step `SET-4` — Credit-Card Payment Envelopes & *Spaarpotjes* Parity (`test/Domain/BudgetSpec.hs`, `test/Db/AccountSpec.hs`, `test/Api/TransactionsSpec.hs`):**
+   - Concrete `CreditCard` purchase auto-reservation (cash-backed vs unbacked overspent portion), Invariant 1 across `SEPA incasso` card payoff transfers, `savingsGroupParity` exact match vs mismatch banner, and mutation spot-check.

@@ -19,6 +19,11 @@ When `BUCKTRACKER_DB_PATH` is not set, Bucktracker resolves the platform XDG dat
 - `BUCKTRACKER_PORT` — Loopback HTTP port on `127.0.0.1` (`1–65535`, default: `8080`). The server binds strictly to `127.0.0.1` and is never exposed on LAN interfaces.
 - `BUCKTRACKER_DB_PATH` — Explicit non-empty path to the SQLite `.db` file. Parent directories are created automatically on first run.
 
+### Building a Release Binary (`flag(release)`)
+- **Fast local TDD:** `stack test --fast` builds at `-O0` for fast incremental compilation.
+- **Standard build:** `stack build` uses Stack's default `-O1`.
+- **Production / stripped `-O2` release binary:** Pass `--flag bucktracker:release` (`stack build --flag bucktracker:release --ghc-options="-Werror"` or `stack install --flag bucktracker:release`) to enable `-O2`, `-split-sections`, and `-optl-s`. Benchmarks (`stack bench --flag bucktracker:release`) measure both the library and `bucktracker-bench` at `-O2`.
+
 ### Crucial Rule: Understand SQLite WAL Sidecar Files
 Bucktracker runs SQLite in **Write-Ahead Logging (`WAL`)** mode. While the server is running (or after an unclean kill), three files exist side by side:
 1. `bucktracker.db` — Main database pages

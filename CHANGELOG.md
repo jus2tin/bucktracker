@@ -8,6 +8,10 @@ and this project adheres to the
 
 ## [Unreleased]
 
+### Changed
+- **Build Manifest, Deriving Warnings & RTS Tuning (`package.yaml`, `bucktracker.cabal`, `.hlint.yaml`, `docs/RUNBOOK.md`):**
+  - Added `-Wmissing-deriving-strategies`, `-Wderiving-defaults`, and `-Wunused-type-patterns` to top-level `ghc-options` (`0` warnings across all modules), trimmed `GHC2021`-redundant extensions (`DeriveGeneric`, `DerivingStrategies`, `StandaloneDeriving`) from `package.yaml` and `.hlint.yaml` (`0` hints), capped executable RTS defaults to `-N4 -T -A16m -n2m -qn4` (avoiding multi-core nursery bloat while preserving sub-ms GC), added manual `flag(release)` (`-O2`, `-split-sections`, `-optl-s`) so `stack test --fast` stays `-O0`, and enabled `-O2` unconditionally on `bucktracker-bench`.
+
 ### Added
 - **Track G Step G-4 — Generic/YNAB CSV Imports, EU Bank Golden Fixtures & Formula-Safe Ledger Export (`Domain.{Import.Csv,Import,Export}`, `Db.{Export,Forecast}`, `Api.{Export,View.Export,Import,View.Import,Html}`, `frontend/ts/command-palette.ts`, 1,010 tests):**
   - Added `src/Domain/Import/Csv.hs` (`parseCsvRows` RFC 4180 tokenizer with `,`/`;` delimiter sniffing, `parseCsvDate` for `YYYY-MM-DD`/`DD-MM-YYYY`/`YYYYMMDD`, `PresetGenericEuBank` preserving negative signs on single signed `Amount` columns (`TG4-01`) alongside `Af/Bij` and `Credit/Debit` columns, and `PresetYnabRegister` using `rowFieldFromEnd` for ragged short rows) with `csv:v1:`/`ynab:v1:` hashes in `Domain.Import`, `?csvFormat=`/`detectCsvPreset` dispatch and IBAN-only conflict checks (`TG4-02`) in `Api.Import`, plus golden tests for `test/fixtures/eu-banks/{ing_nl_sample.csv,ynab_register_sample.csv,rabobank_sample.camt053.xml}`.
