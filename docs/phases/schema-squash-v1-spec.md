@@ -1,11 +1,9 @@
 # Engineering Specification — Canonical Squashed SQLite Schema v1 (`migrations/0001_initial.sql`)
 
-- **Date:** 2026-12-02
+- **Date:** 2026-12-02 (Updated 2026-12-08: aligned `user_settings` DDL & added §4.1 active-constraint verification)
 - **Author:** Carbon / Gemini (Architect), for Justin (Product Owner) & Claude (Developer)
 - **Execution Gate:** Execute **after** Track UX, Track F (`/forecast`), Track G (`payee_rules` & search), and Settings/Goals (`user_settings`, `category_goals`) land — **immediately before Justin imports his real personal bank ledger** (while user count is zero and dev databases can be wiped cleanly, or migrated losslessly via `--export-archive` / `--import-archive`).
 - **Parent Audit:** [`../reviews/2026-12-02-deep-maintenance-and-vision-audit.md`](../reviews/2026-12-02-deep-maintenance-and-vision-audit.md) §3
-
-> **Note for Claude:** Do NOT delete `0002`–`0006` while finishing Track UX on `feat/track-ux-step4`. Execute this squash only when explicitly scheduled by the Product Owner.
 
 ---
 
@@ -19,7 +17,10 @@ Across Phases 1–2, SQLite's `ALTER TABLE` limitations forced historical workar
    - **Reversed FK index in `0004`:** `idx_recurring_rules_active_cat ON recurring_rules (archived_at, target_category_id)` placed `archived_at` first, leaving `FOREIGN KEY (target_category_id) REFERENCES categories(id)` unindexed! Reversing to `(target_category_id, archived_at)` serves both `WHERE target_category_id = ? AND archived_at IS NULL` and FK parent checks.
    - **Duplicate IBAN hole (`0003`):** `accounts.iban` had neither a `CHECK` constraint nor a partial `UNIQUE` index (`WHERE iban IS NOT NULL`), allowing two accounts to claim the same IBAN and break statement/transfer auto-matching.
    - **Zero-amount transfers & two-step transfer deletes (`0001`):** `kind = 'transfer'` allowed `amount = 0`, and `transactions.transfer_id` lacked `ON DELETE CASCADE`.
-3. **`STRICT` + `WITHOUT ROWID` Storage Optimization:**
+3. **Live `sqlite_master` Parity & Consolidated Inline `CHECK`s:**
+   - The current `0001..000N` migrations keep all original `CHECK` constraints, `REFERENCES ... ON DELETE ...` clauses, and partial index `WHERE` filters intact in `sqlite_master` (an earlier GUI export omitted them synthetically).
+   - Even so, folding post-hoc `0005` `BEFORE INSERT/UPDATE` triggers into native inline `CHECK`s and auditing every `Domain.*` type and smart constructor 1:1 against the squashed `0001_initial.sql` DDL (verified via `sqlite_master` and negative `INSERT`/`UPDATE` probes) keeps every invariant visible in one place with zero trigger overhead.
+4. **`STRICT` + `WITHOUT ROWID` Storage Optimization:**
    - Adding **`STRICT`** to every table enforces integer/text storage classes at the SQLite engine level (impossible to store a float or string in an `INTEGER` cents column).
    - Converting **`assignments`** to `PRIMARY KEY (year, month, category_id) STRICT, WITHOUT ROWID` drops the completely unused `assignments.id` column and collapses **3 B-trees** (`rowid` table + `UNIQUE(category_id, year, month)` + `idx_assignments_year_month`) plus **2 triggers** into **1 clustered B-tree** where an entire month's assignments live contiguously on a single 4 KB leaf page!
 
@@ -27,7 +28,7 @@ Across Phases 1–2, SQLite's `ALTER TABLE` limitations forced historical workar
 
 ## 2. Complete Squashed `migrations/0001_initial.sql`
 
-*(Note: `PRAGMA foreign_keys = ON` is intentionally omitted here because `Db.Pool.openConfigured` sets it per connection before any transaction, and SQLite ignores `PRAGMA foreign_keys` inside `BEGIN IMMEDIATE`.)*
+*(Note: `PRAGMA foreign_keys = ON` is intentionally omitted inside SQLite migration files run inside `BEGIN IMMEDIATE` because `Db.Pool.openConfigured` sets `PRAGMA foreign_keys = ON` per connection before any transaction, and SQLite ignores `PRAGMA foreign_keys` inside an active transaction. **Pre-execution audit rule:** Before finalizing the squashed `migrations/0001_initial.sql`, audit every column, `CHECK`, and `FOREIGN KEY` against every shipped `Domain.*` type and smart constructor at squash time — e.g., remove any speculative columns/variants like `valuation`/`memo`/`rename_payee_to` if they are not part of the final shipped domain model, and align column names/enums cleanly.)*
 
 ```sql
 -- =============================================================================
@@ -37,18 +38,22 @@ Across Phases 1–2, SQLite's `ALTER TABLE` limitations forced historical workar
 -- =============================================================================
 
 -- -----------------------------------------------------------------------------
--- 1. User & Ledger Policy Settings (Single-Row Singleton: id = 1)
+-- 1. User & Ledger Policy Settings (Single-Row Singleton: id = 1, matches 0009)
 -- -----------------------------------------------------------------------------
 CREATE TABLE user_settings (
-    id                       INTEGER PRIMARY KEY CHECK (id = 1),
-    theme_mode               TEXT    NOT NULL DEFAULT 'system' CHECK (theme_mode IN ('system', 'light', 'dark')),
-    accent_palette           TEXT    NOT NULL DEFAULT 'slate'  CHECK (accent_palette IN ('slate', 'emerald', 'nord', 'amber', 'contrast')),
-    ui_density               TEXT    NOT NULL DEFAULT 'comfortable' CHECK (ui_density IN ('compact', 'comfortable')),
-    number_locale            TEXT    NOT NULL DEFAULT 'nl-NL'  CHECK (number_locale IN ('nl-NL', 'en-US')),
-    default_landing          TEXT    NOT NULL DEFAULT '/budget' CHECK (default_landing IN ('/budget', '/transactions', '/reports', '/forecast')),
-    default_overspend_policy TEXT    NOT NULL DEFAULT 'strict_rta' CHECK (default_overspend_policy IN ('strict_rta', 'carry_debt')),
-    default_surplus_policy   TEXT    NOT NULL DEFAULT 'keep'   CHECK (default_surplus_policy IN ('keep', 'sweep_rta')),
-    updated_at               TEXT    NOT NULL
+    id                        INTEGER PRIMARY KEY CHECK (id = 1),
+    theme_mode                TEXT    NOT NULL DEFAULT 'system'           CHECK (theme_mode IN ('system', 'light', 'dark')),
+    accent_palette            TEXT    NOT NULL DEFAULT 'slate'            CHECK (accent_palette IN ('slate', 'emerald', 'nord', 'amber', 'contrast')),
+    ui_density                TEXT    NOT NULL DEFAULT 'comfortable'      CHECK (ui_density IN ('comfortable', 'compact')),
+    number_locale             TEXT    NOT NULL DEFAULT 'en-US'            CHECK (number_locale IN ('nl-NL', 'en-US')),
+    default_landing           TEXT    NOT NULL DEFAULT '/budget'          CHECK (default_landing IN ('/budget', '/transactions', '/reports', '/forecast')),
+    default_overspend_policy  TEXT    NOT NULL DEFAULT 'strict_rta_reset' CHECK (default_overspend_policy IN ('strict_rta_reset', 'carry_category_debt')),
+    default_surplus_policy    TEXT    NOT NULL DEFAULT 'keep_in_category' CHECK (default_surplus_policy IN ('keep_in_category', 'sweep_to_rta', 'cap_carry_at')),
+    default_surplus_cap_cents INTEGER,
+    CHECK (
+        (default_surplus_policy = 'cap_carry_at' AND default_surplus_cap_cents IS NOT NULL AND default_surplus_cap_cents >= 0)
+        OR (default_surplus_policy != 'cap_carry_at' AND default_surplus_cap_cents IS NULL)
+    )
 ) STRICT;
 
 -- -----------------------------------------------------------------------------
@@ -330,6 +335,21 @@ CREATE TABLE webhooks (
 ## 4. Acceptance Criteria
 
 - [ ] `migrations/` contains solely `0001_initial.sql`; every table carries `STRICT` and composite lookup tables carry `WITHOUT ROWID`.
+- [ ] Every `Domain.*` type and smart constructor invariant is mapped 1:1 to SQLite `CHECK` constraints, `REFERENCES ... ON DELETE ...` foreign keys, or consolidated `BEFORE INSERT`/`BEFORE UPDATE` triggers in `0001_initial.sql`.
 - [ ] Every FK column on every child table has an explicit `ON DELETE` clause AND a leading-column index so SQLite never full-scans child tables on parent deletes/updates.
-- [ ] `test/Db/MigrationsSpec.hs` verifies all inline `CHECK` constraints (whitespace-only `\t\n ` names rejected, `year` bounds `1900..2200`, zero/self transfers rejected, duplicate non-null `iban` rejected, `STRICT` rejects text/float in `amount` columns).
+- [ ] `test/Db/MigrationsSpec.hs` verifies all inline `CHECK` constraints (whitespace-only `\t\n ` names rejected, `year` bounds `1900..2200`, `month BETWEEN 1 AND 12`, `accounts.type` & `transactions.status`/`kind`/tagged-union mutual exclusivity, zero/self transfers rejected, duplicate non-null `iban` rejected, `STRICT` rejects text/float in `amount` columns).
 - [ ] `EXPLAIN QUERY PLAN` spec confirms zero `USE TEMP B-TREE FOR ORDER BY` on account/date register queries and index-only covering scan on `transaction_lines`.
+
+### 4.1 Mandatory Domain-to-DDL Audit & Active-Constraint Verification (`test/Db/MigrationsSpec.hs`)
+
+When executing the v1 squash, Claude must explicitly verify (with Red-Green + mutation proof):
+1. **`sqlite_master` & `PRAGMA foreign_key_list` Structural Assertions (Fresh DB via `createPool`):**
+   - Assert every user table exists with `STRICT`, composite lookup tables carry `WITHOUT ROWID`, and `PRAGMA foreign_keys` is `1`.
+   - Assert `PRAGMA foreign_key_list(<table>)` is non-empty with the expected parent tables and `ON DELETE` actions across **all** child tables (`categories`, `transactions`, `transaction_lines` with `CASCADE`, `assignments`, `recurring_rules`, `forecast_events`, `forecast_rule_overrides`, `forecast_account_rates`, `payee_rules`, plus `category_goals` and `accounts.payment_category_id`).
+2. **Negative `INSERT`/`UPDATE` Constraint Probes (`test/Db/MigrationsSpec.hs`):**
+   - Execute failing raw SQL probes (confirming SQLite rejects every case rather than relying on Haskell checks alone):
+     - `accounts`: invalid `type`, whitespace-only `\t\n ` `name`, duplicate non-null `iban`.
+     - `transactions`: invalid `status`, invalid `kind`, invalid tagged-union combinations (`categorized` with non-null `amount`/`transfer_id`/`counterpart_account_id`; `inflow` with null `amount`; `transfer` with `amount = 0` or `counterpart_account_id = account_id` or null `transfer_id`), and nonexistent `account_id`/`counterpart_account_id` FK rejection.
+     - `transaction_lines`: nonexistent `transaction_id`/`category_id` FK rejection, plus `DELETE FROM transactions` verifying `ON DELETE CASCADE` removes child `transaction_lines`.
+     - `assignments`: `month = 0` / `month = 13`, `year = 1899` / `2201`, and nonexistent `category_id` FK rejection.
+     - `recurring_rules`, `forecast_*`, `payee_rules`, `user_settings`: invalid enums, bounds, cross-column `CHECK`s, and FK violations rejected cleanly.

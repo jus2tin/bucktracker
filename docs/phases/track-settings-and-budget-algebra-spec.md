@@ -146,7 +146,7 @@ Let $T = \text{posCents}(goal)$:
 
 - [ ] QuickCheck Property `ALG-1`: For arbitrary `MultiMonthWorld` and arbitrary per-category `(OverspendPolicy, SurplusPolicy)` combinations, `rolloverCarry <> rolloverRtaAdjustment == available` and `budgetBalancesAccounts` hold at every month.
 - [ ] QuickCheck Property `GOAL-1`: Applying `fundUnderfundedGoals` leaves `goalUnderfunded == zeroCents` for every active goal and is idempotent (`f . f == f`).
-- [ ] Switching theme, accent palette, density, and `nl-NL` number formatting on `/settings` updates all pages with zero CSP violations (`style-src 'self'`).
+- [x] Switching theme, accent palette, density, and `nl-NL` number formatting on `/settings` updates all pages with zero CSP violations (`style-src 'self'`).
 
 ### 6.1 Concrete Pre-Committed Assertions, QuickCheck Lawfulness & Mutation Spot-Checks (`GEMINI.md` §6)
 
