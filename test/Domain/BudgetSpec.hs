@@ -129,21 +129,21 @@ spec = do
                    == mconcat (map available mb.categoryMonths) <> mb.readyToAssign
         in conjoin (map balancesAt monthlyBudgets)
 
-  describe "copyAssignmentsFromPreviousMonth (Track UX Step UX-3: payday allocation loop)" $ do
+  describe "copyAssignmentsFromPreviousMonth FillEmptyOnly (Track UX Step UX-3: payday allocation loop)" $ do
     it "is idempotent: merging its own suggestion in as this month's assignments leaves nothing left to copy on a second pass" $
       forAll genWorld $ \w ->
-        let firstPass = copyAssignmentsFromPreviousMonth w.wMonth w.wCategories w.wAssignments
+        let firstPass = copyAssignmentsFromPreviousMonth FillEmptyOnly w.wMonth w.wCategories w.wAssignments
             merged = w.wAssignments ++ [Assignment cid w.wMonth amt | (cid, amt) <- Map.toList firstPass]
-            secondPass = copyAssignmentsFromPreviousMonth w.wMonth w.wCategories merged
+            secondPass = copyAssignmentsFromPreviousMonth FillEmptyOnly w.wMonth w.wCategories merged
         in Map.null secondPass
 
     it "never suggests a non-positive amount (a negative previous assignment is skipped, never re-subtracted)" $
       forAll genWorld $ \w ->
-        all (> zeroCents) (Map.elems (copyAssignmentsFromPreviousMonth w.wMonth w.wCategories w.wAssignments))
+        all (> zeroCents) (Map.elems (copyAssignmentsFromPreviousMonth FillEmptyOnly w.wMonth w.wCategories w.wAssignments))
 
     it "keeps invariant 1 (budgetBalancesAccounts) once the suggested copy is merged into this month's assignments" $
       forAll genWorld $ \w ->
-        let copied = copyAssignmentsFromPreviousMonth w.wMonth w.wCategories w.wAssignments
+        let copied = copyAssignmentsFromPreviousMonth FillEmptyOnly w.wMonth w.wCategories w.wAssignments
             merged = w.wAssignments ++ [Assignment cid w.wMonth amt | (cid, amt) <- Map.toList copied]
             categoryMonths =
               [buildCategoryMonth (wAccounts w) c.id (wMonth w) zeroCents merged (wTransactions w) | c <- wCategories w]
@@ -156,7 +156,7 @@ spec = do
           let archivedAt = UTCTime (fromGregorian 2026 1 1) 0
               archivedCat = unsafeReconstructCategory (CategoryId 1) (CategoryGroupId 1) "Old Category" (Just archivedAt) 0
               prevAssignment = Assignment (CategoryId 1) (prevYearMonth february) (cents 5000)
-          in copyAssignmentsFromPreviousMonth february [archivedCat] [prevAssignment] `shouldBe` Map.empty
+          in copyAssignmentsFromPreviousMonth FillEmptyOnly february [archivedCat] [prevAssignment] `shouldBe` Map.empty
         Left _ -> expectationFailure "mkYearMonth 2026 2 should succeed"
 
     it "skips a category whose assignment this month is already non-zero, even when last month's was strictly positive" $
@@ -164,8 +164,107 @@ spec = do
         (Right cat, Right february) ->
           let alreadyAssigned = Assignment cat.id february (cents 1)
               prevAssignment = Assignment cat.id (prevYearMonth february) (cents 5000)
-          in copyAssignmentsFromPreviousMonth february [cat] [alreadyAssigned, prevAssignment] `shouldBe` Map.empty
+          in copyAssignmentsFromPreviousMonth FillEmptyOnly february [cat] [alreadyAssigned, prevAssignment] `shouldBe` Map.empty
         _ -> expectationFailure "mkCategory/mkYearMonth should succeed for valid input"
+
+  describe "copyAssignmentsFromPreviousMonth OverwriteAllActive (Track G Step G-3)" $ do
+    it "overwrites an already non-zero current-month assignment with last month's amount" $
+      case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkYearMonth 2026 2) of
+        (Right cat, Right february) ->
+          let alreadyAssigned = Assignment cat.id february (cents 1)
+              prevAssignment = Assignment cat.id (prevYearMonth february) (cents 5000)
+          in copyAssignmentsFromPreviousMonth OverwriteAllActive february [cat] [alreadyAssigned, prevAssignment]
+               `shouldBe` Map.singleton cat.id (cents 5000)
+        _ -> expectationFailure "mkCategory/mkYearMonth should succeed for valid input"
+
+    it "never suggests an archived category, even with a strictly positive previous-month assignment" $
+      case mkYearMonth 2026 2 of
+        Right february ->
+          let archivedAt = UTCTime (fromGregorian 2026 1 1) 0
+              archivedCat = unsafeReconstructCategory (CategoryId 1) (CategoryGroupId 1) "Old Category" (Just archivedAt) 0
+              prevAssignment = Assignment (CategoryId 1) (prevYearMonth february) (cents 5000)
+          in copyAssignmentsFromPreviousMonth OverwriteAllActive february [archivedCat] [prevAssignment] `shouldBe` Map.empty
+        Left _ -> expectationFailure "mkYearMonth 2026 2 should succeed"
+
+    it "is idempotent: a second pass over the merged result suggests exactly the same plan again (f . f == f)" $
+      forAll genWorld $ \w ->
+        let firstPass = copyAssignmentsFromPreviousMonth OverwriteAllActive w.wMonth w.wCategories w.wAssignments
+            w' = applyPlan w (Map.toList firstPass)
+            secondPass = copyAssignmentsFromPreviousMonth OverwriteAllActive w'.wMonth w'.wCategories w'.wAssignments
+        in secondPass === firstPass
+
+    it "keeps invariant 1 (budgetBalancesAccounts) once the suggested overwrite is merged into this month's assignments" $
+      forAll genWorld $ \w ->
+        let copied = copyAssignmentsFromPreviousMonth OverwriteAllActive w.wMonth w.wCategories w.wAssignments
+            w' = applyPlan w (Map.toList copied)
+        in worldBalances w'
+
+  describe "coverOverspentPlan (Track G Step G-3: Cover Overspent from Ready to Assign)" $ do
+    it "fully covers a single active overspent category when Ready to Assign comfortably covers the shortfall" $
+      case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkYearMonth 2026 3) of
+        (Right cat, Right march) ->
+          let cm = CategoryMonth (CategoryId 1) march (cents 0) (cents (-3000)) (cents 0) -- available = -3000
+              mb = MonthlyBudget march [cm] (cents 10000)
+              plan = coverOverspentPlan [cat] mb
+          in do
+               plan.assignments `shouldBe` Map.singleton (CategoryId 1) (cents 3000)
+               plan.uncovered `shouldBe` zeroCents
+        _ -> expectationFailure "mkCategory/mkYearMonth should succeed for valid input"
+
+    it "never touches an archived category, even with a negative available balance and ample Ready to Assign" $
+      case mkYearMonth 2026 3 of
+        Right march ->
+          let archivedAt = UTCTime (fromGregorian 2026 1 1) 0
+              archivedCat = unsafeReconstructCategory (CategoryId 1) (CategoryGroupId 1) "Old Category" (Just archivedAt) 0
+              cm = CategoryMonth (CategoryId 1) march (cents 0) (cents (-3000)) (cents 0)
+              mb = MonthlyBudget march [cm] (cents 10000)
+              plan = coverOverspentPlan [archivedCat] mb
+          in do
+               plan.assignments `shouldBe` Map.empty
+               plan.uncovered `shouldBe` zeroCents
+        Left _ -> expectationFailure "mkYearMonth 2026 3 should succeed"
+
+    it "bounds total coverage by Ready to Assign, leaving the remainder as an explicit uncovered shortfall" $
+      case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Transport", mkYearMonth 2026 3) of
+        (Right cat1, Right cat2, Right march) ->
+          let cm1 = CategoryMonth (CategoryId 1) march (cents 0) (cents (-3000)) (cents 0) -- shortfall 3000
+              cm2 = CategoryMonth (CategoryId 2) march (cents 0) (cents (-5000)) (cents 0) -- shortfall 5000
+              mb = MonthlyBudget march [cm1, cm2] (cents 4000) -- only 4000 RTA, total shortfall 8000
+              plan = coverOverspentPlan [cat1, cat2] mb
+          in do
+               plan.assignments `shouldBe` Map.fromList [(CategoryId 1, cents 3000), (CategoryId 2, cents 1000)]
+               plan.uncovered `shouldBe` cents 4000
+        _ -> expectationFailure "mkCategory/mkYearMonth should succeed for valid input"
+
+    it "never allocates more cents than Ready to Assign has available" $
+      forAll genWorld $ \w ->
+        let mb = worldBudget w
+            plan = coverOverspentPlan w.wCategories mb
+            oldAssignedFor cid = maybe zeroCents (.assigned) (find ((== cid) . (.categoryId)) mb.categoryMonths)
+            totalCovered = mconcat
+              [newAmt <> negateCents (oldAssignedFor cid) | (cid, newAmt) <- Map.toList plan.assignments]
+        in totalCovered <= max zeroCents mb.readyToAssign
+
+    it "keeps invariant 1 (budgetBalancesAccounts) once the plan is merged into this month's assignments" $
+      forAll genWorld $ \w ->
+        let mb = worldBudget w
+            plan = coverOverspentPlan w.wCategories mb
+            w' = applyPlan w (Map.toList plan.assignments)
+        in worldBalances w'
+
+    it "fully eliminates negative available for every originally overspent category once nothing is left uncovered" $
+      forAll genWorld $ \w ->
+        let mb = worldBudget w
+            plan = coverOverspentPlan w.wCategories mb
+        in plan.uncovered == zeroCents ==>
+             let w' = applyPlan w (Map.toList plan.assignments)
+                 mb' = worldBudget w'
+                 wasOverspentIds = [cm.categoryId | cm <- mb.categoryMonths, available cm < zeroCents]
+             in conjoin
+                  [ available cm' >= zeroCents
+                  | cid <- wasOverspentIds
+                  , Just cm' <- [find ((== cid) . (.categoryId)) mb'.categoryMonths]
+                  ]
 
   describe "planMoveMoney (Track UX Step UX-4's move-money loop)" $ do
     it "rejects moving a category to itself" $

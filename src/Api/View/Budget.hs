@@ -95,13 +95,17 @@ rtaBar csrf ym rta
   | rta == zeroCents = section_ [class_ "rta-bar rta-zero", role_ "status"] $ do
       p_ [class_ "rta-bar-label"] "All money assigned — Ready to Assign: €0.00 ✓"
       payActions
-  | otherwise = section_ [class_ "rta-bar rta-overassigned", role_ "alert"] $
+  | otherwise = section_ [class_ "rta-bar rta-overassigned", role_ "alert"] $ do
       p_ [class_ "rta-bar-label"]
         (toHtml ("Overassigned by " <> centsToEuroText (negateCents rta) <> " — reduce category assignments"))
+      coverOverspentActions
   where
     payActions = div_ [class_ "rta-actions"] $ do
       copyPreviousForm csrf ym
+      copyPreviousOverwriteForm csrf ym
       fundRecurringForm csrf ym
+      coverOverspentActions
+    coverOverspentActions = div_ [class_ "rta-actions"] (coverOverspentForm csrf ym)
 
 copyPreviousForm :: CsrfToken -> YearMonth -> Html ()
 copyPreviousForm csrf ym =
@@ -109,11 +113,43 @@ copyPreviousForm csrf ym =
     input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
     button_ [type_ "submit", class_ "secondary outline btn-sm"] "Copy Last Month"
 
+-- | "Copy Last Month" in 'OverwriteAllActive' mode (Track G Step G-3):
+-- unlike 'copyPreviousForm', this can discard a manual assignment
+-- already made this month, so it's gated behind an explicit
+-- 'hxConfirm_' — the same pattern 'archiveGroupButton' already uses
+-- for its own destructive confirmation.
+copyPreviousOverwriteForm :: CsrfToken -> YearMonth -> Html ()
+copyPreviousOverwriteForm csrf ym =
+  csrfForm_
+    csrf
+    [ method_ "post"
+    , action_ "/budget/copy-previous"
+    , hxPost_ "/budget/copy-previous"
+    , hxTarget_ "#budget-content"
+    , hxSwap_ "morph:outerHTML"
+    , hxConfirm_ "Overwrite every active category's assignment this month with last month's amount?"
+    ]
+    $ do
+      input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
+      input_ [type_ "hidden", name_ "copyMode", value_ "overwrite"]
+      button_ [type_ "submit", class_ "secondary outline btn-sm"] "Overwrite All Active"
+
 fundRecurringForm :: CsrfToken -> YearMonth -> Html ()
 fundRecurringForm csrf ym =
   hxPostForm_ csrf "/budget/fund-recurring" "#budget-content" $ do
     input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
     button_ [type_ "submit", class_ "secondary outline btn-sm"] "Fund Recurring"
+
+-- | "Cover Overspent from Ready to Assign" (Track G Step G-3,
+-- 'Domain.Budget.coverOverspentPlan'\/'Api.Budget.coverOverspentHandler')
+-- — a plain, non-destructive action (it only ever raises an assignment
+-- toward zero, never below it), so it needs no 'hxConfirm_', unlike
+-- 'copyPreviousOverwriteForm'.
+coverOverspentForm :: CsrfToken -> YearMonth -> Html ()
+coverOverspentForm csrf ym =
+  hxPostForm_ csrf "/budget/cover-overspent" "#budget-content" $ do
+    input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
+    button_ [type_ "submit", class_ "secondary outline btn-sm"] "Cover Overspent"
 
 -- | Folds category\/group management directly into @\/budget@ (Track
 -- UX Step UX-3): collapsed by default so it never competes with the

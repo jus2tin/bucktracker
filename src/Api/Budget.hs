@@ -42,7 +42,7 @@ import Servant.HTML.Lucid (HTML)
 import Api.Error (domainErrorText)
 import Api.Form (ensure, hoistMaybe, parsePositiveCategoryGroupId, parsePositiveCategoryId)
 import Api.Monad (AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
-import Api.Money (parsePositiveEuros, parseSignedEuros)
+import Api.Money (centsToEuroText, parsePositiveEuros, parseSignedEuros)
 import Api.View.Budget (BudgetPageView (..), budgetContent)
 import Api.View.Common (pageOrFragmentWithStrip)
 import qualified Db.Assignment as Db
@@ -50,10 +50,18 @@ import qualified Db.Budget as Db
 import qualified Db.Category as Db
 import qualified Db.Recurring as Db
 import Domain.Account (buildAccountsStrip)
-import Domain.Budget (MonthlyBudget (..), MoveSource (..), budgetFor, copyAssignmentsFromPreviousMonth)
+import Domain.Budget
+  ( CopyAssignmentMode (FillEmptyOnly, OverwriteAllActive)
+  , CoverOverspentPlan (..)
+  , MonthlyBudget (..)
+  , MoveSource (..)
+  , budgetFor
+  , copyAssignmentsFromPreviousMonth
+  , coverOverspentPlan
+  )
 import Domain.Category (ReorderDirection (MoveDown, MoveUp), isArchivedCategory)
 import Domain.Recurring (FundMode (FundAll))
-import Domain.Types (CategoryGroupId, CategoryId, PositiveCents, YearMonth, dayToYearMonth, mkPositiveCents)
+import Domain.Types (CategoryGroupId, CategoryId, PositiveCents, YearMonth, dayToYearMonth, mkPositiveCents, zeroCents)
 import Web.FormUrlEncoded (FromForm)
 
 -- | @NamedRoutes@ (MOD-3b): every branch below used to repeat
@@ -75,7 +83,8 @@ data BudgetRoutes mode = BudgetRoutes
   , reorderCategory :: mode :- Header "HX-Request" Text :> "categories" :> Capture "id" CategoryId :> "reorder" :> ReqBody '[FormUrlEncoded] ReorderForm :> Post '[HTML] (Html ())
   , archiveCategory :: mode :- Header "HX-Request" Text :> "categories" :> Capture "id" CategoryId :> "archive" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
   , unarchiveCategory :: mode :- Header "HX-Request" Text :> "categories" :> Capture "id" CategoryId :> "unarchive" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
-  , copyPrevious :: mode :- Header "HX-Request" Text :> "copy-previous" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
+  , copyPrevious :: mode :- Header "HX-Request" Text :> "copy-previous" :> ReqBody '[FormUrlEncoded] CopyPreviousForm :> Post '[HTML] (Html ())
+  , coverOverspent :: mode :- Header "HX-Request" Text :> "cover-overspent" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
   , fundRecurring :: mode :- Header "HX-Request" Text :> "fund-recurring" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
   , moveMoney :: mode :- Header "HX-Request" Text :> "move" :> ReqBody '[FormUrlEncoded] MoveMoneyForm :> Post '[HTML] (Html ())
   }
@@ -146,6 +155,19 @@ newtype MonthContextForm = MonthContextForm
   deriving stock (Generic)
   deriving anyclass (FromForm)
 
+-- | Field names must match 'Api.View.Budget.copyPreviousForm'\/
+-- 'Api.View.Budget.copyPreviousOverwriteForm' (Track G Step G-3).
+-- @copyMode@ is @Nothing@ or anything other than @"overwrite"@ for
+-- 'FillEmptyOnly' (the original Track UX Step UX-3 button, still the
+-- default), and exactly @Just "overwrite"@ for 'OverwriteAllActive' —
+-- see 'parseCopyAssignmentMode'.
+data CopyPreviousForm = CopyPreviousForm
+  { returnMonth :: Text
+  , copyMode    :: Maybe Text
+  }
+  deriving stock (Generic)
+  deriving anyclass (FromForm)
+
 -- | Field names must match 'Api.View.Budget.coverDrawer' (Track UX
 -- Step UX-4). @moveFrom@ is @"rta"@ or @"category:<id>"@, parsed by
 -- 'parseMoveSource'. @moveReturnTo@ is optional and allowlisted by
@@ -183,6 +205,7 @@ budgetServer =
     , archiveCategory = archiveBudgetCategoryHandler
     , unarchiveCategory = unarchiveBudgetCategoryHandler
     , copyPrevious = copyPreviousHandler
+    , coverOverspent = coverOverspentHandler
     , fundRecurring = fundRecurringHandler
     , moveMoney = moveMoneyHandler
     }
@@ -317,18 +340,57 @@ unarchiveBudgetCategoryHandler hx cid form = do
     db (`Db.unarchiveCategory` cid)
     pure Nothing
 
--- | "Copy Last Month" (Track UX Step UX-3): 'Domain.Budget.copyAssignmentsFromPreviousMonth'
+-- | @Just "overwrite"@ -> 'OverwriteAllActive', anything else
+-- (including 'Nothing') -> 'FillEmptyOnly' — see 'CopyPreviousForm'.
+parseCopyAssignmentMode :: Maybe Text -> CopyAssignmentMode
+parseCopyAssignmentMode (Just "overwrite") = OverwriteAllActive
+parseCopyAssignmentMode _                  = FillEmptyOnly
+
+-- | "Copy Last Month" (Track UX Step UX-3, extended by Track G Step
+-- G-3's @copyMode@): 'Domain.Budget.copyAssignmentsFromPreviousMonth'
 -- picks which categories qualify (purely), 'Db.Assignment.setAssignmentsBatchIfActive'
 -- writes all of them in one atomic batch.
-copyPreviousHandler :: Maybe Text -> MonthContextForm -> AppM (Html ())
+copyPreviousHandler :: Maybe Text -> CopyPreviousForm -> AppM (Html ())
 copyPreviousHandler hx form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
     categories <- db Db.listCategories
     assignments <- db Db.listAllAssignments
-    let toCopy = Map.toList (copyAssignmentsFromPreviousMonth ym categories assignments)
+    let mode = parseCopyAssignmentMode form.copyMode
+        toCopy = Map.toList (copyAssignmentsFromPreviousMonth mode ym categories assignments)
     n <- dbE domainErrorText (\conn -> Db.setAssignmentsBatchIfActive conn ym toCopy)
     pure (Just ("Copied " <> Text.pack (show n) <> " categories from last month."))
+
+-- | "Cover Overspent from Ready to Assign" (Track G Step G-3):
+-- 'Domain.Budget.coverOverspentPlan' picks which active, currently
+-- overspent categories qualify and how much each gets, bounded by
+-- Ready to Assign (purely); 'Db.Assignment.setAssignmentsBatchIfActive'
+-- writes all of them in one atomic batch, same as 'copyPreviousHandler'.
+-- 'coverOverspentMessage' turns an insufficient 'Domain.Budget.uncovered'
+-- shortfall into an explicit banner rather than silently hiding it.
+coverOverspentHandler :: Maybe Text -> MonthContextForm -> AppM (Html ())
+coverOverspentHandler hx form = do
+  ym <- resolveViewedMonth (Just form.returnMonth)
+  runConnMutation (renderOutcome hx ym) $ do
+    (_, _, categories, budgets, _) <- db (`Db.loadBudgetHistory` ym)
+    let plan = coverOverspentPlan categories (budgetFor ym budgets)
+    _ <- dbE domainErrorText (\conn -> Db.setAssignmentsBatchIfActive conn ym (Map.toList plan.assignments))
+    pure (Just (coverOverspentMessage plan))
+
+-- | The success banner 'coverOverspentHandler' shows: how many
+-- categories were covered, and — only when it's nonzero, so a fully
+-- (or trivially) covered month never shows a spurious warning — how
+-- much of the shortfall Ready to Assign couldn't reach.
+coverOverspentMessage :: CoverOverspentPlan -> Text
+coverOverspentMessage plan
+  | Map.null plan.assignments && plan.uncovered == zeroCents = "Nothing to cover — no overspent categories."
+  | plan.uncovered > zeroCents =
+      "Covered " <> categoryCountText <> "; " <> centsToEuroText plan.uncovered
+        <> " still needed — Ready to Assign was insufficient."
+  | otherwise = "Covered " <> categoryCountText <> " from Ready to Assign."
+  where
+    n = Map.size plan.assignments
+    categoryCountText = Text.pack (show n) <> " categor" <> (if n == 1 then "y" else "ies")
 
 -- | "Fund Recurring" (Track UX Step UX-3): one click funds every
 -- recurring rule's full required amount this month, fixed or not
