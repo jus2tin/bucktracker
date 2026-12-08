@@ -211,7 +211,7 @@ upsertPayeeRuleForPayeeTx conn payee action = case validatePayeeRulePattern paye
     existing <-
       query
         conn
-        "SELECT id FROM payee_rules WHERE match_mode = 'exact' AND pattern = ? COLLATE NOCASE"
+        "SELECT id FROM payee_rules WHERE match_mode = 'exact' AND pattern = ? COLLATE NOCASE ORDER BY id"
         (Only pat) ::
         IO [Only PayeeRuleId]
     case existing of

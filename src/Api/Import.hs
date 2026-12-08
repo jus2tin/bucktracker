@@ -80,9 +80,17 @@ import Api.View.Nudge (paydayCtaIfPositive)
 import Api.View.Import (payeeRulesSection, previewTable, uploadForm, wrapPage)
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
+import Db.Handle (DbConn)
 import qualified Db.PayeeRule as PayeeRule
 import qualified Db.Transaction as Db
-import Db.Import (CommitAction (..), CommitRowInput (..), commitImportBatch, loadImportContext, preparePreview)
+import Db.Import
+  ( CommitAction (..)
+  , CommitRowInput (..)
+  , commitImportBatch
+  , loadImportContext
+  , loadImportPageSnapshot
+  , preparePreview
+  )
 import Api.Middleware (CsrfToken)
 import Domain.Account (Account, buildAccountsStrip, isArchived)
 import Domain.Budget (MonthlyBudget)
@@ -194,30 +202,37 @@ extractMultipart key opts req = case Vault.lookup key (vault req) of
 -- * GET /import
 
 importShowFormHandler :: AppM (Html ())
-importShowFormHandler = renderImportPage Nothing
-
--- | Shared by 'importShowFormHandler' and every Track G Step G-2 rule
--- management mutation below (archive\/unarchive\/delete): none of those
--- are HTMX-swapped (they're plain, non-@hx-post@ forms — see
--- 'Api.View.Import.payeeRuleToggleForm'\/'payeeRuleDeleteForm'), so each
--- just re-renders the whole @\/import@ page directly, the same way
--- 'importCommitHandler''s own success path does.
-renderImportPage :: Maybe Text -> AppM (Html ())
-renderImportPage err = do
+importShowFormHandler = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
-  withConn $ \conn -> do
-    (accounts, txs) <- Db.loadAccountsSnapshot conn
-    categories <- Db.listCategories conn
-    rules <- PayeeRule.listPayeeRules conn
-    let stripItems = buildAccountsStrip accounts txs
-        content = uploadForm csrf accounts Nothing >> payeeRulesSection csrf categories accounts rules
-    pure (wrapPage manifest csrf Nothing stripItems mempty err Nothing content)
+  withConn (\conn -> renderImportPageConn manifest csrf conn Nothing)
+
+-- | `TG2-02`: the actual page render, run on a 'DbConn' the caller has
+-- *already* checked out of the pool — never checks one out itself, so
+-- every caller below gets exactly one 'withConn' per request (Track B
+-- §1.4's single-checkout invariant) instead of one for its own
+-- mutation and a second, separate one for this render. Reads
+-- 'Db.Import.loadImportPageSnapshot''s one consistent
+-- 'Db.Tx.withReadTx' snapshot (accounts, every transaction, every
+-- category, every payee rule) rather than three independent,
+-- uncoordinated queries that could each observe a different point in
+-- time.
+renderImportPageConn :: AssetManifest -> CsrfToken -> DbConn -> Maybe Text -> IO (Html ())
+renderImportPageConn manifest csrf conn err = do
+  (accounts, txs, categories, rules) <- loadImportPageSnapshot conn
+  let stripItems = buildAccountsStrip accounts txs
+      content = uploadForm csrf accounts Nothing >> payeeRulesSection csrf categories accounts rules
+  pure (wrapPage manifest csrf Nothing stripItems mempty err Nothing content)
 
 -- | Idempotent no-op on an unknown id (mirrors
 -- 'Api.Recurring.archiveRecurringHandler').
 archivePayeeRuleHandler :: PayeeRuleId -> AppM (Html ())
-archivePayeeRuleHandler rid = withConn (`PayeeRule.archivePayeeRule` rid) >> renderImportPage Nothing
+archivePayeeRuleHandler rid = do
+  csrf <- askCsrfToken
+  manifest <- askAssetManifest
+  withConn $ \conn -> do
+    PayeeRule.archivePayeeRule conn rid
+    renderImportPageConn manifest csrf conn Nothing
 
 -- | Unlike 'archivePayeeRuleHandler', this has a real failure case
 -- (mirrors 'Api.Recurring.unarchiveRecurringHandler'): 'Db.PayeeRule.unarchivePayeeRule'
@@ -225,11 +240,19 @@ archivePayeeRuleHandler rid = withConn (`PayeeRule.archivePayeeRule` rid) >> ren
 -- archived or missing.
 unarchivePayeeRuleHandler :: PayeeRuleId -> AppM (Html ())
 unarchivePayeeRuleHandler rid = do
-  result <- withConn (`PayeeRule.unarchivePayeeRule` rid)
-  renderImportPage (either (Just . domainErrorText) (const Nothing) result)
+  csrf <- askCsrfToken
+  manifest <- askAssetManifest
+  withConn $ \conn -> do
+    result <- PayeeRule.unarchivePayeeRule conn rid
+    renderImportPageConn manifest csrf conn (either (Just . domainErrorText) (const Nothing) result)
 
 deletePayeeRuleHandler :: PayeeRuleId -> AppM (Html ())
-deletePayeeRuleHandler rid = withConn (`PayeeRule.deletePayeeRule` rid) >> renderImportPage Nothing
+deletePayeeRuleHandler rid = do
+  csrf <- askCsrfToken
+  manifest <- askAssetManifest
+  withConn $ \conn -> do
+    PayeeRule.deletePayeeRule conn rid
+    renderImportPageConn manifest csrf conn Nothing
 
 parseStatement :: LBS.ByteString -> Either ImportParseError ParsedStatement
 parseStatement bytes

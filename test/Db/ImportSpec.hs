@@ -5,11 +5,19 @@ import Data.Time (Day, fromGregorian)
 import Db.Account (insertAccount)
 import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
 import Db.Import (CommitAction (..), CommitRowInput (..), classifyDuplicates, commitImportBatch)
+import Db.PayeeRule (listPayeeRules)
 import Db.Setup (expectRight, withTestDbConn)
 import qualified Db.Transaction as Db
 import Domain.Error (DomainError (ArchivedCategory, CategorizedTransactionRequiresOnBudgetAccount))
 import Domain.Import (DuplicateStatus (..), ImportedRow (..))
-import Domain.Types (AccountType (Checking, Tracking), Cents, ImportHash (ImportHash), TransactionStatus (Cleared), cents)
+import Domain.Types
+  ( AccountType (Checking, Tracking)
+  , CategoryId (CategoryId)
+  , Cents
+  , ImportHash (ImportHash)
+  , TransactionStatus (Cleared)
+  , cents
+  )
 import Test.Hspec
 
 spec :: Spec
@@ -147,6 +155,42 @@ spec = around withTestDbConn $ do
       -- otherwise have succeeded on its own
       txs <- Db.listTransactionsForAccount conn acc.id
       txs `shouldBe` []
+
+    it "TG2-01: a criSaveRule=True row naming a nonexistent CategoryId returns Left ArchivedCategory, never an unhandled SQLError" $ \conn -> do
+      acc <- insertAccount conn "Checking" Checking "" >>= expectRight
+      let row =
+            CommitRowInput
+              (fromGregorian 2026 11 18)
+              (cents (-500))
+              "Ghost Shop"
+              (ImportHash "tg201-nonexistent-category")
+              (CommitCategory (CategoryId 999))
+              True
+      result <- commitImportBatch conn acc.id [row]
+      result `shouldBe` Left ArchivedCategory
+      -- the save-rule upsert must never have run either: no row at all
+      -- in payee_rules naming a category that doesn't exist.
+      rules <- listPayeeRules conn
+      rules `shouldBe` []
+
+    it "TG2-01: a duplicate-hash row with criSaveRule=True and an archived CategoryId is skipped cleanly, with no rule pointing to the archived category" $ \conn -> do
+      acc <- insertAccount conn "Checking" Checking "" >>= expectRight
+      group <- insertCategoryGroup conn "Groceries" >>= expectRight
+      cat <- insertCategory conn group.id "Supermarket" >>= expectRight
+      let hash = ImportHash "tg201-duplicate-archived"
+          firstRow = CommitRowInput (fromGregorian 2026 11 19) (cents (-500)) "Supermarket" hash (CommitCategory cat.id) False
+      _ <- commitImportBatch conn acc.id [firstRow] >>= expectRight
+      archiveCategory conn cat.id
+      let duplicateRow = CommitRowInput (fromGregorian 2026 11 19) (cents (-500)) "Supermarket" hash (CommitCategory cat.id) True
+      result <- commitImportBatch conn acc.id [duplicateRow] >>= expectRight
+      -- the duplicate is skipped (0 newly imported, 1 skipped), same as
+      -- any other re-submitted row (AUDIT-10) ...
+      result `shouldBe` (0, 1)
+      -- ... and, because it was never actually written, the "Save rule"
+      -- checkbox must never have created\/updated a payee_rules row
+      -- pointing at the now-archived category either.
+      rules <- listPayeeRules conn
+      rules `shouldBe` []
 
   describe "Db.Transaction.attachImportHash (AUDIT-11)" $ do
     it "succeeds when scoped correctly: same account, still a transfer, not yet hashed" $ \conn -> do
