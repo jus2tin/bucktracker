@@ -58,14 +58,13 @@ import Domain.Budget
   , CoverOverspentPlan (..)
   , MonthlyBudget (..)
   , MoveSource (..)
-  , applyCreditCardReservations
   , budgetFor
   , carriedDebtTotal
   , copyAssignmentsFromPreviousMonth
   , coverOverspentPlan
   , savingsGroupParity
   )
-import Domain.Category (ReorderDirection (MoveDown, MoveUp), isArchivedCategory)
+import Domain.Category (ReorderDirection (MoveDown, MoveUp), isArchivedCategory, isArchivedGroup)
 import Domain.Goal (GoalKind (TargetByMonth), fundUnderfundedGoals, goalKindFromText, mkCategoryGoal)
 import Domain.Parse (parseStrictInt)
 import Domain.Recurring (FundMode (FundAll))
@@ -649,9 +648,11 @@ renderFragment hx ym err successMsg = do
       goalPlan = fundUnderfundedGoals ym categories goals viewedBudget.categoryMonths rules
       oldAssignedFor cid = maybe zeroCents (.assigned) (find ((== cid) . (.categoryId)) viewedBudget.categoryMonths)
       goalPlanTotal = mconcat [newAmt <> negateCents (oldAssignedFor cid) | (cid, newAmt) <- Map.toList goalPlan]
-      displayCategoryMonths = applyCreditCardReservations accounts txs viewedBudget.categoryMonths
       savingsParity = do
-        savingsGroup <- find ((== savingsGoalsGroupName) . (.name)) groups
+        -- AUDIT SET4-03: an archived "Savings Goals" group must never
+        -- match here — whether on its own (hiding the banner entirely)
+        -- or ahead of a newer, active group sharing that same name.
+        savingsGroup <- find ((== savingsGoalsGroupName) . (.name)) (filter (not . isArchivedGroup) groups)
         pure (savingsGroupParity accounts txs savingsGroup.id categories viewedBudget)
   pure
     ( pageOrFragmentWithStrip
@@ -669,7 +670,7 @@ renderFragment hx ym err successMsg = do
               , ym
               , groups
               , categories
-              , categoryMonths = displayCategoryMonths
+              , categoryMonths = viewedBudget.categoryMonths
               , rta = viewedBudget.readyToAssign
               , carriedDebt = carriedDebtTotal viewedBudget
               , locale = settings.numberLocale

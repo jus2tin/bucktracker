@@ -396,11 +396,20 @@ spec = withTestApp $ do
       -- land on a tracking account.
       liftIO (countOccurrences "Investments" response `shouldBe` 5)
 
-  describe "Step SET-4: CreditCard accounts (credit-card payment envelopes)" $ do
+  describe "Step SET-4: CreditCard accounts (credit-card payment envelopes, AUDIT SET4-01 fix)" $ do
+    -- Every test here creates the ordinary "Everyday Expenses"
+    -- group/"Groceries" category FIRST (group 1, category 1), then the
+    -- CreditCard account SECOND (its own auto-created "Credit Card
+    -- Payments" group/payment category land on 2/2) — the fixed
+    -- adversarial-review finding (SET4-01) is that the opposite order
+    -- put "Groceries" at category id 2 while "assignCategoryId"\/
+    -- "lineCategoryId" literals of "1" kept pointing at the card's *own*
+    -- payment category, a self-categorization bug the old double-debit
+    -- law happened to mask.
     it "accepts a categorized purchase on a CreditCard account, exactly like any other on-budget account" $ do
-      _ <- postHtmlForm "/accounts" [("name", "ICS Visa"), ("accountType", "credit_card")]
-      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
-      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")] -- group 1
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")] -- category 1
+      _ <- postHtmlForm "/accounts" [("name", "ICS Visa"), ("accountType", "credit_card")] -- account 1; payment category 2
       day <- liftIO today
       response <- postHtmlForm "/transactions/spending" (singleLineSpending day "1" "1" "30.00")
       liftIO (bodyContains "Groceries" response `shouldBe` True)
@@ -410,37 +419,51 @@ spec = withTestApp $ do
       balanceResponse <- get "/accounts"
       liftIO (bodyContains "-30.00" balanceResponse `shouldBe` True)
 
-    it "auto-creates a dedicated \"Credit Card Payments\" category, and reserves the cash-backed portion of a purchase into it" $ do
-      _ <- postHtmlForm "/accounts" [("name", "ICS Visa"), ("accountType", "credit_card")]
-      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
-      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+    it "auto-creates a dedicated \"Credit Card Payments\" category, and reserves the cash-backed portion of a purchase into it, debiting Groceries only once" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")] -- group 1
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")] -- category 1
+      _ <- postHtmlForm "/accounts" [("name", "ICS Visa"), ("accountType", "credit_card")] -- account 1; payment category 2
       day <- liftIO today
       let thisMonth = take 7 day -- "YYYY-MM-DD" -> "YYYY-MM"
       _ <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "100.00"), ("assignMonth", thisMonth)]
       _ <- postHtmlForm "/transactions/spending" (singleLineSpending day "1" "1" "30.00")
       response <- get "/budget"
       liftIO (bodyContains "Credit Card Payments" response `shouldBe` True)
-      -- Groceries: 100.00 assigned, minus the 30.00 purchase, minus the
-      -- 30.00 reservation into the payment category -- 40.00, never the
-      -- 70.00 it would show without the auto-reservation law at all.
-      liftIO (bodyContains "40.00" response `shouldBe` True)
-      liftIO (bodyContains "70.00" response `shouldBe` False)
+      -- Groceries: 100.00 assigned, minus the 30.00 purchase, debited
+      -- ONCE -- 70.00 available, never the old buggy double-debited
+      -- 40.00 -- and the card's own "ICS Visa" payment envelope reserves
+      -- the full, cash-backed 30.00 purchase. Matched against the exact
+      -- rendered "avail-pill" marker (Api.View.Budget.availableCell), not
+      -- a bare substring: Groceries' own "-30.00" purchase line would
+      -- otherwise also satisfy a bare @bodyContains "30.00"@.
+      liftIO (bodyContains "avail-pos\">70.00<" response `shouldBe` True)
+      liftIO (bodyContains "avail-pos\">40.00<" response `shouldBe` False)
+      liftIO (bodyContains "avail-pos\">30.00<" response `shouldBe` True)
 
-    it "settles the card via an ordinary Transfer from Checking, with no special handling needed" $ do
-      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
-      _ <- postHtmlForm "/accounts" [("name", "ICS Visa"), ("accountType", "credit_card")]
-      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
-      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+    it "settles the card's payment envelope to zero via an ordinary Transfer from Checking, with no special handling needed" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")] -- group 1
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")] -- category 1
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")] -- account 1
+      _ <- postHtmlForm "/accounts" [("name", "ICS Visa"), ("accountType", "credit_card")] -- account 2; payment category 2
       day <- liftIO today
+      let thisMonth = take 7 day
+      _ <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "100.00"), ("assignMonth", thisMonth)]
       _ <- postHtmlForm "/transactions/spending" (singleLineSpending day "2" "1" "30.00")
-      response <-
+      beforePayoff <- get "/budget"
+      liftIO (bodyContains "avail-pos\">70.00<" beforePayoff `shouldBe` True) -- Groceries, debited once
+      liftIO (bodyContains "avail-pos\">30.00<" beforePayoff `shouldBe` True) -- the payment envelope's own reservation
+      transferResponse <-
         postHtmlForm
           "/transactions/transfer"
           [("fromAccountId", "1"), ("toAccountId", "2"), ("date", day), ("amount", "30.00")]
-      liftIO (bodyContains "Transfer: ICS Visa" response `shouldBe` True)
-      liftIO (bodyContains "Transfer: Checking" response `shouldBe` True)
+      liftIO (bodyContains "Transfer: ICS Visa" transferResponse `shouldBe` True)
+      liftIO (bodyContains "Transfer: Checking" transferResponse `shouldBe` True)
+      afterPayoff <- get "/budget"
+      liftIO (bodyContains "avail-pos\">70.00<" afterPayoff `shouldBe` True) -- Groceries: untouched by the payoff transfer
+      liftIO (bodyContains "avail-zero\">0.00<" afterPayoff `shouldBe` True) -- the payment envelope settles to zero
+      liftIO (bodyContains "avail-pos\">30.00<" afterPayoff `shouldBe` False) -- the reservation is gone
       balanceResponse <- get "/accounts"
-      liftIO (bodyContains "0.00" balanceResponse `shouldBe` True) -- the card is back to zero after the payoff
+      liftIO (bodyContains "0.00" balanceResponse `shouldBe` True) -- the card itself is back to zero
 
   describe "POST /transactions/transfer" $ do
     it "creates both legs of a transfer and shows them in the register" $ do

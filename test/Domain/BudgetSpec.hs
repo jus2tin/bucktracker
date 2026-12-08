@@ -11,7 +11,7 @@ import Domain.Category (Category, mkCategory, unsafeReconstructCategory)
 import Domain.Error (DomainError (MoveRequiresDistinctCategories))
 import Domain.Gen
 import Domain.Settings (CategoryRolloverPolicy (..), OverspendPolicy (..), SurplusPolicy (..))
-import Domain.Transaction (Transaction, TransactionLine (..), mkInflowTransaction, mkSpendingTransaction, transactionAmount, unsafeReconstructTransaction)
+import Domain.Transaction (Transaction, TransactionLine (..), mkInflowTransaction, mkSpendingTransaction, mkTransferPair, transactionAmount, unsafeReconstructTransaction)
 import Domain.Types
 import Test.Hspec
 import Test.QuickCheck
@@ -409,46 +409,104 @@ spec = do
                   Left _ -> property False -- unreachable: srcCat and targetCat are distinct
                   Right plan -> property (worldBalances (applyPlan w plan))
 
-  describe "applyCreditCardReservations (Step SET-4 §5.1: credit-card auto-reservation)" $ do
-    it "fully reserves a cash-backed purchase: r = s, moved entirely out of C and into the payment category" $
+  describe "CreditCard envelope physics (Step SET-4 §5.1, integrated into rolloverMonthsWith — AUDIT SET4-01 fix)" $ do
+    it "fully reserves a cash-backed purchase, debiting the spending category only once: r = s" $
       case creditCardFixture (cents 10000) (cents 3000) of
-        Just (ccs, adjusted) -> do
-          available <$> findCm ccs.spendingCat.id adjusted `shouldBe` Just (cents 4000) -- 10000 - 3000 (purchase) - 3000 (reservation)
-          available <$> findCm ccs.paymentCat.id adjusted `shouldBe` Just (cents 3000)
+        Just (ccs, mb) -> do
+          available <$> findCm ccs.spendingCat.id mb.categoryMonths `shouldBe` Just (cents 7000) -- 100.00 - 30.00, debited ONCE
+          available <$> findCm ccs.paymentCat.id mb.categoryMonths `shouldBe` Just (cents 3000)
         Nothing -> expectationFailure "creditCardFixture should succeed for valid fixture input"
 
-    it "only reserves the cash-backed portion of an overspent purchase: r < s" $
+    it "only reserves the cash-backed portion of an overspent purchase, still debited once: r < s" $
       case creditCardFixture (cents 2000) (cents 5000) of
-        Just (ccs, adjusted) -> do
-          available <$> findCm ccs.spendingCat.id adjusted `shouldBe` Just (cents (-5000)) -- (2000 - 5000) - 2000 reserved
-          available <$> findCm ccs.paymentCat.id adjusted `shouldBe` Just (cents 2000)
+        Just (ccs, mb) -> do
+          available <$> findCm ccs.spendingCat.id mb.categoryMonths `shouldBe` Just (cents (-3000)) -- 20.00 - 50.00, debited ONCE
+          available <$> findCm ccs.paymentCat.id mb.categoryMonths `shouldBe` Just (cents 2000)
         Nothing -> expectationFailure "creditCardFixture should succeed for valid fixture input"
 
     it "reserves nothing at all when nothing was available before the purchase: r = 0" $
       case creditCardFixture zeroCents (cents 1000) of
-        Just (ccs, adjusted) -> do
-          available <$> findCm ccs.spendingCat.id adjusted `shouldBe` Just (cents (-1000)) -- unmodified: just the purchase itself
-          available <$> findCm ccs.paymentCat.id adjusted `shouldBe` Just zeroCents
+        Just (ccs, mb) -> do
+          available <$> findCm ccs.spendingCat.id mb.categoryMonths `shouldBe` Just (cents (-1000)) -- unmodified: just the purchase itself
+          available <$> findCm ccs.paymentCat.id mb.categoryMonths `shouldBe` Just zeroCents
         Nothing -> expectationFailure "creditCardFixture should succeed for valid fixture input"
 
-    it "is a zero-sum redistribution: Invariant 1 (budgetBalancesAccounts) still holds after it" $
-      forAll genCreditCardScenario $ \ccs ->
-        let txs = [ccs.purchaseTx]
-            assignments = [Assignment ccs.spendingCat.id ccs.month ccs.assignedAmt]
-            cms = [buildCategoryMonth ccs.accounts cid ccs.month zeroCents assignments txs | cid <- [ccs.spendingCat.id, ccs.paymentCat.id]]
-            rta = readyToAssign zeroCents ccs.accounts ccs.month assignments txs
-            adjusted = applyCreditCardReservations ccs.accounts txs cms
-        in budgetBalancesAccounts ccs.accounts adjusted rta txs
+    it "carries the reservation forward across a month rollover, and settles it to zero once the card is paid off" $
+      case (mkAccount (AccountId 1) "Checking" Checking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment") of
+        (Right checking, Right groceries, Right payment) ->
+          let card = unsafeReconstructAccount (AccountId 2) "ICS Visa" CreditCard Nothing Nothing Nothing (Just payment.id)
+              accounts' = [checking, card]
+              month1 = fromRight month1 (mkYearMonth 2026 6)
+              month2 = nextYearMonth month1
+              purchaseLine = TransactionLine groceries.id (negateCents (cents 3000)) :| []
+              purchaseTx = mkSpendingTransaction (TransactionId 1) card.id (fromGregorian 2026 6 15) "Bol.com" Cleared purchaseLine Nothing
+              assignments = [Assignment groceries.id month1 (cents 10000)]
+          in case mkTransferPair (TransferId 1) (TransactionId 2, checking.id) (TransactionId 3, card.id) (fromGregorian 2026 7 5) Cleared (cents 3000) of
+               Right (checkingLeg, cardLeg) ->
+                 let txs = [purchaseTx, checkingLeg, cardLeg]
+                     budgets = rolloverMonths accounts' [groceries.id, payment.id] [month1, month2] assignments txs
+                     mb1 = budgetFor month1 budgets
+                     mb2 = budgetFor month2 budgets
+                 in do
+                   available <$> findCm payment.id mb1.categoryMonths `shouldBe` Just (cents 3000)
+                   (.carriedIn) <$> findCm payment.id mb2.categoryMonths `shouldBe` Just (cents 3000)
+                   available <$> findCm payment.id mb2.categoryMonths `shouldBe` Just zeroCents
+                   accountBalance card.id txs `shouldBe` zeroCents
+               Left _ -> expectationFailure "mkTransferPair should succeed for two distinct accounts and a positive amount"
+        _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
+
+    it "caps combined reservations across two CreditCard accounts sharing one spending category" $
+      case ( mkAccount (AccountId 1) "Checking" Checking ""
+           , mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries"
+           , mkCategory (CategoryId 2) (CategoryGroupId 1) "Card A Payment"
+           , mkCategory (CategoryId 3) (CategoryGroupId 1) "Card B Payment"
+           ) of
+        (Right checking, Right groceries, Right paymentA, Right paymentB) ->
+          let cardA = unsafeReconstructAccount (AccountId 2) "Card A" CreditCard Nothing Nothing Nothing (Just paymentA.id)
+              cardB = unsafeReconstructAccount (AccountId 3) "Card B" CreditCard Nothing Nothing Nothing (Just paymentB.id)
+              accounts' = [checking, cardA, cardB]
+              month' = fromRight month' (mkYearMonth 2026 6)
+              lineA = TransactionLine groceries.id (negateCents (cents 7000)) :| []
+              lineB = TransactionLine groceries.id (negateCents (cents 6000)) :| []
+              txA = mkSpendingTransaction (TransactionId 1) cardA.id (fromGregorian 2026 6 10) "Supermarket" Cleared lineA Nothing
+              txB = mkSpendingTransaction (TransactionId 2) cardB.id (fromGregorian 2026 6 20) "Supermarket" Cleared lineB Nothing
+              assignments = [Assignment groceries.id month' (cents 10000)]
+              mb = budgetFor month' (rolloverMonths accounts' [groceries.id, paymentA.id, paymentB.id] [month'] assignments [txA, txB])
+          in do
+            available <$> findCm paymentA.id mb.categoryMonths `shouldBe` Just (cents 7000)
+            available <$> findCm paymentB.id mb.categoryMonths `shouldBe` Just (cents 3000) -- only 3000 of baseline left once A took its 7000
+        _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
+
+    it "reserves nothing for a same-month purchase fully offset by a refund on the same card and category" $
+      case (mkAccount (AccountId 1) "Checking" Checking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment") of
+        (Right checking, Right groceries, Right payment) ->
+          let card = unsafeReconstructAccount (AccountId 2) "ICS Visa" CreditCard Nothing Nothing Nothing (Just payment.id)
+              accounts' = [checking, card]
+              month' = fromRight month' (mkYearMonth 2026 6)
+              purchaseLine = TransactionLine groceries.id (negateCents (cents 3000)) :| []
+              refundLine = TransactionLine groceries.id (cents 3000) :| []
+              purchaseTx = mkSpendingTransaction (TransactionId 1) card.id (fromGregorian 2026 6 10) "Bol.com" Cleared purchaseLine Nothing
+              refundTx = mkSpendingTransaction (TransactionId 2) card.id (fromGregorian 2026 6 20) "Bol.com Refund" Cleared refundLine Nothing
+              assignments = [Assignment groceries.id month' (cents 10000)]
+              mb = budgetFor month' (rolloverMonths accounts' [groceries.id, payment.id] [month'] assignments [purchaseTx, refundTx])
+          in available <$> findCm payment.id mb.categoryMonths `shouldBe` Just zeroCents
+        _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "never reserves more than the purchase's own magnitude" $
       forAll genCreditCardScenario $ \ccs ->
-        let txs = [ccs.purchaseTx]
-            assignments = [Assignment ccs.spendingCat.id ccs.month ccs.assignedAmt]
-            cms = [buildCategoryMonth ccs.accounts cid ccs.month zeroCents assignments txs | cid <- [ccs.spendingCat.id, ccs.paymentCat.id]]
-            adjusted = applyCreditCardReservations ccs.accounts txs cms
-        in property $ case (findCm ccs.paymentCat.id adjusted, findCm ccs.paymentCat.id cms) of
-             (Just afterCm, Just beforeCm) -> available afterCm <= available beforeCm <> ccs.purchaseAmt
-             _ -> False -- unreachable: the payment category is always in cms
+        let mb = budgetFor ccs.month (rolloverMonths ccs.accounts [ccs.spendingCat.id, ccs.paymentCat.id] [ccs.month] [Assignment ccs.spendingCat.id ccs.month ccs.assignedAmt] [ccs.purchaseTx])
+        in property (maybe False ((<= ccs.purchaseAmt) . available) (findCm ccs.paymentCat.id mb.categoryMonths))
+
+  describe "generalized Invariant 1 with CreditCard accounts (Step SET-4 §5.1, AUDIT SET4-01)" $
+    it "sum(available) + RTA == onBudgetBalanceTotal + outstanding card reservations, every month, across a purchase and a later payoff" $
+      forAll genMultiMonthCardScenario $ \s ->
+        let budgets = rolloverMonths s.mmAccounts [s.mmSpendingCat.id, s.mmPaymentCat.id] [s.mmMonth1, s.mmMonth2] s.mmAssignments s.mmTxs
+            txsThrough m = filter ((<= m) . dayToYearMonth . (.date)) s.mmTxs
+            holdsFor mb =
+              onBudgetBalanceTotal s.mmAccounts (txsThrough mb.month)
+                <> mconcat [available cm | cm <- mb.categoryMonths, cm.categoryId == s.mmPaymentCat.id]
+                == foldMap available mb.categoryMonths <> mb.readyToAssign
+        in property (all holdsFor budgets)
 
   describe "savingsGroupParity (Step SET-4 §5.2: Dutch Spaarpotjes parity)" $ do
     it "reports an exact match when savings account balances equal the savings category group's available total" $
@@ -486,6 +544,18 @@ spec = do
           in savingsGroupParity [checking, savings] txs (CategoryGroupId 1) [vakantie, groceries] mb `shouldBe` (cents 5000, cents 5000, zeroCents)
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
+    it "ignores an archived category within the group, and an archived Savings account (AUDIT SET4-03)" $
+      case (mkAccount (AccountId 1) "Spaarrekening" Savings "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Vakantie", mkCategory (CategoryId 2) (CategoryGroupId 1) "Oude Auto") of
+        (Right acc, Right vakantie, Right oldCat) ->
+          let archivedAcc = unsafeReconstructAccount acc.id acc.name Savings (Just (UTCTime (fromGregorian 2026 1 1) 0)) Nothing Nothing Nothing
+              archivedCat = unsafeReconstructCategory oldCat.id oldCat.groupId oldCat.name (Just (UTCTime (fromGregorian 2026 1 1) 0)) 0 Nothing Nothing
+              txs = [mkInflowTransaction (TransactionId 1) acc.id (fromGregorian 2026 1 1) "Opening" Cleared (cents 50000) Nothing]
+              cmVakantie = CategoryMonth vakantie.id january2026 (cents 50000) zeroCents zeroCents
+              cmOld = CategoryMonth oldCat.id january2026 (cents 999900) zeroCents zeroCents
+              mb = MonthlyBudget january2026 [cmVakantie, cmOld] zeroCents
+          in savingsGroupParity [archivedAcc] txs (CategoryGroupId 1) [vakantie, archivedCat] mb `shouldBe` (zeroCents, cents 50000, negateCents (cents 50000))
+        _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
+
 -- | A minimal, concrete Step SET-4 §5.1 scenario: one 'Checking'
 -- account, one 'CreditCard' account linked to its own dedicated
 -- payment category, and a single purchase against an ordinary spending
@@ -505,11 +575,13 @@ data CreditCardScenario = CreditCardScenario
 -- | Builds a 'CreditCardScenario' with @assignedAmt@ assigned to the
 -- spending category (hence also its @available@ before the purchase,
 -- since it starts with no other activity) and a @purchaseAmt@-sized
--- card purchase against it, then returns both it and the already-
--- 'applyCreditCardReservations'-adjusted 'CategoryMonth' list — 'Nothing'
--- only on the unreachable 'mkAccount'\/'mkCategory' failure branch
--- (every name here is a fixed, valid literal).
-creditCardFixture :: Cents -> Cents -> Maybe (CreditCardScenario, [CategoryMonth])
+-- card purchase against it, then returns both it and the single-month
+-- 'MonthlyBudget' 'rolloverMonths' produces for it (the credit-card
+-- envelope law, AUDIT SET4-01, now lives inside that fold itself,
+-- rather than as a separate post-hoc pass over a bare 'CategoryMonth'
+-- list) — 'Nothing' only on the unreachable 'mkAccount'\/'mkCategory'
+-- failure branch (every name here is a fixed, valid literal).
+creditCardFixture :: Cents -> Cents -> Maybe (CreditCardScenario, MonthlyBudget)
 creditCardFixture assignedAmt purchaseAmt =
   case (mkAccount (AccountId 1) "Checking" Checking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment") of
     (Right checking, Right groceries, Right payment) ->
@@ -517,14 +589,12 @@ creditCardFixture assignedAmt purchaseAmt =
           accounts' = [checking, card]
           line = TransactionLine groceries.id (negateCents purchaseAmt) :| []
           tx = mkSpendingTransaction (TransactionId 1) card.id (fromGregorian 2026 6 15) "Bol.com" Cleared line Nothing
-          assignments = [Assignment groceries.id january2026With6 assignedAmt]
-          month' = january2026With6
-          cms = [buildCategoryMonth accounts' cid month' zeroCents assignments [tx] | cid <- [groceries.id, payment.id]]
+          assignments = [Assignment groceries.id month' assignedAmt]
+          month' = fromRight month' (mkYearMonth 2026 6)
+          mb = budgetFor month' (rolloverMonths accounts' [groceries.id, payment.id] [month'] assignments [tx])
           ccs = CreditCardScenario accounts' groceries payment month' assignedAmt purchaseAmt tx
-      in Just (ccs, applyCreditCardReservations accounts' [tx] cms)
+      in Just (ccs, mb)
     _ -> Nothing
-  where
-    january2026With6 = fromRight january2026With6 (mkYearMonth 2026 6)
 
 -- | Finds a category's 'CategoryMonth' by id in an already-built list
 -- — a plain lookup, not a law under test, so it's kept total the same
@@ -543,6 +613,57 @@ genCreditCardScenario = do
   case creditCardFixture assignedAmt purchaseAmt of
     Just (ccs, _) -> pure ccs
     Nothing       -> genCreditCardScenario -- unreachable: every name in creditCardFixture is a fixed, valid literal
+
+-- | A two-month Step SET-4 §5.1 scenario (the same 'Checking'\/'CreditCard'\/
+-- category shape as 'CreditCardScenario'): a card purchase in @month1@,
+-- optionally followed by a @Checking -> CreditCard@ payoff transfer in
+-- @month2@ — used by the generalized-Invariant-1 QuickCheck property
+-- above, which folds both months through 'rolloverMonths' at once.
+data MultiMonthCardScenario = MultiMonthCardScenario
+  { mmAccounts    :: [Account]
+  , mmSpendingCat :: Category
+  , mmPaymentCat  :: Category
+  , mmMonth1      :: YearMonth
+  , mmMonth2      :: YearMonth
+  , mmAssignments :: [Assignment]
+  , mmTxs         :: [Transaction]
+  } deriving stock (Show)
+
+-- | Builds a 'MultiMonthCardScenario'. @payoffAmt@ is capped by the
+-- caller ('genMultiMonthCardScenario') at what @month1@'s purchase
+-- actually reserves, so the payment category's own 'available' never
+-- needs to go negative (which would otherwise trip its default
+-- 'StrictRtaReset' policy and reset it to 'zeroCents', breaking the
+-- simple "available(paymentCat) == outstanding reservation" reading the
+-- property above relies on) — 'Nothing' only on the unreachable
+-- 'mkAccount'\/'mkCategory'\/'mkTransferPair' failure branches (every
+-- name here is either a fixed, valid literal, or a strictly positive
+-- @payoffAmt@ into two already-distinct accounts).
+multiMonthCardFixture :: Cents -> Cents -> Cents -> Maybe MultiMonthCardScenario
+multiMonthCardFixture assignedAmt purchaseAmt payoffAmt =
+  case (mkAccount (AccountId 1) "Checking" Checking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment") of
+    (Right checking, Right groceries, Right payment) ->
+      let card = unsafeReconstructAccount (AccountId 2) "ICS Visa" CreditCard Nothing Nothing Nothing (Just payment.id)
+          accounts' = [checking, card]
+          month1' = fromRight month1' (mkYearMonth 2026 6)
+          month2' = nextYearMonth month1'
+          purchaseLine = TransactionLine groceries.id (negateCents purchaseAmt) :| []
+          purchaseTx = mkSpendingTransaction (TransactionId 1) card.id (fromGregorian 2026 6 15) "Bol.com" Cleared purchaseLine Nothing
+          assignments' = [Assignment groceries.id month1' assignedAmt]
+      in if payoffAmt == zeroCents
+           then Just (MultiMonthCardScenario accounts' groceries payment month1' month2' assignments' [purchaseTx])
+           else case mkTransferPair (TransferId 1) (TransactionId 2, checking.id) (TransactionId 3, card.id) (fromGregorian 2026 7 5) Cleared payoffAmt of
+                  Right (checkingLeg, cardLeg) -> Just (MultiMonthCardScenario accounts' groceries payment month1' month2' assignments' [purchaseTx, checkingLeg, cardLeg])
+                  Left _ -> Nothing -- unreachable: checking.id /= card.id and payoffAmt > zeroCents here
+    _ -> Nothing
+
+genMultiMonthCardScenario :: Gen MultiMonthCardScenario
+genMultiMonthCardScenario = do
+  assignedAmt <- cents <$> choose (0, 100000)
+  purchaseAmt <- cents <$> choose (1, 100000)
+  let reserved = min purchaseAmt (max zeroCents assignedAmt)
+  payoffAmt <- cents <$> choose (0, centsValue reserved)
+  maybe genMultiMonthCardScenario pure (multiMonthCardFixture assignedAmt purchaseAmt payoffAmt) -- Nothing is unreachable: see multiMonthCardFixture's own Haddock
 
 -- | The 'MonthlyBudget' a 'World' already represents, re-derived the
 -- same way 'budgetBalancesAccounts'' own test above does — the exact

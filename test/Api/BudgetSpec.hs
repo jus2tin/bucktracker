@@ -726,6 +726,25 @@ spec = withTestApp $ do
       liftIO (lookup hLocation (simpleHeaders response) `shouldBe` Nothing)
       liftIO (bodyContains "id=\"budget-content\"" response `shouldBe` True)
 
+  describe "Dutch Spaarpotjes parity banner (Step SET-4 §5.2, AUDIT SET4-03)" $
+    it "ignores an archived \"Savings Goals\" group, matching a newer active one with the same name instead" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Spaarrekening"), ("accountType", "savings")] -- account 1
+      month <- liftIO thisMonth
+      _ <- postHtmlForm "/transactions/inflow" [("accountId", "1"), ("date", month <> "-01"), ("payee", "Opening"), ("amount", "500.00")]
+      _ <- postHtmlForm "/category-groups" [("name", "Savings Goals")] -- group 1 (will be archived)
+      _ <- postHtmlForm "/categories" [("categoryName", "Vakantie"), ("groupId", "1")] -- category 1, never assigned: available stays 0.00
+      _ <- postHtmlForm "/budget/categories/1/archive" [("returnMonth", month)] -- zero-balance, so this succeeds
+      _ <- postHtmlForm "/budget/groups/1/archive" [("returnMonth", month)] -- now empty of active categories, so this succeeds too
+      _ <- postHtmlForm "/category-groups" [("name", "Savings Goals")] -- group 2 (active, same name)
+      _ <- postHtmlForm "/categories" [("categoryName", "Vakantie"), ("groupId", "2")] -- category 2
+      -- Matches the 500.00 in Spaarrekening exactly -- if the archived
+      -- group 1 ever shadowed this active one, its own (empty) category
+      -- would read as a 500.00 mismatch instead of an exact match.
+      _ <- postHtmlForm "/budget/assign" [("assignCategoryId", "2"), ("assignAmount", "500.00"), ("assignMonth", month)]
+      response <- get "/budget"
+      liftIO (bodyContains "Savings accounts match Savings envelopes" response `shouldBe` True)
+      liftIO (bodyContains "500.00 more than their envelopes" response `shouldBe` False)
+
 -- | The lowest index at which @needle@ starts in @response@'s decoded
 -- body, if it appears at all — used by the group-reorder test above to
 -- check which of two group names now renders first, without needing a

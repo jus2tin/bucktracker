@@ -216,6 +216,20 @@ spec = do
       applyMigration conn migrationsDir "0012_credit_card_accounts.sql"
       shouldThrowSqlError (execute_ conn "INSERT INTO accounts (name, type) VALUES ('   ', 'checking')")
 
+  describe "applyMigration (AUDIT SET4-02: PRAGMA foreign_keys is always restored, even when a rebuild migration fails)" $
+    it "re-enables PRAGMA foreign_keys via `finally`, even when a REQUIRES-FOREIGN-KEYS-OFF migration itself throws a SQL error" $ do
+      conn <- open ":memory:"
+      execute_ conn "PRAGMA foreign_keys = ON"
+      execute_ conn "CREATE TABLE schema_migrations (filename TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
+      (dir, fileName) <-
+        tempMigrationFile (encodeUtf8 (Text.pack "-- REQUIRES-FOREIGN-KEYS-OFF\nSELECT * FROM this_table_does_not_exist;"))
+      result <- try (applyMigration conn dir fileName) :: IO (Either SomeException ())
+      case result of
+        Left _  -> pure ()
+        Right _ -> expectationFailure "expected the deliberately-broken migration to throw"
+      foreignKeysPragma <- query_ conn "PRAGMA foreign_keys" :: IO [Only Int]
+      foreignKeysPragma `shouldBe` [Only 1]
+
 -- | A bare connection with just the @schema_migrations@ table that
 -- 'applyMigration' writes to — everything 'runMigrations' itself would
 -- normally create first, without going through the real migrations
