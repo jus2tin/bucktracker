@@ -1014,38 +1014,48 @@ you're most likely to bump into early. That's the whole goal.
   `payeeCategoryMemory` (`localStorage`) (`632` tests, `0` warnings
   under `-Werror`, `0` HLint hints; merged through `88d4e9f`/`768b8e5`).
 
+- **Codebase Modernization (`MOD-1`..`MOD-4`):** GHC 9.10 extensions,
+  algebraic `Domain` (`groups`/`torsor`, `IdMap`, packed `YearMonth`),
+  two-tier `ReadTx`/`WriteTx` `Db` (`CorruptRow` fix, `Db.Sql`), typed
+  `Api.Import` (`VaultMultipart`) + `NamedRoutes` + `*PageView`,
+  `Idiomorph` morphing, `AssetManifest` + `gzip`, `esbuild` +
+  `lightningcss` TypeScript/CSS pipeline + `static/frontend.sha256`
+  staleness gate, native `popover="auto"` menus, and `⌘K` command
+  palette (`703` tests).
+- **Profiling & 10-Year Stress Benchmarks:** `-eventlog`,
+  `Infra.Trace.withSpanIO`, `BUCKTRACKER_SQL_TRACE_MS`, `QueryPlanSpec`,
+  and deterministic `1y`/`5y`/`10y` (`50k` txs) `tasty-bench` +
+  `http (gzip)` untouched baseline (`719` tests, `14/14` bench).
+- **Track F — Future Projections & Saved Scenarios (`/forecast`):** pure
+  `Domain.Projection` scenario engine (`3m..24m` runway & `5y..20y`
+  compounding in integer `BasisPoints`), `0007_forecast_scenarios.sql` +
+  `Db.Forecast` (`ForecastSnapshot`, atomic clone), `Api.Forecast` +
+  `Api.Svg.continuationChart` (`848` tests).
+- **Track G — Daily-Driver Polish (`/transactions`, `/import`, `/budget`, `/export`):**
+  multi-facet global `/transactions` search + pagination (`TG1-01`),
+  persistent `payee_rules` (`0008_payee_rules.sql`, `TG2-01`..`02`),
+  *Cover Overspent* / *Overwrite* quick-budget helpers, Generic EU &
+  YNAB CSV importers + CAMT.053 (`TG4-01`..`02`), and formula-safe
+  `/export/ledger.{csv,json}` (`1,010` tests).
+- **Track 6 — User Settings, Rollover Algebra, Goals & Credit-Card Envelopes (`Steps SET-1`..`SET-4`):**
+  `/settings` theme/accent/density/`nl-NL` locale (`0009`), configurable
+  Jordan-split rollover (`0010`, `ALG-1`), category targets/goals +
+  *"Fund Underfunded"* (`0011`, `GOAL-1`), `CreditCard` payment
+  envelopes (`0012`) integrated directly inside `rolloverMonthsWith`,
+  and Dutch *Spaarpotjes* parity (`1,175` passing tests).
+
 **Planned next, in order:**
 
-- **Codebase Modernization (`MOD-1`..`MOD-4`).** Four-wave architectural
-  upgrade introducing GHC 9.10 extensions (`BlockArguments`,
-  `LambdaCase`, `RecordWildCards`, `PatternSynonyms`, etc.), an
-  algebraic `Domain` core (`groups`, `torsor`, `IdMap`, packed
-  `YearMonth`, space-leak fixes), two-tier `ReadTx`/`WriteTx` `Db`
-  enforcement (closing the `CorruptRow` race), typed Servant
-  `NamedRoutes` + `PageView` records, and an `esbuild` + `lightningcss`
-  + TypeScript + `Idiomorph` + native `popover` + `⌘K` frontend
-  pipeline. Spec:
-  [`codebase-modernization-spec.md`](../phases/codebase-modernization-spec.md).
-- **Profiling & 10-Year Stress Benchmarks.** `-eventlog`, `tasty-bench`
-  1y/5y/10y (`50k` txs) benchmarks, automated `EXPLAIN QUERY PLAN`
-  checks, and `BUCKTRACKER_SQL_TRACE_MS`. Spec:
-  [`profiling-and-benchmarks-spec.md`](../phases/profiling-and-benchmarks-spec.md).
-- **Track F — Future projections & saved scenarios (`/forecast`).** A
-  *pure simulation* (`src/Domain/Projection.hs`) layered on top of the
-  real ledger and Track E's recurring rules — never writing to
-  `transactions` — supporting `3m..24m` monthly cash-flow/envelope
-  runways, `5y..20y` multi-year net-worth compounding in integer
-  `BasisPoints`, saved named scenarios (`0007_forecast_scenarios.sql`,
-  e.g. "Baseline" vs. "Buy a Car"), emergency runway KPI, and a zero-JS
-  SVG continuation chart. Spec:
-  [`track-f-projections-spec.md`](../phases/track-f-projections-spec.md).
-- **Track G — Daily-driver polish (`/transactions`, `/import`, `/budget`, `/export`).**
-  Global multi-facet `/transactions` search + view-context preservation,
-  persistent `payee_rules` auto-categorization (`0008_payee_rules.sql`),
-  bulk quick-budget helpers (*Cover All Overspent*, *Overwrite* mode),
-  generic configurable CSV + YNAB CSV import, and formula-safe CSV/JSON
-  ledger export. Spec:
-  [`track-g-daily-driver-polish-spec.md`](../phases/track-g-daily-driver-polish-spec.md).
+- **Track 7 — Lossless Portable Ledger Archive & GDPR Compliance (`/export`):**
+  canonical versioned `BucktrackerArchiveV1` JSON export/restore
+  (`export-archive` / `import-archive`), formula-safe CSVs, verified
+  `.db` snapshot download, and `VACUUM` + `PRAGMA secure_delete = ON`
+  GDPR hard erasure. Spec:
+  [`gdpr-portable-bundle-spec.md`](../phases/gdpr-portable-bundle-spec.md).
+- **Track 8 — Canonical SQLite v1 Schema Squash (`0001_initial.sql`):**
+  fold `0001..0012` into one `STRICT`, `WITHOUT ROWID`, native-`CHECK`
+  schema ahead of real personal ledger import. Spec:
+  [`schema-squash-v1-spec.md`](../phases/schema-squash-v1-spec.md).
 - **Storage Decoupling Level 2 (`DECOUPLE-04`..`DECOUPLE-08` — Postgres
   & Multi-User Seam):** replace direct `Db.*` calls in `Api.*` with a
   request-scoped `Store.Ledger.LedgerStore` record-of-functions handle
