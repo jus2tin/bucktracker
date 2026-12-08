@@ -32,6 +32,7 @@ data-files:
     migrations/0009_user_settings.sql
     migrations/0010_category_rollover_policies.sql
     migrations/0011_category_goals.sql
+    migrations/0012_credit_card_accounts.sql
     static/app.min.css
     static/pico.min.css
     static/alpine-csp.min.js

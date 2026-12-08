@@ -161,6 +161,75 @@ spec = do
       reconciledAt <- query_ conn "SELECT last_reconciled_at FROM accounts WHERE id = 1" :: IO [Only (Maybe Text.Text)]
       reconciledAt `shouldBe` [Only Nothing]
 
+  describe "0012_credit_card_accounts.sql (Step SET-4: the accounts table rebuild)" $ do
+    it "preserves every pre-existing account row and its foreign-key references across the rebuild" $ do
+      conn <- open ":memory:"
+      execute_ conn "PRAGMA foreign_keys = ON"
+      execute_ conn "CREATE TABLE schema_migrations (filename TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
+      migrationsDir <- (</> "migrations") <$> getDataDir
+      earlierFiles <- migrationsBefore migrationsDir "0012_credit_card_accounts.sql"
+      forM_ earlierFiles (applyMigration conn migrationsDir)
+      -- A real row with real children referencing it *before* the
+      -- rebuild -- the exact FK (transactions.account_id) that could
+      -- never survive DROP TABLE accounts without the
+      -- PRAGMA foreign_keys = OFF dance (Db.Migrations.applyMigration).
+      execute_ conn "INSERT INTO accounts (id, name, type, iban, last_reconciled_at) VALUES (1, 'Checking', 'checking', 'NL91ABNA0417164300', '2026-01-01')"
+      execute_ conn
+        "INSERT INTO transactions (account_id, date, payee, status, kind, amount) \
+        \VALUES (1, '2026-01-01', 'Opening', 'cleared', 'inflow', 10000)"
+
+      applyMigration conn migrationsDir "0012_credit_card_accounts.sql" `shouldReturn` ()
+
+      accountRows <-
+        query_ conn "SELECT id, name, type, iban, last_reconciled_at, payment_category_id FROM accounts"
+          :: IO [(Int, Text.Text, Text.Text, Maybe Text.Text, Maybe Text.Text, Maybe Int)]
+      accountRows `shouldBe` [(1, "Checking", "checking", Just "NL91ABNA0417164300", Just "2026-01-01", Nothing)]
+      txRows <- query_ conn "SELECT account_id FROM transactions" :: IO [Only Int]
+      txRows `shouldBe` [Only 1]
+      violations <- query_ conn "PRAGMA foreign_key_check" :: IO [(Text.Text, Int, Text.Text, Int)]
+      violations `shouldBe` []
+
+    it "rejects a credit_card row with no payment_category_id, and a non-credit_card row with one" $ do
+      conn <- open ":memory:"
+      execute_ conn "PRAGMA foreign_keys = ON"
+      execute_ conn "CREATE TABLE schema_migrations (filename TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
+      migrationsDir <- (</> "migrations") <$> getDataDir
+      earlierFiles <- migrationsBefore migrationsDir "0012_credit_card_accounts.sql"
+      forM_ earlierFiles (applyMigration conn migrationsDir)
+      applyMigration conn migrationsDir "0012_credit_card_accounts.sql"
+
+      shouldThrowSqlError (execute_ conn "INSERT INTO accounts (name, type) VALUES ('ICS Visa', 'credit_card')")
+
+      execute_ conn "INSERT INTO category_groups (name) VALUES ('Credit Card Payments')"
+      execute_ conn "INSERT INTO categories (group_id, name) VALUES (1, 'ICS Visa Payment')"
+      shouldThrowSqlError (execute_ conn "INSERT INTO accounts (name, type, payment_category_id) VALUES ('Checking', 'checking', 1)")
+
+      execute_ conn "INSERT INTO accounts (name, type, payment_category_id) VALUES ('ICS Visa', 'credit_card', 1)" `shouldReturn` ()
+
+    it "still enforces the non-empty name trigger on the rebuilt table" $ do
+      conn <- open ":memory:"
+      execute_ conn "PRAGMA foreign_keys = ON"
+      execute_ conn "CREATE TABLE schema_migrations (filename TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
+      migrationsDir <- (</> "migrations") <$> getDataDir
+      earlierFiles <- migrationsBefore migrationsDir "0012_credit_card_accounts.sql"
+      forM_ earlierFiles (applyMigration conn migrationsDir)
+      applyMigration conn migrationsDir "0012_credit_card_accounts.sql"
+      shouldThrowSqlError (execute_ conn "INSERT INTO accounts (name, type) VALUES ('   ', 'checking')")
+
+  describe "applyMigration (AUDIT SET4-02: PRAGMA foreign_keys is always restored, even when a rebuild migration fails)" $
+    it "re-enables PRAGMA foreign_keys via `finally`, even when a REQUIRES-FOREIGN-KEYS-OFF migration itself throws a SQL error" $ do
+      conn <- open ":memory:"
+      execute_ conn "PRAGMA foreign_keys = ON"
+      execute_ conn "CREATE TABLE schema_migrations (filename TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
+      (dir, fileName) <-
+        tempMigrationFile (encodeUtf8 (Text.pack "-- REQUIRES-FOREIGN-KEYS-OFF\nSELECT * FROM this_table_does_not_exist;"))
+      result <- try (applyMigration conn dir fileName) :: IO (Either SomeException ())
+      case result of
+        Left _  -> pure ()
+        Right _ -> expectationFailure "expected the deliberately-broken migration to throw"
+      foreignKeysPragma <- query_ conn "PRAGMA foreign_keys" :: IO [Only Int]
+      foreignKeysPragma `shouldBe` [Only 1]
+
 -- | A bare connection with just the @schema_migrations@ table that
 -- 'applyMigration' writes to — everything 'runMigrations' itself would
 -- normally create first, without going through the real migrations
@@ -254,9 +323,14 @@ updateTransactionCounterpart conn transactionId counterpartAccountId =
 -- time an earlier migration is added, same convention as
 -- 'expectedMigrationCount').
 priorMigrationFiles :: FilePath -> IO [FilePath]
-priorMigrationFiles migrationsDir =
-  sort . filter (\f -> takeExtension f == ".sql" && f < "0006_ux_ordering_and_reconciled_at.sql")
-    <$> listDirectory migrationsDir
+priorMigrationFiles migrationsDir = migrationsBefore migrationsDir "0006_ux_ordering_and_reconciled_at.sql"
+
+-- | Like 'priorMigrationFiles', generalized to any cutoff filename (Step
+-- SET-4's own 0012 rebuild tests): every @.sql@ file under
+-- @migrations/@ that sorts strictly before @cutoff@, in filename order.
+migrationsBefore :: FilePath -> FilePath -> IO [FilePath]
+migrationsBefore migrationsDir cutoff =
+  sort . filter (\f -> takeExtension f == ".sql" && f < cutoff) <$> listDirectory migrationsDir
 
 tempMigrationFile :: BS.ByteString -> IO (FilePath, FilePath)
 tempMigrationFile contents = do

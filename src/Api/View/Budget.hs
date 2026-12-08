@@ -91,6 +91,11 @@ data BudgetPageView = BudgetPageView
     -- ^ Step SET-3: the total 'Domain.Goal.fundUnderfundedGoals' would
     -- add across every goal-carrying category this month — what the
     -- "Fund Underfunded" button in 'rtaBar' shows\/applies.
+  , savingsParity  :: Maybe (Cents, Cents, Cents)
+    -- ^ Step SET-4 §5.2: @'Just' (accountsTotal, categoriesTotal, delta)@
+    -- from 'Domain.Budget.savingsGroupParity' when the user has a
+    -- @"Savings Goals"@ category group, 'Nothing' (no banner at all,
+    -- not an empty one) otherwise — see 'savingsParityBanner'.
   }
 
 -- | The page\/fragment body for @\/budget@ — see
@@ -113,8 +118,28 @@ budgetContent BudgetPageView {..} = div_ [id_ "budget-content"] $ do
   successBanner successMsg
   monthNav "/budget" ym
   rtaBar locale csrf ym rta carriedDebt goalPlanTotal
+  savingsParityBanner locale savingsParity
   manageCategoriesDrawer csrf ym groups categories
   budgetTable locale csrf ym groups categories categoryMonths rta goals
+
+-- | Step SET-4 §5.2's Dutch *Spaarpotjes* parity indicator — a single,
+-- calm line once the user has a @"Savings Goals"@ category group
+-- ('Api.Budget.savingsGoalsGroupName'), never an empty placeholder
+-- banner when they don't (clean, no clutter, matching every other
+-- optional banner on this page). A clean match gets a quiet
+-- confirmation; any mismatch gets the exact amount to transfer, signed
+-- so it reads as "accounts have €X more\/less than their envelopes".
+savingsParityBanner :: NumberLocale -> Maybe (Cents, Cents, Cents) -> Html ()
+savingsParityBanner _ Nothing = mempty
+savingsParityBanner locale (Just (_, _, delta))
+  | delta == zeroCents =
+      p_ [class_ "banner success"] "Savings accounts match Savings envelopes ✓"
+  | delta > zeroCents =
+      p_ [class_ "banner warning"]
+        (toHtml ("Savings accounts hold " <> formatMoney locale delta <> " more than their envelopes — move it into a Savings Goals category"))
+  | otherwise =
+      p_ [class_ "banner warning"]
+        (toHtml ("Savings envelopes hold " <> formatMoney locale (negateCents delta) <> " more than the accounts behind them"))
 
 -- | The sticky Ready to Assign bar (Track UX Step UX-3, replacing the
 -- old static @.rta-banner@): a calm, color-and-shape-coded summary of

@@ -25,6 +25,7 @@ module Domain.Budget
   , assignedTotal
   , readyToAssign
   , budgetBalancesAccounts
+  , savingsGroupParity
   , MonthlyBudget (..)
   , rolloverMonths
   , rolloverMonthsWith
@@ -45,7 +46,7 @@ import Data.Maybe (fromMaybe)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Traversable (mapAccumL)
-import Domain.Account (Account, isOnBudget)
+import Domain.Account (Account, isArchived, isOnBudget)
 import Domain.Algebra (jordanSplit)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (MoveRequiresDistinctCategories))
@@ -64,7 +65,9 @@ import Domain.Transaction
   )
 import Domain.Types
   ( AccountId
+  , AccountType (CreditCard, Savings)
   , Cents
+  , CategoryGroupId
   , CategoryId
   , PositiveCents
   , TransactionStatus (Uncleared)
@@ -268,6 +271,164 @@ budgetBalancesAccounts
 budgetBalancesAccounts accounts categoryMonths rta txs =
   onBudgetBalanceTotal accounts txs == foldMap available categoryMonths <> rta
 
+-- | Which 'CategoryId' is each 'CreditCard' account's own dedicated
+-- payment category (Step SET-4 §5.1, set up atomically by
+-- 'Db.Account.insertAccount') — built once per fold so nothing below
+-- re-scans @accounts@ once per month.
+creditCardPaymentCategories :: [Account] -> Map AccountId CategoryId
+creditCardPaymentCategories accounts =
+  Map.fromList [ (a.id, pid) | a <- accounts, a.accountType == CreditCard, Just pid <- [a.paymentCategoryId] ]
+
+-- | The whole ledger's 'CreditCard' activity, pre-bucketed by month
+-- (AUDIT-31-style: built once per fold, never once per month) —
+-- 'buildCreditCardLedger''s own fold accumulator, before it's regrouped
+-- below. Every card's 'Categorized' line is netted per
+-- @(month, category, card)@ — so a same-month purchase and its own
+-- refund on the same card cancel out before any reservation is even
+-- considered (AUDIT SET4-01) — and every 'TransferLeg' touching a card
+-- account is netted per @(month, card)@. 'StrictData' (a module
+-- default-extension) already makes both fields strict, the same reason
+-- 'LedgerBuckets' above is a record rather than a lazy tuple.
+data CreditCardRawLedger = CreditCardRawLedger
+  { ccPurchases :: Map (YearMonth, CategoryId, AccountId) Cents
+  , ccTransfers :: Map (YearMonth, AccountId) Cents
+  }
+
+-- | 'CreditCardRawLedger', regrouped by month — what
+-- 'creditCardEnvelopeDelta' actually reads, once per month, with no
+-- further scan of @txs@.
+data CreditCardLedger = CreditCardLedger
+  { purchasesByMonth :: Map YearMonth (Map CategoryId [(AccountId, Cents)])
+  , transfersByMonth :: Map YearMonth (Map AccountId Cents)
+  }
+
+-- | Builds 'CreditCardLedger' from the whole ledger in one pass —
+-- @cardPayCats@ (from 'creditCardPaymentCategories') says which
+-- 'AccountId's are even cards worth tracking; every other transaction
+-- (including every non-card 'TransferLeg') is skipped outright.
+buildCreditCardLedger :: Map AccountId CategoryId -> [Transaction] -> CreditCardLedger
+buildCreditCardLedger cardPayCats txs = CreditCardLedger
+  { purchasesByMonth =
+      Map.fromListWith (Map.unionWith (++))
+        [ (m, Map.singleton cid [(accId, amt)]) | ((m, cid, accId), amt) <- Map.toList raw.ccPurchases ]
+  , transfersByMonth =
+      Map.fromListWith (Map.unionWith (<>))
+        [ (m, Map.singleton accId legAmt) | ((m, accId), legAmt) <- Map.toList raw.ccTransfers ]
+  }
+  where
+    raw = foldl' step (CreditCardRawLedger Map.empty Map.empty) txs
+    step acc@(CreditCardRawLedger purchases transfers) tx
+      | not (Map.member tx.accountId cardPayCats) = acc
+      | otherwise = case tx.categorization of
+          Categorized ls ->
+            CreditCardRawLedger
+              (foldl' (\m l -> Map.insertWith (<>) (txMonth, l.categoryId, tx.accountId) l.amount m) purchases (toList ls))
+              transfers
+          TransferLeg _ _ legAmt ->
+            CreditCardRawLedger purchases (Map.insertWith (<>) (txMonth, tx.accountId) legAmt transfers)
+          Inflow _ -> acc
+      where
+        txMonth = dayToYearMonth tx.date
+
+-- | Step SET-4 §5.1's credit-card envelope law, folded directly into
+-- 'rolloverMonthsWith' itself (AUDIT SET4-01 fix: no longer a
+-- render-time-only patch in 'Api.Budget.renderFragment', which never
+-- fed its own result back into the next month's carry, so a
+-- reservation simply vanished at every rollover and a card payoff never
+-- settled anything). Returns the extra 'CategoryMonth.activity' every
+-- card's own payment category picks up this month, keyed by payment
+-- category id — every other category's own, already-built
+-- 'CategoryMonth' (@categoryMonthsSoFar@) is read from, never adjusted:
+--
+-- * __The spending category @C@ is debited exactly once__, by its own
+--   normal 'Categorized' line, already folded into
+--   @categoryMonthsSoFar@ before this ever runs. Earlier drafts of this
+--   law additionally subtracted the reservation a second time out of
+--   @C@ itself (a genuine double-debit, caught in adversarial review as
+--   @SET4-01@) purely to force a naive "accounts == categories" equality
+--   at render time; see 'budgetBalancesAccounts''s Haddock and
+--   @Domain.BudgetSpec@'s own generalized conservation-law property for
+--   the (looser, but correct) invariant this law actually upholds.
+-- * __Purchase reservation (+r):__ for every spending category with net
+--   card-sourced purchases this month, the cash-backed capacity
+--   @max(0, available_C^before-any-card-spend)@ is threaded across every
+--   card that spent out of @C@ this month, in ascending 'AccountId'
+--   order, so two cards sharing one category never reserve more in
+--   aggregate than @C@ actually had backed in cash — each card's own
+--   reservation still lands on *its own* payment category, never a
+--   shared pool.
+-- * __Payoff settlement (−legAmt):__ every 'TransferLeg' touching a
+--   'CreditCard' account this month debits that same (already signed)
+--   amount out of its payment category, settling the reservation as the
+--   bill is actually paid — an ordinary transfer between two on-budget
+--   accounts (DECISIONS.md §3), no special handling anywhere else.
+--
+-- A card purchase categorized against its *own* payment category
+-- (@cid == paymentCid@) is skipped rather than reserving against
+-- itself — a degenerate self-categorization that should never happen in
+-- practice (and, before this fix, the exact failure mode an off-by-one
+-- category id masked in @Api.TransactionsSpec@'s own fixtures).
+creditCardEnvelopeDelta
+  :: Map AccountId CategoryId -> CreditCardLedger -> YearMonth -> [CategoryMonth] -> Map CategoryId Cents
+creditCardEnvelopeDelta cardPayCats ledger month' categoryMonthsSoFar =
+  Map.fromListWith (<>) (reservations ++ payoffs)
+  where
+    cmByCid = Map.fromList [ (cm.categoryId, cm) | cm <- categoryMonthsSoFar ]
+    purchasesHere = Map.findWithDefault Map.empty month' ledger.purchasesByMonth
+    transfersHere = Map.findWithDefault Map.empty month' ledger.transfersByMonth
+
+    reservations =
+      [ (paymentCid, r)
+      | (cid, cardsHere) <- Map.toList purchasesHere
+      , Just cmCid <- [Map.lookup cid cmByCid]
+      , let totalCardNet = mconcat (map snd cardsHere)
+            baseline0 = max zeroCents (available cmCid <> negateCents totalCardNet)
+      , (paymentCid, r) <- threadCards cid baseline0 (sortOn fst cardsHere)
+      ]
+
+    -- Threads @remaining@ cash-backed capacity across @cardsHere@
+    -- (ascending 'AccountId') for one spending category @cid@: each
+    -- card's own net purchase caps its reservation at whatever capacity
+    -- is left once every earlier card has already taken its share.
+    threadCards :: CategoryId -> Cents -> [(AccountId, Cents)] -> [(CategoryId, Cents)]
+    threadCards _ _ [] = []
+    threadCards cid remaining ((cardAccId, netAmt) : rest) =
+      case Map.lookup cardAccId cardPayCats of
+        Just paymentCid | paymentCid /= cid, r > zeroCents -> (paymentCid, r) : threadCards cid (remaining <> negateCents r) rest
+        _ -> threadCards cid remaining rest
+      where
+        s = max zeroCents (negateCents netAmt)
+        r = min s remaining
+
+    payoffs =
+      [ (paymentCid, negateCents legAmt)
+      | (cardAccId, legAmt) <- Map.toList transfersHere
+      , Just paymentCid <- [Map.lookup cardAccId cardPayCats]
+      ]
+
+-- | Dutch *Spaarpotjes* parity (Step SET-4 §5.2): compares the total
+-- balance of every active 'Savings' account against the total
+-- 'available' of every active category in @groupId@ (the user's own
+-- @"Savings Goals"@ category group, resolved by the caller —
+-- 'Domain.Budget' has no opinion on which group that is). Returns
+-- @(accountsTotal, categoriesTotal, delta)@ so 'Api.View.Budget' can
+-- show either a clean "✓" when @delta == zeroCents@, or the exact
+-- mismatch to transfer otherwise, without recomputing any of the three
+-- itself.
+--
+-- AUDIT SET4-03: both totals exclude archived rows — an archived
+-- 'Savings' account or an archived category inside @groupId@ no longer
+-- counts toward either side, so the comparison stays consistent with
+-- what the budget page's own active envelopes and accounts strip
+-- actually show.
+savingsGroupParity :: [Account] -> [Transaction] -> CategoryGroupId -> [Category] -> MonthlyBudget -> (Cents, Cents, Cents)
+savingsGroupParity accounts txs groupId categories mb = (accountsTotal, categoriesTotal, delta)
+  where
+    accountsTotal = mconcat [accountBalance a.id txs | a <- accounts, a.accountType == Savings, not (isArchived a)]
+    groupCategoryIds = Set.fromList [c.id | c <- categories, c.groupId == groupId, not (isArchivedCategory c)]
+    categoriesTotal = mconcat [available cm | cm <- mb.categoryMonths, Set.member cm.categoryId groupCategoryIds]
+    delta = accountsTotal <> negateCents categoriesTotal
+
 -- | One month's rollover-folded budget state: every tracked category's
 -- 'CategoryMonth' (after applying the carry it actually received from
 -- the previous month), plus Ready to Assign at the end of that month
@@ -358,6 +519,8 @@ rolloverMonthsWith
 rolloverMonthsWith policyFor accounts categoryIds months assignments txs = snd (mapAccumL stepRollover initialCarry months)
   where
     onBudgetIds = Set.fromList [a.id | a <- accounts, isOnBudget a]
+    cardPayCats = creditCardPaymentCategories accounts
+    cardLedger = buildCreditCardLedger cardPayCats txs
 
     -- Per-@(month, category)@ assigned amount, and per-month total
     -- assigned across *every* category (not just @categoryIds@ —
@@ -406,7 +569,18 @@ rolloverMonthsWith policyFor accounts categoryIds months assignments txs = snd (
 
     buildMonth month' carry = MonthlyBudget
       { month          = month'
-      , categoryMonths =
+      , categoryMonths = adjustedCategoryMonths
+      , readyToAssign =
+          carry.rtaCarry
+            <> Map.findWithDefault zeroCents month' buckets.ledgerInflow
+            <> negateCents (Map.findWithDefault zeroCents month' assignedByMonthIndex)
+      }
+      where
+        -- Every category's own carry/assigned/activity, entirely
+        -- oblivious to credit cards: a card purchase is still counted
+        -- exactly once here, as a perfectly ordinary 'Categorized' line
+        -- already folded into @buckets.ledgerSpending@ above.
+        baseCategoryMonths =
           [ CategoryMonth
               { categoryId = cid
               , month      = month'
@@ -416,11 +590,15 @@ rolloverMonthsWith policyFor accounts categoryIds months assignments txs = snd (
               }
           | cid <- categoryIds
           ]
-      , readyToAssign =
-          carry.rtaCarry
-            <> Map.findWithDefault zeroCents month' buckets.ledgerInflow
-            <> negateCents (Map.findWithDefault zeroCents month' assignedByMonthIndex)
-      }
+        -- Step SET-4 §5.1: every card's own payment category picks up
+        -- this month's reservation/payoff on top of whatever ordinary
+        -- activity it already has — every other category is untouched
+        -- (a 'zeroCents' lookup here is a no-op `<>`).
+        envelopeDelta = creditCardEnvelopeDelta cardPayCats cardLedger month' baseCategoryMonths
+        adjustedCategoryMonths =
+          [ cm {activity = cm.activity <> Map.findWithDefault zeroCents cm.categoryId envelopeDelta}
+          | cm <- baseCategoryMonths
+          ]
 
 -- | Every month from the earliest assignment/transaction through
 -- whichever month is being viewed, ascending — what 'rolloverMonths'

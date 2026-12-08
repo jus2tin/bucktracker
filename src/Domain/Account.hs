@@ -24,7 +24,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (UTCTime)
 import Domain.Error (DomainError)
-import Domain.Id (AccountId, findWithDefaultId, fromListWithId)
+import Domain.Id (AccountId, CategoryId, findWithDefaultId, fromListWithId)
 import Domain.Transaction (Transaction, transactionAmount)
 import Domain.Types (AccountType (..), Cents, Iban, TransactionStatus (Uncleared), isOnBudgetType, mkIban, normalizeIbanText, zeroCents)
 import Domain.Validation (nonEmptyName)
@@ -51,12 +51,13 @@ import GHC.Records (HasField (getField))
 -- (@acc.name@); the only ways to *build* one are 'mkAccount' and
 -- 'unsafeReconstructAccount'.
 data Account = Account
-  { _accId               :: AccountId
-  , _accName             :: Text
-  , _accType             :: AccountType
-  , _accArchivedAt       :: Maybe UTCTime
-  , _accIban             :: Maybe Iban
-  , _accLastReconciledAt :: Maybe UTCTime
+  { _accId                :: AccountId
+  , _accName              :: Text
+  , _accType              :: AccountType
+  , _accArchivedAt        :: Maybe UTCTime
+  , _accIban              :: Maybe Iban
+  , _accLastReconciledAt  :: Maybe UTCTime
+  , _accPaymentCategoryId :: Maybe CategoryId
   } deriving stock (Eq, Show)
 
 instance HasField "id" Account AccountId where
@@ -86,6 +87,18 @@ instance HasField "lastReconciledAt" Account (Maybe UTCTime) where
   {-# INLINE getField #-}
   getField Account {_accLastReconciledAt = x} = x
 
+-- | A 'Domain.Types.CreditCard' account's own dedicated payment
+-- category (Step SET-4, spec §5.1), created atomically alongside the
+-- account by 'Db.Account.insertAccount' — 'Domain.Budget.applyCreditCardReservations'
+-- reserves cash into it as the card is spent, so its own available
+-- balance always reflects how much of the card's current balance is
+-- already cash-backed. 'Nothing' for every other account type (enforced
+-- at the schema level by @migrations\/0012_credit_card_accounts.sql@'s
+-- coupled @CHECK@, not re-validated here).
+instance HasField "paymentCategoryId" Account (Maybe CategoryId) where
+  {-# INLINE getField #-}
+  getField Account {_accPaymentCategoryId = x} = x
+
 -- | A newly created account is, by definition, not archived yet. The
 -- IBAN is taken raw (as it arrived from an HTML form field, "" when
 -- left blank) and sealed via 'Domain.Types.mkIban' rather than
@@ -94,7 +107,7 @@ instance HasField "lastReconciledAt" Account (Maybe UTCTime) where
 -- account is still created, just without a linked IBAN.
 mkAccount :: AccountId -> Text -> AccountType -> Text -> Either DomainError Account
 mkAccount aid name ty rawIban =
-  (\n -> Account aid n ty Nothing (mkIban rawIban) Nothing) <$> nonEmptyName "account" name
+  (\n -> Account aid n ty Nothing (mkIban rawIban) Nothing Nothing) <$> nonEmptyName "account" name
 
 -- | Rebuilds an 'Account' from data that's already valid — a row read
 -- back from storage, which only exists because 'mkAccount'/'nonEmptyName'
@@ -104,7 +117,7 @@ mkAccount aid name ty rawIban =
 -- into an 'Account' without re-running validation on every read; it is
 -- not a second smart constructor, and any other caller is responsible
 -- for the invariant itself.
-unsafeReconstructAccount :: AccountId -> Text -> AccountType -> Maybe UTCTime -> Maybe Iban -> Maybe UTCTime -> Account
+unsafeReconstructAccount :: AccountId -> Text -> AccountType -> Maybe UTCTime -> Maybe Iban -> Maybe UTCTime -> Maybe CategoryId -> Account
 unsafeReconstructAccount = Account
 
 -- | Uppercase, alphanumeric-only, every whitespace character stripped

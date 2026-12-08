@@ -10,10 +10,12 @@ module Db.Migrations
   , applyMigration
   , hasPendingUpgrade
   , InvalidMigrationEncoding (..)
+  , ForeignKeyViolationAfterMigration (..)
   ) where
 
 import Control.Exception (Exception, throwIO)
-import Control.Monad (forM_, unless)
+import Control.Exception.Safe (finally)
+import Control.Monad (forM_, unless, when)
 import qualified Data.ByteString as BS
 import Data.List (sort)
 import qualified Data.Set as Set
@@ -98,6 +100,25 @@ newtype InvalidMigrationEncoding = InvalidMigrationEncoding FilePath
   deriving stock (Show)
 instance Exception InvalidMigrationEncoding
 
+-- | A migration file containing this exact comment text needs
+-- @PRAGMA foreign_keys = OFF@ for its own table rebuild (Step SET-4,
+-- @migrations\/0012_credit_card_accounts.sql@): that pragma, unlike
+-- @PRAGMA defer_foreign_keys@, is a documented no-op once a transaction
+-- is already open, so it has to be set *before* 'applyMigration' opens
+-- this file's own @BEGIN IMMEDIATE@, never from inside the migration
+-- SQL itself.
+fkRebuildMarker :: Text.Text
+fkRebuildMarker = "REQUIRES-FOREIGN-KEYS-OFF"
+
+-- | Thrown when a 'fkRebuildMarker' migration's rebuild leaves a
+-- dangling foreign key behind — @PRAGMA foreign_key_check@, run right
+-- after that migration's own @COMMIT@, found at least one violation.
+-- Deliberately no attempt at recovery (module header): a schema left in
+-- that state should stop the app outright, not start up half-working.
+newtype ForeignKeyViolationAfterMigration = ForeignKeyViolationAfterMigration FilePath
+  deriving stock (Show)
+instance Exception ForeignKeyViolationAfterMigration
+
 -- | Runs the whole file (which can contain multiple @;@-separated
 -- statements) via direct-sqlite's 'Raw.exec' — sqlite-simple's own
 -- 'execute_' only prepares one statement and would silently ignore the
@@ -107,13 +128,40 @@ instance Exception InvalidMigrationEncoding
 -- ('decodeUtf8''), rather than 'Data.Text.IO.readFile' (which decodes
 -- using the system locale encoding — wrong, and not even consistent
 -- across machines).
+--
+-- A 'fkRebuildMarker' file additionally toggles @PRAGMA foreign_keys@
+-- off for the duration of the rebuild (outside the transaction the rest
+-- of this function opens — see that marker's own Haddock) and verifies
+-- @PRAGMA foreign_key_check@ comes back clean immediately after COMMIT,
+-- before turning enforcement back on.
+--
+-- AUDIT SET4-02: that re-enable runs inside 'Control.Exception.Safe.finally'
+-- (@safe-exceptions@, DECISIONS.md D-3B), not as a last, unguarded
+-- statement — a SQL error from 'Raw.exec' or a thrown
+-- 'ForeignKeyViolationAfterMigration' used to skip straight over it,
+-- silently leaving foreign-key enforcement disabled on @conn@ for
+-- everything the caller does afterward (including, for a caller that
+-- catches the exception and carries on, every future write on that same
+-- connection).
 applyMigration :: Connection -> FilePath -> FilePath -> IO ()
-applyMigration conn migrationsDir fileName = withImmediateTransaction conn $ do
+applyMigration conn migrationsDir fileName = do
   bytes <- BS.readFile (migrationsDir </> fileName)
   sql <- either (const (throwIO (InvalidMigrationEncoding fileName))) pure (decodeUtf8' bytes)
-  Raw.exec (connectionHandle conn) sql
-  now <- getCurrentTime
-  execute
-    conn
-    "INSERT INTO schema_migrations (filename, applied_at) VALUES (?, ?)"
-    (Text.pack fileName, now)
+  let needsFkOff = fkRebuildMarker `Text.isInfixOf` sql
+      runBody = do
+        withImmediateTransaction conn $ do
+          Raw.exec (connectionHandle conn) sql
+          now <- getCurrentTime
+          execute
+            conn
+            "INSERT INTO schema_migrations (filename, applied_at) VALUES (?, ?)"
+            (Text.pack fileName, now)
+        when needsFkOff $ do
+          violations <- query_ conn "PRAGMA foreign_key_check" :: IO [(Text.Text, Int, Text.Text, Int)]
+          unless (null violations) (throwIO (ForeignKeyViolationAfterMigration fileName))
+  if needsFkOff
+    then
+      finally
+        (execute_ conn "PRAGMA foreign_keys = OFF" >> runBody)
+        (execute_ conn "PRAGMA foreign_keys = ON")
+    else runBody

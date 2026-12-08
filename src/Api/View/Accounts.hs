@@ -14,7 +14,7 @@ import Api.View.Common (accountIdText, archiveToggleButton, reconcileForm, table
 import Domain.Account (Account, isArchived)
 import Domain.Budget (accountBalance, clearedBalance)
 import Domain.Transaction (Transaction)
-import Domain.Types (AccountType, accountTypeToText, ibanToText)
+import Domain.Types (AccountType (CreditCard), accountTypeToText, ibanToText)
 
 -- | The page\/fragment body for @\/accounts@ — see
 -- 'Api.Accounts.renderFragment'. @canBackUp@ (DECOUPLE-02) hides
@@ -51,8 +51,16 @@ backupButton :: CsrfToken -> Html ()
 backupButton csrf =
   hxPostForm_ csrf "/accounts/backup" "#accounts-content" (button_ [type_ "submit", class_ "secondary outline"] "Create Backup")
 
+-- | @"Credit Card"@ reads better than the raw @"credit_card"@ form
+-- value every other option still falls back to (Step SET-4 §5.1's own
+-- acceptance wording) — the @value_@ posted back to
+-- 'Api.Accounts.createAccountHandler' is unaffected either way.
 accountTypeOption :: AccountType -> Html ()
-accountTypeOption ty = option_ [value_ (accountTypeToText ty)] (toHtml (accountTypeToText ty))
+accountTypeOption ty = option_ [value_ (accountTypeToText ty)] (toHtml (accountTypeLabel ty))
+
+accountTypeLabel :: AccountType -> Text
+accountTypeLabel CreditCard = "Credit Card"
+accountTypeLabel ty         = accountTypeToText ty
 
 accountsTable :: CsrfToken -> [Account] -> [Transaction] -> Html ()
 accountsTable csrf accounts txs =
