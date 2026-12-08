@@ -48,11 +48,13 @@ import Api.View.Common (pageOrFragmentWithStrip)
 import qualified Db.Assignment as Db
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
+import qualified Db.Goal as Db
 import qualified Db.Recurring as Db
 import qualified Db.Settings as Db
 import Domain.Account (buildAccountsStrip)
 import Domain.Budget
-  ( CopyAssignmentMode (FillEmptyOnly, OverwriteAllActive)
+  ( CategoryMonth (..)
+  , CopyAssignmentMode (FillEmptyOnly, OverwriteAllActive)
   , CoverOverspentPlan (..)
   , MonthlyBudget (..)
   , MoveSource (..)
@@ -62,6 +64,8 @@ import Domain.Budget
   , coverOverspentPlan
   )
 import Domain.Category (ReorderDirection (MoveDown, MoveUp), isArchivedCategory)
+import Domain.Goal (fundUnderfundedGoals, goalKindFromText, mkCategoryGoal)
+import Domain.Parse (parseStrictInt)
 import Domain.Recurring (FundMode (FundAll))
 import Domain.Settings
   ( OverspendPolicy
@@ -70,7 +74,7 @@ import Domain.Settings
   , mkSurplusPolicy
   , overspendPolicyFromText
   )
-import Domain.Types (CategoryGroupId, CategoryId, PositiveCents, YearMonth, dayToYearMonth, mkPositiveCents, zeroCents)
+import Domain.Types (CategoryGroupId, CategoryId, PositiveCents, YearMonth, dayToYearMonth, mkPositiveCents, negateCents, zeroCents)
 import Web.FormUrlEncoded (FromForm)
 
 -- | @NamedRoutes@ (MOD-3b): every branch below used to repeat
@@ -93,9 +97,11 @@ data BudgetRoutes mode = BudgetRoutes
   , archiveCategory :: mode :- Header "HX-Request" Text :> "categories" :> Capture "id" CategoryId :> "archive" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
   , unarchiveCategory :: mode :- Header "HX-Request" Text :> "categories" :> Capture "id" CategoryId :> "unarchive" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
   , categoryPolicy :: mode :- Header "HX-Request" Text :> "categories" :> Capture "id" CategoryId :> "policy" :> ReqBody '[FormUrlEncoded] CategoryPolicyForm :> Post '[HTML] (Html ())
+  , categoryGoal :: mode :- Header "HX-Request" Text :> "categories" :> Capture "id" CategoryId :> "goal" :> ReqBody '[FormUrlEncoded] CategoryGoalForm :> Post '[HTML] (Html ())
   , copyPrevious :: mode :- Header "HX-Request" Text :> "copy-previous" :> ReqBody '[FormUrlEncoded] CopyPreviousForm :> Post '[HTML] (Html ())
   , coverOverspent :: mode :- Header "HX-Request" Text :> "cover-overspent" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
   , fundRecurring :: mode :- Header "HX-Request" Text :> "fund-recurring" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
+  , fundUnderfunded :: mode :- Header "HX-Request" Text :> "fund-underfunded" :> ReqBody '[FormUrlEncoded] MonthContextForm :> Post '[HTML] (Html ())
   , moveMoney :: mode :- Header "HX-Request" Text :> "move" :> ReqBody '[FormUrlEncoded] MoveMoneyForm :> Post '[HTML] (Html ())
   }
   deriving stock (Generic)
@@ -181,6 +187,24 @@ data CategoryPolicyForm = CategoryPolicyForm
   deriving stock (Generic)
   deriving anyclass (FromForm)
 
+-- | Field names must match 'Api.View.Budget.goalToggle' (Step SET-3).
+-- @formGoalKind@ is @""@ (clear any existing goal) or one of
+-- 'Domain.Goal.goalKindFromText''s own tags; @formGoalYear@\/
+-- @formGoalMonth@ are only read back when @formGoalKind@ is exactly
+-- @"target_by_month"@ — see 'parseCategoryGoalForm'. Field names are
+-- prefixed (unlike most forms on this page) specifically so they never
+-- collide with 'Domain.Goal''s own top-level @goalKind@\/@goalTarget@\/
+-- @goalTargetMonth@ accessors, which this module also imports.
+data CategoryGoalForm = CategoryGoalForm
+  { formGoalKind  :: Text
+  , formGoalTarget :: Text
+  , formGoalYear  :: Maybe Text
+  , formGoalMonth :: Maybe Text
+  , returnMonth   :: Text
+  }
+  deriving stock (Generic)
+  deriving anyclass (FromForm)
+
 -- | Field names must match 'Api.View.Budget.copyPreviousForm'\/
 -- 'Api.View.Budget.copyPreviousOverwriteForm' (Track G Step G-3).
 -- @copyMode@ is @Nothing@ or anything other than @"overwrite"@ for
@@ -231,9 +255,11 @@ budgetServer =
     , archiveCategory = archiveBudgetCategoryHandler
     , unarchiveCategory = unarchiveBudgetCategoryHandler
     , categoryPolicy = categoryPolicyHandler
+    , categoryGoal = categoryGoalHandler
     , copyPrevious = copyPreviousHandler
     , coverOverspent = coverOverspentHandler
     , fundRecurring = fundRecurringHandler
+    , fundUnderfunded = fundUnderfundedHandler
     , moveMoney = moveMoneyHandler
     }
 
@@ -404,6 +430,42 @@ categoryPolicyHandler hx cid form = do
     db (\conn -> Db.setCategoryRolloverPolicy conn cid overspendOverride surplusOverride)
     pure Nothing
 
+-- | @""@ -> no target year\/month at all (blank field, or a goal kind
+-- that doesn't take one); otherwise a plain @[1900,2200]@\/@[1,12]@-
+-- bounded integer via 'Domain.Parse.parseStrictInt' — never
+-- 'Prelude.read' (CLAUDE.md "Total functions only").
+parseOptionalBoundedField :: Int -> Int -> Text -> Maybe Text -> Either Text (Maybe Int)
+parseOptionalBoundedField lo hi errMsg mt = case Text.strip <$> mt of
+  Nothing -> Right Nothing
+  Just "" -> Right Nothing
+  Just t -> maybe (Left errMsg) (Right . Just) (parseStrictInt lo hi t)
+
+-- | Sets or clears a category's own Step SET-3 funding goal
+-- (@\/budget\/categories\/:id\/goal@, 'Api.View.Budget.goalToggle') — a
+-- blank @formGoalKind@ clears any existing goal outright
+-- ('Db.Goal.deleteCategoryGoal'); otherwise every field is parsed and
+-- sealed via 'Domain.Goal.mkCategoryGoal' here, in one place, before
+-- 'Db.Goal.setCategoryGoal' ever writes anything, so an invalid kind,
+-- amount, or a target month missing\/present for the wrong kind renders
+-- a friendly error banner instead of either a generic @400@ or a
+-- silently-wrong write.
+categoryGoalHandler :: Maybe Text -> CategoryId -> CategoryGoalForm -> AppM (Html ())
+categoryGoalHandler hx cid form = do
+  ym <- resolveViewedMonth (Just form.returnMonth)
+  runConnMutation (renderOutcome hx ym) $
+    case Text.strip form.formGoalKind of
+      "" -> do
+        db (`Db.deleteCategoryGoal` cid)
+        pure Nothing
+      kindText -> do
+        kind <- hoistMaybe "Invalid goal kind." (goalKindFromText kindText)
+        amt <- hoistMaybe "Invalid amount." (parsePositiveEuros form.formGoalTarget)
+        mYear <- hoistEither (parseOptionalBoundedField 1900 2200 "Target year must be between 1900 and 2200." form.formGoalYear)
+        mMonth <- hoistEither (parseOptionalBoundedField 1 12 "Target month must be between 1 and 12." form.formGoalMonth)
+        goal <- hoistEither (first domainErrorText (mkCategoryGoal kind amt mYear mMonth))
+        _ <- dbE domainErrorText (\conn -> Db.setCategoryGoal conn cid goal)
+        pure Nothing
+
 -- | @Just "overwrite"@ -> 'OverwriteAllActive', anything else
 -- (including 'Nothing') -> 'FillEmptyOnly' — see 'CopyPreviousForm'.
 parseCopyAssignmentMode :: Maybe Text -> CopyAssignmentMode
@@ -467,6 +529,24 @@ fundRecurringHandler hx form = do
   runConnMutation (renderOutcome hx ym) $ do
     n <- db (\conn -> Db.applyFundingPlan conn ym FundAll)
     pure (Just ("Funded " <> Text.pack (show n) <> " recurring categories."))
+
+-- | "Fund Underfunded" (Track Settings Step SET-3, §4's UI
+-- integration): 'Domain.Goal.fundUnderfundedGoals' picks which active
+-- goal-carrying categories qualify and how much each gets (composed
+-- with any active recurring rule sharing that category, via a plain
+-- @max@ — never double-counted), 'Db.Assignment.setAssignmentsBatchIfActive'
+-- writes all of them in one atomic batch, same shape as
+-- 'copyPreviousHandler'\/'coverOverspentHandler'.
+fundUnderfundedHandler :: Maybe Text -> MonthContextForm -> AppM (Html ())
+fundUnderfundedHandler hx form = do
+  ym <- resolveViewedMonth (Just form.returnMonth)
+  runConnMutation (renderOutcome hx ym) $ do
+    (_, _, categories, budgets, _) <- db (`Db.loadBudgetHistory` ym)
+    goals <- db Db.loadCategoryGoals
+    rules <- db Db.listRecurringRules
+    let plan = fundUnderfundedGoals ym categories goals (budgetFor ym budgets).categoryMonths rules
+    n <- dbE domainErrorText (\conn -> Db.setAssignmentsBatchIfActive conn ym (Map.toList plan))
+    pure (Just ("Funded " <> Text.pack (show n) <> " underfunded goals."))
 
 -- | @"rta"@ -> straight out of Ready to Assign; @"category:<id>"@ ->
 -- out of that category's own current-month assignment — see
@@ -547,8 +627,13 @@ renderFragment hx ym err successMsg = do
   manifest <- askAssetManifest
   settings <- db Db.getUserSettings
   (accounts, groups, categories, budgets, txs) <- db (`Db.loadBudgetHistory` ym)
+  goals <- db Db.loadCategoryGoals
+  rules <- db Db.listRecurringRules
   let stripItems = buildAccountsStrip accounts txs
       viewedBudget = budgetFor ym budgets
+      goalPlan = fundUnderfundedGoals ym categories goals viewedBudget.categoryMonths rules
+      oldAssignedFor cid = maybe zeroCents (.assigned) (find ((== cid) . (.categoryId)) viewedBudget.categoryMonths)
+      goalPlanTotal = mconcat [newAmt <> negateCents (oldAssignedFor cid) | (cid, newAmt) <- Map.toList goalPlan]
   pure
     ( pageOrFragmentWithStrip
         manifest
@@ -569,6 +654,8 @@ renderFragment hx ym err successMsg = do
               , rta = viewedBudget.readyToAssign
               , carriedDebt = carriedDebtTotal viewedBudget
               , locale = settings.numberLocale
+              , goals
+              , goalPlanTotal
               }
         )
     )

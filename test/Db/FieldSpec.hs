@@ -21,6 +21,7 @@ import Database.SQLite.Simple.FromField (FromField, ResultError)
 import Database.SQLite.Simple.ToField (ToField)
 import Db.Field ()
 import Domain.Gen (genCents)
+import Domain.Goal (GoalKind)
 import Domain.Import.Rules (PayeeMatchMode)
 import Domain.Projection (ForecastCadence (..))
 import Domain.Settings (AccentPalette, DefaultLanding, NumberLocale, OverspendPolicy, ThemeMode, UiDensity)
@@ -189,3 +190,11 @@ spec = do
 
     it "rejects a column holding an unknown enum value" $
       ioProperty (rejectsRawText @OverspendPolicy "CREATE TABLE t (v TEXT)" "bogus-overspend-policy")
+
+  describe "AsTextEnum GoalKind (SQLite round-trip, Step SET-3)" $ do
+    it "round-trips every GoalKind through a TEXT column" $
+      property $ forAll (elements [minBound .. maxBound]) $ \k ->
+        ioProperty (roundTripsViaSql "CREATE TABLE t (v TEXT)" (k :: GoalKind))
+
+    it "rejects a column holding an unknown enum value" $
+      ioProperty (rejectsRawText @GoalKind "CREATE TABLE t (v TEXT)" "bogus-goal-kind")

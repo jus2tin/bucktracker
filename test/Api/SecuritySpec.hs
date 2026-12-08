@@ -282,6 +282,28 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
         resp <- srequest' app sreq
         simpleStatus resp `shouldBe` status403
 
+  describe "CSRF enforcement on POST /budget/categories/:id/goal (Track Settings Step SET-3)" $
+    it "rejects a POST with no CSRF cookie/token at all, without setting any goal" $
+      withRawTestApp $ \(_, app) -> do
+        let sreq =
+              SRequest
+                (mkRequest methodPost "/budget/categories/1/goal" [hostHeader "localhost:8080", (hContentType, "application/x-www-form-urlencoded")])
+                ( LBS.fromStrict
+                    (renderSimpleQuery False [("formGoalKind", "monthly_funding"), ("formGoalTarget", "400.00"), ("returnMonth", "2026-02")])
+                )
+        resp <- srequest' app sreq
+        simpleStatus resp `shouldBe` status403
+
+  describe "CSRF enforcement on POST /budget/fund-underfunded (Track Settings Step SET-3)" $
+    it "rejects a POST with no CSRF cookie/token at all, without applying any plan" $
+      withRawTestApp $ \(_, app) -> do
+        let sreq =
+              SRequest
+                (mkRequest methodPost "/budget/fund-underfunded" [hostHeader "localhost:8080", (hContentType, "application/x-www-form-urlencoded")])
+                (LBS.fromStrict (renderSimpleQuery False [("returnMonth", "2026-02")]))
+        resp <- srequest' app sreq
+        simpleStatus resp `shouldBe` status403
+
   describe "CSRF enforcement on POST /settings (Track Settings SET-1)" $
     it "rejects a POST with no CSRF cookie/token at all, without changing the stored settings" $
       withRawTestApp $ \(_, app) -> do

@@ -16,7 +16,9 @@ module Api.View.Budget
 import Control.Monad (unless)
 import Data.List (find)
 import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
 import Data.Text (Text)
+import qualified Data.Text as Text
 import Lucid
 import Lucid.Base (makeAttribute)
 
@@ -52,6 +54,14 @@ import Domain.Category
   , isArchivedCategory
   , isArchivedGroup
   )
+import Domain.Goal
+  ( CategoryGoal (..)
+  , goalKind
+  , goalKindToText
+  , goalTarget
+  , goalTargetMonth
+  , goalUnderfunded
+  )
 import Domain.Settings
   ( NumberLocale
   , SurplusPolicy (CapCarryAt)
@@ -59,11 +69,11 @@ import Domain.Settings
   , overspendPolicyToText
   , surplusPolicyTag
   )
-import Domain.Types (Cents, CategoryGroupId, CategoryId, YearMonth, negateCents, yearMonthToText, zeroCents)
+import Domain.Types (Cents, CategoryGroupId, CategoryId, YearMonth, negateCents, positiveCentsToCents, yearMonthToText, zeroCents)
 
--- | 'budgetContent''s 9 arguments, bundled (MOD-3b) so its own call
--- site in 'Api.Budget.renderFragment' doesn't have to line up 9
--- positional arguments by hand.
+-- | 'budgetContent''s arguments, bundled (MOD-3b) so its own call site
+-- in 'Api.Budget.renderFragment' doesn't have to line up a long
+-- positional argument list by hand.
 data BudgetPageView = BudgetPageView
   { csrf           :: CsrfToken
   , err            :: Maybe Text
@@ -75,6 +85,12 @@ data BudgetPageView = BudgetPageView
   , rta            :: Cents
   , carriedDebt    :: Cents
   , locale         :: NumberLocale
+  , goals          :: Map CategoryId CategoryGoal
+    -- ^ Step SET-3: every category currently carrying a funding goal.
+  , goalPlanTotal  :: Cents
+    -- ^ Step SET-3: the total 'Domain.Goal.fundUnderfundedGoals' would
+    -- add across every goal-carrying category this month — what the
+    -- "Fund Underfunded" button in 'rtaBar' shows\/applies.
   }
 
 -- | The page\/fragment body for @\/budget@ — see
@@ -96,9 +112,9 @@ budgetContent BudgetPageView {..} = div_ [id_ "budget-content"] $ do
   errorBanner err
   successBanner successMsg
   monthNav "/budget" ym
-  rtaBar locale csrf ym rta carriedDebt
+  rtaBar locale csrf ym rta carriedDebt goalPlanTotal
   manageCategoriesDrawer csrf ym groups categories
-  budgetTable locale csrf ym groups categories categoryMonths rta
+  budgetTable locale csrf ym groups categories categoryMonths rta goals
 
 -- | The sticky Ready to Assign bar (Track UX Step UX-3, replacing the
 -- old static @.rta-banner@): a calm, color-and-shape-coded summary of
@@ -109,8 +125,8 @@ budgetContent BudgetPageView {..} = div_ [id_ "budget-content"] $ do
 -- empty category, can both use either button just as well), but
 -- withheld when overassigned, where the only sensible next step is
 -- reducing an assignment, not adding another one.
-rtaBar :: NumberLocale -> CsrfToken -> YearMonth -> Cents -> Cents -> Html ()
-rtaBar locale csrf ym rta carriedDebt
+rtaBar :: NumberLocale -> CsrfToken -> YearMonth -> Cents -> Cents -> Cents -> Html ()
+rtaBar locale csrf ym rta carriedDebt goalPlanTotal
   | rta > zeroCents = section_ [class_ "rta-bar rta-positive", role_ "status"] $ do
       p_ [class_ "rta-bar-label"] (toHtml ("Ready to Assign: " <> formatMoney locale rta))
       carriedDebtBanner locale carriedDebt
@@ -129,6 +145,7 @@ rtaBar locale csrf ym rta carriedDebt
       copyPreviousForm csrf ym
       copyPreviousOverwriteForm csrf ym
       fundRecurringForm csrf ym
+      fundUnderfundedForm locale csrf ym goalPlanTotal
       coverOverspentActions
     coverOverspentActions = div_ [class_ "rta-actions"] (coverOverspentForm csrf ym)
 
@@ -176,6 +193,21 @@ fundRecurringForm csrf ym =
   hxPostForm_ csrf "/budget/fund-recurring" "#budget-content" $ do
     input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
     button_ [type_ "submit", class_ "secondary outline btn-sm"] "Fund Recurring"
+
+-- | "Fund Underfunded (€X)" (Step SET-3, §4's UI integration):
+-- 'Domain.Goal.fundUnderfundedGoals' composed one click, the same
+-- shape as 'fundRecurringForm'. Omitted entirely when nothing is
+-- currently underfunded (@goalPlanTotal == zeroCents@) — a zero-amount
+-- button with nothing to do would only be confusing clutter.
+fundUnderfundedForm :: NumberLocale -> CsrfToken -> YearMonth -> Cents -> Html ()
+fundUnderfundedForm locale csrf ym goalPlanTotal
+  | goalPlanTotal <= zeroCents = mempty
+  | otherwise =
+      hxPostForm_ csrf "/budget/fund-underfunded" "#budget-content" $ do
+        input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
+        button_
+          [type_ "submit", class_ "secondary outline btn-sm"]
+          (toHtml ("Fund Underfunded (" <> formatMoney locale goalPlanTotal <> ")"))
 
 -- | "Cover Overspent from Ready to Assign" (Track G Step G-3,
 -- 'Domain.Budget.coverOverspentPlan'\/'Api.Budget.coverOverspentHandler')
@@ -265,8 +297,10 @@ unarchiveCategoryForm csrf ym cid =
 -- in @categoryMonths@ (built from *every* category, archived or not)
 -- so invariant 1 keeps holding over the full ledger regardless of
 -- what's currently on screen.
-budgetTable :: NumberLocale -> CsrfToken -> YearMonth -> [CategoryGroup] -> [Category] -> [CategoryMonth] -> Cents -> Html ()
-budgetTable locale csrf ym groups categories categoryMonths rta =
+budgetTable
+  :: NumberLocale -> CsrfToken -> YearMonth -> [CategoryGroup] -> [Category] -> [CategoryMonth] -> Cents
+  -> Map CategoryId CategoryGoal -> Html ()
+budgetTable locale csrf ym groups categories categoryMonths rta goals =
   div_ [class_ "table-wrapper", tabindex_ "0", role_ "region", ariaLabel_ "Budget categories"] $
     table_ [class_ "ledger-table"] $ do
       thead_ $
@@ -294,7 +328,7 @@ budgetTable locale csrf ym groups categories categoryMonths rta =
       tr_ [class_ "group-header"] $ do
         th_ [colspan_ "5"] (toHtml g.name)
         th_ (groupRowActions csrf ym g)
-      mapM_ (categoryMonthRow locale csrf ym catNameMap categories rta categoryMonths) rows
+      mapM_ (categoryMonthRow locale csrf ym catNameMap categories rta categoryMonths goals) rows
 
 isVisible :: [Category] -> CategoryMonth -> Bool
 isVisible categories cm = not (archived && allZero)
@@ -355,14 +389,18 @@ reorderDirectionText :: ReorderDirection -> Text
 reorderDirectionText MoveUp   = "up"
 reorderDirectionText MoveDown = "down"
 
-categoryMonthRow :: NumberLocale -> CsrfToken -> YearMonth -> Map CategoryId Text -> [Category] -> Cents -> [CategoryMonth] -> CategoryMonth -> Html ()
-categoryMonthRow locale csrf ym catNameMap categories rta categoryMonths cm = tr_ $ do
+categoryMonthRow
+  :: NumberLocale -> CsrfToken -> YearMonth -> Map CategoryId Text -> [Category] -> Cents -> [CategoryMonth]
+  -> Map CategoryId CategoryGoal -> CategoryMonth -> Html ()
+categoryMonthRow locale csrf ym catNameMap categories rta categoryMonths goals cm = tr_ $ do
   td_ (toHtml (lookupNameOrDash catNameMap cm.categoryId))
   td_ [class_ "amount"] (toHtml (formatMoney locale cm.carriedIn))
   td_ [class_ "amount"] (assignedCell csrf ym cm)
   td_ [class_ "amount"] (activityCell locale ym cm)
   td_ [class_ "amount"] (availableCell locale csrf ym categories rta categoryMonths cm)
-  td_ (categoryRowActions csrf ym categories cm.categoryId)
+  td_ $ do
+    goalProgressPill locale ym cm (Map.lookup cm.categoryId goals)
+    categoryRowActions locale csrf ym categories goals cm.categoryId
 
 -- | The "Activity" column's deep-link (Track UX Step UX-4): a non-zero
 -- figure is a shortcut straight to the register, pre-scoped to this
@@ -396,16 +434,17 @@ availableCell locale csrf ym categories rta categoryMonths cm
     avail = available cm
     archived = maybe False isArchivedCategory (find ((== cm.categoryId) . (.id)) categories)
 
--- | Rename\/reorder\/archive, only for an active category — same
+-- | Rename\/reorder\/archive\/goal, only for an active category — same
 -- reasoning as 'groupRowActions'.
-categoryRowActions :: CsrfToken -> YearMonth -> [Category] -> CategoryId -> Html ()
-categoryRowActions csrf ym categories cid = case find ((== cid) . (.id)) categories of
+categoryRowActions :: NumberLocale -> CsrfToken -> YearMonth -> [Category] -> Map CategoryId CategoryGoal -> CategoryId -> Html ()
+categoryRowActions locale csrf ym categories goals cid = case find ((== cid) . (.id)) categories of
   Nothing -> mempty
   Just cat
     | isArchivedCategory cat -> mempty
     | otherwise -> div_ [class_ "row-actions"] $ do
         renameCategoryToggle csrf ym cat
         categoryPolicyToggle csrf ym cat
+        goalToggle locale csrf ym cat (Map.lookup cid goals)
         reorderCategoryButton csrf ym cid MoveUp "↑"
         reorderCategoryButton csrf ym cid MoveDown "↓"
         archiveCategoryButton csrf ym cid
@@ -464,6 +503,78 @@ categoryPolicyToggle csrf ym cat = do
     capText = case cat.surplusOverride of
       Just (CapCarryAt c) -> centsToEuroText c
       _ -> ""
+
+-- | Sets or clears @cat@'s own Step SET-3 funding goal (empty
+-- @formGoalKind@ clears any existing one, see
+-- 'Api.Budget.categoryGoalHandler') — same popover shape as
+-- 'categoryPolicyToggle', posting to @\/budget\/categories\/:id\/goal@
+-- instead. @formGoalYear@\/@formGoalMonth@ are only meaningful (and
+-- only read back server-side) for @"target_by_month"@, but always
+-- rendered so switching the @\<select\>@ back and forth client-side
+-- never loses a previously-entered value.
+goalToggle :: NumberLocale -> CsrfToken -> YearMonth -> Category -> Maybe CategoryGoal -> Html ()
+goalToggle locale csrf ym cat mGoal = do
+  button_ [type_ "button", class_ "secondary outline btn-sm", popovertarget_ popoverId] "Goal"
+  div_ [id_ popoverId, popover_ "auto", class_ "rename-popover"] $ do
+    let routePath = "/budget/categories/" <> categoryIdText cat.id <> "/goal"
+    hxPostForm_ csrf routePath "#budget-content" $ do
+      input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
+      label_ $ do
+        "Goal type "
+        select_ [name_ "formGoalKind"] $ do
+          goalKindOption "" "No goal"
+          goalKindOption "monthly_funding" "Monthly funding"
+          goalKindOption "target_balance" "Target balance"
+          goalKindOption "target_by_month" "Target by month"
+      label_ $ do
+        "Target amount "
+        input_ [type_ "text", name_ "formGoalTarget", inputmode_ "decimal", value_ targetText]
+      label_ $ do
+        "Target year (\"Target by month\" only) "
+        input_ [type_ "text", name_ "formGoalYear", inputmode_ "numeric", value_ yearText]
+      label_ $ do
+        "Target month 1-12 (\"Target by month\" only) "
+        input_ [type_ "text", name_ "formGoalMonth", inputmode_ "numeric", value_ monthText]
+      button_ [type_ "submit", class_ "btn-sm"] "Save"
+    goalProgressNote locale mGoal
+  where
+    popoverId = "goal-cat-" <> categoryIdText cat.id
+    currentKindTag = maybe "" (goalKindToText . goalKind) mGoal
+    goalKindOption v lbl
+      | v == currentKindTag = option_ [value_ v, selected_ ""] lbl
+      | otherwise = option_ [value_ v] lbl
+    targetText = maybe "" (centsToEuroText . positiveCentsToCents . goalTarget) mGoal
+    targetMonthValue = mGoal >>= goalTargetMonth
+    yearText = maybe "" (Text.pack . show . (.year)) targetMonthValue
+    monthText = maybe "" (Text.pack . show . (.month)) targetMonthValue
+
+-- | A plain-text restatement of the goal's own target, inside the
+-- popover (not the compact row pill 'goalProgressPill' already shows)
+-- — omitted entirely when the category carries no goal at all.
+goalProgressNote :: NumberLocale -> Maybe CategoryGoal -> Html ()
+goalProgressNote _ Nothing = mempty
+goalProgressNote locale (Just goal) =
+  p_ [class_ "goal-progress-note"] (toHtml ("Target: " <> formatMoney locale (positiveCentsToCents (goalTarget goal))))
+
+-- | The compact "€150 / €400" \/ "On track ✓" pill (§4's UI
+-- integration): shown right beside a category's row actions, next to
+-- the "Goal" popover that edits it. The metric compared against the
+-- target is 'Domain.Budget.CategoryMonth.assigned' for
+-- 'MonthlyFundingGoal' (a monthly funding floor) and
+-- 'Domain.Budget.available' for the two running-balance goals
+-- ('TargetBalanceGoal'\/'TargetByMonthGoal') — the same metric
+-- 'Domain.Goal.goalUnderfunded' itself compares against @T@ for each
+-- variant. Omitted entirely for a category with no goal at all.
+goalProgressPill :: NumberLocale -> YearMonth -> CategoryMonth -> Maybe CategoryGoal -> Html ()
+goalProgressPill _ _ _ Nothing = mempty
+goalProgressPill locale ym cm (Just goal)
+  | goalUnderfunded ym cm goal <= zeroCents = span_ [class_ "avail-pill avail-pos"] "On track ✓"
+  | otherwise = span_ [class_ "avail-pill avail-neg"] (toHtml (formatMoney locale current <> " / " <> formatMoney locale target))
+  where
+    target = positiveCentsToCents (goalTarget goal)
+    current = case goal of
+      MonthlyFundingGoal _ -> cm.assigned
+      _                    -> available cm
 
 reorderCategoryButton :: CsrfToken -> YearMonth -> CategoryId -> ReorderDirection -> Text -> Html ()
 reorderCategoryButton csrf ym cid dir label =

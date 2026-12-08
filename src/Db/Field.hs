@@ -29,6 +29,7 @@ import Database.SQLite.Simple.FromField
 import Database.SQLite.Simple.FromRow (RowParser, fieldWith)
 import Database.SQLite.Simple.Ok (Ok (Errors, Ok))
 import Database.SQLite.Simple.ToField (ToField (..))
+import Domain.Goal (GoalKind (..), goalKindFromText, goalKindToText)
 import Domain.Import.Rules (PayeeMatchMode (..), payeeMatchModeFromText, payeeMatchModeToText)
 import Domain.Projection (ForecastCadence (..), forecastCadenceFromText, forecastCadenceToText)
 import Domain.Settings
@@ -193,6 +194,10 @@ instance TextEnum OverspendPolicy where
   textEnumToText = overspendPolicyToText
   textEnumFromText = overspendPolicyFromText
 
+instance TextEnum GoalKind where
+  textEnumToText = goalKindToText
+  textEnumFromText = goalKindFromText
+
 deriving via AsTextEnum AccountType instance ToField AccountType
 deriving via AsTextEnum AccountType instance FromField AccountType
 
@@ -225,6 +230,9 @@ deriving via AsTextEnum DefaultLanding instance FromField DefaultLanding
 
 deriving via AsTextEnum OverspendPolicy instance ToField OverspendPolicy
 deriving via AsTextEnum OverspendPolicy instance FromField OverspendPolicy
+
+deriving via AsTextEnum GoalKind instance ToField GoalKind
+deriving via AsTextEnum GoalKind instance FromField GoalKind
 
 -- 'Day' and 'UTCTime' already have a 'FromField'/'ToField' in
 -- sqlite-simple itself (as TEXT, "YYYY-MM-DD" resp. ISO8601-ish, so

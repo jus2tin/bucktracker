@@ -61,3 +61,6 @@ domainErrorText InvalidPayeeRuleAction = "Invalid payee rule action."
 domainErrorText ArchivedTargetAccount = "Cannot target an archived account."
 domainErrorText InvalidSurplusPolicy = "Invalid surplus handling choice."
 domainErrorText SurplusCapMustBeNonNegative = "Surplus cap must not be negative."
+domainErrorText GoalTargetMustBePositive = "Goal target must be a positive euro value."
+domainErrorText InvalidGoalTargetMonth =
+  "Target month must be set for a target-by-month goal, and absent for any other goal kind."

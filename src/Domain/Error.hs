@@ -210,4 +210,18 @@ data DomainError
     -- zeroCents" guard, enforced here so Step SET-2's rollover algebra
     -- never has to clamp a negative cap itself).
     SurplusCapMustBeNonNegative
+  | -- | Track Settings SET-3's 'Domain.Goal.mkCategoryGoal' rejected a
+    -- @target_cents@ that wasn't strictly positive — mirrors
+    -- 'RecurringAmountMustBePositive' for a 'Domain.Goal.CategoryGoal''s
+    -- own target amount.
+    GoalTargetMustBePositive
+  | -- | Track Settings SET-3's 'Domain.Goal.mkCategoryGoal' got a
+    -- @(goal_kind, target_year, target_month)@ combination
+    -- migration @0011_category_goals.sql@'s own @CHECK@ already rules
+    -- out — @target_year@\/@target_month@ present for anything other
+    -- than @'target_by_month'@, or missing for it. Mirrors
+    -- 'InvalidAnchorMonth': re-validated on the way back out of
+    -- storage (defense in depth), even though the schema's own @CHECK@
+    -- should make this unreachable for a row this application wrote.
+    InvalidGoalTargetMonth
   deriving stock (Eq, Show)
