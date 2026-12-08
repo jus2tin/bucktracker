@@ -25,12 +25,15 @@ module Domain.Budget
   , rolloverMonths
   , monthsThrough
   , budgetFor
+  , CopyAssignmentMode (..)
   , copyAssignmentsFromPreviousMonth
+  , CoverOverspentPlan (..)
+  , coverOverspentPlan
   , MoveSource (..)
   , planMoveMoney
   ) where
 
-import Data.List (find)
+import Data.List (find, sortOn)
 import Data.List.NonEmpty (toList)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -385,19 +388,83 @@ budgetFor viewedMonth budgets =
 -- assignment this month (whether by this very copy, or a manual one),
 -- it's no longer 'zeroCents' in @ym@, so a second call with the updated
 -- @assignments@ list no longer selects it — see @Domain.BudgetSpec@.
+--
+-- Track G Step G-3 adds 'OverwriteAllActive' without duplicating this
+-- logic: the only difference from 'FillEmptyOnly' is whether a
+-- category's *current* assignment in @ym@ is even checked before
+-- copying over it.
+data CopyAssignmentMode
+  = FillEmptyOnly
+  | OverwriteAllActive
+  deriving stock (Eq, Show, Bounded, Enum)
+
 copyAssignmentsFromPreviousMonth
-  :: YearMonth -> [Category] -> [Assignment] -> Map CategoryId Cents
-copyAssignmentsFromPreviousMonth ym categories assignments =
+  :: CopyAssignmentMode -> YearMonth -> [Category] -> [Assignment] -> Map CategoryId Cents
+copyAssignmentsFromPreviousMonth mode ym categories assignments =
   Map.fromList
     [ (cat.id, prevAmt)
     | cat <- categories
     , not (isArchivedCategory cat)
-    , assignedIn ym cat.id == zeroCents
+    , mode == OverwriteAllActive || assignedIn ym cat.id == zeroCents
     , let prevAmt = assignedIn (prevYearMonth ym) cat.id
     , prevAmt > zeroCents
     ]
   where
     assignedIn month' cid = mconcat [a.amount | a <- assignments, a.categoryId == cid, a.month == month']
+
+-- | Result of planning "Cover Overspent from Ready to Assign" (Track G
+-- Step G-3): which categories' assignments 'coverOverspentPlan' raises,
+-- each to the exact new amount 'Db.Assignment.setAssignmentsBatchIfActive'
+-- should write, and how much of the total shortfall Ready to Assign
+-- couldn't cover — surfaced explicitly rather than silently dropped, so
+-- 'Api.View.Budget' can turn a positive 'uncovered' into a warning
+-- banner instead of hiding it.
+data CoverOverspentPlan = CoverOverspentPlan
+  { assignments :: Map CategoryId Cents
+  , uncovered   :: Cents
+  } deriving stock (Eq, Show)
+
+-- | "Cover Overspent from Ready to Assign" (Track G Step G-3): tops up
+-- every active category in @mb@ with a negative 'available' balance
+-- just enough to reach 'zeroCents', funded strictly out of
+-- @mb.readyToAssign@ and never beyond it — never inventing money, and
+-- never touching an archived category (which
+-- 'Db.Assignment.setAssignmentsBatchIfActive' would reject as
+-- 'Domain.Error.ArchivedCategory' anyway).
+--
+-- Processes overspent categories in ascending 'CategoryId' order, a
+-- fixed tie-break independent of @categories@'s own order, so the same
+-- input always produces the same plan; once Ready to Assign runs out
+-- partway through, every category from that point on is simply left
+-- uncovered rather than covered anyway — @uncovered@ carries exactly
+-- how much of the total shortfall is still unfunded.
+--
+-- Preserves Invariant 1 ('budgetBalancesAccounts') by construction:
+-- every cent in @assignments@ comes straight out of
+-- @mb.readyToAssign@ (itself derived from 'assignedTotal', see
+-- 'readyToAssign'), so applying this plan as ordinary assignment
+-- writes only ever moves money from Ready to Assign into a category,
+-- never creating or destroying any (QuickCheck in @Domain.BudgetSpec@).
+coverOverspentPlan :: [Category] -> MonthlyBudget -> CoverOverspentPlan
+coverOverspentPlan categories mb = snd (foldl' step (startingRta, CoverOverspentPlan Map.empty zeroCents) overspent)
+  where
+    activeIds = Set.fromList [c.id | c <- categories, not (isArchivedCategory c)]
+    overspent =
+      sortOn (.categoryId)
+        [cm | cm <- mb.categoryMonths, Set.member cm.categoryId activeIds, available cm < zeroCents]
+    startingRta = max zeroCents mb.readyToAssign
+    step (remainingRta, plan) cm
+      | covered > zeroCents =
+          ( remainingRta <> negateCents covered
+          , plan
+              { assignments = Map.insert cm.categoryId (cm.assigned <> covered) plan.assignments
+              , uncovered   = plan.uncovered <> (shortfall <> negateCents covered)
+              }
+          )
+      | otherwise = (remainingRta, plan {uncovered = plan.uncovered <> shortfall})
+      where
+        shortfall = negateCents (available cm)
+        covered = min shortfall remainingRta
 
 -- | Where "Cover from another category" (Track UX Step UX-4's
 -- move-money loop) pulls @amt@ from — either straight out of Ready to

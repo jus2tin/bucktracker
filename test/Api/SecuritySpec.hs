@@ -270,6 +270,16 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
         simpleStatus resp `shouldBe` status200
         bodyContains "Main Checking" resp `shouldBe` True
 
+  describe "CSRF enforcement on POST /budget/cover-overspent (Track G Step G-3)" $
+    it "rejects a POST with no CSRF cookie/token at all, without applying any plan" $
+      withRawTestApp $ \(_, app) -> do
+        let sreq =
+              SRequest
+                (mkRequest methodPost "/budget/cover-overspent" [hostHeader "localhost:8080", (hContentType, "application/x-www-form-urlencoded")])
+                (LBS.fromStrict (renderSimpleQuery False [("returnMonth", "2026-02")]))
+        resp <- srequest' app sreq
+        simpleStatus resp `shouldBe` status403
+
   describe "streaming request body size limit" $
     it "returns 413 for a body over 64KB on a POST route" $
       withRawTestApp $ \(csrf, app) -> do

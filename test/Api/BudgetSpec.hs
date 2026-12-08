@@ -306,6 +306,16 @@ spec = withTestApp $ do
       response <- postHtmlForm "/budget/copy-previous" [("returnMonth", "2026-02")]
       liftIO (bodyContains "Copied 0 categories from last month." response `shouldBe` True)
 
+    it "POST /budget/copy-previous in overwrite mode replaces an already non-zero current-month assignment (Track G Step G-3)" $ do
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", "2026-01")]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("returnMonth", "2026-01")]
+      _ <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "50.00"), ("assignMonth", "2026-01")]
+      _ <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "5.00"), ("assignMonth", "2026-02")]
+      response <- postHtmlForm "/budget/copy-previous" [("returnMonth", "2026-02"), ("copyMode", "overwrite")]
+      liftIO (bodyContains "Copied 1 categories from last month." response `shouldBe` True)
+      liftIO (bodyContains "50.00" response `shouldBe` True)
+      liftIO (bodyContains "5.00" response `shouldBe` False)
+
     it "POST /budget/fund-recurring funds every recurring rule's required amount this month" $ do
       month <- liftIO thisMonth
       _ <- postHtmlForm "/budget/groups" [("groupName", "Subscriptions"), ("returnMonth", month)]
@@ -322,6 +332,56 @@ spec = withTestApp $ do
       response <- postHtmlForm "/budget/fund-recurring" [("returnMonth", month)]
       liftIO (bodyContains "Funded 1 recurring categories." response `shouldBe` True)
       liftIO (bodyContains "15.00" response `shouldBe` True)
+
+  describe "Cover Overspent from Ready to Assign (Track G Step G-3)" $ do
+    it "is a harmless no-op when nothing is overspent" $ do
+      month <- liftIO thisMonth
+      response <- postHtmlForm "/budget/cover-overspent" [("returnMonth", month)]
+      liftIO (bodyContains "Nothing to cover" response `shouldBe` True)
+
+    it "covers an overspent active category out of a sufficient Ready to Assign, persisting the new assignment" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      month <- liftIO thisMonth
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("accountId", "1"), ("date", month <> "-01"), ("payee", "Salary"), ("amount", "100.00")]
+      _ <-
+        postHtmlForm
+          "/transactions/spending"
+          [ ("accountId", "1")
+          , ("date", month <> "-15")
+          , ("payee", "Albert Heijn")
+          , ("lineCategoryId", "1")
+          , ("lineAmount", "40.00")
+          ]
+      response <- postHtmlForm "/budget/cover-overspent" [("returnMonth", month)]
+      liftIO (bodyContains "Covered 1 category from Ready to Assign." response `shouldBe` True)
+      liftIO (bodyContains "avail-pill avail-zero" response `shouldBe` True)
+      liftIO (bodyContains "Ready to Assign: 60.00" response `shouldBe` True)
+      -- a second click is a no-op: the category is no longer overspent
+      secondResponse <- postHtmlForm "/budget/cover-overspent" [("returnMonth", month)]
+      liftIO (bodyContains "Nothing to cover" secondResponse `shouldBe` True)
+
+    it "leaves an explicit warning when Ready to Assign cannot cover the whole shortfall" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      month <- liftIO thisMonth
+      _ <-
+        postHtmlForm
+          "/transactions/spending"
+          [ ("accountId", "1")
+          , ("date", month <> "-15")
+          , ("payee", "Albert Heijn")
+          , ("lineCategoryId", "1")
+          , ("lineAmount", "40.00")
+          ]
+      response <- postHtmlForm "/budget/cover-overspent" [("returnMonth", month)]
+      liftIO (bodyContains "40.00 still needed" response `shouldBe` True)
+      liftIO (bodyContains "Ready to Assign was insufficient" response `shouldBe` True)
 
   describe ".rta-zero calm zero-state (Track UX Step UX-3)" $ do
     it "shows the rta-zero state when every assigned euro adds up to exactly Ready to Assign" $ do
