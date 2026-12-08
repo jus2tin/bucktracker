@@ -1,0 +1,151 @@
+module Db.ArchiveSpec (spec) where
+
+import Control.Exception (bracket)
+import Control.Monad (when)
+import qualified Data.ByteString as BS
+import Data.List (isPrefixOf)
+import Data.Text (Text)
+import Data.Text.Encoding (encodeUtf8)
+import Data.Time (UTCTime (..), fromGregorian)
+import Database.SQLite.Simple (Connection, close, execute_, open)
+import qualified Db.Account as Account
+import Db.Account (insertAccount)
+import Db.Archive
+  ( RestoreError (..)
+  , RestoreMode (..)
+  , exportLedgerArchive
+  , restoreLedgerArchive
+  )
+import Db.Assignment (setAssignment)
+import Db.Category (insertCategory, insertCategoryGroup)
+import Db.Handle (wrapDbConn)
+import Db.Maintenance (eraseAllLedgerData)
+import Db.Migrations (runMigrations)
+import Db.Setup (expectRight, withTestDb)
+import Db.Transaction (insertInflow)
+import Domain.Archive (ArchiveEnvelope (..), LedgerArchiveV1 (..))
+import Domain.Types (AccountType (Checking), TransactionStatus (Cleared), cents, mkYearMonth)
+import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
+import Test.Hspec
+
+-- | A fixed, deterministic export timestamp -- irrelevant to every
+-- assertion below (the archive's own round-trip equality never
+-- compares it against anything but itself).
+asOf :: UTCTime
+asOf = UTCTime (fromGregorian 2026 1 1) 0
+
+-- | The two sentinel values the GDPR forensic-erasure test plants, then
+-- checks are byte-for-byte gone from disk afterward -- an IBAN pattern
+-- 'Domain.Types.mkIban' accepts, and a payee string distinctive enough
+-- that it could never appear by coincidence elsewhere in the file (a
+-- migration's own SQL text, a column name, ...).
+sentinelIban :: Text
+sentinelIban = "NL99TEST0123456789"
+
+sentinelPayee :: Text
+sentinelPayee = "SECRET_MERCHANT_XYZ"
+
+-- | Seeds one account, one category group\/category, one assignment
+-- and one inflow transaction -- small, but touching every table
+-- 'exportLedgerArchive' reads except 'Db.Goal', 'Db.Recurring',
+-- 'Db.PayeeRule' and 'Db.Forecast' (all legitimately empty lists here,
+-- already covered on their own by "Domain.ArchiveSpec"'s ARCH-1
+-- property test, which this integration test does not need to repeat).
+seedLedger :: Connection -> IO ()
+seedLedger conn = do
+  let dbConn = wrapDbConn conn
+  acc <- insertAccount dbConn "Checking" Checking "" >>= expectRight
+  grp <- insertCategoryGroup dbConn "Everyday" >>= expectRight
+  cat <- insertCategory dbConn grp.id "Groceries" >>= expectRight
+  january <- expectRight (mkYearMonth 2026 1)
+  setAssignment dbConn cat.id january (cents 5000)
+  _tx <- insertInflow dbConn acc.id (fromGregorian 2026 1 5) "Salary" Cleared (cents 150000) Nothing >>= expectRight
+  pure ()
+
+spec :: Spec
+spec = do
+  around withTestDb $ do
+    describe "Db.Archive.exportLedgerArchive / restoreLedgerArchive" $ do
+      it "round-trips a seeded ledger into a fresh, empty database (IntoEmpty)" $ \conn -> do
+        seedLedger conn
+        envelope <- exportLedgerArchive conn asOf
+        length envelope.ledger.accounts `shouldBe` 1
+        length envelope.ledger.transactions `shouldBe` 1
+        withTestDb $ \targetConn -> do
+          result <- restoreLedgerArchive targetConn ":memory:" IntoEmpty envelope
+          result `shouldBe` Right ()
+          reExported <- exportLedgerArchive targetConn asOf
+          reExported.ledger `shouldBe` envelope.ledger
+
+      it "rejects IntoEmpty against a target that already has ledger data" $ \conn -> do
+        seedLedger conn
+        envelope <- exportLedgerArchive conn asOf
+        withTestDb $ \targetConn -> do
+          seedLedger targetConn -- target is non-empty
+          result <- restoreLedgerArchive targetConn ":memory:" IntoEmpty envelope
+          result `shouldBe` Left RestoreTargetNotEmpty
+
+      it "rejects an archive whose payload hash has been tampered with" $ \conn -> do
+        seedLedger conn
+        envelope <- exportLedgerArchive conn asOf
+        let tampered = envelope {payloadSha256 = envelope.payloadSha256 <> "0"}
+        withTestDb $ \targetConn -> do
+          result <- restoreLedgerArchive targetConn ":memory:" IntoEmpty tampered
+          result `shouldBe` Left RestoreHashMismatch
+
+      it "ReplaceWithBackup backs up the old data before replacing it with the imported archive" $ \sourceConn -> do
+        seedLedger sourceConn
+        importedEnvelope <- exportLedgerArchive sourceConn asOf
+        withSystemTempDirectory "bucktracker-archive-restore-test" $ \tmpDir -> do
+          let dbPath = tmpDir </> "target.db"
+          bracket (open dbPath) close $ \targetConn -> do
+            execute_ targetConn "PRAGMA foreign_keys = ON"
+            runMigrations targetConn
+            -- Pre-existing data on the *target*, distinct from what's
+            -- being imported -- this is what the pre-restore backup
+            -- must preserve.
+            _ <- insertAccount (wrapDbConn targetConn) "Old Savings" Checking "" >>= expectRight
+            result <- restoreLedgerArchive targetConn dbPath ReplaceWithBackup importedEnvelope
+            result `shouldBe` Right ()
+            reExported <- exportLedgerArchive targetConn asOf
+            reExported.ledger `shouldBe` importedEnvelope.ledger
+          let backupsDir = tmpDir </> "backups"
+          backupExists <- doesDirectoryExist backupsDir
+          backupExists `shouldBe` True
+          backupFiles <- listDirectory backupsDir
+          backupFiles `shouldSatisfy` any ("pre-restore-" `isPrefixOf`)
+          [backupFile] <- pure backupFiles
+          backedUpAccounts <- bracket (open (backupsDir </> backupFile)) close (Account.listAccounts . wrapDbConn)
+          map (.name) backedUpAccounts `shouldBe` ["Old Savings"]
+
+  describe "Db.Maintenance.eraseAllLedgerData (GDPR right to erasure)" $
+    it "leaves no trace of a sentinel IBAN or payee anywhere in the on-disk file" $
+      withSystemTempDirectory "bucktracker-erase-test" $ \tmpDir -> do
+        let dbPath = tmpDir </> "forensic.db"
+        bracket (open dbPath) close $ \conn -> do
+          execute_ conn "PRAGMA foreign_keys = ON"
+          runMigrations conn
+          let dbConn = wrapDbConn conn
+          acc <- insertAccount dbConn "Sentinel Checking" Checking sentinelIban >>= expectRight
+          _tx <- insertInflow dbConn acc.id (fromGregorian 2026 1 5) sentinelPayee Cleared (cents 10000) Nothing >>= expectRight
+          pure ()
+
+        -- Red first: confirm the sentinels are genuinely present before
+        -- erasure, so a false "no trace found" below can never be
+        -- mistaken for success.
+        beforeBytes <- BS.readFile dbPath
+        BS.isInfixOf (encodeUtf8 sentinelPayee) beforeBytes `shouldBe` True
+
+        bracket (open dbPath) close eraseAllLedgerData
+
+        afterBytes <- BS.readFile dbPath
+        BS.isInfixOf (encodeUtf8 sentinelIban) afterBytes `shouldBe` False
+        BS.isInfixOf (encodeUtf8 sentinelPayee) afterBytes `shouldBe` False
+
+        walExists <- doesFileExist (dbPath <> "-wal")
+        when walExists $ do
+          walBytes <- BS.readFile (dbPath <> "-wal")
+          BS.isInfixOf (encodeUtf8 sentinelIban) walBytes `shouldBe` False
+          BS.isInfixOf (encodeUtf8 sentinelPayee) walBytes `shouldBe` False

@@ -90,6 +90,7 @@ library
       Cli
       Config
       Db.Account
+      Db.Archive
       Db.Assignment
       Db.Backup
       Db.Budget
@@ -100,6 +101,7 @@ library
       Db.Goal
       Db.Handle
       Db.Import
+      Db.Maintenance
       Db.Migrations
       Db.PayeeRule
       Db.Pool
@@ -115,6 +117,7 @@ library
       Domain
       Domain.Account
       Domain.Algebra
+      Domain.Archive
       Domain.Budget
       Domain.Calendar
       Domain.Category
@@ -220,12 +223,15 @@ executable bucktracker-exe
       FunctionalDependencies
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -threaded -rtsopts "-with-rtsopts=-N4 -T -A16m -n2m -qn4"
   build-depends:
-      base >=4.7 && <5
+      aeson
+    , base >=4.7 && <5
     , bucktracker
+    , bytestring
     , filepath
     , http-types
     , optparse-applicative
     , text
+    , time
     , vault
     , wai
     , warp
@@ -257,6 +263,7 @@ test-suite bucktracker-test
       CliSpec
       ConfigSpec
       Db.AccountSpec
+      Db.ArchiveSpec
       Db.AssignmentSpec
       Db.BackupSpec
       Db.CategorySpec
@@ -275,6 +282,7 @@ test-suite bucktracker-test
       Db.TxSpec
       Domain.AccountSpec
       Domain.AlgebraSpec
+      Domain.ArchiveSpec
       Domain.BudgetSpec
       Domain.CalendarSpec
       Domain.CategorySpec

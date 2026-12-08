@@ -132,10 +132,13 @@ executables:
       - -O2
       - -optl-s
     dependencies:
+    - aeson
     - bucktracker
+    - bytestring
     - filepath
     - http-types
     - optparse-applicative
+    - time
     - vault
     - wai
     - warp
