@@ -87,9 +87,14 @@ import Domain.Id (AccountId (..), CategoryGroupId (..), CategoryId (..), Forecas
 newtype ImportHash = ImportHash Text
   deriving stock (Eq, Ord, Show)
 
--- | Checking/Savings/Cash are "on-budget"; Tracking doesn't count toward
--- Ready to Assign (e.g. investments).
-data AccountType = Checking | Savings | Cash | Tracking
+-- | Checking/Savings/Cash/CreditCard are "on-budget"; Tracking doesn't
+-- count toward Ready to Assign (e.g. investments). 'CreditCard' (Step
+-- SET-4, DECISIONS.md §5): a card purchase is real on-budget spending
+-- the moment it's categorized — its negative balance is exactly how
+-- much of that spending hasn't been paid off in cash yet — not a
+-- separate "debt" concept; see 'Domain.Budget.applyCreditCardReservations'
+-- for the auto-reservation law that keeps its payment envelope backed.
+data AccountType = Checking | Savings | Cash | Tracking | CreditCard
   deriving stock (Eq, Ord, Show, Enum, Bounded)
 
 isOnBudgetType :: AccountType -> Bool
@@ -100,17 +105,19 @@ isOnBudgetType _        = True
 -- (Db.Field) and as the HTML form value (Api) — a single source of
 -- truth instead of duplicating the mapping in two places.
 accountTypeToText :: AccountType -> Text
-accountTypeToText Checking = "checking"
-accountTypeToText Savings  = "savings"
-accountTypeToText Cash     = "cash"
-accountTypeToText Tracking = "tracking"
+accountTypeToText Checking   = "checking"
+accountTypeToText Savings    = "savings"
+accountTypeToText Cash       = "cash"
+accountTypeToText Tracking   = "tracking"
+accountTypeToText CreditCard = "credit_card"
 
 accountTypeFromText :: Text -> Maybe AccountType
-accountTypeFromText "checking" = Just Checking
-accountTypeFromText "savings"  = Just Savings
-accountTypeFromText "cash"     = Just Cash
-accountTypeFromText "tracking" = Just Tracking
-accountTypeFromText _          = Nothing
+accountTypeFromText "checking"    = Just Checking
+accountTypeFromText "savings"     = Just Savings
+accountTypeFromText "cash"        = Just Cash
+accountTypeFromText "tracking"    = Just Tracking
+accountTypeFromText "credit_card" = Just CreditCard
+accountTypeFromText _             = Nothing
 
 data TransactionStatus = Uncleared | Cleared | Reconciled
   deriving stock (Eq, Ord, Show, Enum, Bounded)

@@ -236,7 +236,7 @@ genCategory n gid =
 genArchivedAccount :: Int -> AccountType -> Gen Account
 genArchivedAccount n ty =
   pure (unsafeReconstructAccount (AccountId (fromIntegral n)) (Text.pack ("Archived Account " ++ show n)) ty
-          (Just fixedArchivedAt) Nothing Nothing)
+          (Just fixedArchivedAt) Nothing Nothing Nothing)
 
 -- | An archived 'Category' (AUDIT-33) — see 'genArchivedAccount'.
 genArchivedCategory :: Int -> CategoryGroupId -> Gen Category

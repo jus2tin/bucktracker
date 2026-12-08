@@ -25,6 +25,8 @@ module Domain.Budget
   , assignedTotal
   , readyToAssign
   , budgetBalancesAccounts
+  , applyCreditCardReservations
+  , savingsGroupParity
   , MonthlyBudget (..)
   , rolloverMonths
   , rolloverMonthsWith
@@ -64,7 +66,9 @@ import Domain.Transaction
   )
 import Domain.Types
   ( AccountId
+  , AccountType (CreditCard, Savings)
   , Cents
+  , CategoryGroupId
   , CategoryId
   , PositiveCents
   , TransactionStatus (Uncleared)
@@ -267,6 +271,103 @@ budgetBalancesAccounts
   :: [Account] -> [CategoryMonth] -> Cents -> [Transaction] -> Bool
 budgetBalancesAccounts accounts categoryMonths rta txs =
   onBudgetBalanceTotal accounts txs == foldMap available categoryMonths <> rta
+
+-- | Which 'CategoryId' is each 'CreditCard' account's own dedicated
+-- payment category (Step SET-4 §5.1, set up atomically by
+-- 'Db.Account.insertAccount') — built once so
+-- 'applyCreditCardReservations' doesn't re-scan @accounts@ once per
+-- category.
+creditCardPaymentCategories :: [Account] -> Map AccountId CategoryId
+creditCardPaymentCategories accounts =
+  Map.fromList [ (a.id, pid) | a <- accounts, a.accountType == CreditCard, Just pid <- [a.paymentCategoryId] ]
+
+-- | This month's 'CreditCard'-sourced 'Categorized' outflow lines
+-- against @cid@, bucketed per card account — only negative (expense)
+-- lines count toward a reservation: a positive line (e.g. a return)
+-- never needs one.
+creditCardOutflowsByCard :: Map AccountId CategoryId -> CategoryId -> YearMonth -> [Transaction] -> Map AccountId Cents
+creditCardOutflowsByCard cardPayCats cid month' txs =
+  Map.fromListWith (<>)
+    [ (tx.accountId, l.amount)
+    | tx <- txs
+    , dayToYearMonth tx.date == month'
+    , Map.member tx.accountId cardPayCats
+    , Categorized ls <- [tx.categorization]
+    , l <- toList ls
+    , l.categoryId == cid
+    , l.amount < zeroCents
+    ]
+
+-- | Step SET-4 §5.1's auto-reservation law: for every 'CreditCard'
+-- account's purchase against a category @C@ this month, moves the
+-- cash-backed portion @r = min(s, max(0, available_C^before))@ of the
+-- spend out of @C@ and into that card's own payment category, as a
+-- zero-sum shift of 'activity' between the two — so
+-- 'budgetBalancesAccounts' (Invariant 1) holds exactly as it did
+-- before this redistribution: no cent is created or destroyed here,
+-- only relabeled between two categories already in @categoryMonths@.
+-- Paying the card's own monthly bill is an ordinary 'TransferLeg'
+-- between two on-budget accounts (DECISIONS.md §3) and needs no
+-- special handling here at all.
+--
+-- @available_C^before@ is read with this month's card-sourced outflows
+-- on @C@ set aside — i.e. what @C@ would show with only its non-card
+-- activity this month — computed once per @(category, month)@ in
+-- aggregate, not per transaction, the same level every other
+-- 'CategoryMonth' function in this module works at (e.g.
+-- 'categoryActivity'). When @C@ has purchases from more than one
+-- 'CreditCard' account in the same month, each card's reservation is
+-- capped independently against that same baseline (not against a
+-- shared, decreasing pool) — a deliberate simplification for the
+-- overwhelmingly common one-category-funds-one-card case.
+--
+-- A card whose own payment 'CategoryMonth' isn't present in
+-- @categoryMonths@ at all is skipped entirely rather than only
+-- debiting @C@ — the zero-sum shift only ever happens when both sides
+-- of it actually exist in the list, so a cent is never silently
+-- dropped from the total.
+applyCreditCardReservations :: [Account] -> [Transaction] -> [CategoryMonth] -> [CategoryMonth]
+applyCreditCardReservations accounts txs categoryMonths = foldl' applyOne categoryMonths deltas
+  where
+    cardPayCats = creditCardPaymentCategories accounts
+    knownIds = Set.fromList (map (.categoryId) categoryMonths)
+
+    deltas :: [(CategoryId, CategoryId, Cents)]
+    deltas =
+      [ (cm.categoryId, paymentCid, r)
+      | cm <- categoryMonths
+      , (cardAccId, cardOutflow) <- Map.toList (creditCardOutflowsByCard cardPayCats cm.categoryId cm.month txs)
+      , Just paymentCid <- [Map.lookup cardAccId cardPayCats]
+      , Set.member paymentCid knownIds
+      , let s = negateCents cardOutflow
+            baseline = max zeroCents (cm.activity <> negateCents cardOutflow <> cm.assigned <> cm.carriedIn)
+            r = min s baseline
+      , r > zeroCents
+      ]
+
+    applyOne cms (cid, paymentCid, r) = [adjust cm | cm <- cms]
+      where
+        adjust cm
+          | cm.categoryId == cid        = cm {activity = cm.activity <> negateCents r}
+          | cm.categoryId == paymentCid = cm {activity = cm.activity <> r}
+          | otherwise                   = cm
+
+-- | Dutch *Spaarpotjes* parity (Step SET-4 §5.2): compares the total
+-- balance of every 'Savings' account against the total 'available' of
+-- every category in @groupId@ (the user's own @"Savings Goals"@
+-- category group, resolved by the caller — 'Domain.Budget' has no
+-- opinion on which group that is). Returns
+-- @(accountsTotal, categoriesTotal, delta)@ so 'Api.View.Budget' can
+-- show either a clean "✓" when @delta == zeroCents@, or the exact
+-- mismatch to transfer otherwise, without recomputing any of the three
+-- itself.
+savingsGroupParity :: [Account] -> [Transaction] -> CategoryGroupId -> [Category] -> MonthlyBudget -> (Cents, Cents, Cents)
+savingsGroupParity accounts txs groupId categories mb = (accountsTotal, categoriesTotal, delta)
+  where
+    accountsTotal = mconcat [accountBalance a.id txs | a <- accounts, a.accountType == Savings]
+    groupCategoryIds = Set.fromList [c.id | c <- categories, c.groupId == groupId]
+    categoriesTotal = mconcat [available cm | cm <- mb.categoryMonths, Set.member cm.categoryId groupCategoryIds]
+    delta = accountsTotal <> negateCents categoriesTotal
 
 -- | One month's rollover-folded budget state: every tracked category's
 -- 'CategoryMonth' (after applying the carry it actually received from

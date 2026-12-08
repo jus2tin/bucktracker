@@ -131,6 +131,17 @@ spec = do
     it "rejects a 20-digit year that would wrap Int64, instead of silently accepting a wrapped month (AUDIT-20)" $
       parseYearMonth "18446744073709553642-05" `shouldBe` Nothing
 
+  describe "AccountType (Step SET-4: CreditCard)" $ do
+    it "accountTypeFromText . accountTypeToText round-trips every AccountType" $
+      property $ \ty -> accountTypeFromText (accountTypeToText ty) == Just ty
+
+    it "CreditCard round-trips through its canonical \"credit_card\" text" $ do
+      accountTypeToText CreditCard `shouldBe` "credit_card"
+      accountTypeFromText "credit_card" `shouldBe` Just CreditCard
+
+    it "CreditCard is on-budget" $
+      isOnBudgetType CreditCard `shouldBe` True
+
   describe "toggleCleared" $ do
     it "is its own inverse" $
       property $ \s -> toggleCleared (toggleCleared s) == s

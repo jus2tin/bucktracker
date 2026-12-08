@@ -322,6 +322,7 @@ loadAndRenderBudget pool ym = withDbConn pool $ \conn -> do
           , locale = LocaleEnUs
           , goals = Map.empty
           , goalPlanTotal = zeroCents
+          , savingsParity = Nothing
           }
   pure (renderBS (budgetContent view))
 

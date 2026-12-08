@@ -396,6 +396,52 @@ spec = withTestApp $ do
       -- land on a tracking account.
       liftIO (countOccurrences "Investments" response `shouldBe` 5)
 
+  describe "Step SET-4: CreditCard accounts (credit-card payment envelopes)" $ do
+    it "accepts a categorized purchase on a CreditCard account, exactly like any other on-budget account" $ do
+      _ <- postHtmlForm "/accounts" [("name", "ICS Visa"), ("accountType", "credit_card")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      day <- liftIO today
+      response <- postHtmlForm "/transactions/spending" (singleLineSpending day "1" "1" "30.00")
+      liftIO (bodyContains "Groceries" response `shouldBe` True)
+      liftIO (bodyContains "-30.00" response `shouldBe` True)
+      -- the card's own balance, in the persistent Accounts Strip, is
+      -- now negative too — real on-budget spending, not tracked debt.
+      balanceResponse <- get "/accounts"
+      liftIO (bodyContains "-30.00" balanceResponse `shouldBe` True)
+
+    it "auto-creates a dedicated \"Credit Card Payments\" category, and reserves the cash-backed portion of a purchase into it" $ do
+      _ <- postHtmlForm "/accounts" [("name", "ICS Visa"), ("accountType", "credit_card")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      day <- liftIO today
+      let thisMonth = take 7 day -- "YYYY-MM-DD" -> "YYYY-MM"
+      _ <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "100.00"), ("assignMonth", thisMonth)]
+      _ <- postHtmlForm "/transactions/spending" (singleLineSpending day "1" "1" "30.00")
+      response <- get "/budget"
+      liftIO (bodyContains "Credit Card Payments" response `shouldBe` True)
+      -- Groceries: 100.00 assigned, minus the 30.00 purchase, minus the
+      -- 30.00 reservation into the payment category -- 40.00, never the
+      -- 70.00 it would show without the auto-reservation law at all.
+      liftIO (bodyContains "40.00" response `shouldBe` True)
+      liftIO (bodyContains "70.00" response `shouldBe` False)
+
+    it "settles the card via an ordinary Transfer from Checking, with no special handling needed" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/accounts" [("name", "ICS Visa"), ("accountType", "credit_card")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      day <- liftIO today
+      _ <- postHtmlForm "/transactions/spending" (singleLineSpending day "2" "1" "30.00")
+      response <-
+        postHtmlForm
+          "/transactions/transfer"
+          [("fromAccountId", "1"), ("toAccountId", "2"), ("date", day), ("amount", "30.00")]
+      liftIO (bodyContains "Transfer: ICS Visa" response `shouldBe` True)
+      liftIO (bodyContains "Transfer: Checking" response `shouldBe` True)
+      balanceResponse <- get "/accounts"
+      liftIO (bodyContains "0.00" balanceResponse `shouldBe` True) -- the card is back to zero after the payoff
+
   describe "POST /transactions/transfer" $ do
     it "creates both legs of a transfer and shows them in the register" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]

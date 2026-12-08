@@ -2,14 +2,15 @@ module Db.AccountSpec (spec) where
 
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import Data.Time (fromGregorian)
+import Data.List (find)
 import Db.Account (archiveAccount, archiveAccountIfClean, getAccount, insertAccount, listAccounts, unarchiveAccount)
-import Db.Category (insertCategory, insertCategoryGroup)
+import Db.Category (insertCategory, insertCategoryGroup, listCategoryGroups)
 import Db.Setup (expectRight, withTestDbConn)
 import Db.Transaction (insertInflow, insertSpending, reconcileAccount, setTransactionCleared)
 import Domain.Account (isArchived)
 import Domain.Error (DomainError (AccountHasNonZeroBalance, AccountHasUnreconciledTransactions, EmptyName))
 import Domain.Transaction (TransactionLine (TransactionLine))
-import Domain.Types (AccountType (Cash, Checking, Tracking), TransactionStatus (Uncleared), cents)
+import Domain.Types (AccountType (Cash, Checking, CreditCard, Tracking), TransactionStatus (Uncleared), cents)
 import Test.Hspec
 
 spec :: Spec
@@ -59,6 +60,31 @@ spec = around withTestDbConn $
       case maybeActive of
         Just active -> isArchived active `shouldBe` False
         Nothing -> expectationFailure "account disappeared after unarchiveAccount"
+
+    describe "insertAccount (Step SET-4 §5.1: CreditCard payment-category atomicity)" $ do
+      it "creates a CreditCard account with its own dedicated payment category, linked via paymentCategoryId" $ \conn -> do
+        acc <- insertAccount conn "ICS Visa" CreditCard "" >>= expectRight
+        acc.accountType `shouldBe` CreditCard
+        case acc.paymentCategoryId of
+          Nothing -> expectationFailure "a CreditCard account should get a paymentCategoryId"
+          Just _ -> pure ()
+        groups <- listCategoryGroups conn
+        case find ((== "Credit Card Payments") . (.name)) groups of
+          Nothing -> expectationFailure "insertAccount should have created the \"Credit Card Payments\" group"
+          Just _ -> pure ()
+        found <- getAccount conn acc.id
+        found `shouldBe` Just acc
+
+      it "reuses the same \"Credit Card Payments\" group for a second card, each with its own category" $ \conn -> do
+        acc1 <- insertAccount conn "ICS Visa" CreditCard "" >>= expectRight
+        acc2 <- insertAccount conn "Amex Flying Blue" CreditCard "" >>= expectRight
+        acc1.paymentCategoryId `shouldNotBe` acc2.paymentCategoryId
+        groups <- listCategoryGroups conn
+        length (filter ((== "Credit Card Payments") . (.name)) groups) `shouldBe` 1
+
+      it "never sets a paymentCategoryId for a non-CreditCard account" $ \conn -> do
+        acc <- insertAccount conn "Checking" Checking "" >>= expectRight
+        acc.paymentCategoryId `shouldBe` Nothing
 
     describe "archiveAccountIfClean (AUDIT-22)" $ do
       it "archives an account with no transactions at all" $ \conn -> do

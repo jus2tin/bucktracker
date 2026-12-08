@@ -5,13 +5,13 @@ import Data.List (find)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as Map
 import Data.Time (UTCTime (UTCTime), fromGregorian)
-import Domain.Account (mkAccount)
+import Domain.Account (Account, mkAccount, unsafeReconstructAccount)
 import Domain.Budget
-import Domain.Category (mkCategory, unsafeReconstructCategory)
+import Domain.Category (Category, mkCategory, unsafeReconstructCategory)
 import Domain.Error (DomainError (MoveRequiresDistinctCategories))
 import Domain.Gen
 import Domain.Settings (CategoryRolloverPolicy (..), OverspendPolicy (..), SurplusPolicy (..))
-import Domain.Transaction (Transaction, TransactionLine (..), mkSpendingTransaction, transactionAmount, unsafeReconstructTransaction)
+import Domain.Transaction (Transaction, TransactionLine (..), mkInflowTransaction, mkSpendingTransaction, transactionAmount, unsafeReconstructTransaction)
 import Domain.Types
 import Test.Hspec
 import Test.QuickCheck
@@ -408,6 +408,141 @@ spec = do
                 case planMoveMoney (MoveFromCategory srcCat.id) targetCat.id amt (worldBudget w) of
                   Left _ -> property False -- unreachable: srcCat and targetCat are distinct
                   Right plan -> property (worldBalances (applyPlan w plan))
+
+  describe "applyCreditCardReservations (Step SET-4 §5.1: credit-card auto-reservation)" $ do
+    it "fully reserves a cash-backed purchase: r = s, moved entirely out of C and into the payment category" $
+      case creditCardFixture (cents 10000) (cents 3000) of
+        Just (ccs, adjusted) -> do
+          available <$> findCm ccs.spendingCat.id adjusted `shouldBe` Just (cents 4000) -- 10000 - 3000 (purchase) - 3000 (reservation)
+          available <$> findCm ccs.paymentCat.id adjusted `shouldBe` Just (cents 3000)
+        Nothing -> expectationFailure "creditCardFixture should succeed for valid fixture input"
+
+    it "only reserves the cash-backed portion of an overspent purchase: r < s" $
+      case creditCardFixture (cents 2000) (cents 5000) of
+        Just (ccs, adjusted) -> do
+          available <$> findCm ccs.spendingCat.id adjusted `shouldBe` Just (cents (-5000)) -- (2000 - 5000) - 2000 reserved
+          available <$> findCm ccs.paymentCat.id adjusted `shouldBe` Just (cents 2000)
+        Nothing -> expectationFailure "creditCardFixture should succeed for valid fixture input"
+
+    it "reserves nothing at all when nothing was available before the purchase: r = 0" $
+      case creditCardFixture zeroCents (cents 1000) of
+        Just (ccs, adjusted) -> do
+          available <$> findCm ccs.spendingCat.id adjusted `shouldBe` Just (cents (-1000)) -- unmodified: just the purchase itself
+          available <$> findCm ccs.paymentCat.id adjusted `shouldBe` Just zeroCents
+        Nothing -> expectationFailure "creditCardFixture should succeed for valid fixture input"
+
+    it "is a zero-sum redistribution: Invariant 1 (budgetBalancesAccounts) still holds after it" $
+      forAll genCreditCardScenario $ \ccs ->
+        let txs = [ccs.purchaseTx]
+            assignments = [Assignment ccs.spendingCat.id ccs.month ccs.assignedAmt]
+            cms = [buildCategoryMonth ccs.accounts cid ccs.month zeroCents assignments txs | cid <- [ccs.spendingCat.id, ccs.paymentCat.id]]
+            rta = readyToAssign zeroCents ccs.accounts ccs.month assignments txs
+            adjusted = applyCreditCardReservations ccs.accounts txs cms
+        in budgetBalancesAccounts ccs.accounts adjusted rta txs
+
+    it "never reserves more than the purchase's own magnitude" $
+      forAll genCreditCardScenario $ \ccs ->
+        let txs = [ccs.purchaseTx]
+            assignments = [Assignment ccs.spendingCat.id ccs.month ccs.assignedAmt]
+            cms = [buildCategoryMonth ccs.accounts cid ccs.month zeroCents assignments txs | cid <- [ccs.spendingCat.id, ccs.paymentCat.id]]
+            adjusted = applyCreditCardReservations ccs.accounts txs cms
+        in property $ case (findCm ccs.paymentCat.id adjusted, findCm ccs.paymentCat.id cms) of
+             (Just afterCm, Just beforeCm) -> available afterCm <= available beforeCm <> ccs.purchaseAmt
+             _ -> False -- unreachable: the payment category is always in cms
+
+  describe "savingsGroupParity (Step SET-4 §5.2: Dutch Spaarpotjes parity)" $ do
+    it "reports an exact match when savings account balances equal the savings category group's available total" $
+      case (mkAccount (AccountId 1) "Spaarrekening" Savings "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Vakantie") of
+        (Right acc, Right cat) ->
+          let txs = [mkInflowTransaction (TransactionId 1) acc.id (fromGregorian 2026 1 1) "Opening" Cleared (cents 50000) Nothing]
+              cm = CategoryMonth cat.id january2026 (cents 50000) zeroCents zeroCents -- available = 50000
+              mb = MonthlyBudget january2026 [cm] zeroCents
+          in savingsGroupParity [acc] txs (CategoryGroupId 1) [cat] mb `shouldBe` (cents 50000, cents 50000, zeroCents)
+        _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
+
+    it "reports the exact mismatch when the accounts and the envelopes disagree" $
+      case (mkAccount (AccountId 1) "Spaarrekening" Savings "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Vakantie") of
+        (Right acc, Right cat) ->
+          let txs = [mkInflowTransaction (TransactionId 1) acc.id (fromGregorian 2026 1 1) "Opening" Cleared (cents 80000) Nothing]
+              cm = CategoryMonth cat.id january2026 (cents 50000) zeroCents zeroCents -- available = 50000, but the account holds 80000
+              mb = MonthlyBudget january2026 [cm] zeroCents
+          in savingsGroupParity [acc] txs (CategoryGroupId 1) [cat] mb `shouldBe` (cents 80000, cents 50000, cents 30000)
+        _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
+
+    it "ignores a non-Savings account and a category outside the given group" $
+      case ( mkAccount (AccountId 1) "Checking" Checking ""
+           , mkAccount (AccountId 2) "Spaarrekening" Savings ""
+           , mkCategory (CategoryId 1) (CategoryGroupId 1) "Vakantie"
+           , mkCategory (CategoryId 2) (CategoryGroupId 2) "Groceries"
+           ) of
+        (Right checking, Right savings, Right vakantie, Right groceries) ->
+          let txs =
+                [ mkInflowTransaction (TransactionId 1) checking.id (fromGregorian 2026 1 1) "Salary" Cleared (cents 999900) Nothing
+                , mkInflowTransaction (TransactionId 2) savings.id (fromGregorian 2026 1 1) "Opening" Cleared (cents 5000) Nothing
+                ]
+              cmVakantie = CategoryMonth vakantie.id january2026 (cents 5000) zeroCents zeroCents
+              cmGroceries = CategoryMonth groceries.id january2026 (cents 999900) zeroCents zeroCents
+              mb = MonthlyBudget january2026 [cmVakantie, cmGroceries] zeroCents
+          in savingsGroupParity [checking, savings] txs (CategoryGroupId 1) [vakantie, groceries] mb `shouldBe` (cents 5000, cents 5000, zeroCents)
+        _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
+
+-- | A minimal, concrete Step SET-4 §5.1 scenario: one 'Checking'
+-- account, one 'CreditCard' account linked to its own dedicated
+-- payment category, and a single purchase against an ordinary spending
+-- category — used by both the concrete @r = s@\/@r \< s@\/@r = 0@
+-- assertions above (via 'creditCardFixture') and 'genCreditCardScenario'
+-- below.
+data CreditCardScenario = CreditCardScenario
+  { accounts    :: [Account]
+  , spendingCat :: Category
+  , paymentCat  :: Category
+  , month       :: YearMonth
+  , assignedAmt :: Cents
+  , purchaseAmt :: Cents -- ^ always > 0; the purchase itself is -purchaseAmt
+  , purchaseTx  :: Transaction
+  } deriving stock (Show)
+
+-- | Builds a 'CreditCardScenario' with @assignedAmt@ assigned to the
+-- spending category (hence also its @available@ before the purchase,
+-- since it starts with no other activity) and a @purchaseAmt@-sized
+-- card purchase against it, then returns both it and the already-
+-- 'applyCreditCardReservations'-adjusted 'CategoryMonth' list — 'Nothing'
+-- only on the unreachable 'mkAccount'\/'mkCategory' failure branch
+-- (every name here is a fixed, valid literal).
+creditCardFixture :: Cents -> Cents -> Maybe (CreditCardScenario, [CategoryMonth])
+creditCardFixture assignedAmt purchaseAmt =
+  case (mkAccount (AccountId 1) "Checking" Checking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment") of
+    (Right checking, Right groceries, Right payment) ->
+      let card = unsafeReconstructAccount (AccountId 2) "ICS Visa" CreditCard Nothing Nothing Nothing (Just payment.id)
+          accounts' = [checking, card]
+          line = TransactionLine groceries.id (negateCents purchaseAmt) :| []
+          tx = mkSpendingTransaction (TransactionId 1) card.id (fromGregorian 2026 6 15) "Bol.com" Cleared line Nothing
+          assignments = [Assignment groceries.id january2026With6 assignedAmt]
+          month' = january2026With6
+          cms = [buildCategoryMonth accounts' cid month' zeroCents assignments [tx] | cid <- [groceries.id, payment.id]]
+          ccs = CreditCardScenario accounts' groceries payment month' assignedAmt purchaseAmt tx
+      in Just (ccs, applyCreditCardReservations accounts' [tx] cms)
+    _ -> Nothing
+  where
+    january2026With6 = fromRight january2026With6 (mkYearMonth 2026 6)
+
+-- | Finds a category's 'CategoryMonth' by id in an already-built list
+-- — a plain lookup, not a law under test, so it's kept total the same
+-- "recurse on the unreachable branch" way as this file's other fixtures
+-- rather than worth its own property.
+findCm :: CategoryId -> [CategoryMonth] -> Maybe CategoryMonth
+findCm cid = find ((== cid) . (.categoryId))
+
+-- | Like 'creditCardFixture', but with QuickCheck-generated amounts —
+-- the @r = s@\/@r \< s@\/@r = 0@ cases above are all reachable from a
+-- wide enough range on both axes.
+genCreditCardScenario :: Gen CreditCardScenario
+genCreditCardScenario = do
+  assignedAmt <- cents <$> choose (0, 100000)
+  purchaseAmt <- cents <$> choose (1, 100000)
+  case creditCardFixture assignedAmt purchaseAmt of
+    Just (ccs, _) -> pure ccs
+    Nothing       -> genCreditCardScenario -- unreachable: every name in creditCardFixture is a fixed, valid literal
 
 -- | The 'MonthlyBudget' a 'World' already represents, re-derived the
 -- same way 'budgetBalancesAccounts'' own test above does — the exact
