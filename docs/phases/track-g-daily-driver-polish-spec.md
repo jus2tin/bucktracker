@@ -157,8 +157,8 @@ CREATE TABLE payee_rules (
 - [x] `/transactions` supports global payee/category/account/status/date/amount filtering + pagination and preserves filter context across every mutation.
 - [x] `migrations/0008_payee_rules.sql` applies cleanly; `/import/preview` applies deterministic active payee rules without overriding archived/IBAN safety checks.
 - [x] `/budget` one-click Copy Previous & Cover Overspent run inside `withImmediateTransactionE` and uphold Invariant 1 under QuickCheck.
-- [ ] Configurable CSV & YNAB CSV imports produce `ParsedStatement` cleanly; `/export/ledger.csv` neutralizes formula-injection cells (`=CMD|...`); `/export/ledger.json` validates against round-trip structure tests.
-- [ ] Zero SQLite imports in `Api.*` / `Domain.*`, zero `-Werror` warnings, and zero HLint warnings.
+- [x] Configurable CSV & YNAB CSV imports produce `ParsedStatement` cleanly; `/export/ledger.csv` neutralizes formula-injection cells (`=CMD|...`); `/export/ledger.json` validates against round-trip structure tests.
+- [x] Zero SQLite imports in `Api.*` / `Domain.*`, zero `-Werror` warnings, and zero HLint warnings.
 
 ### 6.1 Concrete Pre-Committed Assertions & Mutation Spot-Checks (Mandatory per Step)
 
