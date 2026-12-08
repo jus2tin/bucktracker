@@ -389,6 +389,115 @@ spec = withTestApp $ do
       liftIO (bodyContains "Funded 1 recurring categories." response `shouldBe` True)
       liftIO (bodyContains "15.00" response `shouldBe` True)
 
+  describe "Category goals (Track Settings Step SET-3)" $ do
+    it "POST /budget/categories/1/goal sets a monthly_funding goal, shown as a shortfall pill" $ do
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", "2026-01")]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("returnMonth", "2026-01")]
+      response <-
+        postHtmlForm
+          "/budget/categories/1/goal"
+          [("formGoalKind", "monthly_funding"), ("formGoalTarget", "400.00"), ("returnMonth", "2026-01")]
+      liftIO (bodyContains "400.00" response `shouldBe` True)
+
+    it "the shortfall pill clears to 'On track' once the category is assigned enough to meet the goal" $ do
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", "2026-01")]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("returnMonth", "2026-01")]
+      _ <-
+        postHtmlForm
+          "/budget/categories/1/goal"
+          [("formGoalKind", "monthly_funding"), ("formGoalTarget", "400.00"), ("returnMonth", "2026-01")]
+      response <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "400.00"), ("assignMonth", "2026-01")]
+      liftIO (bodyContains "On track" response `shouldBe` True)
+
+    it "an empty formGoalKind clears an existing goal outright" $ do
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", "2026-01")]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("returnMonth", "2026-01")]
+      _ <-
+        postHtmlForm
+          "/budget/categories/1/goal"
+          [("formGoalKind", "monthly_funding"), ("formGoalTarget", "400.00"), ("returnMonth", "2026-01")]
+      response <- postHtmlForm "/budget/categories/1/goal" [("formGoalKind", ""), ("formGoalTarget", ""), ("returnMonth", "2026-01")]
+      liftIO (bodyContains "400.00" response `shouldBe` False)
+      liftIO (bodyContains "On track" response `shouldBe` False)
+
+    it "rejects an unknown goal kind with a friendly error banner, without writing anything" $ do
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", "2026-01")]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("returnMonth", "2026-01")]
+      response <-
+        postHtmlForm
+          "/budget/categories/1/goal"
+          [("formGoalKind", "weekly_funding"), ("formGoalTarget", "400.00"), ("returnMonth", "2026-01")]
+      liftIO (bodyContains "Invalid goal kind." response `shouldBe` True)
+
+    it "rejects an invalid amount with a friendly error banner, without writing anything" $ do
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", "2026-01")]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("returnMonth", "2026-01")]
+      response <-
+        postHtmlForm
+          "/budget/categories/1/goal"
+          [("formGoalKind", "monthly_funding"), ("formGoalTarget", "not a number"), ("returnMonth", "2026-01")]
+      liftIO (bodyContains "Invalid amount." response `shouldBe` True)
+
+    it "rejects target_by_month with a missing target month, without writing anything" $ do
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", "2026-01")]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("returnMonth", "2026-01")]
+      response <-
+        postHtmlForm
+          "/budget/categories/1/goal"
+          [("formGoalKind", "target_by_month"), ("formGoalTarget", "400.00"), ("returnMonth", "2026-01")]
+      liftIO
+        ( bodyContains
+            "Target month must be set for a target-by-month goal, and absent for any other goal kind."
+            response
+            `shouldBe` True
+        )
+
+    it "SET3-01: switching a saved target_by_month goal to monthly_funding succeeds despite stale formGoalYear/formGoalMonth still being submitted (as the popover does)" $ do
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", "2026-01")]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("returnMonth", "2026-01")]
+      _ <-
+        postHtmlForm
+          "/budget/categories/1/goal"
+          [ ("formGoalKind", "target_by_month")
+          , ("formGoalTarget", "600.00")
+          , ("formGoalYear", "2026")
+          , ("formGoalMonth", "6")
+          , ("returnMonth", "2026-01")
+          ]
+      response <-
+        postHtmlForm
+          "/budget/categories/1/goal"
+          [ ("formGoalKind", "monthly_funding")
+          , ("formGoalTarget", "400.00")
+          , ("formGoalYear", "2026") -- stale, left over from the target_by_month save above
+          , ("formGoalMonth", "6") -- stale, left over from the target_by_month save above
+          , ("returnMonth", "2026-01")
+          ]
+      liftIO
+        ( bodyContains
+            "Target month must be set for a target-by-month goal, and absent for any other goal kind."
+            response
+            `shouldBe` False
+        )
+      liftIO (bodyContains "400.00" response `shouldBe` True)
+
+    it "POST /budget/fund-underfunded funds every goal-carrying category's shortfall this month" $ do
+      month <- liftIO thisMonth
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", month)]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("returnMonth", month)]
+      _ <-
+        postHtmlForm
+          "/budget/categories/1/goal"
+          [("formGoalKind", "monthly_funding"), ("formGoalTarget", "400.00"), ("returnMonth", month)]
+      response <- postHtmlForm "/budget/fund-underfunded" [("returnMonth", month)]
+      liftIO (bodyContains "Funded 1 underfunded goals." response `shouldBe` True)
+      liftIO (bodyContains "400.00" response `shouldBe` True)
+
+    it "POST /budget/fund-underfunded is a harmless no-op when nothing carries a goal" $ do
+      month <- liftIO thisMonth
+      response <- postHtmlForm "/budget/fund-underfunded" [("returnMonth", month)]
+      liftIO (bodyContains "Funded 0 underfunded goals." response `shouldBe` True)
+
   describe "Cover Overspent from Ready to Assign (Track G Step G-3)" $ do
     it "is a harmless no-op when nothing is overspent" $ do
       month <- liftIO thisMonth

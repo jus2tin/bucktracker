@@ -58,7 +58,7 @@ import Domain.Report
   )
 import Domain.Settings (NumberLocale (LocaleEnUs))
 import Domain.Transaction (Transaction)
-import Domain.Types (ImportHash (ImportHash), YearMonth, centsValue)
+import Domain.Types (ImportHash (ImportHash), YearMonth, centsValue, zeroCents)
 import Lucid (renderBS)
 import Network.HTTP.Types (statusCode)
 import Network.Wai (Application, Request, requestHeaderHost, requestHeaders)
@@ -320,6 +320,8 @@ loadAndRenderBudget pool ym = withDbConn pool $ \conn -> do
           , rta = viewedBudget.readyToAssign
           , carriedDebt = carriedDebtTotal viewedBudget
           , locale = LocaleEnUs
+          , goals = Map.empty
+          , goalPlanTotal = zeroCents
           }
   pure (renderBS (budgetContent view))
 

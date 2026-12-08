@@ -31,6 +31,7 @@ data-files:
     migrations/0008_payee_rules.sql
     migrations/0009_user_settings.sql
     migrations/0010_category_rollover_policies.sql
+    migrations/0011_category_goals.sql
     static/app.min.css
     static/pico.min.css
     static/alpine-csp.min.js
@@ -95,6 +96,7 @@ library
       Db.Export
       Db.Field
       Db.Forecast
+      Db.Goal
       Db.Handle
       Db.Import
       Db.Migrations
@@ -117,6 +119,7 @@ library
       Domain.Category
       Domain.Error
       Domain.Export
+      Domain.Goal
       Domain.Id
       Domain.Import
       Domain.Import.AbnTab
@@ -258,6 +261,7 @@ test-suite bucktracker-test
       Db.CategorySpec
       Db.FieldSpec
       Db.ForecastSpec
+      Db.GoalSpec
       Db.ImportSpec
       Db.MigrationsSpec
       Db.PayeeRuleSpec
@@ -275,6 +279,7 @@ test-suite bucktracker-test
       Domain.CategorySpec
       Domain.ExportSpec
       Domain.Gen
+      Domain.GoalSpec
       Domain.IdSpec
       Domain.ImportSpec
       Domain.PayeeRuleSpec
