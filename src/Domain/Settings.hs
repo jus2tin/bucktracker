@@ -39,6 +39,7 @@ module Domain.Settings
   , surplusPolicyTag
   , surplusPolicyCap
   , mkSurplusPolicy
+  , CategoryRolloverPolicy (..)
 
     -- * The settings record itself
   , UserSettings (..)
@@ -192,6 +193,16 @@ mkSurplusPolicy tag mCap = case (tag, mCap) of
     | cap >= zeroCents -> Right (CapCarryAt cap)
     | otherwise -> Left SurplusCapMustBeNonNegative
   _ -> Left InvalidSurplusPolicy
+
+-- | The resolved rollover policy for one category in one month — the
+-- pair 'Domain.Budget.rolloverCategoryMonthWith' actually pattern-matches
+-- on, after 'Domain.Budget.effectivePolicy' has already fallen back from
+-- a category's own override to these 'UserSettings' defaults (Step
+-- SET-2, docs/phases/track-settings-and-budget-algebra-spec.md §3.1).
+data CategoryRolloverPolicy = CategoryRolloverPolicy
+  { overspend :: OverspendPolicy
+  , surplus   :: SurplusPolicy
+  } deriving stock (Eq, Show)
 
 -- * The settings record
 

@@ -42,7 +42,7 @@ import Db.Import (CommitAction (CommitInflow), CommitRowInput (..), classifyDupl
 import Db.Pool (closePool, createPool)
 import Db.Transaction (countAllTransactions)
 import Domain.Account (Account, isOnBudget)
-import Domain.Budget (MonthlyBudget (..), available, budgetFor, rolloverMonths)
+import Domain.Budget (MonthlyBudget (..), available, budgetFor, carriedDebtTotal, rolloverMonths)
 import Domain.Import (DuplicateStatus (ExactDuplicate, NewEntry, PossibleDuplicate), ImportParseError, ImportedRow (..), ParsedStatement (..))
 import Domain.Import.AbnTab (parseAbnTab)
 import Domain.Import.Camt053 (parseCamt053)
@@ -318,6 +318,7 @@ loadAndRenderBudget pool ym = withDbConn pool $ \conn -> do
           , categories = categories
           , categoryMonths = viewedBudget.categoryMonths
           , rta = viewedBudget.readyToAssign
+          , carriedDebt = carriedDebtTotal viewedBudget
           , locale = LocaleEnUs
           }
   pure (renderBS (budgetContent view))

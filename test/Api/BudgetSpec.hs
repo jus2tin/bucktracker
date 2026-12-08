@@ -293,6 +293,62 @@ spec = withTestApp $ do
       response <- postHtmlForm "/budget/categories/1/archive" [("returnMonth", month)]
       liftIO (bodyContains "non-zero balance" response `shouldBe` True)
 
+  describe "Category rollover policy override (Track Settings SET-2)" $ do
+    it "CarryCategoryDebt (\"Red Arrow Right\") carries a negative balance into next month and surfaces the amber carried-debt pill" $ do
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", "2026-01")]
+      _ <-
+        postHtmlForm
+          "/budget/categories"
+          [("newCategoryName", "Freelance Reimbursements"), ("newCategoryGroupId", "1"), ("returnMonth", "2026-01")]
+      _ <-
+        postHtmlForm
+          "/budget/categories/1/policy"
+          [("policyOverspend", "carry_category_debt"), ("policySurplus", ""), ("policySurplusCap", ""), ("returnMonth", "2026-01")]
+      _ <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "-120.00"), ("assignMonth", "2026-01")]
+      response <- get "/budget?month=2026-02"
+      liftIO (bodyContains "120.00 pending reimbursement debt carried" response `shouldBe` True)
+      liftIO (bodyContains "-120.00" response `shouldBe` True)
+
+    it "without an override, the same negative balance resets to zero instead (no carried-debt pill)" $ do
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", "2026-01")]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("returnMonth", "2026-01")]
+      _ <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "-120.00"), ("assignMonth", "2026-01")]
+      response <- get "/budget?month=2026-02"
+      liftIO (bodyContains "pending reimbursement debt carried" response `shouldBe` False)
+
+    it "CapCarryAt carries only up to the cap into next month, sweeping the rest back to Ready to Assign" $ do
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", "2026-01")]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("returnMonth", "2026-01")]
+      _ <-
+        postHtmlForm
+          "/budget/categories/1/policy"
+          [("policyOverspend", ""), ("policySurplus", "cap_carry_at"), ("policySurplusCap", "50.00"), ("returnMonth", "2026-01")]
+      _ <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "120.00"), ("assignMonth", "2026-01")]
+      response <- get "/budget?month=2026-02"
+      -- Carries exactly the cap (50.00), not the full 120.00 surplus —
+      -- the rest sweeps back to Ready to Assign instead (the net Ready
+      -- to Assign figure also reflects this month's own un-inflowed
+      -- assignment, so it's not asserted on directly here).
+      liftIO (bodyContains "50.00" response `shouldBe` True)
+
+    it "rejects an unknown overspend override tag with a friendly error banner, without writing anything" $ do
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", "2026-01")]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("returnMonth", "2026-01")]
+      response <-
+        postHtmlForm
+          "/budget/categories/1/policy"
+          [("policyOverspend", "nonsense"), ("policySurplus", ""), ("policySurplusCap", ""), ("returnMonth", "2026-01")]
+      liftIO (bodyContains "Invalid overspend policy" response `shouldBe` True)
+
+    it "rejects a negative surplus cap with a friendly error banner, without writing anything" $ do
+      _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", "2026-01")]
+      _ <- postHtmlForm "/budget/categories" [("newCategoryName", "Groceries"), ("newCategoryGroupId", "1"), ("returnMonth", "2026-01")]
+      response <-
+        postHtmlForm
+          "/budget/categories/1/policy"
+          [("policyOverspend", ""), ("policySurplus", "cap_carry_at"), ("policySurplusCap", "-50.00"), ("returnMonth", "2026-01")]
+      liftIO (bodyContains "Surplus cap must not be negative" response `shouldBe` True)
+
   describe "the payday allocation loop (Track UX Step UX-3)" $ do
     it "POST /budget/copy-previous copies a positive previous-month assignment forward into this month" $ do
       _ <- postHtmlForm "/budget/groups" [("groupName", "Everyday Expenses"), ("returnMonth", "2026-01")]

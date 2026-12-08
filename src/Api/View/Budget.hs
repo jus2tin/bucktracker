@@ -29,6 +29,7 @@ import Api.Html
   , hxPostForm_
   , hxSwap_
   , hxTarget_
+  , inputmode_
   , popover_
   , popovertarget_
   , successBanner
@@ -51,7 +52,13 @@ import Domain.Category
   , isArchivedCategory
   , isArchivedGroup
   )
-import Domain.Settings (NumberLocale, formatMoney)
+import Domain.Settings
+  ( NumberLocale
+  , SurplusPolicy (CapCarryAt)
+  , formatMoney
+  , overspendPolicyToText
+  , surplusPolicyTag
+  )
 import Domain.Types (Cents, CategoryGroupId, CategoryId, YearMonth, negateCents, yearMonthToText, zeroCents)
 
 -- | 'budgetContent''s 9 arguments, bundled (MOD-3b) so its own call
@@ -66,6 +73,7 @@ data BudgetPageView = BudgetPageView
   , categories     :: [Category]
   , categoryMonths :: [CategoryMonth]
   , rta            :: Cents
+  , carriedDebt    :: Cents
   , locale         :: NumberLocale
   }
 
@@ -88,7 +96,7 @@ budgetContent BudgetPageView {..} = div_ [id_ "budget-content"] $ do
   errorBanner err
   successBanner successMsg
   monthNav "/budget" ym
-  rtaBar locale csrf ym rta
+  rtaBar locale csrf ym rta carriedDebt
   manageCategoriesDrawer csrf ym groups categories
   budgetTable locale csrf ym groups categories categoryMonths rta
 
@@ -101,17 +109,20 @@ budgetContent BudgetPageView {..} = div_ [id_ "budget-content"] $ do
 -- empty category, can both use either button just as well), but
 -- withheld when overassigned, where the only sensible next step is
 -- reducing an assignment, not adding another one.
-rtaBar :: NumberLocale -> CsrfToken -> YearMonth -> Cents -> Html ()
-rtaBar locale csrf ym rta
+rtaBar :: NumberLocale -> CsrfToken -> YearMonth -> Cents -> Cents -> Html ()
+rtaBar locale csrf ym rta carriedDebt
   | rta > zeroCents = section_ [class_ "rta-bar rta-positive", role_ "status"] $ do
       p_ [class_ "rta-bar-label"] (toHtml ("Ready to Assign: " <> formatMoney locale rta))
+      carriedDebtBanner locale carriedDebt
       payActions
   | rta == zeroCents = section_ [class_ "rta-bar rta-zero", role_ "status"] $ do
       p_ [class_ "rta-bar-label"] (toHtml ("All money assigned — Ready to Assign: " <> formatMoney locale rta <> " ✓"))
+      carriedDebtBanner locale carriedDebt
       payActions
   | otherwise = section_ [class_ "rta-bar rta-overassigned", role_ "alert"] $ do
       p_ [class_ "rta-bar-label"]
         (toHtml ("Overassigned by " <> formatMoney locale (negateCents rta) <> " — reduce category assignments"))
+      carriedDebtBanner locale carriedDebt
       coverOverspentActions
   where
     payActions = div_ [class_ "rta-actions"] $ do
@@ -120,6 +131,18 @@ rtaBar locale csrf ym rta
       fundRecurringForm csrf ym
       coverOverspentActions
     coverOverspentActions = div_ [class_ "rta-actions"] (coverOverspentForm csrf ym)
+
+-- | Step SET-2's cash-backing safety guard (§3.1, 'Domain.Budget.carriedDebtTotal'):
+-- surfaced as a subtle amber pill, never silently folded into the plain
+-- Ready to Assign figure above it, so a category carrying debt forward
+-- under 'Domain.Settings.CarryCategoryDebt' ("Red Arrow Right") stays
+-- visible even when it's offset by positive @available@ elsewhere.
+-- Omitted entirely when nothing is being carried.
+carriedDebtBanner :: NumberLocale -> Cents -> Html ()
+carriedDebtBanner locale carriedDebt
+  | carriedDebt < zeroCents =
+      p_ [class_ "banner warning"] (toHtml (formatMoney locale (negateCents carriedDebt) <> " pending reimbursement debt carried"))
+  | otherwise = mempty
 
 copyPreviousForm :: CsrfToken -> YearMonth -> Html ()
 copyPreviousForm csrf ym =
@@ -382,6 +405,7 @@ categoryRowActions csrf ym categories cid = case find ((== cid) . (.id)) categor
     | isArchivedCategory cat -> mempty
     | otherwise -> div_ [class_ "row-actions"] $ do
         renameCategoryToggle csrf ym cat
+        categoryPolicyToggle csrf ym cat
         reorderCategoryButton csrf ym cid MoveUp "↑"
         reorderCategoryButton csrf ym cid MoveDown "↓"
         archiveCategoryButton csrf ym cid
@@ -397,6 +421,49 @@ renameCategoryToggle csrf ym cat = do
       button_ [type_ "submit", class_ "btn-sm"] "Save"
   where
     popoverId = "rename-cat-" <> categoryIdText cat.id
+
+-- | Edits @cat@'s own Step SET-2 rollover policy override (empty select
+-- values mean "no override — use the user's default", see
+-- 'Api.Budget.parseOverspendOverride'\/'parseSurplusOverride') — same
+-- popover shape as 'renameCategoryToggle', posting to
+-- @\/budget\/categories\/:id\/policy@ instead.
+categoryPolicyToggle :: CsrfToken -> YearMonth -> Category -> Html ()
+categoryPolicyToggle csrf ym cat = do
+  button_ [type_ "button", class_ "secondary outline btn-sm", popovertarget_ popoverId] "Rollover"
+  div_ [id_ popoverId, popover_ "auto", class_ "rename-popover"] $ do
+    let routePath = "/budget/categories/" <> categoryIdText cat.id <> "/policy"
+    hxPostForm_ csrf routePath "#budget-content" $ do
+      input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
+      label_ $ do
+        "When overspent "
+        select_ [name_ "policyOverspend"] $ do
+          overspendOption "" "Use default"
+          overspendOption "strict_rta_reset" "Strict reset"
+          overspendOption "carry_category_debt" "Carry debt (Red Arrow)"
+      label_ $ do
+        "Surplus handling "
+        select_ [name_ "policySurplus"] $ do
+          surplusOption "" "Use default"
+          surplusOption "keep_in_category" "Keep in category"
+          surplusOption "sweep_to_rta" "Sweep to Ready to Assign"
+          surplusOption "cap_carry_at" "Cap carry at amount below"
+      label_ $ do
+        "Surplus cap (only used for \"Cap carry at\") "
+        input_ [type_ "text", name_ "policySurplusCap", inputmode_ "decimal", value_ capText]
+      button_ [type_ "submit", class_ "btn-sm"] "Save"
+  where
+    popoverId = "policy-cat-" <> categoryIdText cat.id
+    currentOverspendTag = maybe "" overspendPolicyToText cat.overspendOverride
+    overspendOption v lbl
+      | v == currentOverspendTag = option_ [value_ v, selected_ ""] lbl
+      | otherwise = option_ [value_ v] lbl
+    currentSurplusTag = maybe "" surplusPolicyTag cat.surplusOverride
+    surplusOption v lbl
+      | v == currentSurplusTag = option_ [value_ v, selected_ ""] lbl
+      | otherwise = option_ [value_ v] lbl
+    capText = case cat.surplusOverride of
+      Just (CapCarryAt c) -> centsToEuroText c
+      _ -> ""
 
 reorderCategoryButton :: CsrfToken -> YearMonth -> CategoryId -> ReorderDirection -> Text -> Html ()
 reorderCategoryButton csrf ym cid dir label =

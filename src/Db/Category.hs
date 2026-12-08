@@ -19,11 +19,13 @@ module Db.Category
   , unarchiveCategory
   , renameCategory
   , reorderCategory
+  , setCategoryRolloverPolicy
   , loadCategoriesSnapshot
   ) where
 
 import Control.Monad.Except (throwError)
 import Control.Monad.IO.Class (liftIO)
+import Data.Int (Int64)
 import Data.List (findIndex)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
@@ -53,14 +55,36 @@ import Domain.Category
   , unsafeReconstructCategoryGroup
   )
 import Domain.Error (DomainError (..))
-import Domain.Types (CategoryGroupId (..), CategoryId (..))
+import Domain.Settings (OverspendPolicy, SurplusPolicy, mkSurplusPolicy, surplusPolicyCap, surplusPolicyTag)
+import Domain.Types (CategoryGroupId (..), CategoryId (..), cents)
 import Domain.Validation (nonEmptyName)
 
 instance FromRow CategoryGroup where
   fromRow = unsafeReconstructCategoryGroup <$> field <*> field <*> field <*> field
 
 instance FromRow Category where
-  fromRow = unsafeReconstructCategory <$> field <*> field <*> field <*> field <*> field
+  fromRow = do
+    cid <- field
+    gid <- field
+    name <- field
+    archivedAt <- field
+    sortOrder <- field
+    overspendOverride <- field
+    surplusTag <- field
+    unsafeReconstructCategory cid gid name archivedAt sortOrder overspendOverride
+      . resolveSurplusOverride surplusTag
+      <$> field
+
+-- | Assembles a category's own 'SurplusPolicy' override from its raw
+-- @(surplus_policy, surplus_cap_cents)@ column pair, re-validating via
+-- 'mkSurplusPolicy' on the way back out of storage (same defense-in-
+-- depth stance as 'Db.Settings.assembleUserSettings'): a @NULL@ tag
+-- means no override at all, and a tag/cap pair migration
+-- @0010_category_rollover_policies.sql@'s own trigger already rules out
+-- falls back to "no override" rather than failing the whole row read.
+resolveSurplusOverride :: Maybe Text -> Maybe Int64 -> Maybe SurplusPolicy
+resolveSurplusOverride Nothing _ = Nothing
+resolveSurplusOverride (Just tag) mCapRaw = either (const Nothing) Just (mkSurplusPolicy tag (cents <$> mCapRaw))
 
 -- | The 'sortOrder' a freshly-inserted 'CategoryGroup' gets: one more
 -- than the current max among every group (archived or not — an
@@ -189,17 +213,21 @@ insertCategory dbConn gid name = case nonEmptyName "category" name of
           "INSERT INTO categories (group_id, name, archived_at, sort_order) VALUES (?, ?, NULL, ?)"
           (gid, validName, sortOrder)
         rowId <- lastInsertRowId conn
-        pure (unsafeReconstructCategory (CategoryId rowId) gid validName Nothing sortOrder)
+        pure (unsafeReconstructCategory (CategoryId rowId) gid validName Nothing sortOrder Nothing Nothing)
 
 listCategories :: DbConn -> IO [Category]
 listCategories dbConn =
-  query_ (unwrapDbConn dbConn) "SELECT id, group_id, name, archived_at, sort_order FROM categories ORDER BY sort_order, id"
+  query_
+    (unwrapDbConn dbConn)
+    "SELECT id, group_id, name, archived_at, sort_order, overspend_policy, surplus_policy, surplus_cap_cents \
+      \FROM categories ORDER BY sort_order, id"
 
 listCategoriesInGroup :: DbConn -> CategoryGroupId -> IO [Category]
 listCategoriesInGroup dbConn gid =
   query
     (unwrapDbConn dbConn)
-    "SELECT id, group_id, name, archived_at, sort_order FROM categories WHERE group_id = ? ORDER BY sort_order, id"
+    "SELECT id, group_id, name, archived_at, sort_order, overspend_policy, surplus_policy, surplus_cap_cents \
+      \FROM categories WHERE group_id = ? ORDER BY sort_order, id"
     (Only gid)
 
 -- | Idempotent (@AND archived_at IS NULL@) — see 'Db.Account.archiveAccount'.
@@ -214,6 +242,21 @@ renameCategory dbConn cid name = case nonEmptyName "category" name of
   Right validName -> do
     execute (unwrapDbConn dbConn) "UPDATE categories SET name = ? WHERE id = ?" (validName, cid)
     pure (Right ())
+
+-- | Sets (or clears, with both arguments 'Nothing') @cid@'s own Step
+-- SET-2 rollover policy override — both arguments are already fully
+-- validated by the time this is called ('Api.Budget.categoryPolicyHandler'
+-- resolves each via 'Domain.Settings.mkSurplusPolicy'\/
+-- 'Domain.Settings.overspendPolicyFromText' first), so this is a plain
+-- write, same as 'renameCategory' once its own name validation is out
+-- of the way. A no-op on an unknown id, consistent with every other
+-- single-row update in this module.
+setCategoryRolloverPolicy :: DbConn -> CategoryId -> Maybe OverspendPolicy -> Maybe SurplusPolicy -> IO ()
+setCategoryRolloverPolicy dbConn cid overspendOverride surplusOverride =
+  execute
+    (unwrapDbConn dbConn)
+    "UPDATE categories SET overspend_policy = ?, surplus_policy = ?, surplus_cap_cents = ? WHERE id = ?"
+    (overspendOverride, surplusPolicyTag <$> surplusOverride, surplusOverride >>= surplusPolicyCap, cid)
 
 -- | Swaps @sort_order@ between @cid@ and its nearest *active* sibling
 -- *within the same group* in @dir@'s direction — see

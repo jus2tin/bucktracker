@@ -362,4 +362,4 @@ spec = do
 -- 'Domain.Category.unsafeReconstructCategory' the same way 'archivedCopy'
 -- does for 'RecurringRule'.
 archivedCat :: Category -> Category
-archivedCat cat = unsafeReconstructCategory cat.id cat.groupId cat.name (Just someUtcTime) cat.sortOrder
+archivedCat cat = unsafeReconstructCategory cat.id cat.groupId cat.name (Just someUtcTime) cat.sortOrder cat.overspendOverride cat.surplusOverride

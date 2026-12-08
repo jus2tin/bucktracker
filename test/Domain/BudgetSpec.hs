@@ -1,5 +1,6 @@
 module Domain.BudgetSpec (spec) where
 
+import Data.Either (fromRight)
 import Data.List (find)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as Map
@@ -9,10 +10,18 @@ import Domain.Budget
 import Domain.Category (mkCategory, unsafeReconstructCategory)
 import Domain.Error (DomainError (MoveRequiresDistinctCategories))
 import Domain.Gen
+import Domain.Settings (CategoryRolloverPolicy (..), OverspendPolicy (..), SurplusPolicy (..))
 import Domain.Transaction (Transaction, TransactionLine (..), mkSpendingTransaction, transactionAmount, unsafeReconstructTransaction)
 import Domain.Types
 import Test.Hspec
 import Test.QuickCheck
+
+-- | A fixed, already-valid month for the Step SET-2 concrete rollover
+-- tests below — same "recurse on the unreachable Left" fallback
+-- convention as 'Db.CategorySpec.testMonth' (CLAUDE.md "Total functions
+-- only" — no 'Prelude.error', even in a test fixture).
+january2026 :: YearMonth
+january2026 = fromRight january2026 (mkYearMonth 2026 1)
 
 spec :: Spec
 spec = do
@@ -37,6 +46,81 @@ spec = do
       property $ \cm ->
         available cm < zeroCents ==>
           rolloverCategoryMonth cm === Rollover zeroCents (available cm)
+
+  describe "rolloverCategoryMonthWith (Step SET-2: parametric rollover algebra, ALG-1)" $ do
+    it "ALG-1: never loses or creates money, under every (OverspendPolicy, SurplusPolicy) combination" $
+      property $ \policy cm ->
+        let r = rolloverCategoryMonthWith policy cm
+        in r.carry <> r.rtaAdjustment == available cm
+
+    -- Neither "carry is never negative" nor "the Ready to Assign
+    -- adjustment is never positive" holds *universally* any more
+    -- (unlike pre-SET-2's single, fixed policy): 'CarryCategoryDebt'
+    -- deliberately carries a negative balance forward as debt, and
+    -- 'SweepToRta' deliberately pushes a positive surplus back to Ready
+    -- to Assign. Each only holds once the *other* axis is pinned down:
+    it "carry is never negative, as long as overspend is StrictRtaReset (whatever the surplus policy)" $
+      property $ \surplus cm -> (rolloverCategoryMonthWith (CategoryRolloverPolicy StrictRtaReset surplus) cm).carry >= zeroCents
+
+    it "the Ready to Assign adjustment is never positive, as long as surplus is KeepInCategory (whatever the overspend policy)" $
+      property $ \overspend cm ->
+        (rolloverCategoryMonthWith (CategoryRolloverPolicy overspend KeepInCategory) cm).rtaAdjustment <= zeroCents
+
+    it "defaults to the pre-SET-2 behaviour (StrictRtaReset/KeepInCategory) exactly" $
+      property $ \cm ->
+        rolloverCategoryMonthWith (CategoryRolloverPolicy StrictRtaReset KeepInCategory) cm === rolloverCategoryMonth cm
+
+    it "CarryCategoryDebt (\"Red Arrow Right\") carries a negative balance forward as category debt, untouched" $
+      let cm = CategoryMonth (CategoryId 1) january2026 zeroCents (cents (-12000)) zeroCents -- available = -12000
+          policy = CategoryRolloverPolicy CarryCategoryDebt KeepInCategory
+          r = rolloverCategoryMonthWith policy cm
+      in do
+           r.carry `shouldBe` cents (-12000)
+           r.rtaAdjustment `shouldBe` zeroCents
+
+    it "StrictRtaReset resets a negative balance to zero, deducting the whole shortfall from Ready to Assign" $
+      let cm = CategoryMonth (CategoryId 1) january2026 zeroCents (cents (-12000)) zeroCents -- available = -12000
+          policy = CategoryRolloverPolicy StrictRtaReset KeepInCategory
+          r = rolloverCategoryMonthWith policy cm
+      in do
+           r.carry `shouldBe` zeroCents
+           r.rtaAdjustment `shouldBe` cents (-12000)
+
+    it "SweepToRta sweeps a positive leftover entirely back to Ready to Assign, carrying nothing" $
+      let cm = CategoryMonth (CategoryId 1) january2026 zeroCents (cents 5000) zeroCents -- available = 5000
+          policy = CategoryRolloverPolicy StrictRtaReset SweepToRta
+          r = rolloverCategoryMonthWith policy cm
+      in do
+           r.carry `shouldBe` zeroCents
+           r.rtaAdjustment `shouldBe` cents 5000
+
+    it "CapCarryAt carries up to the cap and sweeps the excess back to Ready to Assign" $
+      let cm = CategoryMonth (CategoryId 1) january2026 zeroCents (cents 12000) zeroCents -- available = 12000
+          policy = CategoryRolloverPolicy StrictRtaReset (CapCarryAt (cents 5000))
+          r = rolloverCategoryMonthWith policy cm
+      in do
+           r.carry `shouldBe` cents 5000
+           r.rtaAdjustment `shouldBe` cents 7000
+
+    it "CapCarryAt never carries more than the balance itself, when the balance is below the cap" $
+      let cm = CategoryMonth (CategoryId 1) january2026 zeroCents (cents 2000) zeroCents -- available = 2000, cap = 5000
+          policy = CategoryRolloverPolicy StrictRtaReset (CapCarryAt (cents 5000))
+          r = rolloverCategoryMonthWith policy cm
+      in do
+           r.carry `shouldBe` cents 2000
+           r.rtaAdjustment `shouldBe` zeroCents
+
+  describe "carriedDebtTotal (Step SET-2's cash-backing safety guard)" $ do
+    it "is zero when no category is carrying debt" $
+      let mb = MonthlyBudget january2026 [CategoryMonth (CategoryId 1) january2026 (cents 3000) zeroCents zeroCents] (cents 100)
+      in carriedDebtTotal mb `shouldBe` zeroCents
+
+    it "sums every category's negative carriedIn, ignoring positive ones" $
+      let ym = january2026
+          cmDebt = CategoryMonth (CategoryId 1) ym zeroCents zeroCents (cents (-12000))
+          cmPositive = CategoryMonth (CategoryId 2) ym zeroCents zeroCents (cents 3000)
+          mb = MonthlyBudget ym [cmDebt, cmPositive] (cents 100)
+      in carriedDebtTotal mb `shouldBe` cents (-12000)
 
   describe "accountBalance" $
     it "a transaction only ever affects the balance of its own account" $
@@ -129,6 +213,21 @@ spec = do
                    == mconcat (map available mb.categoryMonths) <> mb.readyToAssign
         in conjoin (map balancesAt monthlyBudgets)
 
+  describe "rolloverMonthsWith (Step SET-2 ALG-1: multi-month regression under mixed per-category overrides)" $
+    it "keeps invariant 1 at every month, even with every category on its own arbitrary (OverspendPolicy, SurplusPolicy)" $
+      forAll genMultiMonthWorld $ \w ->
+        let categoryIds = map (.id) (mmwCategories w)
+        in forAll (vectorOf (length categoryIds) arbitrary) $ \policies ->
+             let policyMap = Map.fromList (zip categoryIds policies)
+                 policyFor cid = Map.findWithDefault defaultCategoryRolloverPolicy cid policyMap
+                 monthlyBudgets =
+                   rolloverMonthsWith policyFor (mmwAccounts w) categoryIds (mmwMonths w) (mmwAssignments w) (mmwTransactions w)
+                 balancesAt mb =
+                   let txsUpTo = filter ((<= mb.month) . dayToYearMonth . (.date)) (mmwTransactions w)
+                   in onBudgetBalanceTotal (mmwAccounts w) txsUpTo
+                        == mconcat (map available mb.categoryMonths) <> mb.readyToAssign
+             in conjoin (map balancesAt monthlyBudgets)
+
   describe "copyAssignmentsFromPreviousMonth FillEmptyOnly (Track UX Step UX-3: payday allocation loop)" $ do
     it "is idempotent: merging its own suggestion in as this month's assignments leaves nothing left to copy on a second pass" $
       forAll genWorld $ \w ->
@@ -154,7 +253,7 @@ spec = do
       case mkYearMonth 2026 2 of
         Right february ->
           let archivedAt = UTCTime (fromGregorian 2026 1 1) 0
-              archivedCat = unsafeReconstructCategory (CategoryId 1) (CategoryGroupId 1) "Old Category" (Just archivedAt) 0
+              archivedCat = unsafeReconstructCategory (CategoryId 1) (CategoryGroupId 1) "Old Category" (Just archivedAt) 0 Nothing Nothing
               prevAssignment = Assignment (CategoryId 1) (prevYearMonth february) (cents 5000)
           in copyAssignmentsFromPreviousMonth FillEmptyOnly february [archivedCat] [prevAssignment] `shouldBe` Map.empty
         Left _ -> expectationFailure "mkYearMonth 2026 2 should succeed"
@@ -181,7 +280,7 @@ spec = do
       case mkYearMonth 2026 2 of
         Right february ->
           let archivedAt = UTCTime (fromGregorian 2026 1 1) 0
-              archivedCat = unsafeReconstructCategory (CategoryId 1) (CategoryGroupId 1) "Old Category" (Just archivedAt) 0
+              archivedCat = unsafeReconstructCategory (CategoryId 1) (CategoryGroupId 1) "Old Category" (Just archivedAt) 0 Nothing Nothing
               prevAssignment = Assignment (CategoryId 1) (prevYearMonth february) (cents 5000)
           in copyAssignmentsFromPreviousMonth OverwriteAllActive february [archivedCat] [prevAssignment] `shouldBe` Map.empty
         Left _ -> expectationFailure "mkYearMonth 2026 2 should succeed"
@@ -215,7 +314,7 @@ spec = do
       case mkYearMonth 2026 3 of
         Right march ->
           let archivedAt = UTCTime (fromGregorian 2026 1 1) 0
-              archivedCat = unsafeReconstructCategory (CategoryId 1) (CategoryGroupId 1) "Old Category" (Just archivedAt) 0
+              archivedCat = unsafeReconstructCategory (CategoryId 1) (CategoryGroupId 1) "Old Category" (Just archivedAt) 0 Nothing Nothing
               cm = CategoryMonth (CategoryId 1) march (cents 0) (cents (-3000)) (cents 0)
               mb = MonthlyBudget march [cm] (cents 10000)
               plan = coverOverspentPlan [archivedCat] mb

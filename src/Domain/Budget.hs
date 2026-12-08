@@ -11,6 +11,10 @@ module Domain.Budget
   , available
   , Rollover (..)
   , rolloverCategoryMonth
+  , rolloverCategoryMonthWith
+  , defaultCategoryRolloverPolicy
+  , effectivePolicy
+  , carriedDebtTotal
   , nextCarriedIn
   , categoryActivity
   , buildCategoryMonth
@@ -23,6 +27,7 @@ module Domain.Budget
   , budgetBalancesAccounts
   , MonthlyBudget (..)
   , rolloverMonths
+  , rolloverMonthsWith
   , monthsThrough
   , budgetFor
   , CopyAssignmentMode (..)
@@ -36,13 +41,21 @@ module Domain.Budget
 import Data.List (find, sortOn)
 import Data.List.NonEmpty (toList)
 import Data.Map.Strict (Map)
+import Data.Maybe (fromMaybe)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Traversable (mapAccumL)
 import Domain.Account (Account, isOnBudget)
+import Domain.Algebra (jordanSplit)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (MoveRequiresDistinctCategories))
 import Domain.Id (IdMap, emptyIdMap, findWithDefaultId, fromListId)
+import Domain.Settings
+  ( CategoryRolloverPolicy (..)
+  , OverspendPolicy (CarryCategoryDebt, StrictRtaReset)
+  , SurplusPolicy (CapCarryAt, KeepInCategory, SweepToRta)
+  , UserSettings (..)
+  )
 import Domain.Transaction
   ( Categorization (..)
   , Transaction
@@ -102,11 +115,52 @@ data Rollover = Rollover
 -- lost or created here: @r.carry \<\> r.rtaAdjustment == available cm@
 -- holds for every 'CategoryMonth' (hard-tested in @BudgetSpec@).
 rolloverCategoryMonth :: CategoryMonth -> Rollover
-rolloverCategoryMonth cm
-  | avail >= zeroCents = Rollover avail zeroCents
-  | otherwise          = Rollover zeroCents avail
+rolloverCategoryMonth = rolloverCategoryMonthWith defaultCategoryRolloverPolicy
+
+-- | nYNAB's strict reset, keep-in-category surplus — what every
+-- category rolled over as before Step SET-2's per-category\/per-user
+-- policies existed. 'rolloverCategoryMonth' is just this applied to
+-- every category unconditionally; 'Db.Budget.loadBudgetHistoryTx'\/
+-- 'archiveCategoryIfClean' fall back to this for a category id that
+-- (by construction) always actually has a matching 'Domain.Category.Category'.
+defaultCategoryRolloverPolicy :: CategoryRolloverPolicy
+defaultCategoryRolloverPolicy = CategoryRolloverPolicy StrictRtaReset KeepInCategory
+
+-- | Falls back from @cat@'s own override to @settings@'s defaults
+-- (Step SET-2 §3.1) — the one place "which policy actually applies to
+-- this category" is decided.
+effectivePolicy :: UserSettings -> Category -> CategoryRolloverPolicy
+effectivePolicy settings cat =
+  CategoryRolloverPolicy
+    { overspend = fromMaybe settings.defaultOverspendPolicy cat.overspendOverride
+    , surplus   = fromMaybe settings.defaultSurplusPolicy cat.surplusOverride
+    }
+
+-- | The exact Jordan-split transition function (Step SET-2 §3.2): a
+-- non-negative balance's surplus either stays in the category
+-- ('KeepInCategory'), sweeps entirely back to Ready to Assign
+-- ('SweepToRta'), or carries up to a cap and sweeps the rest
+-- ('CapCarryAt', defensively re-clamped at 'zeroCents' even though
+-- 'Domain.Settings.mkSurplusPolicy' already rejects a negative cap); a
+-- negative balance either resets to 'zeroCents' and the whole shortfall
+-- is deducted from Ready to Assign ('StrictRtaReset'), or carries
+-- forward as category debt untouched ('CarryCategoryDebt', YNAB4's "Red
+-- Arrow Right"). No money is ever lost or created by any combination:
+-- @r.carry \<\> r.rtaAdjustment == available cm@ holds for every policy
+-- (QuickCheck property ALG-1 in @Domain.BudgetSpec@).
+rolloverCategoryMonthWith :: CategoryRolloverPolicy -> CategoryMonth -> Rollover
+rolloverCategoryMonthWith policy cm = Rollover (carryPlus <> carryMinus) (rtaPlus <> rtaMinus)
   where
-    avail = available cm
+    (xPlus, xMinus) = jordanSplit (available cm)
+    carryPlus = case policy.surplus of
+      KeepInCategory -> xPlus
+      SweepToRta     -> zeroCents
+      CapCarryAt cap -> min (max zeroCents cap) xPlus
+    rtaPlus = xPlus <> negateCents carryPlus
+    carryMinus = case policy.overspend of
+      StrictRtaReset    -> zeroCents
+      CarryCategoryDebt -> xMinus
+    rtaMinus = xMinus <> negateCents carryMinus
 
 -- | What the next month gets as the carried-in amount for this category.
 nextCarriedIn :: CategoryMonth -> Cents
@@ -225,6 +279,15 @@ data MonthlyBudget = MonthlyBudget
   , readyToAssign  :: Cents
   } deriving stock (Eq, Show)
 
+-- | Sum of every category's negative @carriedIn@ in @mb@ (Step SET-2's
+-- cash-backing safety guard, §3.1): nonzero exactly when one or more
+-- categories use 'CarryCategoryDebt' and are currently sitting on
+-- carried-forward debt, which offsets positive @available@ elsewhere in
+-- @sum(available)@ without being obvious from the total alone — see
+-- 'Api.View.Budget.rtaBar''s amber pill.
+carriedDebtTotal :: MonthlyBudget -> Cents
+carriedDebtTotal mb = mconcat [min zeroCents cm.carriedIn | cm <- mb.categoryMonths]
+
 -- | One ledger's worth of pre-bucketed per-month deltas (MOD-1):
 -- strict (under 'StrictData') unpacked fields instead of the lazy
 -- @(Map, Map)@ pair 'rolloverMonths' used to accumulate through its own
@@ -278,7 +341,21 @@ data RolloverCarry = RolloverCarry
 -- 'buildCategoryMonth'\/'readyToAssign' calls this replaces.
 rolloverMonths
   :: [Account] -> [CategoryId] -> [YearMonth] -> [Assignment] -> [Transaction] -> [MonthlyBudget]
-rolloverMonths accounts categoryIds months assignments txs = snd (mapAccumL stepRollover initialCarry months)
+rolloverMonths = rolloverMonthsWith (const defaultCategoryRolloverPolicy)
+
+-- | Like 'rolloverMonths', but resolving each category's rollover policy
+-- through @policyFor@ instead of always applying 'defaultCategoryRolloverPolicy'
+-- (Step SET-2 §3.1\/§6.1.2) — @policyFor@ is typically
+-- 'effectivePolicy' settings, partially applied per category, so a mix
+-- of per-category overrides and per-user defaults can coexist in the
+-- same month fold. 'rolloverMonths' is just this with every category on
+-- the pre-SET-2 default; sharing this one code path (instead of two
+-- near-duplicate folds) is what keeps that default behaviour byte-
+-- identical to before.
+rolloverMonthsWith
+  :: (CategoryId -> CategoryRolloverPolicy)
+  -> [Account] -> [CategoryId] -> [YearMonth] -> [Assignment] -> [Transaction] -> [MonthlyBudget]
+rolloverMonthsWith policyFor accounts categoryIds months assignments txs = snd (mapAccumL stepRollover initialCarry months)
   where
     onBudgetIds = Set.fromList [a.id | a <- accounts, isOnBudget a]
 
@@ -321,9 +398,10 @@ rolloverMonths accounts categoryIds months assignments txs = snd (mapAccumL step
     stepRollover carry month' = (nextCarry, mb)
       where
         mb = buildMonth month' carry
+        rolloverFor cm = rolloverCategoryMonthWith (policyFor cm.categoryId) cm
         nextCarry = RolloverCarry
-          { carryIndex = fromListId [ (cm.categoryId, nextCarriedIn cm) | cm <- mb.categoryMonths ]
-          , rtaCarry   = mb.readyToAssign <> foldMap ((.rtaAdjustment) . rolloverCategoryMonth) mb.categoryMonths
+          { carryIndex = fromListId [ (cm.categoryId, (rolloverFor cm).carry) | cm <- mb.categoryMonths ]
+          , rtaCarry   = mb.readyToAssign <> foldMap ((.rtaAdjustment) . rolloverFor) mb.categoryMonths
           }
 
     buildMonth month' carry = MonthlyBudget

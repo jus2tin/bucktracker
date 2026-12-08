@@ -32,6 +32,7 @@ import Domain.Category (Category, mkCategory, unsafeReconstructCategory)
 import Domain.Import.Rules (PayeeMatchMode (..))
 import Domain.Settings
   ( AccentPalette
+  , CategoryRolloverPolicy (..)
   , DefaultLanding
   , NumberLocale
   , OverspendPolicy
@@ -176,6 +177,13 @@ instance Arbitrary SurplusPolicy where
       , CapCarryAt . cents <$> choose (0, 100000000)
       ]
 
+-- | Any combination of the two, including every mix of a "Red Arrow
+-- Right" overspend policy with a capped\/swept surplus policy (Step
+-- SET-2 §3.1\/§6.1.2's ALG-1 property needs every combination
+-- exercised, not just the pre-SET-2 default).
+instance Arbitrary CategoryRolloverPolicy where
+  arbitrary = CategoryRolloverPolicy <$> arbitrary <*> arbitrary
+
 instance Arbitrary TransactionLine where
   arbitrary = TransactionLine <$> arbitrary <*> arbitrary
 
@@ -233,7 +241,7 @@ genArchivedAccount n ty =
 -- | An archived 'Category' (AUDIT-33) — see 'genArchivedAccount'.
 genArchivedCategory :: Int -> CategoryGroupId -> Gen Category
 genArchivedCategory n gid =
-  pure (unsafeReconstructCategory (CategoryId (fromIntegral n)) gid (Text.pack ("Archived Category " ++ show n)) (Just fixedArchivedAt) n)
+  pure (unsafeReconstructCategory (CategoryId (fromIntegral n)) gid (Text.pack ("Archived Category " ++ show n)) (Just fixedArchivedAt) n Nothing Nothing)
 
 fixedArchivedAt :: UTCTime
 fixedArchivedAt = UTCTime (fromGregorian 2026 1 1) 0

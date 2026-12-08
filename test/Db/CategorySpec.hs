@@ -16,6 +16,7 @@ import Db.Category
   , renameCategoryGroup
   , reorderCategory
   , reorderCategoryGroup
+  , setCategoryRolloverPolicy
   , unarchiveCategory
   , unarchiveCategoryGroup
   )
@@ -32,6 +33,7 @@ import Domain.Error
       )
   )
 import Domain.Recurring (RecurringRuleDraft (..), mkRecurringSchedule)
+import Domain.Settings (OverspendPolicy (..), SurplusPolicy (..))
 import Domain.Types
   ( CategoryGroupId (CategoryGroupId)
   , CategoryId (CategoryId)
@@ -87,6 +89,43 @@ spec = around withTestDbConn $
 
       groups <- listCategoryGroups conn
       groups `shouldBe` [group]
+
+    it "a freshly-inserted category has no Step SET-2 rollover policy override" $ \conn -> do
+      group <- insertCategoryGroup conn "Fixed Costs" >>= expectRight
+      cat <- insertCategory conn group.id "Rent" >>= expectRight
+      cat.overspendOverride `shouldBe` Nothing
+      cat.surplusOverride `shouldBe` Nothing
+
+    it "setCategoryRolloverPolicy round-trips an overspend override through listCategories" $ \conn -> do
+      group <- insertCategoryGroup conn "Fixed Costs" >>= expectRight
+      cat <- insertCategory conn group.id "Freelance Reimbursements" >>= expectRight
+
+      setCategoryRolloverPolicy conn cat.id (Just CarryCategoryDebt) Nothing
+
+      [cat'] <- listCategories conn
+      cat'.overspendOverride `shouldBe` Just CarryCategoryDebt
+      cat'.surplusOverride `shouldBe` Nothing
+
+    it "setCategoryRolloverPolicy round-trips a capped surplus override through listCategories" $ \conn -> do
+      group <- insertCategoryGroup conn "Fixed Costs" >>= expectRight
+      cat <- insertCategory conn group.id "Groceries" >>= expectRight
+
+      setCategoryRolloverPolicy conn cat.id Nothing (Just (CapCarryAt (cents 5000)))
+
+      [cat'] <- listCategories conn
+      cat'.overspendOverride `shouldBe` Nothing
+      cat'.surplusOverride `shouldBe` Just (CapCarryAt (cents 5000))
+
+    it "setCategoryRolloverPolicy clears a previously-set override when passed Nothing again" $ \conn -> do
+      group <- insertCategoryGroup conn "Fixed Costs" >>= expectRight
+      cat <- insertCategory conn group.id "Rent" >>= expectRight
+
+      setCategoryRolloverPolicy conn cat.id (Just StrictRtaReset) (Just SweepToRta)
+      setCategoryRolloverPolicy conn cat.id Nothing Nothing
+
+      [cat'] <- listCategories conn
+      cat'.overspendOverride `shouldBe` Nothing
+      cat'.surplusOverride `shouldBe` Nothing
 
     it "archiveCategoryGroup/archiveCategory set archived_at" $ \conn -> do
       group <- insertCategoryGroup conn "Old Group" >>= expectRight
