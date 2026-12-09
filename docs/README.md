@@ -52,8 +52,7 @@ Bucktracker is built through a structured three-role collaboration loop:
 
 | Order | Spec | Scope Summary |
 |---:|---|---|
-| **7c (Next Up)** | [`phases/gdpr-portable-bundle-spec.md`](phases/gdpr-portable-bundle-spec.md) | **Step `T7-1` complete** (`1,203` tests); **Step `T7-2`** (web `/export` & `/settings/erase-ledger` UI) is next up on `GHC2024`. |
-| **8a–8d** | [`phases/hardening-wave-4-audit-36-40-spec.md`](phases/hardening-wave-4-audit-36-40-spec.md) | **Hardening Wave 4 (`AUDIT-36` ✅, `AUDIT-37`–`AUDIT-40` queued):** `AUDIT-36` shipped (`1,211` tests); `AUDIT-37`..`40` (`YearMonth` bounds + `quickcheck-classes-base`, `Domain.Codec` `TextEnum` CAF + `AsPositiveId`, $O(N \log N)$ `resolveCommitBatch`, `ReadTx`/`WriteTx` + 1-snapshot unification + atomic `/budget` batches, named `*Fields` + `AppError`) run after `T7-2` and before Track 8. |
+| **8a–8d (Next Up)** | [`phases/hardening-wave-4-audit-36-40-spec.md`](phases/hardening-wave-4-audit-36-40-spec.md) | **Hardening Wave 4 (`AUDIT-36` ✅, `AUDIT-37`–`AUDIT-40` next):** `AUDIT-37` (`YearMonth` bounds + `quickcheck-classes-base`) → `AUDIT-38` (`Domain.Codec` `TextEnum` CAF + `AsPositiveId`, $O(N \log N)$ `resolveCommitBatch`) → `AUDIT-39` (`ReadTx`/`WriteTx` + 1-snapshot unification + atomic `/budget` batches) → `AUDIT-40` (named `*Fields` + `AppError`) before Track 8. |
 | **9** | [`phases/schema-squash-v1-spec.md`](phases/schema-squash-v1-spec.md) | Canonical Squashed SQLite v1 Schema (`migrations/0001_initial.sql`: `STRICT`, `WITHOUT ROWID`, native `CHECK`s — executed right before importing real personal ledger). |
 | **10** | [`phases/track-api-json-plugins-spec.md`](phases/track-api-json-plugins-spec.md) | Content-Negotiated `HTML`+`JSON` (`PageResponse a` + `422` `UVerb` over `AppError`), `/api/v1/*` + OpenAPI 3.1, scoped `bt_pat_` tokens, HMAC webhooks & `bucktracker-exe --mcp`. |
 | **11** | [`phases/storage-decoupling-level2-spec.md`](phases/storage-decoupling-level2-spec.md) | `Store.Ledger.LedgerStore` Handle pattern isolating SQLite cleanly ahead of PostgreSQL. |
@@ -74,6 +73,7 @@ Bucktracker is built through a structured three-role collaboration loop:
 - [`phases/track-f-projections-spec.md`](phases/track-f-projections-spec.md) — Track F Future Projections & Saved Scenarios (`/forecast` `✅`)
 - [`phases/track-g-daily-driver-polish-spec.md`](phases/track-g-daily-driver-polish-spec.md) — Track G Search, `payee_rules`, Quick-Budget & EU CSV/Export (`✅`)
 - [`phases/track-settings-and-budget-algebra-spec.md`](phases/track-settings-and-budget-algebra-spec.md) — Track 6 User Settings, Rollover Algebra, Goals & Credit-Card Envelopes (`✅`)
+- [`phases/gdpr-portable-bundle-spec.md`](phases/gdpr-portable-bundle-spec.md) — Track 7 Lossless Portable Ledger Archive, Web Portability & GDPR Erasure (`T7-1` + `T7-2` `✅`)
 
 ---
 
@@ -89,6 +89,7 @@ Bucktracker is built through a structured three-role collaboration loop:
 - [`reviews/2026-12-02-deep-maintenance-and-vision-audit.md`](reviews/2026-12-02-deep-maintenance-and-vision-audit.md) — Comprehensive Codebase, GHC, Algebra, Profiling, Frontend & Product Vision Audit
 - [`reviews/2026-12-08-track-7-step1-adversarial-review.md`](reviews/2026-12-08-track-7-step1-adversarial-review.md) — Track 7 Step `T7-1` adversarial review (`T71-01`..`03` ✅)
 - [`reviews/2026-12-09-whole-repo-architecture-and-algebra-audit.md`](reviews/2026-12-09-whole-repo-architecture-and-algebra-audit.md) — Whole-Repo Invariant, Algebra & Ecosystem Audit (`AUDIT-36`..`40`)
+- [`reviews/2026-12-09-track-7-step2-adversarial-review.md`](reviews/2026-12-09-track-7-step2-adversarial-review.md) — Track 7 Step `T7-2` adversarial review (`T72-01`..`02` ✅)
 
 ### Milestone Handoffs (`docs/handoffs/`, Template: [`TEMPLATE.md`](handoffs/TEMPLATE.md))
 - [`handoffs/2026-11-27-phase-02-track-a.md`](handoffs/2026-11-27-phase-02-track-a.md) — Track A exit gate
@@ -104,3 +105,4 @@ Bucktracker is built through a structured three-role collaboration loop:
 - [`handoffs/2026-12-08-track-6-step4-and-track-complete.md`](handoffs/2026-12-08-track-6-step4-and-track-complete.md) — Track 6 exit gate (`SET-1`..`SET-4`, `1,175` tests)
 - [`handoffs/2026-12-09-track-7-step1-portable-archive.md`](handoffs/2026-12-09-track-7-step1-portable-archive.md) — Track 7 Step `T7-1` exit gate (`T71-01`..`03`, `1,203` tests)
 - [`handoffs/2026-12-09-audit-36-safety-ghc2024-and-pruning.md`](handoffs/2026-12-09-audit-36-safety-ghc2024-and-pruning.md) — Hardening Wave 4 `AUDIT-36` exit gate (`1,211` tests)
+- [`handoffs/2026-12-09-track-7-step2-and-track-complete.md`](handoffs/2026-12-09-track-7-step2-and-track-complete.md) — Track 7 Complete exit gate (`T7-1` + `T7-2`, `1,228` tests)
