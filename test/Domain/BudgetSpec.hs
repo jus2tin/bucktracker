@@ -497,16 +497,24 @@ spec = do
         let mb = budgetFor ccs.month (rolloverMonths ccs.accounts [ccs.spendingCat.id, ccs.paymentCat.id] [ccs.month] [Assignment ccs.spendingCat.id ccs.month ccs.assignedAmt] [ccs.purchaseTx])
         in property (maybe False ((<= ccs.purchaseAmt) . available) (findCm ccs.paymentCat.id mb.categoryMonths))
 
-  describe "generalized Invariant 1 with CreditCard accounts (Step SET-4 §5.1, AUDIT SET4-01)" $
-    it "sum(available) + RTA == onBudgetBalanceTotal + outstanding card reservations, every month, across a purchase and a later payoff" $
+  describe "generalized Invariant 1 with CreditCard accounts (Step SET-4 §5.1, AUDIT SET4-01 / T71-02)" $
+    it "sum(available) + RTA == onBudgetBalanceTotal + cumulative envelope deltas, every month, across a purchase and a later payoff" $
       forAll genMultiMonthCardScenario $ \s ->
-        let budgets = rolloverMonths s.mmAccounts [s.mmSpendingCat.id, s.mmPaymentCat.id] [s.mmMonth1, s.mmMonth2] s.mmAssignments s.mmTxs
+        let budgetsWithDeltas =
+              rolloverMonthsWithDeltas
+                (const defaultCategoryRolloverPolicy)
+                s.mmAccounts
+                [s.mmSpendingCat.id, s.mmPaymentCat.id]
+                [s.mmMonth1, s.mmMonth2]
+                s.mmAssignments
+                s.mmTxs
+            monthDeltaTotals = [mconcat (Map.elems d) | (_, d) <- budgetsWithDeltas]
+            cumulativeDeltas = scanl1 (<>) monthDeltaTotals
             txsThrough m = filter ((<= m) . dayToYearMonth . (.date)) s.mmTxs
-            holdsFor mb =
-              onBudgetBalanceTotal s.mmAccounts (txsThrough mb.month)
-                <> mconcat [available cm | cm <- mb.categoryMonths, cm.categoryId == s.mmPaymentCat.id]
+            holdsFor (mb, _) cum =
+              onBudgetBalanceTotal s.mmAccounts (txsThrough mb.month) <> cum
                 == foldMap available mb.categoryMonths <> mb.readyToAssign
-        in property (all holdsFor budgets)
+        in property (all (uncurry holdsFor) (zip budgetsWithDeltas cumulativeDeltas))
 
   describe "savingsGroupParity (Step SET-4 §5.2: Dutch Spaarpotjes parity)" $ do
     it "reports an exact match when savings account balances equal the savings category group's available total" $

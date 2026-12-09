@@ -4,13 +4,17 @@ import Api (application)
 import Api.Assets (loadAssetManifest)
 import Api.Middleware (generateCsrfToken)
 import Api.Monad (AppEnv (AppEnv))
-import Cli (BackupDest (..), Cmd (..), CmdAction (..), cliParserInfo)
+import Cli (BackupDest (..), Cmd (..), CmdAction (..), ImportMode (..), cliParserInfo)
 import Config (Config (..), loadConfig)
 import Control.Exception (SomeException, bracket)
+import qualified Data.Aeson as Aeson
+import qualified Data.ByteString.Lazy as LBS
 import qualified Data.Vault.Lazy as Vault
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import Data.Time (getCurrentTime)
+import qualified Db.Archive as Archive
 import Db.Backup
   ( BackupError
   , checkIntegrity
@@ -21,6 +25,7 @@ import Db.Backup
   , offlineYieldMicros
   )
 import Db.Handle (wrapDbPool)
+import qualified Db.Maintenance as Maintenance
 import Db.Pool (MaintenanceOpenError (MissingDatabaseFile), closePool, createPool, openExistingForMaintenance)
 import Network.HTTP.Types (hContentType, status500)
 import Network.Wai (Response, responseLBS)
@@ -58,6 +63,9 @@ main = do
     InitDb -> runInitDb config
     Backup DefaultBackupDest -> runManualBackup config
     Backup (BackupDestAt dest) -> runBackupTo config dest
+    ExportArchive outputPath -> runExportArchive config outputPath
+    ImportArchive inputPath mode -> runImportArchive config inputPath mode
+    EraseLedger -> runEraseLedger config
 
 -- | @--port@\/@--db-path@ take precedence over whatever
 -- 'Config.loadConfig' already read from the environment.
@@ -170,6 +178,64 @@ runBackupTo config dest = do
       (configDbPath config)
       (\conn -> backupTo conn offlineStepPages offlineYieldMicros (configDbPath config) dest)
   either reportMaintenanceOpenError (reportBackupResult . fmap (const dest)) outcome
+
+-- | @--export-archive PATH@ (Track 7 Step T7-1): opens the configured
+-- database read-only (same 'openExistingForMaintenance' @True@
+-- treatment as @--integrity-check@ — this can never write, regardless
+-- of what "Db.Archive.exportLedgerArchive" itself does), then writes
+-- the complete, hash-stamped portable ledger archive to @outputPath@
+-- as plain JSON.
+runExportArchive :: Config -> FilePath -> IO ()
+runExportArchive config outputPath = do
+  outcome <- openExistingForMaintenance True (configDbPath config) $ \conn -> do
+    now <- getCurrentTime
+    Archive.exportLedgerArchive conn now
+  case outcome of
+    Left err -> reportMaintenanceOpenError err
+    Right envelope -> do
+      LBS.writeFile outputPath (Aeson.encode envelope)
+      putStrLn ("bucktracker: exported ledger archive to " <> outputPath) >> exitSuccess
+
+-- | @--import-archive PATH (--into-empty | --replace-with-backup)@
+-- (Track 7 Step T7-1): opens the configured database read-write (the
+-- same 'openExistingForMaintenance' @False@ treatment @--backup@
+-- itself gets — never 'Db.Pool.createPool', which would also run
+-- pending migrations against a database this is about to overwrite
+-- wholesale), parses @inputPath@ as an 'Archive.ArchiveEnvelope', then
+-- delegates every actual safety check (the payload hash, every
+-- cross-entity invariant, and the chosen 'Cli.ImportMode''s own
+-- empty-target\/backup-and-erase precondition) to
+-- "Db.Archive".'Archive.restoreLedgerArchive'.
+runImportArchive :: Config -> FilePath -> ImportMode -> IO ()
+runImportArchive config inputPath mode = do
+  raw <- LBS.readFile inputPath
+  case Aeson.eitherDecode raw of
+    Left err -> hPutStrLn stderr ("bucktracker: could not parse archive: " <> err) >> exitFailure
+    Right envelope -> do
+      outcome <-
+        openExistingForMaintenance False (configDbPath config) $ \conn ->
+          Archive.restoreLedgerArchive conn (configDbPath config) (toRestoreMode mode) envelope
+      case outcome of
+        Left err -> reportMaintenanceOpenError err
+        Right (Left restoreErr) -> hPutStrLn stderr ("bucktracker: import failed: " <> show restoreErr) >> exitFailure
+        Right (Right ()) -> putStrLn "bucktracker: ledger archive imported." >> exitSuccess
+
+toRestoreMode :: ImportMode -> Archive.RestoreMode
+toRestoreMode IntoEmpty = Archive.IntoEmpty
+toRestoreMode ReplaceWithBackup = Archive.ReplaceWithBackup
+
+-- | @--erase-ledger --confirm-erase@ (Track 7 Step T7-1, GDPR right to
+-- erasure): opens the configured database read-write, then delegates
+-- the actual forensic-clean wipe to "Db.Maintenance".'Maintenance.eraseAllLedgerData'.
+-- 'Cli.actionParser' already requires @--confirm-erase@ alongside
+-- @--erase-ledger@ (never just one or the other), so there is nothing
+-- left to confirm by the time this runs.
+runEraseLedger :: Config -> IO ()
+runEraseLedger config = do
+  outcome <- openExistingForMaintenance False (configDbPath config) Maintenance.eraseAllLedgerData
+  case outcome of
+    Left err -> reportMaintenanceOpenError err
+    Right () -> putStrLn "bucktracker: ledger data erased." >> exitSuccess
 
 -- | @--init-db@ (AUDIT-25): the one CLI command that *does* go through
 -- 'Db.Pool.createPool' rather than 'openExistingForMaintenance' —

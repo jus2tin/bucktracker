@@ -62,7 +62,7 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Ord (comparing)
 import Data.Text (Text)
-import Data.Time (Day)
+import Data.Time (Day, UTCTime)
 import Data.Traversable (mapAccumL)
 import Domain.Account (Account, isArchived, isOnBudget, sameBudgetStatus)
 import Domain.Budget (Assignment, CategoryMonth (..), MonthlyBudget (..), available, budgetFor, monthsThrough, rolloverMonths)
@@ -338,6 +338,7 @@ data ForecastScenario = ForecastScenario
   , events               :: [ForecastEvent]
   , ruleOverrides        :: Map.Map RecurringRuleId ForecastRuleOverride
   , accountRates         :: Map.Map AccountId BasisPoints
+  , archivedAt           :: Maybe UTCTime -- ^ a soft-archived scenario (mirrors @forecast_scenarios.archived_at@); never set by any current write path, but must still round-trip losslessly through a portable archive (T71-03).
   } deriving stock (Eq, Show)
 
 -- * Projection output

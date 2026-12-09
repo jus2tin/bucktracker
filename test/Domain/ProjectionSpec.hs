@@ -58,6 +58,7 @@ blankScenario events =
     , events = events
     , ruleOverrides = Map.empty
     , accountRates = Map.empty
+    , archivedAt = Nothing
     }
 
 balanceAtMonth :: AccountId -> YearMonth -> ProjectedWorld -> Cents

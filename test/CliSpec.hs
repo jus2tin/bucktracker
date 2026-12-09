@@ -1,6 +1,6 @@
 module CliSpec (spec) where
 
-import Cli (BackupDest (..), Cmd (..), CmdAction (..), cliParserInfo)
+import Cli (BackupDest (..), Cmd (..), CmdAction (..), ImportMode (..), cliParserInfo)
 import Options.Applicative (ParserResult (Failure), defaultPrefs, execParserPure, getParseResult)
 import Test.Hspec
 
@@ -49,6 +49,27 @@ spec = describe "Cli.cliParserInfo" $ do
   it "MOD2-04: parses 'serve' alongside --port/--db-path overrides" $
     parse ["serve", "--port", "9090", "--db-path", "/tmp/x.db"]
       `shouldBe` Just (Cmd Serve (Just 9090) (Just "/tmp/x.db"))
+
+  it "Track 7 Step T7-1: parses --export-archive PATH" $
+    parse ["--export-archive", "/tmp/archive.json"]
+      `shouldBe` Just (Cmd (ExportArchive "/tmp/archive.json") Nothing Nothing)
+
+  it "Track 7 Step T7-1: parses --import-archive PATH --into-empty" $
+    parse ["--import-archive", "/tmp/archive.json", "--into-empty"]
+      `shouldBe` Just (Cmd (ImportArchive "/tmp/archive.json" IntoEmpty) Nothing Nothing)
+
+  it "Track 7 Step T7-1: parses --import-archive PATH --replace-with-backup" $
+    parse ["--import-archive", "/tmp/archive.json", "--replace-with-backup"]
+      `shouldBe` Just (Cmd (ImportArchive "/tmp/archive.json" ReplaceWithBackup) Nothing Nothing)
+
+  it "Track 7 Step T7-1: rejects --import-archive without either --into-empty or --replace-with-backup" $
+    isParseFailure ["--import-archive", "/tmp/archive.json"] `shouldBe` True
+
+  it "Track 7 Step T7-1: parses --erase-ledger --confirm-erase together" $
+    parse ["--erase-ledger", "--confirm-erase"] `shouldBe` Just (Cmd EraseLedger Nothing Nothing)
+
+  it "Track 7 Step T7-1: rejects a bare --erase-ledger without --confirm-erase" $
+    isParseFailure ["--erase-ledger"] `shouldBe` True
 
 parse :: [String] -> Maybe Cmd
 parse args = getParseResult (execParserPure defaultPrefs cliParserInfo args)

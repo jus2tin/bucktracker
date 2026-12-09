@@ -9,6 +9,7 @@ module Cli
   ( Cmd (..)
   , CmdAction (..)
   , BackupDest (..)
+  , ImportMode (..)
   , cliParserInfo
   ) where
 
@@ -25,6 +26,16 @@ data BackupDest
   | BackupDestAt FilePath
   deriving stock (Eq, Show)
 
+-- | @--import-archive@'s own required mode flag (Track 7 Step T7-1):
+-- never a silent merge with whatever is already in the target database
+-- — 'IntoEmpty' refuses outright unless the target already has no
+-- ledger data of its own, 'ReplaceWithBackup' takes a verified
+-- pre-import backup (via "Db.Backup") and erases the target first
+-- (via "Db.Maintenance"), so either way the import always starts from
+-- a genuinely empty database.
+data ImportMode = IntoEmpty | ReplaceWithBackup
+  deriving stock (Eq, Show)
+
 -- | Which of the exclusive one-shot actions to run — 'Serve' (the
 -- default, when none of the others is given) starts the Warp server;
 -- every other variant runs once and exits, never starting it.
@@ -33,6 +44,9 @@ data CmdAction
   | InitDb
   | IntegrityCheck
   | Backup BackupDest
+  | ExportArchive FilePath
+  | ImportArchive FilePath ImportMode
+  | EraseLedger
   deriving stock (Eq, Show)
 
 -- | The whole parsed command line: one 'CmdAction', plus the two
@@ -73,7 +87,15 @@ cliParser = Cmd <$> actionParser <*> portOption <*> dbPathOption
 -- (a shell script, a systemd unit) that prefers naming the default
 -- action rather than relying on it being implicit.
 actionParser :: Parser CmdAction
-actionParser = serveCommand <|> initDbFlag <|> integrityCheckFlag <|> backupFlag <|> pure Serve
+actionParser =
+  serveCommand
+    <|> initDbFlag
+    <|> integrityCheckFlag
+    <|> backupFlag
+    <|> exportArchiveFlag
+    <|> importArchiveCommand
+    <|> eraseLedgerCommand
+    <|> pure Serve
   where
     serveCommand = argument serveReader (metavar "serve" <> help "Start the Warp server (the default when no command is given)")
     serveReader = eitherReader (\s -> if s == "serve" then Right Serve else Left ("unknown command: " <> s))
@@ -85,6 +107,34 @@ actionParser = serveCommand <|> initDbFlag <|> integrityCheckFlag <|> backupFlag
       (\() dest -> Backup (maybe DefaultBackupDest BackupDestAt dest))
         <$> flag' () (long "backup" <> help "Create a verified backup and exit (optionally at DEST)")
         <*> optional (strArgument (metavar "DEST" <> help "Backup destination path (default: a timestamped path alongside the database)"))
+    exportArchiveFlag =
+      ExportArchive
+        <$> strOption
+          ( long "export-archive"
+              <> metavar "PATH"
+              <> help "Export the complete ledger as a portable, hash-verified JSON archive to PATH, then exit"
+          )
+    importArchiveCommand =
+      ImportArchive
+        <$> strOption
+          ( long "import-archive"
+              <> metavar "PATH"
+              <> help "Restore the complete ledger from a portable JSON archive at PATH, then exit"
+          )
+        <*> importModeOption
+    importModeOption =
+      flag' IntoEmpty (long "into-empty" <> help "Reject the import unless the target database is already empty of ledger data")
+        <|> flag'
+          ReplaceWithBackup
+          (long "replace-with-backup" <> help "Back up the target database, erase it, then import (irreversible without the backup)")
+    eraseLedgerCommand =
+      (\() () -> EraseLedger)
+        <$> flag'
+          ()
+          ( long "erase-ledger"
+              <> help "Permanently erase every ledger table (GDPR right to erasure) -- requires --confirm-erase too, then exits"
+          )
+        <*> flag' () (long "confirm-erase" <> help "Confirms --erase-ledger, guarding against an accidental invocation")
 
 -- | Shares 'Config.validatePort' with @BUCKTRACKER_PORT@ itself
 -- (MOD2-02): a bad @--port@ used to pass @optparse-applicative@'s bare

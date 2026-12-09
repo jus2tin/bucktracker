@@ -1,0 +1,48 @@
+-- | Track 7 Step T7-1: GDPR right-to-erasure
+-- (@docs\/phases\/gdpr-portable-bundle-spec.md@ §3) — a forensic-clean
+-- wipe of every ledger table, distinct from a soft @archived_at@
+-- delete (which deliberately keeps a row's bytes around): once
+-- 'eraseAllLedgerData' returns, nothing of the previous ledger survives
+-- on disk, including in SQLite's own write-ahead log or any freed page
+-- a later @VACUUM@ would otherwise leave readable to raw file
+-- inspection.
+module Db.Maintenance
+  ( eraseAllLedgerData
+  ) where
+
+import Database.SQLite.Simple (Connection, execute_)
+import Db.Tx (withImmediateTransaction)
+
+-- | Deletes every row from every ledger table (child tables first, so
+-- @PRAGMA foreign_keys = ON@ never rejects a delete), inside one
+-- @BEGIN IMMEDIATE@ transaction, with @PRAGMA secure_delete = ON@ set
+-- first so SQLite overwrites each deleted row's old bytes with zeroes
+-- instead of merely unlinking them from the freelist. @VACUUM@ and
+-- @PRAGMA wal_checkpoint(TRUNCATE)@ run only /after/ that transaction
+-- commits (a @VACUUM@ cannot run inside an already-open transaction,
+-- and a checkpoint must see the @DELETE@s committed to have anything
+-- to fold back into the main database file) — together they rebuild
+-- the on-disk @.db@ file without the erased pages and discard the
+-- @-wal@ file's own copy of them, so no previously-written byte of the
+-- erased ledger remains recoverable from either file.
+eraseAllLedgerData :: Connection -> IO ()
+eraseAllLedgerData conn = do
+  execute_ conn "PRAGMA secure_delete = ON"
+  withImmediateTransaction conn $ do
+    execute_ conn "DELETE FROM forecast_account_rates"
+    execute_ conn "DELETE FROM forecast_rule_overrides"
+    execute_ conn "DELETE FROM forecast_events"
+    execute_ conn "DELETE FROM forecast_scenarios"
+    execute_ conn "DELETE FROM payee_rules"
+    execute_ conn "DELETE FROM recurring_rules"
+    execute_ conn "DELETE FROM assignments"
+    execute_ conn "DELETE FROM transaction_lines"
+    execute_ conn "DELETE FROM transactions"
+    execute_ conn "DELETE FROM transfers"
+    execute_ conn "DELETE FROM category_goals"
+    execute_ conn "DELETE FROM accounts" -- before categories: a CreditCard account's own payment_category_id (ON DELETE RESTRICT) still references one
+    execute_ conn "DELETE FROM categories"
+    execute_ conn "DELETE FROM category_groups"
+    execute_ conn "DELETE FROM user_settings"
+  execute_ conn "VACUUM"
+  execute_ conn "PRAGMA wal_checkpoint(TRUNCATE)"
