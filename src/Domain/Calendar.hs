@@ -1,6 +1,3 @@
-{-# LANGUAGE PatternSynonyms #-}
-{-# LANGUAGE ViewPatterns #-}
-
 -- | 'YearMonth', packed into a single unboxed word (MOD-1): a budget
 -- period is now @year * 12 + (month - 1)@, so 'nextYearMonth'\/
 -- 'prevYearMonth' are a plain @+1@\/@-1@ on the packed 'Int' (no more

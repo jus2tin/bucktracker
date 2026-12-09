@@ -42,7 +42,7 @@ import Servant.HTML.Lucid (HTML)
 import Api.Error (domainErrorText)
 import Api.Form (ensure, hoistEither, hoistMaybe, parsePositiveCategoryGroupId, parsePositiveCategoryId)
 import Api.Monad (AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
-import Api.Money (centsToEuroText, parsePositiveEuros, parseSignedEuros)
+import Domain.Money (centsToEuroText, parsePositiveEuros, parseSignedEuros)
 import Api.View.Budget (BudgetPageView (..), budgetContent)
 import Api.View.Common (pageOrFragmentWithStrip)
 import qualified Db.Assignment as Db

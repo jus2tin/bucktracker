@@ -10,7 +10,7 @@ import Lucid
 
 import Api.Html (csrfForm_, errorBanner, inputmode_, successBanner)
 import Api.Middleware (CsrfToken)
-import Api.Money (centsToEuroText)
+import Domain.Money (centsToEuroText)
 import Domain.Settings
   ( SurplusPolicy (CapCarryAt)
   , UserSettings (..)

@@ -20,6 +20,7 @@ module Db.Forecast
   , loadForecastSnapshot
   , listScenarioRowsTx
   , assembleScenario
+  , CorruptForecastRow (..)
   ) where
 
 import Control.Exception (Exception, throwIO)
@@ -412,6 +413,19 @@ listForecastEventsForScenarioTx tx sid = do
       (Only sid)
   traverse assembleForecastEvent rows
 
+-- | Only ever thrown if a 'forecast_rule_overrides'\/'forecast_account_rates'
+-- row has a shape that should be unreachable through the real, already-
+-- validated write paths ('upsertRuleOverride'\/'upsertAccountRate',
+-- AUDIT-36) — e.g. a non-paused override with no (or a non-positive)
+-- @override_amount@, or an @annual_rate_bp@ 'mkAccountGrowthRate' would
+-- reject — rather than silently dropping the row ('listRuleOverridesForScenarioTx'
+-- used to fold a bad row to @[]@) or skipping the bounds check entirely
+-- ('listAccountRatesForScenarioTx' used to trust the column outright).
+-- See 'CorruptForecastEventRow' for the same reasoning applied to
+-- @forecast_events@.
+newtype CorruptForecastRow = CorruptForecastRow Text deriving stock (Show)
+instance Exception CorruptForecastRow
+
 listRuleOverridesForScenarioTx :: ReadTx -> ScenarioId -> IO (Map.Map RecurringRuleId ForecastRuleOverride)
 listRuleOverridesForScenarioTx tx sid = do
   rows <-
@@ -419,19 +433,23 @@ listRuleOverridesForScenarioTx tx sid = do
       (readTxConn tx)
       "SELECT recurring_rule_id, is_paused, override_amount FROM forecast_rule_overrides WHERE scenario_id = ?"
       (Only sid)
-  pure (Map.fromList (concatMap toOverride rows))
+  Map.fromList <$> traverse toOverride rows
   where
     toOverride (rid, isPaused, mAmt)
-      | isPaused = [(rid, PauseRule)]
+      | isPaused = pure (rid, PauseRule)
       | otherwise = case mAmt >>= (either (const Nothing) Just . mkPositiveCents) of
-          Just amt -> [(rid, OverrideAmount amt)]
-          Nothing -> []
+          Just amt -> pure (rid, OverrideAmount amt)
+          Nothing -> throwIO (CorruptForecastRow "forecast_rule_overrides.override_amount")
 
 listAccountRatesForScenarioTx :: ReadTx -> ScenarioId -> IO (Map.Map AccountId BasisPoints)
 listAccountRatesForScenarioTx tx sid = do
   rows <-
     query (readTxConn tx) "SELECT account_id, annual_rate_bp FROM forecast_account_rates WHERE scenario_id = ?" (Only sid)
-  pure (Map.fromList [(aid, mkRawBasisPoints bp) | (aid, bp) <- rows])
+  Map.fromList <$> traverse toRate rows
+  where
+    toRate (aid, bp) = case mkAccountGrowthRate aid (mkRawBasisPoints bp) of
+      Right _  -> pure (aid, mkRawBasisPoints bp)
+      Left _   -> throwIO (CorruptForecastRow "forecast_account_rates.annual_rate_bp")
 
 -- | Fills in one 'listScenarioRowsTx' row's own events\/overrides\/
 -- rates — the full 'ForecastScenario' 'Domain.Projection.projectScenario'

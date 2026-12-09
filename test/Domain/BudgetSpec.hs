@@ -10,7 +10,7 @@ import Domain.Budget
 import Domain.Category (Category, mkCategory, unsafeReconstructCategory)
 import Domain.Error (DomainError (MoveRequiresDistinctCategories))
 import Domain.Gen
-import Domain.Settings (CategoryRolloverPolicy (..), OverspendPolicy (..), SurplusPolicy (..))
+import Domain.Settings (CategoryRolloverPolicy (..), OverspendPolicy (..), SurplusPolicy (..), mkSurplusPolicy)
 import Domain.Transaction (Transaction, TransactionLine (..), mkInflowTransaction, mkSpendingTransaction, mkTransferPair, transactionAmount, unsafeReconstructTransaction)
 import Domain.Types
 import Test.Hspec
@@ -22,6 +22,13 @@ import Test.QuickCheck
 -- only" — no 'Prelude.error', even in a test fixture).
 january2026 :: YearMonth
 january2026 = fromRight january2026 (mkYearMonth 2026 1)
+
+-- | A capped 'SurplusPolicy' for a non-negative @cap@ (AUDIT-36 sealed
+-- 'Domain.Settings.CapCarryAt' to a read-only pattern, so only
+-- 'mkSurplusPolicy' can build one) — same "recurse on the unreachable
+-- Left" fallback convention as 'january2026'.
+unsafeCapCarryAt :: Cents -> SurplusPolicy
+unsafeCapCarryAt c = fromRight (unsafeCapCarryAt zeroCents) (mkSurplusPolicy "cap_carry_at" (Just c))
 
 spec :: Spec
 spec = do
@@ -96,7 +103,7 @@ spec = do
 
     it "CapCarryAt carries up to the cap and sweeps the excess back to Ready to Assign" $
       let cm = CategoryMonth (CategoryId 1) january2026 zeroCents (cents 12000) zeroCents -- available = 12000
-          policy = CategoryRolloverPolicy StrictRtaReset (CapCarryAt (cents 5000))
+          policy = CategoryRolloverPolicy StrictRtaReset (unsafeCapCarryAt (cents 5000))
           r = rolloverCategoryMonthWith policy cm
       in do
            r.carry `shouldBe` cents 5000
@@ -104,7 +111,7 @@ spec = do
 
     it "CapCarryAt never carries more than the balance itself, when the balance is below the cap" $
       let cm = CategoryMonth (CategoryId 1) january2026 zeroCents (cents 2000) zeroCents -- available = 2000, cap = 5000
-          policy = CategoryRolloverPolicy StrictRtaReset (CapCarryAt (cents 5000))
+          policy = CategoryRolloverPolicy StrictRtaReset (unsafeCapCarryAt (cents 5000))
           r = rolloverCategoryMonthWith policy cm
       in do
            r.carry `shouldBe` cents 2000

@@ -83,6 +83,13 @@ spec = do
           goal = TargetByMonthGoal (unsafePositive (cents 5000)) (prevYearMonth jan2026)
       in goalUnderfunded jan2026 cm goal `shouldBe` cents 5000
 
+    it "AUDIT-36: k=12 near maxBound never wraps Int64 in the ceiling division (ceilDivInt64 ~= (a+b-1) `div` b overflows here)" $
+      let targetYm = foldr ($) jan2026 (replicate 11 nextYearMonth) -- k = diffMonths + 1 = 12
+          cm = CategoryMonth (CategoryId 1) jan2026 zeroCents zeroCents zeroCents
+          target = cents (maxBound - 2)
+          goal = TargetByMonthGoal (unsafePositive target) targetYm
+      in goalUnderfunded jan2026 cm goal `shouldSatisfy` (> zeroCents)
+
   describe "mkCategoryGoal (the storage/form row -> CategoryGoal seal)" $ do
     it "accepts a well-formed target_by_month row" $
       mkCategoryGoal TargetByMonth (cents 5000) (Just 2026) (Just 6)

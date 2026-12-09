@@ -154,12 +154,16 @@ goalUnderfunded ym cm (TargetByMonthGoal t targetYm) =
 -- | Ceiling integer division of a non-negative 'Cents' amount by a
 -- strictly positive month count — never rounds a sinking-fund
 -- installment *down*, which could otherwise leave the goal's final
--- month permanently short by a cent or two.
+-- month permanently short by a cent or two. Computed via 'quotRem'
+-- rather than @(a + b - 1) \`div\` b@ (AUDIT-36): that classic formula
+-- overflows 'Int64' as soon as @a@ sits within @b@ of 'maxBound',
+-- silently wrapping into a small or negative result instead of the
+-- intended ceiling.
 ceilDivCents :: Cents -> Int -> Cents
 ceilDivCents c k = cents (ceilDivInt64 (centsValue c) (fromIntegral (max 1 k)))
   where
     ceilDivInt64 :: Int64 -> Int64 -> Int64
-    ceilDivInt64 a b = (a + b - 1) `div` b
+    ceilDivInt64 a b = let (q, r) = a `quotRem` b in if r > 0 then q + 1 else q
 
 -- | The one-click "Fund Underfunded" write (§4's UI integration): every
 -- active category carrying a goal, pooled against both its own

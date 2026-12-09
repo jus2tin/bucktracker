@@ -66,7 +66,6 @@ library
       Api.Import.Form
       Api.Middleware
       Api.Monad
-      Api.Money
       Api.Nudge
       Api.Recurring
       Api.Reports
@@ -149,19 +148,16 @@ library
   default-extensions:
       OverloadedStrings
       StrictData
-      DataKinds
       TypeOperators
       DerivingVia
       DeriveAnyClass
       OverloadedRecordDot
       BlockArguments
-      LambdaCase
       MultiWayIf
       ViewPatterns
       PatternSynonyms
       RecordWildCards
-      FunctionalDependencies
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -Wincomplete-record-selectors -Wambiguous-fields -Woperator-whitespace -Wredundant-bang-patterns
   build-depends:
       aeson
     , base >=4.7 && <5
@@ -172,7 +168,6 @@ library
     , cryptohash-sha256
     , direct-sqlite
     , directory
-    , envparse
     , filepath
     , groups
     , http-api-data
@@ -189,14 +184,13 @@ library
     , text
     , time
     , torsor
-    , transformers
     , uuid
     , vault
     , wai
     , wai-app-static
     , wai-extra
     , xml-conduit
-  default-language: GHC2021
+  default-language: GHC2024
   if flag(release)
     ghc-options: -O2 -split-sections
 
@@ -209,19 +203,16 @@ executable bucktracker-exe
   default-extensions:
       OverloadedStrings
       StrictData
-      DataKinds
       TypeOperators
       DerivingVia
       DeriveAnyClass
       OverloadedRecordDot
       BlockArguments
-      LambdaCase
       MultiWayIf
       ViewPatterns
       PatternSynonyms
       RecordWildCards
-      FunctionalDependencies
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -threaded -rtsopts "-with-rtsopts=-N4 -T -A16m -n2m -qn4"
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -Wincomplete-record-selectors -Wambiguous-fields -Woperator-whitespace -Wredundant-bang-patterns -threaded -rtsopts "-with-rtsopts=-N4 -T -A16m -n2m -qn4"
   build-depends:
       aeson
     , base >=4.7 && <5
@@ -235,7 +226,7 @@ executable bucktracker-exe
     , vault
     , wai
     , warp
-  default-language: GHC2021
+  default-language: GHC2024
   if flag(release)
     ghc-options: -O2 -optl-s
 
@@ -308,19 +299,16 @@ test-suite bucktracker-test
   default-extensions:
       OverloadedStrings
       StrictData
-      DataKinds
       TypeOperators
       DerivingVia
       DeriveAnyClass
       OverloadedRecordDot
       BlockArguments
-      LambdaCase
       MultiWayIf
       ViewPatterns
       PatternSynonyms
       RecordWildCards
-      FunctionalDependencies
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -threaded -rtsopts -with-rtsopts=-N
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -Wincomplete-record-selectors -Wambiguous-fields -Woperator-whitespace -Wredundant-bang-patterns -threaded -rtsopts -with-rtsopts=-N
   build-tool-depends:
       hspec-discover:hspec-discover
   build-depends:
@@ -349,7 +337,7 @@ test-suite bucktracker-test
     , vault
     , wai
     , wai-extra
-  default-language: GHC2021
+  default-language: GHC2024
 
 benchmark bucktracker-bench
   type: exitcode-stdio-1.0
@@ -362,19 +350,16 @@ benchmark bucktracker-bench
   default-extensions:
       OverloadedStrings
       StrictData
-      DataKinds
       TypeOperators
       DerivingVia
       DeriveAnyClass
       OverloadedRecordDot
       BlockArguments
-      LambdaCase
       MultiWayIf
       ViewPatterns
       PatternSynonyms
       RecordWildCards
-      FunctionalDependencies
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -threaded -rtsopts "-with-rtsopts=-N -T -A32m -qn4" -O2
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -Wincomplete-record-selectors -Wambiguous-fields -Woperator-whitespace -Wredundant-bang-patterns -threaded -rtsopts "-with-rtsopts=-N -T -A32m -qn4" -O2
   build-depends:
       base >=4.7 && <5
     , bucktracker
@@ -393,4 +378,4 @@ benchmark bucktracker-bench
     , vault
     , wai
     , wai-extra
-  default-language: GHC2021
+  default-language: GHC2024

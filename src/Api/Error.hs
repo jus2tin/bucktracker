@@ -21,6 +21,8 @@ domainErrorText (EmptyName kind) = kind <> " must not be empty."
 domainErrorText (InvalidMonth _) = "Month must be between 1 and 12."
 domainErrorText (InvalidYear _) = "Year must be between 1900 and 2200."
 domainErrorText TransferRequiresDistinctAccounts = "A transfer needs two different accounts."
+domainErrorText TransferRequiresDistinctTransactionIds =
+  "A transfer's two sides must not share the same transaction id."
 domainErrorText TransferRequiresMatchingBudgetStatus =
   "Cannot transfer between an on-budget and a tracking account."
 domainErrorText CategorizedTransactionRequiresOnBudgetAccount =

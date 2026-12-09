@@ -1,8 +1,10 @@
 -- Deliberately asserts `mempty <> a == a` and `a <> mempty == a`
 -- literally, as the Monoid identity laws they are (CLAUDE.md "QuickCheck
 -- Lawfulness") — not something to "simplify" away. GHC itself doesn't
--- know the HLint-only pragma below, hence suppressing just that one
--- warning rather than the hint HLint would otherwise (wrongly) raise.
+-- know the HLint-only pragma below (confirmed still live under
+-- -Werror on GHC 9.10.3/GHC2024, AUDIT-36), hence suppressing just
+-- that one warning rather than the hint HLint would otherwise
+-- (wrongly) raise.
 {-# OPTIONS_GHC -Wno-unrecognised-pragmas #-}
 {-# HLINT ignore "Monoid law, left identity" #-}
 {-# HLINT ignore "Monoid law, right identity" #-}

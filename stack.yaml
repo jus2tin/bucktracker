@@ -30,6 +30,14 @@ snapshot: lts-24.68
 #   - wai
 packages:
 - .
+
+# AUDIT-36: so `stack build --fast` and `stack test --fast` share one
+# .stack-work flag fingerprint instead of each forcing a rebuild of the
+# other's objects (both already build with -Werror via `--ghc-options`,
+# just not identically, since $locals here applies to every project
+# package without needing that flag passed on the command line).
+ghc-options:
+  "$locals": -Werror
 # Dependency packages to be pulled from upstream that are not in the snapshot.
 # These entries can reference officially published versions as well as
 # forks / in-progress versions pinned to a git hash. For example:

@@ -18,6 +18,12 @@ spec = do
           mkTransferPair (TransferId 1) (TransactionId 1, acc) (TransactionId 2, acc) day status amount
             === Left TransferRequiresDistinctAccounts
 
+    it "AUDIT-36: rejects fromTxId == toTxId, even between two different accounts" $
+      property $ \fromAcc toAcc tid day status amount ->
+        fromAcc /= toAcc && amount > zeroCents ==>
+          mkTransferPair (TransferId 1) (tid, fromAcc) (tid, toAcc) day status amount
+            === Left TransferRequiresDistinctTransactionIds
+
     it "rejects a zero or negative amount, even between two different accounts (AUDIT-08)" $
       property $ \fromAcc toAcc day status amount ->
         fromAcc /= toAcc && amount <= zeroCents ==>

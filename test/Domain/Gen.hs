@@ -23,6 +23,7 @@ module Domain.Gen
   ) where
 
 import Control.Monad (replicateM, zipWithM)
+import Data.Either (fromRight)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Text as Text
 import Data.Time (Day, UTCTime (UTCTime), fromGregorian, gregorianMonthLength)
@@ -39,6 +40,7 @@ import Domain.Settings
   , SurplusPolicy (..)
   , ThemeMode
   , UiDensity
+  , mkSurplusPolicy
   )
 import Domain.Transaction
   ( Categorization (..)
@@ -168,14 +170,18 @@ instance Arbitrary OverspendPolicy where
 -- 'Domain.Settings.mkSurplusPolicy' (its own "cap >= zeroCents" guard),
 -- so generating one here would make a round-trip property over this
 -- instance fail for reasons that have nothing to do with the law under
--- test.
+-- test. Built through 'mkSurplusPolicy' itself (AUDIT-36 sealed the raw
+-- constructor), falling back on the always-valid zero cap on the
+-- unreachable 'Left' — the generated range is always @>= 0@.
 instance Arbitrary SurplusPolicy where
   arbitrary =
     oneof
       [ pure KeepInCategory
       , pure SweepToRta
-      , CapCarryAt . cents <$> choose (0, 100000000)
+      , unsafeCapCarryAt . cents <$> choose (0, 100000000)
       ]
+    where
+      unsafeCapCarryAt c = fromRight (unsafeCapCarryAt zeroCents) (mkSurplusPolicy "cap_carry_at" (Just c))
 
 -- | Any combination of the two, including every mix of a "Red Arrow
 -- Right" overspend policy with a capped\/swept surplus policy (Step

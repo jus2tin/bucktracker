@@ -1,6 +1,6 @@
 module Api.MoneySpec (spec) where
 
-import Api.Money
+import Domain.Money
   ( basisPointsToPercentText
   , centsToEuroText
   , parseNonZeroSignedEuros

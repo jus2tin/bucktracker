@@ -11,7 +11,7 @@ import qualified Data.Text as Text
 import Lucid
 
 import Api.Html (ariaLabel_)
-import Api.Money (basisPointsToPercentText, centsToEuroText)
+import Domain.Money (basisPointsToPercentText, centsToEuroText)
 import Api.Svg
   ( ariaLabelledBy_
   , desc_

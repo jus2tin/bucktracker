@@ -27,7 +27,7 @@ import Lucid.Base (makeAttribute)
 
 import Api.Html (csrfForm_, hxPost_, hxPostForm_, hxSwap_, hxTarget_, inputmode_, xData_, xModel_, xOn_, xRef_, xText_)
 import Api.Middleware (CsrfToken)
-import Api.Money (centsToEuroText)
+import Domain.Money (centsToEuroText)
 import Api.View.Common (accountIdText, categoryIdText, transactionIdText)
 import Domain.Account (Account, isArchived, isOnBudget)
 import Domain.Category (Category, isArchivedCategory)
