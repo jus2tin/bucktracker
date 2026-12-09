@@ -23,6 +23,7 @@ import Control.Monad.Except (ExceptT, runExceptT)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans (lift)
 import qualified Data.Aeson as Aeson
+import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.List.NonEmpty as NE
 import Data.Text (Text)
@@ -245,7 +246,7 @@ exportSnapshotDbHandler = do
     liftIO $ withSystemTempDirectory "bucktracker-export-snapshot" $ \dir -> do
       let destPath = dir </> "snapshot.db"
       backupResult <- Backup.backupToConn conn Backup.onlineStepPages Backup.onlineYieldMicros sourceDbPath destPath
-      either (pure . Left) (const (Right <$> LBS.readFile destPath)) backupResult
+      either (pure . Left) (const (Right . LBS.fromStrict <$> BS.readFile destPath)) backupResult
   case outcome of
     Left _ ->
       throwError

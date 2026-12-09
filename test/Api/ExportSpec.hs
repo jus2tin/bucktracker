@@ -3,13 +3,17 @@ module Api.ExportSpec (spec) where
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import Api.Setup (bodyContains, bodyContainsCI, localThisMonth, localToday, withTestApp)
+import Control.Exception (bracket)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.Text as Text
 import Data.Time (showGregorian)
+import Database.SQLite.Simple (Only (Only), close, open, query_)
 import Domain.Types (yearMonthToText)
 import Network.HTTP.Types (Header, hContentType, methodPost, status200, status400)
 import Network.Wai.Test (SResponse (simpleBody, simpleStatus), simpleHeaders)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 import Test.Hspec.Wai
 
@@ -200,6 +204,14 @@ spec = withTestApp $ do
       -- §1.3. 'simpleBody' is lazy 'LBS.ByteString', so a plain prefix
       -- check is enough without decoding anything.
       liftIO ("SQLite format 3\NUL" `LBS.isPrefixOf` simpleBody response `shouldBe` True)
+      -- T72-02: a truncated/garbage response could still pass the
+      -- header-prefix check above, so actually open the downloaded
+      -- bytes as a real SQLite file and query a real row out of it.
+      liftIO $ withSystemTempDirectory "bucktracker-snapshot-download-test" $ \dir -> do
+        let destPath = dir </> "downloaded-snapshot.db"
+        BS.writeFile destPath (LBS.toStrict (simpleBody response))
+        rows <- bracket (open destPath) close (`query_` "SELECT name FROM accounts")
+        rows `shouldBe` [Only ("Checking" :: Text.Text)]
 
   describe "POST /export/restore-json" $ do
     it "rejects a missing confirmation phrase with 400, before touching the database" $ do
@@ -234,8 +246,16 @@ spec = withTestApp $ do
     it "restores a real account from a genuine archive.json round trip, after a verified pre-restore backup" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
       archive <- simpleBody <$> get "/export/archive.json"
+      -- T72-02: mutate the live DB *after* the archive snapshot was
+      -- taken but *before* restoring it, so a no-op handler that never
+      -- actually calls Db.Archive.restoreLedgerArchiveConn would leave
+      -- "After Export" behind and fail the assertion below — a
+      -- genuine restore must roll the database back to exactly what
+      -- was in the archive.
+      _ <- postHtmlForm "/accounts" [("name", "After Export"), ("accountType", "checking")]
       response <- postRestore (restoreBody "RESTORE" (LBS.toStrict archive))
       liftIO (simpleStatus response `shouldBe` status200)
       liftIO (bodyContains "Ledger restored from the uploaded archive" response `shouldBe` True)
       accountsPage <- get "/accounts"
       liftIO (bodyContains "Checking" accountsPage `shouldBe` True)
+      liftIO (bodyContains "After Export" accountsPage `shouldBe` False)
