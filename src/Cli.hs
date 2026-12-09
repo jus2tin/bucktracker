@@ -13,10 +13,8 @@ module Cli
   , cliParserInfo
   ) where
 
-import Config (validateDbPath, validatePort)
-import Control.Monad ((>=>))
+import Config (parsePort, validateDbPath)
 import Options.Applicative
-import Text.Read (readEither)
 
 -- | @--backup@'s own, optional positional argument: 'DefaultBackupDest'
 -- for a bare @--backup@ (a timestamped, retention-pruned path chosen
@@ -136,16 +134,17 @@ actionParser =
           )
         <*> flag' () (long "confirm-erase" <> help "Confirms --erase-ledger, guarding against an accidental invocation")
 
--- | Shares 'Config.validatePort' with @BUCKTRACKER_PORT@ itself
+-- | Shares 'Config.parsePort' with @BUCKTRACKER_PORT@ itself
 -- (MOD2-02): a bad @--port@ used to pass @optparse-applicative@'s bare
--- 'auto' reader (any 'Int', including @0@ or @99999@) and only fail
--- much later, obscurely, at Warp's own @bind@ — this rejects it right
--- here instead, with 'Config.validatePort''s own message.
+-- 'auto' reader (any 'Int', including @0@ or @99999@, or even a hex or
+-- parenthesized literal via 'Text.Read.readEither') and only fail much
+-- later, obscurely, at Warp's own @bind@ — this rejects it right here
+-- instead, with 'Config.parsePort''s own message.
 portOption :: Parser (Maybe Int)
 portOption =
   optional (option portReader (long "port" <> metavar "PORT" <> help "Override BUCKTRACKER_PORT for this run (1-65535)"))
   where
-    portReader = eitherReader (readEither >=> validatePort)
+    portReader = eitherReader parsePort
 
 -- | Shares 'Config.validateDbPath' with @BUCKTRACKER_DB_PATH@ itself
 -- (MOD2-02): an empty/whitespace-only @--db-path@ used to pass through

@@ -34,7 +34,7 @@ import Servant.HTML.Lucid (HTML)
 import Api.Error (domainErrorText)
 import Api.Form (parsePositiveCategoryId)
 import Api.Monad (AppM, ConnM, askAssetManifest, askCsrfToken, db, resolveViewedMonth, withConnEnv)
-import Api.Money (parsePositiveEuros)
+import Domain.Money (parsePositiveEuros)
 import Api.View.Common (pageWithStrip)
 import Api.View.Recurring (recurringContent)
 import qualified Db.Category as Db

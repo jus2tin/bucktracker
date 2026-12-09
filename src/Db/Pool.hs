@@ -13,6 +13,7 @@ module Db.Pool
   , withConnection
   , closePool
   , MaintenanceOpenError (..)
+  , MaintenanceMode (..)
   , openExistingForMaintenance
   ) where
 
@@ -131,27 +132,41 @@ closePool pool = do
 newtype MaintenanceOpenError = MissingDatabaseFile FilePath
   deriving stock (Eq, Show)
 
+-- | Whether a maintenance connection may write ('MaintenanceReadWrite')
+-- or must not ('MaintenanceReadOnly', enforced via @PRAGMA query_only@)
+-- (AUDIT-36) — replaces a bare 'Bool' so every call site at
+-- "app/Main".'Main.main' reads its intent instead of a naked @True@\/@False@.
+data MaintenanceMode = MaintenanceReadOnly | MaintenanceReadWrite
+  deriving stock (Eq, Show)
+
 -- | Opens @dbPath@ for a CLI maintenance command (@--integrity-check@\/
--- @--backup@, AUDIT-25) — deliberately *not* 'createPool': never
--- creates an empty database on a typo'd path (checks 'doesFileExist'
--- first and returns 'Left' instead), never switches @journal_mode@ to
--- @WAL@, never runs 'Db.Migrations.runMigrations', and never
--- checkpoints the WAL — a read-only inspection or a backup of
--- whatever's already on disk must never itself be the thing that
--- mutates the schema or the journal mode out from under a database the
--- regular server might open again right after. Sets @query_only = ON@
--- when @readOnly@, so even a programming mistake elsewhere in the
+-- @--backup@\/@--import-archive@\/@--erase-ledger@, AUDIT-25\/T7-1) —
+-- deliberately *not* 'createPool': never creates an empty database on a
+-- typo'd path (checks 'doesFileExist' first and returns 'Left'
+-- instead), never switches @journal_mode@ to @WAL@, never runs
+-- 'Db.Migrations.runMigrations', and never checkpoints the WAL — a
+-- read-only inspection or a backup of whatever's already on disk must
+-- never itself be the thing that mutates the schema or the journal
+-- mode out from under a database the regular server might open again
+-- right after. Unconditionally enables @foreign_keys@ (AUDIT-36): an
+-- import or erase that writes rows through this connection without it
+-- could silently leave dangling references that regular pooled
+-- connections, which always run with @foreign_keys = ON@
+-- ('openConfigured'), would have rejected. Sets @query_only = ON@ for
+-- 'MaintenanceReadOnly', so even a programming mistake elsewhere in the
 -- maintenance path can't accidentally write through this connection.
 -- A single, unpooled connection — these commands run once and exit.
-openExistingForMaintenance :: Bool -> FilePath -> (Connection -> IO a) -> IO (Either MaintenanceOpenError a)
-openExistingForMaintenance readOnly dbPath action = do
+openExistingForMaintenance :: MaintenanceMode -> FilePath -> (Connection -> IO a) -> IO (Either MaintenanceOpenError a)
+openExistingForMaintenance mode dbPath action = do
   exists <- doesFileExist dbPath
   if not exists
     then pure (Left (MissingDatabaseFile dbPath))
-    else Right <$> bracket (openMaintenanceConnection readOnly dbPath) close action
+    else Right <$> bracket (openMaintenanceConnection mode dbPath) close action
 
-openMaintenanceConnection :: Bool -> FilePath -> IO Connection
-openMaintenanceConnection readOnly dbPath = bracketOnError (open dbPath) close $ \conn -> do
+openMaintenanceConnection :: MaintenanceMode -> FilePath -> IO Connection
+openMaintenanceConnection mode dbPath = bracketOnError (open dbPath) close $ \conn -> do
   execute_ conn "PRAGMA busy_timeout = 5000"
-  when readOnly (execute_ conn "PRAGMA query_only = ON")
+  execute_ conn "PRAGMA foreign_keys = ON"
+  execute_ conn "PRAGMA temp_store = MEMORY"
+  when (mode == MaintenanceReadOnly) (execute_ conn "PRAGMA query_only = ON")
   pure conn

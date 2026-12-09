@@ -29,7 +29,7 @@ import Api.Monad
   , runConnMutation
   , withConnEnv
   )
-import Api.Money (centsToEuroText, parseSignedEuros)
+import Domain.Money (centsToEuroText, parseSignedEuros)
 import Api.View.Accounts (accountsContent)
 import Api.View.Common (accountsStripAsideWithBanner, pageOrFragmentWithStrip)
 import qualified Db.Account as Db

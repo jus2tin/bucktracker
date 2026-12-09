@@ -9,7 +9,7 @@ import Lucid
 
 import Api.Html (errorBanner, hxPostForm_, successBanner)
 import Api.Middleware (CsrfToken)
-import Api.Money (centsToEuroText)
+import Domain.Money (centsToEuroText)
 import Api.View.Common (accountIdText, archiveToggleButton, reconcileForm, tableWrapper)
 import Domain.Account (Account, isArchived)
 import Domain.Budget (accountBalance, clearedBalance)

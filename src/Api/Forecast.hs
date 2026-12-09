@@ -48,7 +48,7 @@ import Api.Form
   )
 import Api.Html (errorBanner)
 import Api.Monad (AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, withConnEnv)
-import Api.Money (parsePercentToBasisPoints, parsePositiveEuros)
+import Domain.Money (parsePercentToBasisPoints, parsePositiveEuros)
 import Api.View.Common (pageOrFragmentWithStrip)
 import Api.View.Forecast (ForecastPageView (..), forecastContent)
 import qualified Db.Forecast as Db

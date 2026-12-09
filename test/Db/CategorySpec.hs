@@ -33,16 +33,18 @@ import Domain.Error
       )
   )
 import Domain.Recurring (RecurringRuleDraft (..), mkRecurringSchedule)
-import Domain.Settings (OverspendPolicy (..), SurplusPolicy (..))
+import Domain.Settings (OverspendPolicy (..), SurplusPolicy (..), mkSurplusPolicy)
 import Domain.Types
   ( CategoryGroupId (CategoryGroupId)
   , CategoryId (CategoryId)
+  , Cents
   , RecurringCadence (CadenceMonthly)
   , YearMonth
   , cents
   , mkDayOfMonth
   , mkPositiveCents
   , mkYearMonth
+  , zeroCents
   )
 import Test.Hspec
 
@@ -53,6 +55,13 @@ import Test.Hspec
 -- only" — no 'Prelude.error', even in a test fixture).
 testMonth :: YearMonth
 testMonth = fromRight testMonth (mkYearMonth 2026 1)
+
+-- | A capped 'SurplusPolicy' for a non-negative @cap@ (AUDIT-36 sealed
+-- 'Domain.Settings.CapCarryAt' to a read-only pattern, so only
+-- 'mkSurplusPolicy' can build one) — same "recurse on the unreachable
+-- Left" fallback convention as 'testMonth'.
+unsafeCapCarryAt :: Cents -> SurplusPolicy
+unsafeCapCarryAt c = fromRight (unsafeCapCarryAt zeroCents) (mkSurplusPolicy "cap_carry_at" (Just c))
 
 -- | A minimal, already-valid 'RecurringRuleDraft' targeting @cid@ — same
 -- "recurse on the unreachable Left" fallback convention as
@@ -110,11 +119,11 @@ spec = around withTestDbConn $
       group <- insertCategoryGroup conn "Fixed Costs" >>= expectRight
       cat <- insertCategory conn group.id "Groceries" >>= expectRight
 
-      setCategoryRolloverPolicy conn cat.id Nothing (Just (CapCarryAt (cents 5000)))
+      setCategoryRolloverPolicy conn cat.id Nothing (Just (unsafeCapCarryAt (cents 5000)))
 
       [cat'] <- listCategories conn
       cat'.overspendOverride `shouldBe` Nothing
-      cat'.surplusOverride `shouldBe` Just (CapCarryAt (cents 5000))
+      cat'.surplusOverride `shouldBe` Just (unsafeCapCarryAt (cents 5000))
 
     it "setCategoryRolloverPolicy clears a previously-set override when passed Nothing again" $ \conn -> do
       group <- insertCategoryGroup conn "Fixed Costs" >>= expectRight

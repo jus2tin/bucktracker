@@ -43,7 +43,7 @@ import Api.Html
   , xText_
   )
 import Api.Middleware (CsrfToken)
-import Api.Money (centsToEuroText)
+import Domain.Money (centsToEuroText)
 import Api.View.Common (categoryGroupIdText, categoryIdText, categoryNameMap, groupNameMap, lookupNameOrDash, monthNav)
 import Api.View.Nudge (coverDrawer)
 import Domain.Budget (CategoryMonth (..), available)

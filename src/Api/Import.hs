@@ -42,7 +42,7 @@ module Api.Import
 import Control.Monad (unless, when)
 import Control.Monad.Except (ExceptT, runExceptT)
 import Control.Monad.IO.Class (liftIO)
-import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans (lift)
 import Control.Exception.Safe (tryAny)
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.ByteString.Lazy.Char8 as LBS8

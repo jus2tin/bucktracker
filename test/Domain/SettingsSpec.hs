@@ -76,10 +76,14 @@ spec = do
       mkSurplusPolicy "sweep_to_rta" Nothing `shouldBe` Right SweepToRta
 
     it "accepts cap_carry_at with a non-negative cap" $
-      mkSurplusPolicy "cap_carry_at" (Just (cents 5000)) `shouldBe` Right (CapCarryAt (cents 5000))
+      case mkSurplusPolicy "cap_carry_at" (Just (cents 5000)) of
+        Right (CapCarryAt c) -> c `shouldBe` cents 5000
+        other -> expectationFailure ("expected Right (CapCarryAt (cents 5000)), got " <> show other)
 
     it "accepts cap_carry_at with a cap of exactly zero" $
-      mkSurplusPolicy "cap_carry_at" (Just (cents 0)) `shouldBe` Right (CapCarryAt (cents 0))
+      case mkSurplusPolicy "cap_carry_at" (Just (cents 0)) of
+        Right (CapCarryAt c) -> c `shouldBe` cents 0
+        other -> expectationFailure ("expected Right (CapCarryAt (cents 0)), got " <> show other)
 
     it "rejects cap_carry_at with a negative cap" $
       mkSurplusPolicy "cap_carry_at" (Just (cents (-1))) `shouldBe` Left SurplusCapMustBeNonNegative

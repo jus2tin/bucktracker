@@ -38,6 +38,11 @@ data DomainError
     InvalidYear Int
   | -- | A transfer got the same account on both sides.
     TransferRequiresDistinctAccounts
+  | -- | A transfer's two legs were given the same 'Domain.Id.TransactionId'
+    -- (AUDIT-36): invariant 2 requires two distinct rows that sum to
+    -- zero, so a shared id here would make one leg silently overwrite
+    -- the other in storage instead of ever becoming a genuine pair.
+    TransferRequiresDistinctTransactionIds
   | -- | A transfer connected an on-budget account with a tracking
     -- account. That would break invariant 1 (see DECISIONS.md §3/§7):
     -- from Phase 2 onward this is enforced by

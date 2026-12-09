@@ -754,7 +754,6 @@ data ArchiveError
   | ArchiveDuplicateAssignment CategoryId Text
   | ArchiveDuplicateImportHash AccountId Text
   | ArchiveMultipleBaselineScenarios
-  | ArchiveTargetNotEmpty
   deriving stock (Eq, Show)
 
 -- | An archive that has already passed 'validateAndVerifyArchive' — the

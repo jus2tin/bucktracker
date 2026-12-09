@@ -21,7 +21,7 @@ import Lucid
 
 import Api.Html (csrfForm_, hxPost_, hxSwap_, hxTarget_, popover_, popovertarget_)
 import Api.Middleware (CsrfToken)
-import Api.Money (centsToEuroText)
+import Domain.Money (centsToEuroText)
 import Api.View.Common (categoryIdText)
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
 import Domain.Category (Category, isArchivedCategory)

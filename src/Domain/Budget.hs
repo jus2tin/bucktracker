@@ -458,8 +458,8 @@ carriedDebtTotal mb = mconcat [min zeroCents cm.carriedIn | cm <- mb.categoryMon
 -- @Map.insertWith@ thunks used to pile up one per transaction instead
 -- of being evaluated as they're built.
 data LedgerBuckets = LedgerBuckets
-  { ledgerSpending :: !(Map (YearMonth, CategoryId) Cents)
-  , ledgerInflow   :: !(Map YearMonth Cents)
+  { ledgerSpending :: Map (YearMonth, CategoryId) Cents
+  , ledgerInflow   :: Map YearMonth Cents
   }
 
 -- | What carries from one month's rollover into the next (MOD-1): each
@@ -468,8 +468,8 @@ data LedgerBuckets = LedgerBuckets
 -- previous month's rows) from scratch on every step, and Ready to
 -- Assign's own carry-in as a plain scalar.
 data RolloverCarry = RolloverCarry
-  { carryIndex :: !(IdMap CategoryId Cents)
-  , rtaCarry   :: !Cents
+  { carryIndex :: IdMap CategoryId Cents
+  , rtaCarry   :: Cents
   }
 
 -- | Folds the YNAB month rollover (DECISIONS.md §3, "Categories &

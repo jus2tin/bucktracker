@@ -19,7 +19,7 @@ import Web.FormUrlEncoded (FromForm)
 import Api.Error (domainErrorText)
 import Api.Form (hoistEither, hoistMaybe)
 import Api.Monad (AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, runConnMutation, withConnEnv)
-import Api.Money (parseSignedEuros)
+import Domain.Money (parseSignedEuros)
 import Api.View.Common (pageOrFragmentWithStrip)
 import Api.View.Settings (settingsContent)
 import qualified Db.Settings as Db

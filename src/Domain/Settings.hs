@@ -35,7 +35,7 @@ module Domain.Settings
   , OverspendPolicy (..)
   , overspendPolicyToText
   , overspendPolicyFromText
-  , SurplusPolicy (..)
+  , SurplusPolicy (KeepInCategory, SweepToRta, CapCarryAt)
   , surplusPolicyTag
   , surplusPolicyCap
   , mkSurplusPolicy
@@ -158,25 +158,35 @@ overspendPolicyFromText "carry_category_debt" = Just CarryCategoryDebt
 overspendPolicyFromText _ = Nothing
 
 -- | What happens to a category's positive leftover at rollover —
--- 'CapCarryAt''s own cap is never negative (enforced by 'mkSurplusPolicy',
--- the one legitimate way to build one from outside this module: the
--- constructor itself stays plain and exported, matching how Step
--- SET-2's rollover algebra pattern-matches on every 'OverspendPolicy'\/
--- 'SurplusPolicy' combination directly).
-data SurplusPolicy = KeepInCategory | SweepToRta | CapCarryAt Cents
+-- 'CapCarryAt''s own cap is never negative: unlike 'KeepInCategory'\/
+-- 'SweepToRta' (both plain, invariant-free, and freely constructible),
+-- the real capped constructor ('CapCarryAtRaw') is never exported
+-- (AUDIT-36); 'CapCarryAt' is instead a read-only pattern synonym
+-- (matching 'Domain.Algebra.PosCents'), so 'mkSurplusPolicy' is the only
+-- way to build one from outside this module, and a negative cap is
+-- unrepresentable rather than merely rejected at the Db boundary.
+data SurplusPolicy = KeepInCategory | SweepToRta | CapCarryAtRaw Cents
   deriving stock (Eq, Ord, Show)
+
+-- | Read-only: lets a caller pattern-match a capped 'SurplusPolicy'
+-- back down to its 'Cents' cap (@case p of CapCarryAt c -> ...@)
+-- without this module ever exporting the real, unchecked
+-- 'CapCarryAtRaw' constructor.
+pattern CapCarryAt :: Cents -> SurplusPolicy
+pattern CapCarryAt c <- CapCarryAtRaw c
+{-# COMPLETE KeepInCategory, SweepToRta, CapCarryAt #-}
 
 -- | The @default_surplus_policy@ column's text tag — independent of
 -- whether a cap is actually present, see 'surplusPolicyCap'.
 surplusPolicyTag :: SurplusPolicy -> Text
 surplusPolicyTag KeepInCategory = "keep_in_category"
 surplusPolicyTag SweepToRta = "sweep_to_rta"
-surplusPolicyTag (CapCarryAt _) = "cap_carry_at"
+surplusPolicyTag (CapCarryAtRaw _) = "cap_carry_at"
 
 -- | The @default_surplus_cap_cents@ column — 'Nothing' for every
 -- variant but 'CapCarryAt'.
 surplusPolicyCap :: SurplusPolicy -> Maybe Cents
-surplusPolicyCap (CapCarryAt c) = Just c
+surplusPolicyCap (CapCarryAtRaw c) = Just c
 surplusPolicyCap _ = Nothing
 
 -- | The one validated way to build a 'SurplusPolicy' from a stored or
@@ -190,7 +200,7 @@ mkSurplusPolicy tag mCap = case (tag, mCap) of
   ("keep_in_category", Nothing) -> Right KeepInCategory
   ("sweep_to_rta", Nothing) -> Right SweepToRta
   ("cap_carry_at", Just cap)
-    | cap >= zeroCents -> Right (CapCarryAt cap)
+    | cap >= zeroCents -> Right (CapCarryAtRaw cap)
     | otherwise -> Left SurplusCapMustBeNonNegative
   _ -> Left InvalidSurplusPolicy
 

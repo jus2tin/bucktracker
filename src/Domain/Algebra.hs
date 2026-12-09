@@ -28,11 +28,6 @@ module Domain.Algebra
   , mkPositiveCents
   , positiveCentsToCents
   , pattern PosCents
-
-    -- * A ledger balance as a 'Cents' torsor
-  , Balance (..)
-  , shiftBalance
-  , diffBalance
   ) where
 
 import Data.Group (Abelian, Group)
@@ -42,7 +37,7 @@ import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import Data.Maybe (fromMaybe)
 import Domain.Error (DomainError (RecurringAmountMustBePositive))
-import Torsor (Additive (..), Torsor (..))
+import Torsor (Additive (..))
 
 -- | A money amount in whole cents. Never 'Double'\/'Float'.
 newtype Cents = Cents Int64
@@ -175,24 +170,3 @@ positiveCentsToCents (PositiveCents c) = c
 pattern PosCents :: Cents -> PositiveCents
 pattern PosCents c <- PositiveCents c
 {-# COMPLETE PosCents #-}
-
--- | An account balance, modeled as a 'Torsor' point over the 'Cents'
--- group of deltas (MOD-1) — 'shiftBalance' moves a balance by a delta,
--- 'diffBalance' recovers the delta between two balances, and (by the
--- 'Torsor' laws) the two always round-trip.
-newtype Balance = Balance Cents
-  deriving stock (Eq, Ord, Show)
-
-shiftBalance :: Cents -> Balance -> Balance
-{-# INLINE shiftBalance #-}
-shiftBalance delta (Balance bal) = Balance (bal <> delta)
-
-diffBalance :: Balance -> Balance -> Cents
-{-# INLINE diffBalance #-}
-diffBalance (Balance a) (Balance b) = a <> negateCents b
-
-instance Torsor Balance Cents where
-  {-# INLINE add #-}
-  add = shiftBalance
-  {-# INLINE difference #-}
-  difference = diffBalance

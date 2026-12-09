@@ -50,7 +50,7 @@ import Api.Error (domainErrorText)
 import Api.Form (ensure, hoistEither, hoistMaybe, parsePositiveAccountId, parsePositiveCategoryId)
 import Api.Middleware (CsrfToken)
 import Api.Monad (ActionM, AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
-import Api.Money (parseNonZeroSignedEuros, parsePositiveEuros, parseSignedEuros)
+import Domain.Money (parseNonZeroSignedEuros, parsePositiveEuros, parseSignedEuros)
 import qualified Db.Account as Db
 import qualified Db.Budget as Db
 import qualified Db.Category as Db

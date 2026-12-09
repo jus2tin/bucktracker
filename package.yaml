@@ -35,23 +35,20 @@ dependencies:
 - base >= 4.7 && < 5
 - text
 
-language: GHC2021
+language: GHC2024
 
 default-extensions:
 - OverloadedStrings
 - StrictData
-- DataKinds
 - TypeOperators
 - DerivingVia
 - DeriveAnyClass
 - OverloadedRecordDot
 - BlockArguments
-- LambdaCase
 - MultiWayIf
 - ViewPatterns
 - PatternSynonyms
 - RecordWildCards
-- FunctionalDependencies
 
 ghc-options:
 - -Wall
@@ -67,6 +64,10 @@ ghc-options:
 - -Wmissing-deriving-strategies
 - -Wderiving-defaults
 - -Wunused-type-patterns
+- -Wincomplete-record-selectors
+- -Wambiguous-fields
+- -Woperator-whitespace
+- -Wredundant-bang-patterns
 
 flags:
   release:
@@ -85,7 +86,6 @@ library:
   - cryptohash-sha256 # Domain.Import.ImportHash: pure SHA-256 for the dedup fingerprint
   - direct-sqlite    # for Db.Backup: the online backup API isn't in sqlite-simple itself
   - directory        # XDG data path for the default DB file
-  - envparse
   - filepath
   - groups            # Domain.Algebra/Domain.Calendar/Domain.Percentage: Group/Abelian instances (Cents, Months, BasisPoints)
   - http-api-data     # Web.FormUrlEncoded (FromForm) for HTMX forms
@@ -100,8 +100,7 @@ library:
   - servant-server    # also re-exports the bare "Servant" convenience module every Api.* imports
   - sqlite-simple
   - time
-  - torsor            # Domain.Algebra/Domain.Calendar: Torsor YearMonth Months, Torsor Balance Cents
-  - transformers      # Control.Monad.Trans.Class (lift): Api.Import's ExceptT-over-AppM pipelines (MOD-3b)
+  - torsor            # Domain.Calendar: Torsor YearMonth Months
   - uuid
   - vault             # Api.Middleware/Api.Import: caches one multipart parse per request
   - wai

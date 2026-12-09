@@ -26,7 +26,7 @@ import Db.Backup
   )
 import Db.Handle (wrapDbPool)
 import qualified Db.Maintenance as Maintenance
-import Db.Pool (MaintenanceOpenError (MissingDatabaseFile), closePool, createPool, openExistingForMaintenance)
+import Db.Pool (MaintenanceMode (MaintenanceReadOnly, MaintenanceReadWrite), MaintenanceOpenError (MissingDatabaseFile), closePool, createPool, openExistingForMaintenance)
 import Network.HTTP.Types (hContentType, status500)
 import Network.Wai (Response, responseLBS)
 import Network.Wai.Handler.Warp
@@ -140,7 +140,7 @@ genericErrorResponse _ =
 -- calls.
 runIntegrityCheck :: Config -> IO ()
 runIntegrityCheck config = do
-  outcome <- openExistingForMaintenance True (configDbPath config) checkIntegrity
+  outcome <- openExistingForMaintenance MaintenanceReadOnly (configDbPath config) checkIntegrity
   case outcome of
     Left err -> reportMaintenanceOpenError err
     Right (Right ()) -> putStrLn "bucktracker: integrity_check OK" >> exitSuccess
@@ -163,7 +163,7 @@ runManualBackup :: Config -> IO ()
 runManualBackup config = do
   outcome <-
     openExistingForMaintenance
-      False
+      MaintenanceReadWrite
       (configDbPath config)
       (\conn -> createTimestampedBackup conn offlineStepPages offlineYieldMicros (configDbPath config) "manual" 20)
   either reportMaintenanceOpenError reportBackupResult outcome
@@ -174,7 +174,7 @@ runBackupTo :: Config -> FilePath -> IO ()
 runBackupTo config dest = do
   outcome <-
     openExistingForMaintenance
-      False
+      MaintenanceReadWrite
       (configDbPath config)
       (\conn -> backupTo conn offlineStepPages offlineYieldMicros (configDbPath config) dest)
   either reportMaintenanceOpenError (reportBackupResult . fmap (const dest)) outcome
@@ -187,7 +187,7 @@ runBackupTo config dest = do
 -- as plain JSON.
 runExportArchive :: Config -> FilePath -> IO ()
 runExportArchive config outputPath = do
-  outcome <- openExistingForMaintenance True (configDbPath config) $ \conn -> do
+  outcome <- openExistingForMaintenance MaintenanceReadOnly (configDbPath config) $ \conn -> do
     now <- getCurrentTime
     Archive.exportLedgerArchive conn now
   case outcome of
@@ -213,7 +213,7 @@ runImportArchive config inputPath mode = do
     Left err -> hPutStrLn stderr ("bucktracker: could not parse archive: " <> err) >> exitFailure
     Right envelope -> do
       outcome <-
-        openExistingForMaintenance False (configDbPath config) $ \conn ->
+        openExistingForMaintenance MaintenanceReadWrite (configDbPath config) $ \conn ->
           Archive.restoreLedgerArchive conn (configDbPath config) (toRestoreMode mode) envelope
       case outcome of
         Left err -> reportMaintenanceOpenError err
@@ -232,7 +232,7 @@ toRestoreMode ReplaceWithBackup = Archive.ReplaceWithBackup
 -- left to confirm by the time this runs.
 runEraseLedger :: Config -> IO ()
 runEraseLedger config = do
-  outcome <- openExistingForMaintenance False (configDbPath config) Maintenance.eraseAllLedgerData
+  outcome <- openExistingForMaintenance MaintenanceReadWrite (configDbPath config) Maintenance.eraseAllLedgerData
   case outcome of
     Left err -> reportMaintenanceOpenError err
     Right () -> putStrLn "bucktracker: ledger data erased." >> exitSuccess

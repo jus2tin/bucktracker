@@ -69,7 +69,7 @@ import Api.Html
   , xText_
   )
 import Api.Middleware (CsrfToken)
-import Api.Money (centsToEuroText)
+import Domain.Money (centsToEuroText)
 import Db.Transaction (AccountStripItem (..))
 import Domain.Settings (UserSettings)
 import Domain.Account (Account)

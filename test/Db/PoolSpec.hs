@@ -10,7 +10,7 @@ import Db.Account (insertAccount, listAccounts)
 import Db.Backup (checkIntegrity, createTimestampedBackup, offlineStepPages, offlineYieldMicros)
 import Db.Handle (wrapDbConn)
 import Db.Migrations (applyMigration)
-import Db.Pool (MaintenanceOpenError (MissingDatabaseFile), closePool, createPool, openExistingForMaintenance, withConnection)
+import Db.Pool (MaintenanceMode (MaintenanceReadOnly, MaintenanceReadWrite), MaintenanceOpenError (MissingDatabaseFile), closePool, createPool, openExistingForMaintenance, withConnection)
 import Db.Setup (expectRight)
 import Domain.Types (AccountType (Checking))
 import Paths_bucktracker (getDataDir)
@@ -110,14 +110,14 @@ spec =
 
         bracket (createPool dbPath Nothing) closePool (\_ -> pure ())
 
-        integrityResult <- openExistingForMaintenance True dbPath checkIntegrity
+        integrityResult <- openExistingForMaintenance MaintenanceReadOnly dbPath checkIntegrity
         case integrityResult of
           Right (Right ()) -> pure ()
           other -> expectationFailure ("expected a clean integrity_check, got " <> show other)
 
         backupResult <-
           openExistingForMaintenance
-            False
+            MaintenanceReadWrite
             dbPath
             (\conn -> createTimestampedBackup conn offlineStepPages offlineYieldMicros dbPath "manual" 20)
         case backupResult of
@@ -129,7 +129,7 @@ spec =
         withSystemTempDirectory "bucktracker-pool-test" $ \tmpDir -> do
           let dbPath = tmpDir </> "bucktracker-maintenance-missing-test.db"
 
-          result <- openExistingForMaintenance True dbPath (\_ -> pure ())
+          result <- openExistingForMaintenance MaintenanceReadOnly dbPath (\_ -> pure ())
           result `shouldBe` Left (MissingDatabaseFile dbPath)
           exists <- doesFileExist dbPath
           exists `shouldBe` False
@@ -144,7 +144,7 @@ spec =
           bracket (open dbPath) close (`execute_` "CREATE TABLE marker (id INTEGER PRIMARY KEY)")
 
           result <-
-            openExistingForMaintenance False dbPath $ \conn -> do
+            openExistingForMaintenance MaintenanceReadWrite dbPath $ \conn -> do
               [Only journalMode] <- query_ conn "PRAGMA journal_mode" :: IO [Only Text]
               tables <- query_ conn "SELECT name FROM sqlite_master WHERE type = 'table'" :: IO [Only Text]
               pure (journalMode, tables)
@@ -162,14 +162,38 @@ spec =
             pure ()
 
           result <-
-            openExistingForMaintenance True dbPath $ \conn ->
+            openExistingForMaintenance MaintenanceReadOnly dbPath $ \conn ->
               try (execute_ conn "INSERT INTO accounts (name, type, archived_at) VALUES ('Hack', 'checking', NULL)") :: IO (Either SQLError ())
           case result of
             Right (Left _) -> pure () -- the write was rejected, as expected
             Right (Right ()) -> expectationFailure "expected the write to be rejected under query_only = ON"
             Left err -> expectationFailure ("expected Right, got " <> show err)
 
-      it "does not apply a pending migration to the source DB (readOnly = False, matching --backup)" $
+      it "read-write enforces foreign_keys = ON and rejects a child row with a nonexistent account_id" $
+        withSystemTempDirectory "bucktracker-pool-test" $ \tmpDir -> do
+          let dbPath = tmpDir </> "bucktracker-maintenance-fk-test.db"
+          bracket (createPool dbPath Nothing) closePool $ \_ -> pure ()
+
+          result <-
+            openExistingForMaintenance MaintenanceReadWrite dbPath $ \conn -> do
+              [Only foreignKeys] <- query_ conn "PRAGMA foreign_keys" :: IO [Only Int]
+              insertResult <-
+                try
+                  ( execute_
+                      conn
+                      "INSERT INTO transactions (account_id, date, payee, status, kind, amount) VALUES (999999, '2026-01-01', 'Ghost', 'uncleared', 'inflow', 100)"
+                  ) ::
+                  IO (Either SQLError ())
+              pure (foreignKeys, insertResult)
+          case result of
+            Right (foreignKeys, insertResult) -> do
+              foreignKeys `shouldBe` 1
+              case insertResult of
+                Left _ -> pure () -- the dangling-FK insert was rejected, as expected
+                Right () -> expectationFailure "expected the dangling foreign-key insert to be rejected"
+            Left err -> expectationFailure ("expected Right, got " <> show err)
+
+      it "does not apply a pending migration to the source DB (MaintenanceReadWrite, matching --backup)" $
         withSystemTempDirectory "bucktracker-pool-test" $ \tmpDir -> do
           let dbPath = tmpDir </> "bucktracker-maintenance-pending-migration-test.db"
           migrationsDir <- (</> "migrations") <$> getDataDir
@@ -179,7 +203,7 @@ spec =
               "CREATE TABLE IF NOT EXISTS schema_migrations (filename TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
             applyMigration conn migrationsDir "0001_initial.sql"
 
-          result <- openExistingForMaintenance False dbPath (\conn -> query_ conn "SELECT filename FROM schema_migrations" :: IO [Only String])
+          result <- openExistingForMaintenance MaintenanceReadWrite dbPath (\conn -> query_ conn "SELECT filename FROM schema_migrations" :: IO [Only String])
           case result of
             Right rows -> length rows `shouldBe` 1 -- still only 0001 — 0002/0003/0004/0005 were never applied
             Left err -> expectationFailure ("expected Right, got " <> show err)

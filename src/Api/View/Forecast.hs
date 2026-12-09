@@ -26,7 +26,7 @@ import Lucid
 
 import Api.Html (errorBanner, hxConfirm_, hxPostForm_, inputmode_)
 import Api.Middleware (CsrfToken)
-import Api.Money (basisPointsToPercentText, centsToEuroText)
+import Domain.Money (basisPointsToPercentText, centsToEuroText)
 import Api.Svg (continuationChart, scaleToRange)
 import Api.View.Common
   ( accountIdText

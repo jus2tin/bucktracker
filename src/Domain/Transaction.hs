@@ -169,6 +169,7 @@ mkTransferPair
   -> Either DomainError (Transaction, Transaction)
 mkTransferPair tid (fromTxId, fromAcc) (toTxId, toAcc) day status amount
   | fromAcc == toAcc = Left TransferRequiresDistinctAccounts
+  | fromTxId == toTxId = Left TransferRequiresDistinctTransactionIds
   | amount <= zeroCents = Left TransferAmountMustBePositive
   | otherwise = Right
       ( Transaction fromTxId fromAcc day "Transfer" status

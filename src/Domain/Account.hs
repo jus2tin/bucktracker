@@ -160,9 +160,9 @@ data AccountStripItem = AccountStripItem
 -- 'Domain.Transaction.Transaction.accountId', before ever looking at
 -- @accounts@ itself.
 data StripAccumulator = StripAccumulator
-  { saBalance        :: !Cents
-  , saCleared        :: !Cents
-  , saUnclearedCount :: !Int
+  { saBalance        :: Cents
+  , saCleared        :: Cents
+  , saUnclearedCount :: Int
   } deriving stock (Eq, Show)
 
 instance Semigroup StripAccumulator where

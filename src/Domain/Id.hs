@@ -18,9 +18,6 @@ module Domain.Id
   , ForecastEventId (..)
   , PayeeRuleId (..)
 
-    -- * Generic entity -> id association
-  , HasId (..)
-
     -- * Int-keyed id maps/sets
   , IdKey (..)
   , IdMap
@@ -75,19 +72,6 @@ newtype ForecastEventId = ForecastEventId Int64
 newtype PayeeRuleId = PayeeRuleId Int64
   deriving stock (Eq, Ord, Show)
 
--- | Generic "this entity's id is that field" association (MOD-1):
--- lets a future generic helper fetch an id off any entity (an
--- 'Domain.Account.Account', a 'Domain.Category.Category', ...) without
--- needing one overload per entity type. The functional dependency
--- (@a -> id@) keeps the id type fully determined by the entity type, so
--- a call site never needs a type annotation to disambiguate. No
--- instance lives here (that would make this module import every entity
--- module it's meant to be a dependency *of* — each entity module gives
--- its own instance instead, the same way it gives its own 'HasField'
--- "id" instance).
-class HasId a id | a -> id where
-  idOf :: a -> id
-
 -- | Converts one of the id newtypes above to the plain 'Int' an
 -- 'IdMap'\/'IdSet' actually keys on. Not exported with its constructor
 -- visible to anything outside this module: every instance here simply
@@ -130,7 +114,14 @@ instance IdKey PayeeRuleId where
 -- "Domain.Budget"\/"Domain.Report"\/"Domain.Account" (MOD-1) uses this
 -- instead of an @Ord id => Map id v@, since comparing two 'Int's is
 -- cheaper than comparing two wrapped 'Int64's and 'Data.IntMap.Strict'
--- is already strict in its values.
+-- is already strict in its values. @id@ is pinned 'nominal' (AUDIT-36):
+-- left at GHC's default-inferred 'phantom' role (since @id@ never
+-- actually appears in the 'IntMap.IntMap' representation), nothing
+-- would stop 'Data.Coerce.coerce' from transmuting an
+-- @IdMap AccountId v@ straight into an @IdMap CategoryId v@ — two
+-- completely different entities sharing the same underlying 'Int'
+-- key — without this annotation.
+type role IdMap nominal representational
 newtype IdMap id v = IdMap (IntMap.IntMap v)
   deriving stock (Eq, Show)
 
@@ -171,7 +162,9 @@ idMapElems (IdMap m) = IntMap.elems m
 -- | An 'Data.IntSet.IntSet' keyed by one of the id newtypes above —
 -- the 'IdSet' counterpart to 'IdMap', for a plain membership check
 -- (e.g. "is this category still active") instead of carrying a whole
--- map of units.
+-- map of units. @id@ is pinned 'nominal' for the same reason as
+-- 'IdMap''s own role annotation above.
+type role IdSet nominal
 newtype IdSet id = IdSet IntSet.IntSet
   deriving stock (Eq, Show)
 

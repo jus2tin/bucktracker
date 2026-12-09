@@ -23,7 +23,7 @@ import Lucid
 
 import Api.Html (ariaLabel_, csrfForm_, errorBanner, successBanner)
 import Api.Middleware (CsrfToken)
-import Api.Money (centsToEuroText)
+import Domain.Money (centsToEuroText)
 import Api.View.Common (categoryIdText, categoryNameMap, kpiCard, lookupNameOrDash, monthNav, recurringRuleIdText)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Recurring

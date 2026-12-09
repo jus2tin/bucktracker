@@ -40,6 +40,15 @@ spec = describe "Cli.cliParserInfo" $ do
   it "MOD2-02: rejects --port 99999 (above the valid 1-65535 range)" $
     isParseFailure ["--port", "99999"] `shouldBe` True
 
+  it "AUDIT-36: rejects --port 0x1F90 (a hex literal Text.Read.readEither would have accepted as 8080)" $
+    isParseFailure ["--port", "0x1F90"] `shouldBe` True
+
+  it "AUDIT-36: rejects --port (8080) (a parenthesized literal Text.Read.readEither would have accepted)" $
+    isParseFailure ["--port", "(8080)"] `shouldBe` True
+
+  it "AUDIT-36: rejects --port 18446744073709559696 (2^64 + 8080, which readEither silently wraps to 8080)" $
+    isParseFailure ["--port", "18446744073709559696"] `shouldBe` True
+
   it "MOD2-02: rejects an empty --db-path" $
     isParseFailure ["--db-path", ""] `shouldBe` True
 
