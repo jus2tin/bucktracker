@@ -27,6 +27,12 @@ module Domain.Export
   , ledgerRowToFields
   , transactionsToLedgerRows
 
+    -- * Budget CSV rows
+  , BudgetCsvRow (..)
+  , budgetCsvHeader
+  , budgetRowToFields
+  , buildBudgetCsvRows
+
     -- * Ledger JSON export
   , exportVersion
   , AccountDto (..)
@@ -52,13 +58,23 @@ import Data.Time (Day)
 import GHC.Generics (Generic)
 
 import Domain.Account (Account)
-import Domain.Budget (Assignment (..))
+import Domain.Budget
+  ( Assignment (..)
+  , CategoryMonth (..)
+  , MonthlyBudget (..)
+  , available
+  , defaultCategoryRolloverPolicy
+  , effectivePolicy
+  , monthsThrough
+  , rolloverMonthsWith
+  )
 import Domain.Category (Category, CategoryGroup)
 import Domain.Id (IdKey, IdMap, idKeyInt, lookupId)
 import Domain.Import.Rules (PayeeRule, PayeeRuleAction (..), payeeMatchModeToText)
 import Domain.Money (centsToEuroText)
 import Domain.Projection (ForecastScenario (..))
 import Domain.Recurring (RecurringRule, scheduleAnchorMonth, scheduleCadence)
+import Domain.Settings (UserSettings)
 import Domain.Transaction (Categorization (..), Transaction, TransactionLine (..), transactionAmount)
 import Domain.Types
   ( AccountId
@@ -67,6 +83,7 @@ import Domain.Types
   , accountTypeToText
   , cadenceToText
   , dayOfMonthToInt
+  , dayToYearMonth
   , ibanToText
   , monthOfYearToInt
   , positiveCentsToCents
@@ -181,6 +198,82 @@ transactionToRow accountNames categoryNames tx =
 
 nameOf :: IdKey id => IdMap id Text -> id -> Text
 nameOf names anId = fromMaybe "" (lookupId anId names)
+
+-- * Budget CSV rows
+
+-- | One category's figures for one month (@docs\/phases\/gdpr-portable-bundle-spec.md@
+-- §3.1's @\/export\/budget.csv@): assigned\/activity\/available in
+-- euros, read straight off 'Domain.Budget.CategoryMonth' — the exact
+-- same rollover fold the @\/budget@ page itself renders from (see
+-- 'buildBudgetCsvRows'), so this export can never show a different
+-- available balance than the live UI for the same month.
+data BudgetCsvRow = BudgetCsvRow
+  { month        :: Text
+  , groupName    :: Text
+  , categoryName :: Text
+  , assignedEur  :: Text
+  , activityEur  :: Text
+  , availableEur :: Text
+  } deriving stock (Eq, Show)
+
+budgetCsvHeader :: [Text]
+budgetCsvHeader = ["month", "group", "category", "assigned_eur", "activity_eur", "available_eur"]
+
+-- | Every cell goes through 'sanitizeCsvCell' except the three euro
+-- amounts — same reasoning as 'ledgerRowToFields': those are always
+-- 'Domain.Money.centsToEuroText''s own fixed numeric shape, never
+-- attacker-controlled free text.
+budgetRowToFields :: BudgetCsvRow -> [Text]
+budgetRowToFields row =
+  [ sanitizeCsvCell row.month
+  , sanitizeCsvCell row.groupName
+  , sanitizeCsvCell row.categoryName
+  , row.assignedEur
+  , row.activityEur
+  , row.availableEur
+  ]
+
+-- | Every category's figures for every month that has ever seen an
+-- assignment or a transaction ('Domain.Budget.monthsThrough', the exact
+-- fold the @\/budget@ page's own history view uses), resolving each
+-- category's rollover policy through @settings@ exactly like @\/budget@
+-- does ('Domain.Budget.effectivePolicy') — never
+-- 'Domain.Budget.defaultCategoryRolloverPolicy' unconditionally, which
+-- would silently ignore a per-category override. A category whose own
+-- id isn't found in @categories@ (unreachable: every 'CategoryMonth'
+-- here was built from @categories@' own id list in the first place)
+-- is simply skipped rather than fabricating a placeholder group\/name.
+buildBudgetCsvRows :: UserSettings -> [Account] -> [CategoryGroup] -> [Category] -> [Assignment] -> [Transaction] -> [BudgetCsvRow]
+buildBudgetCsvRows settings accounts groups categories assignments txs
+  | null allMonths = []
+  | otherwise =
+      [ rowFor mb.month cm cat
+      | mb <- budgets
+      , cm <- mb.categoryMonths
+      , Just cat <- [Map.lookup cm.categoryId categoriesById]
+      ]
+  where
+    categoriesById = Map.fromList [(c.id, c) | c <- categories]
+    groupNamesById = Map.fromList [(g.id, g.name) | g <- groups]
+    policyFor cid = maybe defaultCategoryRolloverPolicy (effectivePolicy settings) (Map.lookup cid categoriesById)
+
+    categoryIdList = map (.id) categories
+    activityMonths = map (.month) assignments ++ map (dayToYearMonth . (.date)) txs
+    allMonths = case activityMonths of
+      [] -> []
+      (m0 : ms) -> monthsThrough (foldl' max m0 ms) assignments txs
+
+    budgets = rolloverMonthsWith policyFor accounts categoryIdList allMonths assignments txs
+
+    rowFor month cm cat =
+      BudgetCsvRow
+        { month = yearMonthToText month
+        , groupName = fromMaybe "" (Map.lookup cat.groupId groupNamesById)
+        , categoryName = cat.name
+        , assignedEur = centsToEuroText cm.assigned
+        , activityEur = centsToEuroText cm.activity
+        , availableEur = centsToEuroText (available cm)
+        }
 
 -- * Ledger JSON export
 

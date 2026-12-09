@@ -20,6 +20,7 @@ module Api.Monad
   , HasCsrfToken (..)
   , HasCreateBackup (..)
   , HasDbConn (..)
+  , HasDbPath (..)
   , HasAssetManifest (..)
   , ConnEnv (..)
   , ConnM
@@ -27,6 +28,7 @@ module Api.Monad
   , askCsrfToken
   , askCreateBackup
   , askDbConn
+  , askDbPath
   , askAssetManifest
   , db
   , dbE
@@ -61,6 +63,15 @@ data AppEnv = AppEnv
     -- @Paths_bucktracker.getDataDir@, the same mechanism already used
     -- for @migrations/@ (DECISIONS.md §7/§12). Served by 'Api.application'
     -- at @\/static\/*@.
+  , appDbPath    :: FilePath
+    -- ^ Track 7 Step T7-2: the configured SQLite file's own on-disk
+    -- path (@Config.configDbPath@) — needed, read-only, by
+    -- 'Api.Export''s @\/export\/snapshot.db@ ('Db.Backup.backupToConn''s
+    -- own @sourceDbPath@) and @\/export\/restore-json@
+    -- ('Db.Archive.restoreLedgerArchiveConn''s own pre-restore backup).
+    -- Never used to open a second, independent connection of its own —
+    -- every read\/write still goes through the one 'DbConn' 'withConnEnv'
+    -- already checked out of 'appPool'.
   , appPort      :: Int
     -- ^ The port Warp actually binds to — 'Api.Middleware's @Host@\/
     -- @Origin@ allowlists need it to accept @localhost:\<port\>@.
@@ -116,6 +127,9 @@ class HasCreateBackup env where
 class HasDbConn env where
   getDbConn :: env -> DbConn
 
+class HasDbPath env where
+  getDbPath :: env -> FilePath
+
 class HasAssetManifest env where
   getAssetManifest :: env -> AssetManifest
 
@@ -132,6 +146,7 @@ instance HasAssetManifest AppEnv where
 -- 'withConnEnv' (preserving Track B §1.4's one-pool-checkout rule).
 data ConnEnv = ConnEnv
   { connDb            :: DbConn
+  , connDbPath        :: FilePath
   , connCsrfToken     :: CsrfToken
   , connCreateBackup  :: Maybe (IO (Either Text FilePath))
   , connAssetManifest :: AssetManifest
@@ -139,6 +154,9 @@ data ConnEnv = ConnEnv
 
 instance HasDbConn ConnEnv where
   getDbConn = connDb
+
+instance HasDbPath ConnEnv where
+  getDbPath = connDbPath
 
 instance HasCsrfToken ConnEnv where
   getCsrfToken = connCsrfToken
@@ -170,6 +188,10 @@ askCreateBackup = asks getCreateBackup
 -- | The connection checked out for this request — see 'connDb'.
 askDbConn :: (MonadReader env m, HasDbConn env) => m DbConn
 askDbConn = asks getDbConn
+
+-- | The configured SQLite file's own on-disk path — see 'appDbPath'\/'connDbPath'.
+askDbPath :: (MonadReader env m, HasDbPath env) => m FilePath
+askDbPath = asks getDbPath
 
 -- | The boot-time @\/static\/*@ content hash map — see
 -- 'appAssetManifest'\/'connAssetManifest'.
@@ -205,6 +227,7 @@ withConnEnv action = do
       action
       ConnEnv
         { connDb = conn
+        , connDbPath = appDbPath env
         , connCsrfToken = appCsrfToken env
         , connCreateBackup = appCreateBackup env
         , connAssetManifest = appAssetManifest env

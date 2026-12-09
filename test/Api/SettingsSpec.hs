@@ -9,7 +9,7 @@ module Api.SettingsSpec (spec) where
 import Api.Setup (bodyContains, bodyContainsCI, localThisMonth, postHtmlFormHx, withTestApp)
 import qualified Data.Text as Text
 import Domain.Types (yearMonthToText)
-import Network.HTTP.Types (status200, status500)
+import Network.HTTP.Types (status200, status400, status500)
 import Network.Wai.Test (SResponse (simpleStatus))
 import Test.Hspec
 import Test.Hspec.Wai
@@ -123,6 +123,36 @@ spec = withTestApp $ do
       resubmit <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "1200.00"), ("assignMonth", month)]
       liftIO (simpleStatus resubmit `shouldBe` status200)
       liftIO (bodyContains "Invalid amount." resubmit `shouldBe` False)
+
+  describe "POST /settings/erase-ledger (Track 7 Step T7-2, GDPR Art. 17)" $ do
+    it "rejects a missing confirmation phrase with 400, leaving the ledger untouched" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      response <- postHtmlForm "/settings/erase-ledger" [("confirmPhrase", "")]
+      liftIO (simpleStatus response `shouldBe` status400)
+      liftIO (bodyContains "Type ERASE to confirm" response `shouldBe` True)
+      accountsPage <- get "/accounts"
+      liftIO (bodyContains "Checking" accountsPage `shouldBe` True)
+
+    it "rejects a wrong confirmation phrase with 400, leaving the ledger untouched" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      response <- postHtmlForm "/settings/erase-ledger" [("confirmPhrase", "please erase")]
+      liftIO (simpleStatus response `shouldBe` status400)
+      liftIO (bodyContains "Type ERASE to confirm" response `shouldBe` True)
+      accountsPage <- get "/accounts"
+      liftIO (bodyContains "Checking" accountsPage `shouldBe` True)
+
+    it "erases every account/category/transaction on the exact phrase ERASE, leaving the ledger empty" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      response <- postHtmlForm "/settings/erase-ledger" [("confirmPhrase", "ERASE")]
+      liftIO (simpleStatus response `shouldBe` status200)
+      liftIO (bodyContains "All ledger data has been erased" response `shouldBe` True)
+      accountsPage <- get "/accounts"
+      liftIO (bodyContains "Checking" accountsPage `shouldBe` False)
+      categoriesPage <- get "/categories"
+      liftIO (bodyContains "Groceries" categoriesPage `shouldBe` False)
+      liftIO (bodyContains "Everyday Expenses" categoriesPage `shouldBe` False)
 
   describe "SET1-02: a leftover surplusCap must not block switching away from cap_carry_at" $
     it "keep_in_category with a stale non-empty surplusCap still saves cleanly and clears the cap" $ do

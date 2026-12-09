@@ -98,7 +98,7 @@ runServer config = do
     -- Storage Decoupling Level 1 (DECOUPLE-02): the one, already-
     -- serialized backup action — see 'Api.Monad.appCreateBackup'.
     createBackup <- mkSerializedBackupAction dbPool (configDbPath config)
-    let env = AppEnv dbPool staticDir (configPort config) csrfToken multipartVaultKey (Just createBackup) assetManifest
+    let env = AppEnv dbPool staticDir (configDbPath config) (configPort config) csrfToken multipartVaultKey (Just createBackup) assetManifest
     putStrLn ("bucktracker: database ready at " <> configDbPath config <> " (migrations applied).")
     putStrLn ("bucktracker: listening on http://localhost:" <> show (configPort config))
     -- Warp's plain 'run' binds to every network interface (defaultSettings'

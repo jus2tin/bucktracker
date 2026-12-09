@@ -7,21 +7,26 @@ module Api.Settings
   , settingsServer
   ) where
 
+import Control.Monad.Except (ExceptT, runExceptT)
+import Control.Monad.IO.Class (liftIO)
+import Control.Monad.Trans (lift)
 import Data.Bifunctor (first)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import GHC.Generics (Generic)
-import Lucid (Html)
+import Lucid (Html, renderBS)
+import Network.HTTP.Types (hContentType)
 import Servant
 import Servant.HTML.Lucid (HTML)
 import Web.FormUrlEncoded (FromForm)
 
 import Api.Error (domainErrorText)
 import Api.Form (hoistEither, hoistMaybe)
-import Api.Monad (AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, runConnMutation, withConnEnv)
+import Api.Monad (AppM, ConnM, askAssetManifest, askCsrfToken, askDbConn, db, dbE, runConnMutation, withConnEnv)
 import Domain.Money (parseSignedEuros)
 import Api.View.Common (pageOrFragmentWithStrip)
 import Api.View.Settings (settingsContent)
+import qualified Db.Maintenance as Maintenance
 import qualified Db.Settings as Db
 import qualified Db.Transaction as Db
 import Domain.Account (buildAccountsStrip)
@@ -39,6 +44,7 @@ import Domain.Settings
 type SettingsApi =
   "settings" :> Get '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "settings" :> ReqBody '[FormUrlEncoded] UpdateSettingsForm :> Post '[HTML] (Html ())
+    :<|> "settings" :> "erase-ledger" :> ReqBody '[FormUrlEncoded] EraseLedgerForm :> Post '[HTML] (Html ())
 
 -- | Field names must match 'Api.View.Settings.settingsContent''s own
 -- @name@ attributes. Every enum field stays plain 'Data.Text.Text'
@@ -60,8 +66,19 @@ data UpdateSettingsForm = UpdateSettingsForm
   deriving stock (Generic)
   deriving anyclass (FromForm)
 
+-- | @docs\/phases\/gdpr-portable-bundle-spec.md@ §4's own Danger Zone
+-- confirmation field — mirrors 'UpdateSettingsForm''s own reasoning for
+-- keeping 'confirmPhrase' plain 'Data.Text.Text' rather than a typed
+-- codec: 'eraseLedgerHandler' itself is the only place that needs to
+-- compare it against the literal phrase @"ERASE"@.
+newtype EraseLedgerForm = EraseLedgerForm
+  { confirmPhrase :: Text
+  }
+  deriving stock (Generic)
+  deriving anyclass (FromForm)
+
 settingsServer :: ServerT SettingsApi AppM
-settingsServer = listSettingsHandler :<|> updateSettingsHandler
+settingsServer = listSettingsHandler :<|> updateSettingsHandler :<|> eraseLedgerHandler
 
 -- | Exactly one pool checkout per request (Track B §1.4): 'renderFragment'
 -- folds its own two reads ('Db.Settings.getUserSettings',
@@ -106,6 +123,44 @@ updateSettingsHandler hx form = runConnMutation (renderOutcome hx) $ do
               }
       )
   pure (Just "Settings saved.")
+
+-- | @docs\/phases\/gdpr-portable-bundle-spec.md@ §4's web GDPR hard
+-- erasure: requires the exact confirmation phrase @"ERASE"@ before a
+-- single row is touched, rejecting a missing\/wrong phrase with a real
+-- @400@ (not merely a friendly-but-@200@ banner the way
+-- 'updateSettingsHandler''s own 'Api.Monad.runConnMutation' renders an
+-- invalid field — the spec calls for an explicit @400@ here) — mirrors
+-- 'Api.Import.importCommitHandler''s own @(Int, Html ())@-carrying
+-- 'ExceptT' shape. 'Db.Maintenance.eraseAllLedgerDataConn' is never
+-- called on that rejecting path, so a missing\/wrong phrase changes
+-- nothing. Forensic-clean, not a soft @archived_at@ delete — see
+-- 'Db.Maintenance.eraseAllLedgerData''s own Haddock for exactly what
+-- "forensic-clean" means on SQLite (@PRAGMA secure_delete@, then
+-- @VACUUM@\/@wal_checkpoint(TRUNCATE)@ once the deletes themselves have
+-- committed).
+eraseLedgerHandler :: EraseLedgerForm -> AppM (Html ())
+eraseLedgerHandler form = do
+  outcome <- runExceptT eraseSteps
+  case outcome of
+    Right html -> pure html
+    Left (200, html) -> pure html
+    Left (code, html) ->
+      throwError
+        err400
+          { errHTTPCode = code
+          , errBody = renderBS html
+          , errHeaders = [(hContentType, "text/html; charset=utf-8")]
+          }
+  where
+    eraseSteps :: ExceptT (Int, Html ()) AppM (Html ())
+    eraseSteps
+      | form.confirmPhrase /= "ERASE" = do
+          html <- lift (withConnEnv (renderFragment Nothing (Just "Type ERASE to confirm.") Nothing))
+          throwError (400, html)
+      | otherwise = lift $ withConnEnv $ do
+          conn <- askDbConn
+          liftIO (Maintenance.eraseAllLedgerDataConn conn)
+          renderFragment Nothing Nothing (Just "All ledger data has been erased.")
 
 -- | Every mutating handler's single entry point (AUDIT-28) — same
 -- shape as 'Api.Accounts.renderOutcome'.

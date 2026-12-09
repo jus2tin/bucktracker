@@ -226,6 +226,7 @@ readBodyUpTo limit req = go [] 0
 maxBodyBytesForPath :: [Text] -> Int
 maxBodyBytesForPath ["import", "preview"] = 10 * 1024 * 1024
 maxBodyBytesForPath ["import", "commit"] = 2 * 1024 * 1024
+maxBodyBytesForPath ["export", "restore-json"] = 10 * 1024 * 1024
 maxBodyBytesForPath _ = 65536
 
 -- | Replays the already-fully-read @bodyBytes@ downstream exactly

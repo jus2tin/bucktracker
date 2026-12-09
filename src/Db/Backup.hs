@@ -15,6 +15,7 @@
 module Db.Backup
   ( BackupError (..)
   , backupTo
+  , backupToConn
   , onlineStepPages
   , onlineYieldMicros
   , offlineStepPages
@@ -41,7 +42,7 @@ import qualified Data.Text as Text
 import Data.Time (defaultTimeLocale, formatTime, getCurrentTime)
 import Database.SQLite.Simple (Connection, Only (Only), close, connectionHandle, open, query_)
 import qualified Database.SQLite3 as Raw
-import Db.Handle (DbPool, unwrapDbConn, withDbConn)
+import Db.Handle (DbConn, DbPool, unwrapDbConn, withDbConn)
 import System.Directory
   ( canonicalizePath
   , createDirectoryIfMissing
@@ -115,6 +116,12 @@ backupTo conn stepPages yieldMicros sourceDbPath destPath = runExceptT $ do
     cleanupAndThrow tmpPath err = do
       liftIO (ignoringExceptions (removeFile tmpPath))
       throwError err
+
+-- | 'backupTo', through the opaque 'DbConn' boundary instead of a raw
+-- 'Database.SQLite.Simple.Connection' — "Api.Export"'s own
+-- @GET \/export\/snapshot.db@ calls this one, never 'backupTo' itself.
+backupToConn :: DbConn -> Int -> Int -> FilePath -> FilePath -> IO (Either BackupError ())
+backupToConn dbConn = backupTo (unwrapDbConn dbConn)
 
 -- | 'backupTo''s @stepPages@\/@yieldMicros@ while the Warp server (and
 -- its concurrent HTMX writers) is up: 'mkSerializedBackupAction''s own

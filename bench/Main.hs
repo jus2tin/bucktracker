@@ -233,7 +233,7 @@ withScalePool scale action =
       multipartVaultKey <- Vault.newKey
       let dbPool = wrapDbPool Nothing pool
       createBackup <- mkSerializedBackupAction dbPool (dir </> "bench.db")
-      let appEnv = AppEnv dbPool staticDir 8080 csrfToken multipartVaultKey (Just createBackup) emptyAssetManifest
+      let appEnv = AppEnv dbPool staticDir (dir </> "bench.db") 8080 csrfToken multipartVaultKey (Just createBackup) emptyAssetManifest
           app = application appEnv
       world <- withDbConn dbPool (`buildAndSeedWorld` scale)
       action world app dbPool
