@@ -2,13 +2,24 @@ module Domain.AlgebraSpec (spec) where
 
 import Data.Group (invert, (~~))
 import Data.List.NonEmpty (toList)
+import Data.Proxy (Proxy (Proxy))
 import Domain.Algebra
 import Domain.Gen (genCents)
 import Test.Hspec
 import Test.QuickCheck
+import Test.QuickCheck.Classes.Base (eqLaws, monoidLaws, ordLaws, semigroupLaws)
+import Test.Laws (testLaws)
 
 spec :: Spec
 spec = do
+  testLaws (eqLaws (Proxy @Cents))
+  testLaws (ordLaws (Proxy @Cents))
+  testLaws (semigroupLaws (Proxy @Cents))
+  testLaws (monoidLaws (Proxy @Cents))
+  testLaws (eqLaws (Proxy @PositiveCents))
+  testLaws (ordLaws (Proxy @PositiveCents))
+  testLaws (semigroupLaws (Proxy @PositiveCents))
+
   describe "Group Cents" $ do
     it "invert is its own inverse" $
       property $ forAll genCents $ \c -> invert (invert c) == c

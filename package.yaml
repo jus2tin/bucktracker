@@ -101,7 +101,6 @@ library:
   - sqlite-simple
   - temporary         # Api.Export: GET /export/snapshot.db stages its verified backup copy in withSystemTempDirectory (Track 7 Step T7-2)
   - time
-  - torsor            # Domain.Calendar: Torsor YearMonth Months
   - uuid
   - vault             # Api.Middleware/Api.Import: caches one multipart parse per request
   - wai
@@ -176,7 +175,7 @@ tests:
     - async      # AUDIT-33: concurrently_ for multi-threaded WAL contention tests
     - temporary  # AUDIT-33: withSystemTempDirectory, race-free vs. openTempFile+removeFile+createDirectory
     - groups     # Domain.AlgebraSpec/Domain.CalendarSpec/Domain.PercentageSpec: Group/Abelian law properties
-    - torsor     # Domain.AlgebraSpec/Domain.CalendarSpec: Torsor law properties
+    - quickcheck-classes-base # AUDIT-37: automated Semigroup/Monoid/Eq/Ord law suite (Test.Laws)
 
 benchmarks:
   bucktracker-bench:

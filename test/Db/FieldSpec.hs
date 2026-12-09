@@ -135,6 +135,29 @@ spec = do
     it "PayeeRuleId round-trips through an INTEGER column" $
       property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (PayeeRuleId i))
 
+  describe "ToField/FromField the remaining id types (SQLite round-trip, AUDIT-37)" $ do
+    it "AccountId round-trips through an INTEGER column" $
+      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (AccountId i))
+
+    it "CategoryGroupId round-trips through an INTEGER column" $
+      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (CategoryGroupId i))
+
+    it "CategoryId round-trips through an INTEGER column" $
+      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (CategoryId i))
+
+    it "TransactionId round-trips through an INTEGER column" $
+      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (TransactionId i))
+
+    it "TransferId round-trips through an INTEGER column" $
+      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (TransferId i))
+
+    it "RecurringRuleId round-trips through an INTEGER column" $
+      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (RecurringRuleId i))
+
+  describe "ToField/FromField ImportHash (SQLite round-trip, AUDIT-37)" $
+    it "round-trips through a TEXT column" $
+      property $ \t -> ioProperty (roundTripsViaSql "CREATE TABLE t (v TEXT)" (ImportHash (Text.pack t)))
+
   describe "AsTextEnum PayeeMatchMode (SQLite round-trip)" $ do
     it "round-trips every PayeeMatchMode through a TEXT column" $
       property $ forAll (elements [minBound .. maxBound]) $ \m ->

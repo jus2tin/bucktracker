@@ -1,11 +1,14 @@
 module Domain.PercentageSpec (spec) where
 
 import Data.Group (invert, (~~))
+import Data.Proxy (Proxy (Proxy))
 import Domain.Algebra (positiveCentsToCents)
 import Domain.Gen (genCents, genPositiveCents)
 import Domain.Percentage
 import Test.Hspec
 import Test.QuickCheck
+import Test.QuickCheck.Classes.Base (monoidLaws, semigroupLaws)
+import Test.Laws (testLaws)
 
 -- | Every 'BasisPoints' value in production always comes from
 -- 'ratioBasisPoints' or 'allocateBasisPoints' (its own Haddock) — this
@@ -16,6 +19,9 @@ genBp = ratioBasisPoints <$> genCents <*> (positiveCentsToCents <$> genPositiveC
 
 spec :: Spec
 spec = do
+  testLaws (semigroupLaws (Proxy @BasisPoints))
+  testLaws (monoidLaws (Proxy @BasisPoints))
+
   describe "Group BasisPoints" $ do
     it "invert is its own inverse" $
       property $ forAll genBp $ \bp -> invert (invert bp) == bp

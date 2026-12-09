@@ -20,9 +20,11 @@ import Data.Int (Int64)
 import Data.Maybe (isNothing)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import Web.FormUrlEncoded (urlDecodeAsForm)
 import Web.HttpApiData (FromHttpApiData (parseUrlPiece), ToHttpApiData (toUrlPiece))
 
 import Api.Form
+import Api.Transactions.Form (NewSpendingForm (..))
 import Domain.Gen (genYearMonth)
 import Domain.Settings (AccentPalette, DefaultLanding, NumberLocale, ThemeMode, UiDensity)
 import Domain.Types
@@ -154,3 +156,52 @@ spec = do
         parsePositivePayeeRuleId (toUrlPiece (n :: Int64)) == Just (PayeeRuleId n)
     it "rejects zero and every negative value" $
       property $ \n -> n <= 0 ==> isNothing (parsePositivePayeeRuleId (toUrlPiece (n :: Int64)))
+
+  describe "parsePositiveRecurringRuleId" $ do
+    it "round-trips every positive Int64" $
+      property $ forAll (getPositive <$> arbitrary) $ \n ->
+        parsePositiveRecurringRuleId (toUrlPiece (n :: Int64)) == Just (RecurringRuleId n)
+    it "rejects zero and every negative value" $
+      property $ \n -> n <= 0 ==> isNothing (parsePositiveRecurringRuleId (toUrlPiece (n :: Int64)))
+
+  describe "parsePositiveScenarioId" $ do
+    it "round-trips every positive Int64" $
+      property $ forAll (getPositive <$> arbitrary) $ \n ->
+        parsePositiveScenarioId (toUrlPiece (n :: Int64)) == Just (ScenarioId n)
+    it "rejects zero and every negative value" $
+      property $ \n -> n <= 0 ==> isNothing (parsePositiveScenarioId (toUrlPiece (n :: Int64)))
+
+  describe "FromForm NewSpendingForm (AUDIT-37)" $ do
+    it "round-trips every field, including repeated lineCategoryId/lineAmount split lines" $
+      urlDecodeAsForm
+        "accountId=5&date=2026-01-15&payee=Groceries&lineCategoryId=1&lineCategoryId=2&lineAmount=12.34&lineAmount=5.00"
+        `shouldBe` Right NewSpendingForm
+          { accountId = "5"
+          , date = "2026-01-15"
+          , payee = "Groceries"
+          , lineCategoryIds = ["1", "2"]
+          , lineAmounts = ["12.34", "5.00"]
+          , quickAddSource = Nothing
+          }
+
+    it "carries quickAddSource through when present" $
+      case (urlDecodeAsForm "accountId=5&date=2026-01-15&payee=Groceries&lineCategoryId=1&lineAmount=12.34&quickAddSource=quick-add" :: Either Text NewSpendingForm) of
+        Right f  -> f.quickAddSource `shouldBe` Just "quick-add"
+        Left err -> expectationFailure (Text.unpack err)
+
+    it "a single, unrepeated split line still parses (lineCategoryIds/lineAmounts are singleton lists)" $
+      case (urlDecodeAsForm "accountId=5&date=2026-01-15&payee=Rent&lineCategoryId=3&lineAmount=900.00" :: Either Text NewSpendingForm) of
+        Right f  -> (f.lineCategoryIds, f.lineAmounts) `shouldBe` (["3"], ["900.00"])
+        Left err -> expectationFailure (Text.unpack err)
+
+    it "rejects a form missing a required field (no accountId)" $
+      isLeft (urlDecodeAsForm "date=2026-01-15&payee=Groceries&lineCategoryId=1&lineAmount=12.34" :: Either Text NewSpendingForm)
+        `shouldBe` True
+
+    it "rejects a form missing a required field (no date)" $
+      isLeft (urlDecodeAsForm "accountId=5&payee=Groceries&lineCategoryId=1&lineAmount=12.34" :: Either Text NewSpendingForm)
+        `shouldBe` True
+
+    it "rejects a form missing a required field (no payee)" $
+      isLeft (urlDecodeAsForm "accountId=5&date=2026-01-15&lineCategoryId=1&lineAmount=12.34" :: Either Text NewSpendingForm)
+        `shouldBe` True
