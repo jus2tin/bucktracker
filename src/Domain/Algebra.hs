@@ -1,9 +1,9 @@
 -- | Money as an algebraic structure (MOD-1): 'Cents' and
 -- 'PositiveCents' live here (not "Domain.Types") specifically so their
--- 'Group'\/'Abelian' (from the @groups@ package) and 'Torsor' (from the
--- @torsor@ package) instances have the constructor in scope without
--- becoming orphans — "Domain.Types" re-exports everything below
--- unchanged, so no other module's imports need to move.
+-- 'Group'\/'Abelian' (from the @groups@ package) instances have the
+-- constructor in scope without becoming orphans — "Domain.Types"
+-- re-exports everything below unchanged, so no other module's imports
+-- need to move.
 --
 -- Deliberately no 'Num' instance on 'Cents' (so "cents times cents"
 -- doesn't accidentally compile): addition goes through 'Semigroup'\/
@@ -37,7 +37,6 @@ import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import Data.Maybe (fromMaybe)
 import Domain.Error (DomainError (RecurringAmountMustBePositive))
-import Torsor (Additive (..))
 
 -- | A money amount in whole cents. Never 'Double'\/'Float'.
 newtype Cents = Cents Int64
@@ -79,19 +78,6 @@ instance Group Cents where
 -- | Addition of 'Cents' commutes, so the 'Group' is 'Abelian' too
 -- (no extra methods to define).
 instance Abelian Cents
-
--- | The @torsor@ package's own, separate 'Additive' hierarchy (needed
--- for 'Torsor' below, since it isn't built on top of @groups@'s
--- 'Group').
-instance Additive Cents where
-  {-# INLINE zero #-}
-  zero = zeroCents
-  {-# INLINE invert #-}
-  invert = negateCents
-  {-# INLINE plus #-}
-  plus = (<>)
-  {-# INLINE minus #-}
-  minus a b = a <> negateCents b
 
 -- | Split an amount as evenly as possible across @n@ lines (e.g. a split
 -- transaction). The sum of the result is always *exactly* equal to the

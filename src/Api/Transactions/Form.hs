@@ -69,7 +69,7 @@ data NewSpendingForm = NewSpendingForm
   , lineCategoryIds :: [Text]
   , lineAmounts     :: [Text]
   , quickAddSource  :: Maybe Text
-  }
+  } deriving stock (Eq, Show)
 
 instance FromForm NewSpendingForm where
   fromForm :: Form -> Either Text NewSpendingForm

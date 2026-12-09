@@ -8,7 +8,7 @@
 -- 'Either' 'Domain.Error.DomainError' instead of crashing.
 --
 -- MOD-1: 'Cents'\/'PositiveCents' now live in "Domain.Algebra" (for
--- their 'Data.Group.Group'\/'Torsor' instances) and 'YearMonth' in
+-- their 'Data.Group.Group' instances) and 'YearMonth' in
 -- "Domain.Calendar" (for its packed representation); the IDs live in
 -- "Domain.Id" (so 'Domain.Error.UnknownAccountId' can carry a typed
 -- 'AccountId' without a module cycle). This module re-exports all of

@@ -4,8 +4,10 @@
 -- matching on @month == 12@ to roll the year over) and comparing two
 -- months is one 'Int' comparison instead of two. 'Months' is the
 -- 'Domain.Algebra.Cents'-style delta between two 'YearMonth's, giving
--- it the same 'Group'\/'Abelian' structure plus a 'Torsor' instance
--- onto 'YearMonth' itself.
+-- it the same 'Group'\/'Abelian' structure (AUDIT-37: no longer a
+-- 'Torsor' onto 'YearMonth' — an unbounded shift could forge a year
+-- outside @[1900, 2200]@, so every shift now goes through
+-- 'addMonthsChecked'\/'addMonthsClamped' instead).
 module Domain.Calendar
   ( YearMonth
   , pattern YearMonthV
@@ -16,7 +18,8 @@ module Domain.Calendar
   , yearMonthToText
   , parseYearMonth
   , Months (..)
-  , addMonths
+  , addMonthsChecked
+  , addMonthsClamped
   , diffMonths
   ) where
 
@@ -28,7 +31,6 @@ import Data.Time (Day, toGregorian)
 import Domain.Error (DomainError (..))
 import Domain.Parse (parseStrictInt)
 import GHC.Records (HasField (getField))
-import Torsor (Additive (..), Torsor (..))
 
 -- | A calendar month (budget period), packed as @year * 12 + (month -
 -- 1)@ so the whole value fits in one machine word. The constructor
@@ -101,17 +103,28 @@ dayToYearMonth day =
       clampedY = max 1900 (min 2200 (fromIntegral y))
   in packYearMonth clampedY m
 
--- | A plain @+1@ on the packed representation: because the packing is
--- @year * 12 + (month - 1)@, rolling December over into next January is
--- already what incrementing the underlying 'Int' does — no month-12
--- special case needed any more (MOD-1).
+-- | The packed representation of @1900-01@\/@2200-12@ — the two ends of
+-- the range 'mkYearMonth' enforces, reused by every function below that
+-- clamps a shift into it instead of re-deriving them from @1900 * 12@\/
+-- @2200 * 12 + 11@ each time.
+minPackedInt, maxPackedInt :: Int
+minPackedInt = 1900 * 12
+maxPackedInt = 2200 * 12 + 11
+
+-- | A plain @+1@ on the packed representation, clamped at @2200-12@
+-- (AUDIT-37): because the packing is @year * 12 + (month - 1)@, rolling
+-- December over into next January is already what incrementing the
+-- underlying 'Int' does — no month-12 special case needed any more
+-- (MOD-1). @+1@ on an already-bounded 'YearMonth' can never overflow
+-- 'Int' itself, so the clamp alone (no 'Integer' widening) is enough to
+-- keep this total.
 nextYearMonth :: YearMonth -> YearMonth
 {-# INLINE nextYearMonth #-}
-nextYearMonth (YearMonth packed) = YearMonth (packed + 1)
+nextYearMonth (YearMonth packed) = YearMonth (min maxPackedInt (packed + 1))
 
 prevYearMonth :: YearMonth -> YearMonth
 {-# INLINE prevYearMonth #-}
-prevYearMonth (YearMonth packed) = YearMonth (packed - 1)
+prevYearMonth (YearMonth packed) = YearMonth (max minPackedInt (packed - 1))
 
 -- | @"YYYY-MM"@ — the one canonical text form, used both for the
 -- @?month=@ query parameter and for displaying the currently viewed
@@ -135,33 +148,47 @@ parseYearMonth t = case Text.splitOn "-" t of
     either (const Nothing) Just (mkYearMonth y m)
   _ -> Nothing
 
--- | The signed number of months between two 'YearMonth's — the delta
--- 'Torsor' moves a 'YearMonth' by. Carries the same 'Group'\/'Abelian'
--- structure 'Domain.Algebra.Cents' does (MOD-1): two 'Months' add, and
--- negate, exactly the way two whole numbers of months should.
+-- | The signed number of months between two 'YearMonth's. Carries the
+-- same 'Group'\/'Abelian' structure 'Domain.Algebra.Cents' does
+-- (MOD-1): two 'Months' add, and negate, exactly the way two whole
+-- numbers of months should.
 newtype Months = Months Int
   deriving stock (Eq, Ord, Show)
   deriving (Num) via Int
   deriving (Semigroup, Monoid, Group, Abelian) via (Sum Int)
 
--- | The @torsor@ package's own, separate 'Additive' hierarchy (needed
--- for 'Torsor' below, since it isn't built on top of @groups@'s
--- 'Group').
-instance Additive Months where
-  zero = mempty
-  invert (Months n) = Months (negate n)
-  plus = (<>)
-  minus (Months a) (Months b) = Months (a - b)
+-- | Shifts @ym@'s packed representation by @n@ months, widened into
+-- 'Integer' first (AUDIT-37): @ym@'s own packed 'Int' is always small
+-- (@[22800, 26411]@), but @n@ is an arbitrary caller-supplied 'Months'
+-- that can be @minBound@\/@maxBound@, and @packed + n@ computed directly
+-- in 'Int' would wrap around *before* either bound check below ever
+-- gets a chance to run. Shared by 'addMonthsChecked' and
+-- 'addMonthsClamped' so there is exactly one place that does this
+-- widening.
+shiftedPacked :: Months -> YearMonth -> Integer
+shiftedPacked (Months n) (YearMonth packed) = toInteger packed + toInteger n
 
--- | 'YearMonth' is a 'Torsor' over 'Months': shifting a month forward
--- or back by a signed delta, and recovering the delta between two
--- months, round-trip by construction (the 'Torsor' laws).
-instance Torsor YearMonth Months where
-  add (Months n) (YearMonth packed) = YearMonth (packed + n)
-  difference (YearMonth a) (YearMonth b) = Months (a - b)
+-- | Shifts @ym@ by @n@ months, rejecting a result whose year would fall
+-- outside @[1900, 2200]@ (AUDIT-37) instead of silently forging one —
+-- the checked counterpart to 'addMonthsClamped', for a caller that
+-- needs to tell a genuinely out-of-range request apart from one that's
+-- merely at the edge of the supported calendar.
+addMonthsChecked :: Months -> YearMonth -> Either DomainError YearMonth
+addMonthsChecked delta ym =
+  let total = shiftedPacked delta ym
+      year = total `div` 12
+  in if year < 1900 || year > 2200
+       then Left (InvalidYear (fromInteger year))
+       else Right (YearMonth (fromInteger total))
 
-addMonths :: Months -> YearMonth -> YearMonth
-addMonths = add
+-- | Shifts @ym@ by @n@ months, clamping the result into
+-- @[1900-01, 2200-12]@ (AUDIT-37) instead of ever constructing a
+-- 'YearMonth' outside it — e.g. for a UI "jump n months" control, where
+-- hitting the edge of the supported calendar and stopping there is the
+-- right behaviour, not an error.
+addMonthsClamped :: Months -> YearMonth -> YearMonth
+addMonthsClamped delta ym =
+  YearMonth (fromInteger (max (toInteger minPackedInt) (min (toInteger maxPackedInt) (shiftedPacked delta ym))))
 
 diffMonths :: YearMonth -> YearMonth -> Months
-diffMonths = difference
+diffMonths (YearMonth a) (YearMonth b) = Months (a - b)

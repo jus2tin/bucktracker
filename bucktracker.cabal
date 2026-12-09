@@ -184,7 +184,6 @@ library
     , temporary
     , text
     , time
-    , torsor
     , uuid
     , vault
     , wai
@@ -294,6 +293,7 @@ test-suite bucktracker-test
       Domain.TypesSpec
       Domain.ValidationSpec
       Infra.TraceSpec
+      Test.Laws
       Paths_bucktracker
   hs-source-dirs:
       test
@@ -329,12 +329,12 @@ test-suite bucktracker-test
     , http-types
     , mtl
     , optparse-applicative
+    , quickcheck-classes-base
     , servant-server
     , sqlite-simple
     , temporary
     , text
     , time
-    , torsor
     , vault
     , wai
     , wai-extra

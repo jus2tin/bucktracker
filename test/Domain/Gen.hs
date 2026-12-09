@@ -27,10 +27,13 @@ import Data.Either (fromRight)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Text as Text
 import Data.Time (Day, UTCTime (UTCTime), fromGregorian, gregorianMonthLength)
-import Domain.Account (Account, mkAccount, unsafeReconstructAccount)
+import Domain.Account (Account, StripAccumulator (..), mkAccount, unsafeReconstructAccount)
 import Domain.Budget (Assignment (..), CategoryMonth (..))
+import Domain.Calendar (Months (..))
 import Domain.Category (Category, mkCategory, unsafeReconstructCategory)
 import Domain.Import.Rules (PayeeMatchMode (..))
+import Domain.Percentage (BasisPoints, mkRawBasisPoints)
+import Domain.Report (SignSplit (..))
 import Domain.Settings
   ( AccentPalette
   , CategoryRolloverPolicy (..)
@@ -81,6 +84,29 @@ genCents =
 instance Arbitrary Cents where
   arbitrary = genCents
 
+-- | AUDIT-37: the shared orphan 'Arbitrary' instances
+-- 'quickcheck-classes-base'\'s 'semigroupLaws'\/'monoidLaws' need (its
+-- 'Proxy'-based API generates off the ambient 'Arbitrary' instance, not
+-- a 'Gen' passed in directly) — each bounded the same way its own
+-- hand-written generator already was, so the law suite in
+-- 'Domain.CalendarSpec'\/'Domain.AlgebraSpec'\/'Domain.PercentageSpec'\/
+-- 'Domain.AccountSpec'\/'Domain.ReportSpec' never trips an 'Int'\/
+-- 'Data.Int.Int64' wraparound that would falsely falsify a law.
+instance Arbitrary Months where
+  arbitrary = Months <$> choose (-120, 120)
+
+-- | Bounded well away from 'Data.Int.Int64' wraparound, via the
+-- exported 'mkRawBasisPoints' escape hatch rather than the
+-- deliberately unexported raw constructor.
+instance Arbitrary BasisPoints where
+  arbitrary = mkRawBasisPoints <$> choose (-100000000, 100000000)
+
+instance Arbitrary StripAccumulator where
+  arbitrary = StripAccumulator <$> genCents <*> genCents <*> (getNonNegative <$> arbitrary)
+
+instance Arbitrary SignSplit where
+  arbitrary = SignSplit <$> genCents <*> genCents
+
 -- | A strictly positive 'PositiveCents' (Track UX Step UX-4's
 -- move-money loop needs one for 'Domain.Budget.planMoveMoney''s own
 -- amount). The 'mkPositiveCents' failure branch is unreachable (@n@ is
@@ -92,6 +118,9 @@ genPositiveCents = do
   case mkPositiveCents (cents n) of
     Right p  -> pure p
     Left _   -> genPositiveCents
+
+instance Arbitrary PositiveCents where
+  arbitrary = genPositiveCents
 
 instance Arbitrary AccountType where
   arbitrary = elements [minBound .. maxBound]
