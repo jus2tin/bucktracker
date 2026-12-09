@@ -56,6 +56,26 @@ settingsContent csrf settings err successMsg = div_ [id_ "settings-content"] $ d
         selectField "overspendPolicy" "When a category goes negative" overspendPolicyToText settings.defaultOverspendPolicy
         surplusPolicyFields settings.defaultSurplusPolicy
       button_ [type_ "submit"] "Save settings"
+  dangerZone csrf
+
+-- | Track 7 Step T7-2's GDPR hard erasure (@docs\/phases\/gdpr-portable-bundle-spec.md@
+-- §4): a clearly separated section, outside the appearance\/locale
+-- form above — plain (non-HTMX) full-page @POST@, same SET1-03
+-- reasoning as 'settingsContent''s own main form (and, here, no reason
+-- to mask this as a snappy fragment swap in the first place). Requires
+-- typing the exact phrase @"ERASE"@, never a plain checkbox (see
+-- 'Api.View.Export.restoreSection' for the same reasoning on the
+-- archive restore form).
+dangerZone :: CsrfToken -> Html ()
+dangerZone csrf =
+  section_ [class_ "danger-zone"] $ do
+    h2_ "Danger Zone — Erase All Ledger Data"
+    p_ "Permanently deletes every account, category, transaction, and rule — forensic-clean, with no way to undo it. Export a backup first if you want to keep a copy."
+    csrfForm_ csrf [method_ "post", action_ "/settings/erase-ledger"] $ do
+      label_ $ do
+        "Type ERASE to confirm "
+        input_ [type_ "text", name_ "confirmPhrase", autocomplete_ "off"]
+      button_ [type_ "submit"] "Erase all ledger data"
 
 -- | One @\<select name="fieldName"\>@ over every value of a 'Bounded'\/
 -- 'Enum' codec, pre-selecting @current@ — shared by every plain enum

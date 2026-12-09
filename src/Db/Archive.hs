@@ -9,9 +9,11 @@
 -- exactly, inside one atomic transaction.
 module Db.Archive
   ( exportLedgerArchive
+  , exportLedgerArchiveConn
   , RestoreMode (..)
   , RestoreError (..)
   , restoreLedgerArchive
+  , restoreLedgerArchiveConn
   ) where
 
 import Control.Monad (forM_, unless)
@@ -31,7 +33,7 @@ import qualified Db.Category as Category
 import Db.Field ()
 import qualified Db.Forecast as Forecast
 import qualified Db.Goal as Goal
-import Db.Handle (wrapDbConn)
+import Db.Handle (DbConn, unwrapDbConn, wrapDbConn)
 import qualified Db.Maintenance as Maintenance
 import qualified Db.PayeeRule as PayeeRule
 import qualified Db.Recurring as Recurring
@@ -114,6 +116,14 @@ exportLedgerArchive conn exportedAt = do
         }
   pure (buildArchiveEnvelope exportedAt ledger')
 
+-- | 'exportLedgerArchive', through the opaque 'DbConn' boundary
+-- (Storage Decoupling Level 1) instead of a raw 'Database.SQLite.Simple.Connection'
+-- — "Api.Export" calls this one, never 'exportLedgerArchive' itself,
+-- so it never has to import @Database.SQLite.Simple@ or
+-- 'Db.Handle.unwrapDbConn' at all.
+exportLedgerArchiveConn :: DbConn -> UTCTime -> IO ArchiveEnvelope
+exportLedgerArchiveConn dbConn = exportLedgerArchive (unwrapDbConn dbConn)
+
 -- | Every @forecast_scenarios@ row, archived or not — 'Db.Forecast.listScenarioRowsTx'
 -- itself only ever lists the unarchived ones (right for the live \/forecast
 -- UI, wrong for a lossless export: an archived scenario must still come
@@ -191,6 +201,12 @@ restoreLedgerArchive conn dbPath mode envelope
           unless isEmpty (throwError RestoreTargetNotEmpty)
         ReplaceWithBackup -> pure ()
       liftIO (insertVerifiedLedger conn envelope.exportedAt ledger')
+
+-- | 'restoreLedgerArchive', through the opaque 'DbConn' boundary
+-- instead of a raw 'Database.SQLite.Simple.Connection' — "Api.Export"'s
+-- own @POST \/export\/restore-json@ calls this one.
+restoreLedgerArchiveConn :: DbConn -> FilePath -> RestoreMode -> ArchiveEnvelope -> IO (Either RestoreError ())
+restoreLedgerArchiveConn dbConn = restoreLedgerArchive (unwrapDbConn dbConn)
 
 -- | 'True' iff every ledger table 'exportLedgerArchive' reads is empty
 -- — a single scalar aggregate query, so there is nothing to parse

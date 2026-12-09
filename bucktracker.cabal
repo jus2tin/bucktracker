@@ -181,6 +181,7 @@ library
     , servant-lucid
     , servant-server
     , sqlite-simple
+    , temporary
     , text
     , time
     , torsor

@@ -99,6 +99,7 @@ library:
   - servant-lucid     # MimeRender HTML (Html ()) for Servant handlers
   - servant-server    # also re-exports the bare "Servant" convenience module every Api.* imports
   - sqlite-simple
+  - temporary         # Api.Export: GET /export/snapshot.db stages its verified backup copy in withSystemTempDirectory (Track 7 Step T7-2)
   - time
   - torsor            # Domain.Calendar: Torsor YearMonth Months
   - uuid

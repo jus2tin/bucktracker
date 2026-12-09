@@ -329,6 +329,44 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
         settingsPage <- get1 app "/settings" [hostHeader "localhost:8080"]
         bodyContains "value=\"dark\" selected" settingsPage `shouldBe` False
 
+  describe "CSRF enforcement on POST /settings/erase-ledger (Track 7 Step T7-2, GDPR Art. 17)" $
+    it "rejects a POST with no CSRF cookie/token at all, without erasing anything" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- srequest' app (postForm csrf "/accounts" [("name", "Checking"), ("accountType", "checking")])
+        let sreq =
+              SRequest
+                (mkRequest methodPost "/settings/erase-ledger" [hostHeader "localhost:8080", (hContentType, "application/x-www-form-urlencoded")])
+                (LBS.fromStrict (renderSimpleQuery False [("confirmPhrase", "ERASE")]))
+        resp <- srequest' app sreq
+        simpleStatus resp `shouldBe` status403
+        accountsPage <- get1 app "/accounts" [hostHeader "localhost:8080"]
+        bodyContains "Checking" accountsPage `shouldBe` True
+
+  describe "CSRF enforcement on POST /export/restore-json (Track 7 Step T7-2)" $
+    it "rejects a multipart POST with no CSRF cookie/token at all, without restoring anything" $
+      withRawTestApp $ \(_, app) -> do
+        let sreq =
+              SRequest
+                (mkRequest methodPost "/export/restore-json" [hostHeader "localhost:8080", (hContentType, "multipart/form-data; boundary=xyz")])
+                "--xyz--\r\n"
+        resp <- srequest' app sreq
+        simpleStatus resp `shouldBe` status403
+
+  describe "streaming request body size limit on POST /export/restore-json (Track 7 Step T7-2)" $
+    it "returns 413 for a body over the route's own 10MB cap" $
+      withRawTestApp $ \(csrf, app) -> do
+        let oversized = BSL8.replicate (10 * 1024 * 1024 + 1) 'a'
+            sreq =
+              SRequest
+                ( mkRequest
+                    methodPost
+                    "/export/restore-json"
+                    [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf, (hContentType, "multipart/form-data; boundary=xyz")]
+                )
+                oversized
+        resp <- srequest' app sreq
+        simpleStatus resp `shouldBe` status413
+
   describe "streaming request body size limit" $
     it "returns 413 for a body over 64KB on a POST route" $
       withRawTestApp $ \(csrf, app) -> do

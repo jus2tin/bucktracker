@@ -104,7 +104,7 @@ withRawTestApp action =
       multipartVaultKey <- Vault.newKey
       let dbPool = wrapDbPool Nothing pool
       createBackup <- mkSerializedBackupAction dbPool (dir </> "test.db")
-      let env = AppEnv dbPool staticDir testPort csrfToken multipartVaultKey (Just createBackup) emptyAssetManifest
+      let env = AppEnv dbPool staticDir (dir </> "test.db") testPort csrfToken multipartVaultKey (Just createBackup) emptyAssetManifest
       action (csrfToken, application env)
 
 -- | See the module header.

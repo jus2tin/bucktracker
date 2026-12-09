@@ -8,9 +8,11 @@
 -- inspection.
 module Db.Maintenance
   ( eraseAllLedgerData
+  , eraseAllLedgerDataConn
   ) where
 
 import Database.SQLite.Simple (Connection, execute_)
+import Db.Handle (DbConn, unwrapDbConn)
 import Db.Tx (withImmediateTransaction)
 
 -- | Deletes every row from every ledger table (child tables first, so
@@ -46,3 +48,15 @@ eraseAllLedgerData conn = do
     execute_ conn "DELETE FROM user_settings"
   execute_ conn "VACUUM"
   execute_ conn "PRAGMA wal_checkpoint(TRUNCATE)"
+
+-- | 'eraseAllLedgerData', through the opaque 'DbConn' boundary instead
+-- of a raw 'Connection' — "Api.Settings"'s own @POST \/settings\/erase-ledger@
+-- calls this one, never 'eraseAllLedgerData' itself. Note on running
+-- under a pool (@docs\/phases\/gdpr-portable-bundle-spec.md@ §4): @VACUUM@
+-- needs exclusive access to the connection and cannot run inside an
+-- already-open transaction — 'eraseAllLedgerData' itself only ever runs
+-- it *after* its own @BEGIN IMMEDIATE@ commits, so calling this on a
+-- connection 'Api.Monad.withConnEnv' just checked out of the pool (which
+-- never leaves a transaction open across requests) is safe.
+eraseAllLedgerDataConn :: DbConn -> IO ()
+eraseAllLedgerDataConn dbConn = eraseAllLedgerData (unwrapDbConn dbConn)
