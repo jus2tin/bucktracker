@@ -1043,15 +1043,27 @@ you're most likely to bump into early. That's the whole goal.
   *"Fund Underfunded"* (`0011`, `GOAL-1`), `CreditCard` payment
   envelopes (`0012`) integrated directly inside `rolloverMonthsWith`,
   and Dutch *Spaarpotjes* parity (`1,175` passing tests).
+- **Track 7 Step `T7-1` — Portable Archive, GDPR Forensic Erasure & CLI:**
+  pure `Domain.Archive` (`LedgerArchiveV1` smart-constructor codecs,
+  SHA-256 checksum, `validateAndVerifyArchive` with exact
+  `rolloverMonthsWithDeltas` conservation check), `Db.Archive`
+  (`exportLedgerArchive` / `restoreLedgerArchive`), `Db.Maintenance`
+  (`PRAGMA secure_delete = ON` + `VACUUM` + `wal_checkpoint(TRUNCATE)`),
+  and CLI `--export-archive` / `--import-archive` / `--erase-ledger`
+  (`1,203` passing tests).
 
 **Planned next, in order:**
 
-- **Track 7 — Lossless Portable Ledger Archive & GDPR Compliance (`/export`):**
-  canonical versioned `BucktrackerArchiveV1` JSON export/restore
-  (`export-archive` / `import-archive`), formula-safe CSVs, verified
-  `.db` snapshot download, and `VACUUM` + `PRAGMA secure_delete = ON`
-  GDPR hard erasure. Spec:
-  [`gdpr-portable-bundle-spec.md`](../phases/gdpr-portable-bundle-spec.md).
+- **Hardening Wave 4 (`AUDIT-36`–`AUDIT-40`, interleaved with Track 7 Step `T7-2`):**
+  `AUDIT-36` (CLI `MaintenanceMode` + `PRAGMA foreign_keys = ON`, `GHC2024`,
+  `RoleAnnotations`, dead-code/dep pruning) → **Track 7 Step `T7-2`**
+  (web `/export` bundle/restore & `/settings/erase-ledger` UI) →
+  `AUDIT-37`..`AUDIT-40` (bounded `YearMonth` shifts + `quickcheck-classes-base`,
+  `Domain.Codec` `TextEnum` CAF + `AsPositiveId`, $O(N \log N)$ `resolveCommitBatch`,
+  `ReadTx`/`WriteTx` + 1-snapshot unification + atomic `/budget` batches,
+  named `*Fields` + structured `AppError`). Specs:
+  [`hardening-wave-4-audit-36-40-spec.md`](../phases/hardening-wave-4-audit-36-40-spec.md)
+  & [`gdpr-portable-bundle-spec.md`](../phases/gdpr-portable-bundle-spec.md).
 - **Track 8 — Canonical SQLite v1 Schema Squash (`0001_initial.sql`):**
   fold `0001..0012` into one `STRICT`, `WITHOUT ROWID`, native-`CHECK`
   schema ahead of real personal ledger import. Spec:

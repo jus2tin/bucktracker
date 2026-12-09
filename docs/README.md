@@ -52,18 +52,13 @@ Bucktracker is built through a structured three-role collaboration loop:
 
 | Order | Spec | Scope Summary |
 |---:|---|---|
-| **1 (In-Flight)** | [`phases/phase-02-hardening-and-forecasting.md`](phases/phase-02-hardening-and-forecasting.md) | Master Phase 2+ plan; **Track UX (`Steps UX-4` & `UX-5`)** currently active on `feat/track-ux-step4`. |
-| **2** | [`phases/codebase-modernization-spec.md`](phases/codebase-modernization-spec.md) | GHC 9.10 extensions (`BlockArguments`, `LambdaCase`, `StandaloneDeriving`, `RecordWildCards`), algebraic `Domain` (`jordanSplit`, packed `YearMonth`, `IdMap`), two-tier `ReadTx`/`WriteTx` `Db`, typed `Api.Import`, `esbuild`+TS, `Idiomorph`, `popover`s & `⌘K`. |
-| **3** | [`phases/profiling-and-benchmarks-spec.md`](phases/profiling-and-benchmarks-spec.md) | `-eventlog` + `-A32m`, `tasty-bench` (1y/5y/10y `50k` txs), automated `EXPLAIN QUERY PLAN` spec, `BUCKTRACKER_SQL_TRACE_MS`. |
-| **4** | [`phases/track-f-projections-spec.md`](phases/track-f-projections-spec.md) | Track F Future Projections, Cash-Flow Runway & Saved Scenarios (`/forecast`, `3m..24m` + `5y..20y`, integer compounding & SVG continuation chart). |
-| **5** | [`phases/track-g-daily-driver-polish-spec.md`](phases/track-g-daily-driver-polish-spec.md) | Track G Multi-facet `/transactions` search, `payee_rules` auto-categorization, bulk cover-overspent, Dutch/EU CSV & CAMT.053 imports. |
-| **6** | [`phases/track-settings-and-budget-algebra-spec.md`](phases/track-settings-and-budget-algebra-spec.md) | User Settings (`/settings`), Parametric Rollover Algebra (`StrictRtaReset`, `CarryCategoryDebt`, `SweepToRta`/`CapCarryAt`), Category Goals & Credit-Card payment envelopes. |
-| **7** | [`phases/gdpr-portable-bundle-spec.md`](phases/gdpr-portable-bundle-spec.md) | Lossless `BucktrackerArchiveV1` JSON export/restore (`--export-archive`/`--import-archive`), formula-safe CSVs & forensic `VACUUM` GDPR erasure. |
-| **8** | [`phases/schema-squash-v1-spec.md`](phases/schema-squash-v1-spec.md) | Canonical Squashed SQLite v1 Schema (`migrations/0001_initial.sql`: `STRICT`, `WITHOUT ROWID`, native `CHECK`s — executed right before importing real personal ledger). |
-| **9** | [`phases/track-api-json-plugins-spec.md`](phases/track-api-json-plugins-spec.md) | Content-Negotiated `HTML`+`JSON` (`PageResponse a` + `422` `UVerb`), `/api/v1/*` + OpenAPI 3.1, scoped `bt_pat_` tokens, HMAC webhooks & `bucktracker-exe --mcp`. |
-| **10** | [`phases/storage-decoupling-level2-spec.md`](phases/storage-decoupling-level2-spec.md) | `Store.Ledger.LedgerStore` Handle pattern isolating SQLite cleanly ahead of PostgreSQL. |
-| **11** | [`phases/track-h-e2e-a11y-ops-spec.md`](phases/track-h-e2e-a11y-ops-spec.md) | Track H Playwright E2E, a11y/focus polish, zero-PII JSON `Logger`, `SIGTERM`/`/healthz` & Docker + Caddy Stage 1. |
-| **12** | [`phases/track-i-postgres-multiuser-saas-spec.md`](phases/track-i-postgres-multiuser-saas-spec.md) | Track I PostgreSQL (`hasql`), composite-FK tenant isolation, Google OIDC + Argon2id auth, quotas & Stage 3 SaaS Compose. |
+| **7b & 8a–8d (Next Up)** | [`phases/hardening-wave-4-audit-36-40-spec.md`](phases/hardening-wave-4-audit-36-40-spec.md) | **Hardening Wave 4 (`AUDIT-36`–`AUDIT-40`):** `AUDIT-36` (`MaintenanceMode` + `PRAGMA foreign_keys = ON`, `GHC2024`, `RoleAnnotations`, dead-code/dep pruning) before `T7-2`; `AUDIT-37`..`40` (`YearMonth` bounds + `quickcheck-classes-base`, `Domain.Codec` `TextEnum` CAF + `AsPositiveId`, $O(N \log N)$ `resolveCommitBatch`, `ReadTx`/`WriteTx` + 1-snapshot unification + atomic `/budget` batches, named `*Fields` + `AppError`) before Track 8. |
+| **7c** | [`phases/gdpr-portable-bundle-spec.md`](phases/gdpr-portable-bundle-spec.md) | **Step `T7-1` complete** (`1,203` tests); **Step `T7-2`** (web `/export` & `/settings/erase-ledger` UI) follows `AUDIT-36`. |
+| **9** | [`phases/schema-squash-v1-spec.md`](phases/schema-squash-v1-spec.md) | Canonical Squashed SQLite v1 Schema (`migrations/0001_initial.sql`: `STRICT`, `WITHOUT ROWID`, native `CHECK`s — executed right before importing real personal ledger). |
+| **10** | [`phases/track-api-json-plugins-spec.md`](phases/track-api-json-plugins-spec.md) | Content-Negotiated `HTML`+`JSON` (`PageResponse a` + `422` `UVerb` over `AppError`), `/api/v1/*` + OpenAPI 3.1, scoped `bt_pat_` tokens, HMAC webhooks & `bucktracker-exe --mcp`. |
+| **11** | [`phases/storage-decoupling-level2-spec.md`](phases/storage-decoupling-level2-spec.md) | `Store.Ledger.LedgerStore` Handle pattern isolating SQLite cleanly ahead of PostgreSQL. |
+| **12** | [`phases/track-h-e2e-a11y-ops-spec.md`](phases/track-h-e2e-a11y-ops-spec.md) | Track H Playwright E2E, a11y/focus polish, zero-PII JSON `Logger`, `SIGTERM`/`/healthz` & Docker + Caddy Stage 1. |
+| **13** | [`phases/track-i-postgres-multiuser-saas-spec.md`](phases/track-i-postgres-multiuser-saas-spec.md) | Track I PostgreSQL (`hasql`), composite-FK tenant isolation, Google OIDC + Argon2id auth, quotas & Stage 3 SaaS Compose. |
 
 ### Completed Historical Specs (`docs/phases/`, Retained for Link Integrity)
 - [`phases/track-b-spec.md`](phases/track-b-spec.md) — Track B Security middleware, SQLite WAL concurrency, online backups & CI (`v0.1.0` ✅)
@@ -73,6 +68,12 @@ Bucktracker is built through a structured three-role collaboration loop:
 - [`phases/track-e-recurring-spec.md`](phases/track-e-recurring-spec.md) — Track E Recurring Obligations & Sinking Funds `/recurring` (`✅`)
 - [`phases/storage-decoupling-level1-spec.md`](phases/storage-decoupling-level1-spec.md) — Storage Decoupling Level 1 (`Db.Handle`, snapshot loaders, `.hlint.yaml` lockdown `✅`)
 - [`phases/mtl-has-reader-pattern-spec.md`](phases/mtl-has-reader-pattern-spec.md) — MTL `Has*` `ReaderT` / `ExceptT` Pattern (`ConnM`/`ActionM`, `db`/`dbE` `✅`)
+- [`phases/phase-02-hardening-and-forecasting.md`](phases/phase-02-hardening-and-forecasting.md) — Track UX (`Steps UX-1`..`UX-6` `✅`)
+- [`phases/codebase-modernization-spec.md`](phases/codebase-modernization-spec.md) & [`phases/mod-4-frontend-pipeline-and-ux-spec.md`](phases/mod-4-frontend-pipeline-and-ux-spec.md) — Codebase Modernization (`MOD-1`..`MOD-4` `✅`)
+- [`phases/profiling-and-benchmarks-spec.md`](phases/profiling-and-benchmarks-spec.md) — Profiling, `QueryPlanSpec` & 50k-tx `tasty-bench` baseline (`✅`)
+- [`phases/track-f-projections-spec.md`](phases/track-f-projections-spec.md) — Track F Future Projections & Saved Scenarios (`/forecast` `✅`)
+- [`phases/track-g-daily-driver-polish-spec.md`](phases/track-g-daily-driver-polish-spec.md) — Track G Search, `payee_rules`, Quick-Budget & EU CSV/Export (`✅`)
+- [`phases/track-settings-and-budget-algebra-spec.md`](phases/track-settings-and-budget-algebra-spec.md) — Track 6 User Settings, Rollover Algebra, Goals & Credit-Card Envelopes (`✅`)
 
 ---
 
@@ -84,8 +85,10 @@ Bucktracker is built through a structured three-role collaboration loop:
 - [`reviews/2026-11-30-deep-codebase-inspection.md`](reviews/2026-11-30-deep-codebase-inspection.md) — Deep Codebase Inspection (`F-01`..`F-16`)
 - [`reviews/2026-11-30-hardening-and-decomposition-queue.md`](reviews/2026-11-30-hardening-and-decomposition-queue.md) — 3-Wave Hardening & Decomposition Queue (`AUDIT-20`..`33` ✅)
 - [`reviews/2026-11-30-post-track-e-audit.md`](reviews/2026-11-30-post-track-e-audit.md) — Post-Track-E audit (`AUDIT-34`..`35` ✅)
-- [`reviews/2026-12-02-ux4-inflight-pre-audit.md`](reviews/2026-12-02-ux4-inflight-pre-audit.md) — In-flight pre-audit of paused `feat/track-ux-step4` (`UX4-01`..`UX4-06`)
+- [`reviews/2026-12-02-ux4-inflight-pre-audit.md`](reviews/2026-12-02-ux4-inflight-pre-audit.md) — In-flight pre-audit of paused `feat/track-ux-step4` (`UX4-01`..`UX4-06` ✅)
 - [`reviews/2026-12-02-deep-maintenance-and-vision-audit.md`](reviews/2026-12-02-deep-maintenance-and-vision-audit.md) — Comprehensive Codebase, GHC, Algebra, Profiling, Frontend & Product Vision Audit
+- [`reviews/2026-12-08-track-7-step1-adversarial-review.md`](reviews/2026-12-08-track-7-step1-adversarial-review.md) — Track 7 Step `T7-1` adversarial review (`T71-01`..`03` ✅)
+- [`reviews/2026-12-09-whole-repo-architecture-and-algebra-audit.md`](reviews/2026-12-09-whole-repo-architecture-and-algebra-audit.md) — Whole-Repo Invariant, Algebra & Ecosystem Audit (`AUDIT-36`..`40`)
 
 ### Milestone Handoffs (`docs/handoffs/`, Template: [`TEMPLATE.md`](handoffs/TEMPLATE.md))
 - [`handoffs/2026-11-27-phase-02-track-a.md`](handoffs/2026-11-27-phase-02-track-a.md) — Track A exit gate
@@ -98,3 +101,5 @@ Bucktracker is built through a structured three-role collaboration loop:
 - [`handoffs/2026-12-01-wave3-types-perf-tests.md`](handoffs/2026-12-01-wave3-types-perf-tests.md) — Wave 3 types/perf/tests (`AUDIT-29`..`35`)
 - [`handoffs/2026-12-01-storage-decoupling-level1.md`](handoffs/2026-12-01-storage-decoupling-level1.md) — Storage Decoupling Level 1 (`DECOUPLE-01`..`03`)
 - [`handoffs/2026-12-01-mtl-has-reader-pattern.md`](handoffs/2026-12-01-mtl-has-reader-pattern.md) — MTL `Has*` `ReaderT` / `ExceptT` (`MTL-01`..`03`)
+- [`handoffs/2026-12-08-track-6-step4-and-track-complete.md`](handoffs/2026-12-08-track-6-step4-and-track-complete.md) — Track 6 exit gate (`SET-1`..`SET-4`, `1,175` tests)
+- [`handoffs/2026-12-09-track-7-step1-portable-archive.md`](handoffs/2026-12-09-track-7-step1-portable-archive.md) — Track 7 Step `T7-1` exit gate (`T71-01`..`03`, `1,203` tests)

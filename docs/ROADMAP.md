@@ -1,8 +1,9 @@
 # Bucktracker — Master Execution Roadmap & Track Queue
 
-- **Last Updated:** 2026-12-08
+- **Last Updated:** 2026-12-09
 - **Governance Index:** [`docs/README.md`](README.md)
 - **Deep-Dive Architecture & Product Vision:** [`reviews/2026-12-02-deep-maintenance-and-vision-audit.md`](reviews/2026-12-02-deep-maintenance-and-vision-audit.md)
+- **Whole-Repo Invariant, Algebra & Ecosystem Audit:** [`reviews/2026-12-09-whole-repo-architecture-and-algebra-audit.md`](reviews/2026-12-09-whole-repo-architecture-and-algebra-audit.md)
 
 This document is the single source of truth for **what is active right now, what runs next, and how tracks depend on each other**.
 
@@ -12,24 +13,26 @@ This document is the single source of truth for **what is active right now, what
 
 ```mermaid
 flowchart TD
-    UX["1. Track UX Complete (Steps UX-1..UX-6)"]
-    MOD["2. Codebase Modernization & UX Pipeline (MOD-1..MOD-4: GHC 9.10, ReadTx/WriteTx, Idiomorph, esbuild, ⌘K)"]
-    PROF["3. Profiling & 10-Year Stress Benchmarks (tasty-bench, -eventlog, QueryPlanSpec)"]
-    TF["4. Track F: Projections & Saved Scenarios (/forecast)"]
-    TG["5. Track G: Search, Payee Rules & Dutch Bank CSV/CAMT Pack"]
-    SET["6. Settings, Rollover Algebra, Category Goals & Credit-Card Envelopes (/settings)"]
-    GDPR["7. Lossless Portable Ledger Archive & GDPR Erase (/export, --export-archive)"]
-    SQUASH["8. Canonical SQLite v1 Schema Squash (Single STRICT / WITHOUT ROWID 0001_initial.sql)"]
-    API["9. Content-Negotiated JSON + /api/v1 Plugin API + Webhooks + --mcp"]
-    L2["10. Storage Decoupling Level 2 (LedgerStore) -> Track H (Playwright/Docker) -> Track I (Postgres/Multi-User)"]
+    SET["6. Track 6 Complete: Settings, Rollover Algebra, Goals & Credit-Card Envelopes (1,175 tests)"]
+    T71["7a. Track 7 Step T7-1 Complete: Pure Domain.Archive, Db.Archive, GDPR Erase & CLI (1,203 tests)"]
+    A36["7b. AUDIT-36 (PR 1 — Next Up): CLI FK Safety, GHC2024 Baseline, Boundary Fixes & Dead-Code Pruning"]
+    T72["7c. Track 7 Step T7-2: Web /export Bundle/Restore & /settings/erase-ledger UI"]
+    A37["8a. AUDIT-37 (PR 2): Bounded YearMonth Shifts & quickcheck-classes-base Law Suite"]
+    A38["8b. AUDIT-38 (PR 3): Domain.Codec (TextEnum CAF + AsPositiveId), Pure Extractions & O(N log N) Import"]
+    A39["8c. AUDIT-39 (PR 4): ReadTx/WriteTx Completion, Forecast 4-Query Load, Atomic /budget Batches & 1-Snapshot Renders"]
+    A40["8d. AUDIT-40 (PR 5): Named *Fields Reconstruction, Archive Split, Zero-Dep Monoids/Validation & AppError"]
+    SQUASH["9. Track 8: Canonical SQLite v1 Schema Squash (Single STRICT / WITHOUT ROWID 0001_initial.sql)"]
+    API["10. Track 9: Content-Negotiated JSON + /api/v1 Plugin API + Webhooks + --mcp"]
+    L2["11. Track 10: Storage Decoupling Level 2 (LedgerStore) -> Track H (Playwright/Docker) -> Track I (Postgres/Multi-User)"]
 
-    UX --> MOD
-    MOD --> PROF
-    MOD --> TF
-    TF --> TG
-    TG --> SET
-    SET --> GDPR
-    GDPR --> SQUASH
+    SET --> T71
+    T71 --> A36
+    A36 --> T72
+    T72 --> A37
+    A37 --> A38
+    A38 --> A39
+    A39 --> A40
+    A40 --> SQUASH
     SQUASH --> API
     API --> L2
 ```
@@ -38,18 +41,20 @@ flowchart TD
 
 ## Ordered Track Queue
 
-| # | Track / Milestone | Status | Primary Spec / Ticket Sheet | Key Outcomes |
+| # | Track / Milestone | Status | Primary Spec / Ticket Sheet | Dependencies & Key Outcomes |
 |---:|---|---|---|---|
-| **1** | **Track UX (`Steps UX-1`..`UX-6`)** | ✅ **Complete** | [`phases/phase-02-hardening-and-forecasting.md`](phases/phase-02-hardening-and-forecasting.md)<br>+ [`handoffs/2026-12-03-track-ux-redesign.md`](handoffs/2026-12-03-track-ux-redesign.md) | Consolidated `<nav>`, persistent `#accounts-strip`, global `+ Transaction` modal, inline `/budget` category CRUD, Payday/Overspending loops, triage bar, CSS design tokens/pills, Checking-first defaults, and CSP-safe `payeeCategoryMemory` (`632` passing tests). |
-| **2** | **Codebase Modernization (`MOD-1`..`MOD-4`)** | ✅ **Complete** | [`phases/codebase-modernization-spec.md`](phases/codebase-modernization-spec.md)<br>+ [`phases/mod-4-frontend-pipeline-and-ux-spec.md`](phases/mod-4-frontend-pipeline-and-ux-spec.md) | GHC 9.10 extensions, algebraic `Domain` (`jordanSplit`, packed `YearMonth`, `IdMap`), two-tier `ReadTx`/`WriteTx` `Db` (`CorruptRow` fix), typed `Api.Import` + `NamedRoutes`, `Idiomorph` + `AssetManifest` + `gzip`, `esbuild`+`lightningcss` TS/CSS pipeline + `frontend.sha256` gate, native `popover="auto"`, & `⌘K` palette (`703` passing tests). |
-| **3** | **Profiling & Stress Benchmarks** | ✅ **Complete** | [`phases/profiling-and-benchmarks-spec.md`](phases/profiling-and-benchmarks-spec.md)<br>+ [`handoffs/2026-12-04-profiling-and-benchmarks-baseline.md`](handoffs/2026-12-04-profiling-and-benchmarks-baseline.md) | `-eventlog` + `-A32m`, `Infra.Trace`, `BUCKTRACKER_SQL_TRACE_MS`, `QueryPlanSpec` (`6` queries + `SCAN` negative check), `tasty-bench` 1y/5y/10y (`50k` txs) + `http (gzip)` untouched baseline (`719` passing tests, `14/14` bench). |
-| **4** | **Track F — Future Projections (`/forecast`)** | ✅ **Complete** (`Steps F-1` & `F-2` ✅) | [`phases/track-f-projections-spec.md`](phases/track-f-projections-spec.md) | `3m..24m` runway + `5y..20y` net-worth compounding, named scenarios, emergency runway KPI, continuation SVG chart (`848` passing tests). |
-| **5** | **Track G — Search, Payee Rules & EU Imports** | ✅ **Complete** (`Steps G-1..G-4` ✅) | [`phases/track-g-daily-driver-polish-spec.md`](phases/track-g-daily-driver-polish-spec.md) | Multi-facet `/transactions` search + pagination, `payee_rules` auto-categorization, quick-budget helpers, ING/Rabobank/Bunq/YNAB CSV & CAMT.053 pack, formula-safe `/export` (`1,010` passing tests). |
+| **1–5** | **Tracks UX, MOD-1..4, Profiling, F & G** | ✅ **Complete** | See [Completed Milestones](#completed-milestones-main) | Consolidated UX, GHC 9.10 modernization, 50k-tx `tasty-bench` gate, `/forecast` projections, global `/transactions` search, `payee_rules`, EU/YNAB CSVs (`1,010` tests). |
 | **6** | **User Settings, Rollover Algebra & Goals** | ✅ **Complete** (`Steps SET-1..SET-4` ✅) | [`phases/track-settings-and-budget-algebra-spec.md`](phases/track-settings-and-budget-algebra-spec.md) | Theme/accent/density/`nl-NL` settings (`/settings`), configurable rollover (`StrictRtaReset` vs. `CarryCategoryDebt` vs. `SweepToRta`/`CapCarryAt`), Category Goals, Credit-Card payment envelopes, *Spaarpotjes* parity (`1,175` passing tests). |
-| **7** | **Portable Ledger Archive & GDPR** | 🟡 **Next Up** | [`phases/gdpr-portable-bundle-spec.md`](phases/gdpr-portable-bundle-spec.md) | Lossless `BucktrackerArchiveV1` JSON export/restore (`export-archive`/`import-archive`), formula-safe CSVs, `VACUUM` GDPR hard erase. |
-| **8** | **Canonical SQLite v1 Schema Squash** | 🎯 **Real-Data Gate** | [`phases/schema-squash-v1-spec.md`](phases/schema-squash-v1-spec.md) | Fold `0001..000N` into one `STRICT`, `WITHOUT ROWID`, native-`CHECK` `0001_initial.sql` right before importing real personal finances. |
-| **9** | **JSON Content-Negotiation, Plugin API & `--mcp`** | ⏳ Queued | [`phases/track-api-json-plugins-spec.md`](phases/track-api-json-plugins-spec.md) | `PageResponse a` (`HTML` + `JSON`, `422` `UVerb`), `/api/v1/*` + OpenAPI 3.1, scoped `bt_pat_` tokens, HMAC webhooks, `bucktracker-exe --mcp`. |
-| **10** | **Level 2 `LedgerStore` → Track H → Track I** | 🔮 Horizon | [`phases/storage-decoupling-level2-spec.md`](phases/storage-decoupling-level2-spec.md)<br>[`phases/track-h-e2e-a11y-ops-spec.md`](phases/track-h-e2e-a11y-ops-spec.md)<br>[`phases/track-i-postgres-multiuser-saas-spec.md`](phases/track-i-postgres-multiuser-saas-spec.md) | Pure `LedgerStore` handle, Playwright E2E, zero-PII JSON logger, Docker + Caddy Stage 1, and optional `hasql` PostgreSQL + OIDC multi-user SaaS. |
+| **7a** | **Track 7 Step `T7-1` — Portable Archive, GDPR Erase & CLI** | ✅ **Complete** (`1,203` tests) | [`phases/gdpr-portable-bundle-spec.md`](phases/gdpr-portable-bundle-spec.md)<br>+ [`handoffs/2026-12-09-track-7-step1-portable-archive.md`](handoffs/2026-12-09-track-7-step1-portable-archive.md) | **Unblocked:** `AUDIT-36`. Pure `Domain.Archive` (`LedgerArchiveV1`, SHA-256 checksum, `validateAndVerifyArchive`), `Db.Archive`, `Db.Maintenance.eraseAllLedgerData`, CLI `--export-archive`/`--import-archive`/`--erase-ledger` (`T71-01`..`03` verified). |
+| **7b** | **`AUDIT-36` (PR 1) — CLI FK Safety, `GHC2024` & Pruning** | 🚧 **Next Up** | [`phases/hardening-wave-4-audit-36-40-spec.md`](phases/hardening-wave-4-audit-36-40-spec.md) (`AUDIT-36`) | **Blocked by:** ~~`T7-1`~~ ✅. **Blocks:** `T7-2`. Fixes `PRAGMA foreign_keys = OFF` on CLI `--import-archive`/`--erase-ledger` (`MaintenanceMode`), adds `RoleAnnotations` on `IdMap`/`IdSet`, upgrades `GHC2021` → `GHC2024` + 4 GHC 9.10 warnings, drops `transformers`/`envparse`, seals `SurplusPolicy`/`mkTransferPair`/`ceilDivInt64`/`Config`/`Db.Forecast`, deletes `HasId`/`Balance`/`Api.Money`/`ArchiveTargetNotEmpty`. |
+| **7c** | **Track 7 Step `T7-2` — Web Portability & GDPR Erase UI** | ⏳ Queued | [`phases/gdpr-portable-bundle-spec.md`](phases/gdpr-portable-bundle-spec.md) (§§3.1, 4) | **Blocked by:** `AUDIT-36`. **Blocks:** `AUDIT-37`. `GET /export/{archive.json,transactions.csv,budget.csv,snapshot.db}`, `POST /export/restore-json` (`"RESTORE"` + verified backup), `POST /settings/erase-ledger` (built directly on `GHC2024`). |
+| **8a** | **`AUDIT-37` (PR 2) — Calendar Invariant & Lawfulness Suite** | ⏳ Queued | [`phases/hardening-wave-4-audit-36-40-spec.md`](phases/hardening-wave-4-audit-36-40-spec.md) (`AUDIT-37`) | **Blocked by:** `T7-2`. **Blocks:** `AUDIT-38`. Replaces unlawful `Torsor YearMonth Months` with `[1900, 2200]`-safe `addMonthsChecked`/`addMonthsClamped` (drops `torsor` if unused) and adds test-only `quickcheck-classes-base` closing every missing typeclass/field/form law test. |
+| **8b** | **`AUDIT-38` (PR 3) — `Domain.Codec`, Pure Extractions & $O(N \log N)$ Import** | ⏳ Queued | [`phases/hardening-wave-4-audit-36-40-spec.md`](phases/hardening-wave-4-audit-36-40-spec.md) (`AUDIT-38`) | **Blocked by:** `AUDIT-37`. **Blocks:** `AUDIT-39`, Track 8, Track 9. 0-arity `textEnumInverseMap` CAF + injectivity law + `AsPositiveId` (~320 LOC deleted), first-key-wins $O(N \log N)$ `resolveCommitBatch`, pure `Domain.Import.classifyImportedRows`, pure form parsers, `parseScaledDecimal2`, `IdSet` hot paths, `Generic` `FromForm`. |
+| **8c** | **`AUDIT-39` (PR 4) — `ReadTx`/`WriteTx` Completion & Atomic Snapshots** | ⏳ Queued | [`phases/hardening-wave-4-audit-36-40-spec.md`](phases/hardening-wave-4-audit-36-40-spec.md) (`AUDIT-39`) | **Blocked by:** `AUDIT-38`. **Blocks:** `AUDIT-40`, Track 8, Track 10. Completes `*Tx` across `Db.*` (hiding raw `readTxConn` writes), collapses `Db.Forecast` `4N+1` into 4 bulk queries, fixes `/budget` batch TOCTOU races (`applyCoverOverspent`/`applyCopyPreviousMonth`/`applyFundUnderfunded`), unifies 1-snapshot page loads + unknown-vs-archived parity + `MonadReader ConnEnv` / `HasAppEnv`. |
+| **8d** | **`AUDIT-40` (PR 5) — Named `*Fields`, Archive Split & `AppError`** | ⏳ Queued | [`phases/hardening-wave-4-audit-36-40-spec.md`](phases/hardening-wave-4-audit-36-40-spec.md) (`AUDIT-40`) | **Blocked by:** `AUDIT-39`. **Blocks:** Track 8, Track 9, Track 10. Replaces positional 6–10-arg `unsafeReconstruct*` with named `*Fields` records, deduplicates `Db.Archive` SQL inserts, splits `Domain.Archive.{Types,Codec,Verify}`, adds zero-dep `Monoid (IdMap id v)`/`MonoidalMap`/`Validation`, and introduces structured `AppError` in `ActionM`. |
+| **9** | **Track 8 — Canonical SQLite v1 Schema Squash** | 🎯 **Real-Data Gate** | [`phases/schema-squash-v1-spec.md`](phases/schema-squash-v1-spec.md) | **Blocked by:** `AUDIT-40`. **Blocks:** Track 9 & Real Personal Ledger Import. Folds `0001..0012` into one `STRICT`, `WITHOUT ROWID`, native-`CHECK` `0001_initial.sql` verified 1:1 against `TextEnum` & single-source `Db.*` queries. |
+| **10** | **Track 9 — JSON Content-Negotiation, Plugin API & `--mcp`** | ⏳ Queued | [`phases/track-api-json-plugins-spec.md`](phases/track-api-json-plugins-spec.md) | **Blocked by:** Track 8 & `AUDIT-40` (`AppError`). `PageResponse a` (`HTML` + `JSON`, `422` `UVerb` consuming `AppError`), `/api/v1/*` + OpenAPI 3.1, scoped `bt_pat_` tokens, HMAC webhooks, `bucktracker-exe --mcp`. |
+| **11** | **Track 10 — Level 2 `LedgerStore` → Track H → Track I** | 🔮 Horizon | [`phases/storage-decoupling-level2-spec.md`](phases/storage-decoupling-level2-spec.md)<br>[`phases/track-h-e2e-a11y-ops-spec.md`](phases/track-h-e2e-a11y-ops-spec.md)<br>[`phases/track-i-postgres-multiuser-saas-spec.md`](phases/track-i-postgres-multiuser-saas-spec.md) | **Blocked by:** Track 9 & `AUDIT-39` (atomic `Db.*` methods). Pure `LedgerStore` handle, Playwright E2E, zero-PII JSON logger, Docker + Caddy Stage 1, and optional `hasql` PostgreSQL + OIDC multi-user SaaS. |
 
 ---
 
@@ -68,3 +73,4 @@ flowchart TD
 - **Track F — Future Projections (`/forecast`)** — Pure `Domain.Projection` scenario engine, `migrations/0007_forecast_scenarios.sql` + `Db.Forecast` (`ForecastSnapshot`, atomic clone), `Api.Forecast` (`NamedRoutes`), `Api.View.Forecast` + `Api.Svg.continuationChart`, and `parsePercentToBasisPoints` (`848` passing tests, `0` HLint hints)
 - **Track G — Search, Payee Rules & EU Imports/Export** — Pure `Domain.Transaction.Filter` global `/transactions` search + pagination (`TG1-01`), `migrations/0008_payee_rules.sql` + `Domain.Import.Rules` + `Db.PayeeRule` (`TG2-01`..`02`), `CopyAssignmentMode`/`coverOverspentPlan` on `/budget`, `Domain.Import.Csv` (Generic EU & YNAB presets, `TG4-01`..`02`), and formula-safe `/export/ledger.{csv,json}` (`1,010` passing tests, `0` HLint hints)
 - **Track 6 — User Settings, Rollover Algebra, Category Goals & Credit-Card Envelopes (`Steps SET-1`..`SET-4`)** — Singleton `user_settings` + `nl-NL` / `en-US` formatting + themes (`/settings`, `0009`), Jordan-split parametric rollover (`0010`, `ALG-1`), category targets / goals + *"Fund Underfunded"* (`0011`, `GOAL-1`), `CreditCard` payment envelopes + generalized conservation law inside `rolloverMonthsWith` (`0012`, `SET4-01`..`03`), and Dutch *Spaarpotjes* parity (`1,175` passing tests, `0` HLint hints)
+- **Track 7 Step `T7-1` — Portable Ledger Archive, GDPR Forensic Erasure & CLI** — Pure `Domain.Archive` (`LedgerArchiveV1`, SHA-256, `validateAndVerifyArchive`, exact `rolloverMonthsWithDeltas` conservation check), `Db.Archive` (`exportLedgerArchive`/`restoreLedgerArchive`), `Db.Maintenance.eraseAllLedgerData` (`PRAGMA secure_delete = ON` + `VACUUM`), and CLI `--export-archive`/`--import-archive`/`--erase-ledger` (`T71-01`..`03` verified, `1,203` passing tests, `0` HLint hints)
