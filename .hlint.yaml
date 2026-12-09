@@ -9,21 +9,18 @@
 # Keep parser extensions 1:1 with package.yaml (language + default-extensions;
 # notably OverloadedRecordDot, which otherwise makes HLint misparse x.id as `x . id`).
 - arguments:
-    - -XGHC2021
+    - -XGHC2024
     - -XOverloadedStrings
     - -XStrictData
-    - -XDataKinds
     - -XTypeOperators
     - -XDerivingVia
     - -XDeriveAnyClass
     - -XOverloadedRecordDot
     - -XBlockArguments
-    - -XLambdaCase
     - -XMultiWayIf
     - -XViewPatterns
     - -XPatternSynonyms
     - -XRecordWildCards
-    - -XFunctionalDependencies
 
 # Disallow TemplateHaskell repo-wide (GEMINI.md / CLAUDE.md policy).
 - extensions:

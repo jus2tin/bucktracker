@@ -52,8 +52,8 @@ Bucktracker is built through a structured three-role collaboration loop:
 
 | Order | Spec | Scope Summary |
 |---:|---|---|
-| **7b & 8a–8d (Next Up)** | [`phases/hardening-wave-4-audit-36-40-spec.md`](phases/hardening-wave-4-audit-36-40-spec.md) | **Hardening Wave 4 (`AUDIT-36`–`AUDIT-40`):** `AUDIT-36` (`MaintenanceMode` + `PRAGMA foreign_keys = ON`, `GHC2024`, `RoleAnnotations`, dead-code/dep pruning) before `T7-2`; `AUDIT-37`..`40` (`YearMonth` bounds + `quickcheck-classes-base`, `Domain.Codec` `TextEnum` CAF + `AsPositiveId`, $O(N \log N)$ `resolveCommitBatch`, `ReadTx`/`WriteTx` + 1-snapshot unification + atomic `/budget` batches, named `*Fields` + `AppError`) before Track 8. |
-| **7c** | [`phases/gdpr-portable-bundle-spec.md`](phases/gdpr-portable-bundle-spec.md) | **Step `T7-1` complete** (`1,203` tests); **Step `T7-2`** (web `/export` & `/settings/erase-ledger` UI) follows `AUDIT-36`. |
+| **7c (Next Up)** | [`phases/gdpr-portable-bundle-spec.md`](phases/gdpr-portable-bundle-spec.md) | **Step `T7-1` complete** (`1,203` tests); **Step `T7-2`** (web `/export` & `/settings/erase-ledger` UI) is next up on `GHC2024`. |
+| **8a–8d** | [`phases/hardening-wave-4-audit-36-40-spec.md`](phases/hardening-wave-4-audit-36-40-spec.md) | **Hardening Wave 4 (`AUDIT-36` ✅, `AUDIT-37`–`AUDIT-40` queued):** `AUDIT-36` shipped (`1,211` tests); `AUDIT-37`..`40` (`YearMonth` bounds + `quickcheck-classes-base`, `Domain.Codec` `TextEnum` CAF + `AsPositiveId`, $O(N \log N)$ `resolveCommitBatch`, `ReadTx`/`WriteTx` + 1-snapshot unification + atomic `/budget` batches, named `*Fields` + `AppError`) run after `T7-2` and before Track 8. |
 | **9** | [`phases/schema-squash-v1-spec.md`](phases/schema-squash-v1-spec.md) | Canonical Squashed SQLite v1 Schema (`migrations/0001_initial.sql`: `STRICT`, `WITHOUT ROWID`, native `CHECK`s — executed right before importing real personal ledger). |
 | **10** | [`phases/track-api-json-plugins-spec.md`](phases/track-api-json-plugins-spec.md) | Content-Negotiated `HTML`+`JSON` (`PageResponse a` + `422` `UVerb` over `AppError`), `/api/v1/*` + OpenAPI 3.1, scoped `bt_pat_` tokens, HMAC webhooks & `bucktracker-exe --mcp`. |
 | **11** | [`phases/storage-decoupling-level2-spec.md`](phases/storage-decoupling-level2-spec.md) | `Store.Ledger.LedgerStore` Handle pattern isolating SQLite cleanly ahead of PostgreSQL. |
@@ -103,3 +103,4 @@ Bucktracker is built through a structured three-role collaboration loop:
 - [`handoffs/2026-12-01-mtl-has-reader-pattern.md`](handoffs/2026-12-01-mtl-has-reader-pattern.md) — MTL `Has*` `ReaderT` / `ExceptT` (`MTL-01`..`03`)
 - [`handoffs/2026-12-08-track-6-step4-and-track-complete.md`](handoffs/2026-12-08-track-6-step4-and-track-complete.md) — Track 6 exit gate (`SET-1`..`SET-4`, `1,175` tests)
 - [`handoffs/2026-12-09-track-7-step1-portable-archive.md`](handoffs/2026-12-09-track-7-step1-portable-archive.md) — Track 7 Step `T7-1` exit gate (`T71-01`..`03`, `1,203` tests)
+- [`handoffs/2026-12-09-audit-36-safety-ghc2024-and-pruning.md`](handoffs/2026-12-09-audit-36-safety-ghc2024-and-pruning.md) — Hardening Wave 4 `AUDIT-36` exit gate (`1,211` tests)

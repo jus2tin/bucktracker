@@ -188,7 +188,7 @@ Transactions page fills in the spending form and clicks submit.
    (`validatePayee`: trimmed, `<= 160` chars, no control characters),
    and `Cents` amounts — using small overflow-safe total parsers
    (`Domain.Parse.parseStrictInt64`, `Domain.Money.parseNonZeroSignedEuros`
-   re-exported by `Api.Money`, `Domain.Parse.parseIsoDashedDate`; never
+   `Domain.Money`, `Domain.Parse.parseIsoDashedDate`; never
    `Prelude.read`, which can crash on bad input, and never raw `Int64`
    decimal wraparound). It rejects unequal `lineCategoryId`/`lineAmount`
    field counts rather than silently truncating via `zip`, and checks
@@ -374,7 +374,7 @@ used the app.
 
 **Moving money back out of a category.** Groceries' carried-in €50
 isn't stuck there — assigning it a **negative** amount (`-€50.00`, via
-`Api.Money.parseSignedEuros`) sends that €50 back to Ready to Assign:
+`Domain.Money.parseSignedEuros`) sends that €50 back to Ready to Assign:
 `available = €50 (carried in) + (-€50) (assigned) + €0 = €0`, and
 `readyToAssign`'s `negateCents (assignedTotal month assignments)` term
 flips the sign, adding the €50 back. The `/budget` page's "Assigned" cell is editable inline (click it,
@@ -419,7 +419,7 @@ trusts that figure and still derives `transactionAmount` strictly from
 whatever lines actually arrive (invariant 3).
 
 A line's amount is *signed*: typing a negative amount
-(`Api.Money.parseNonZeroSignedEuros`) records a refund/credit against
+(`Domain.Money.parseNonZeroSignedEuros`) records a refund/credit against
 that category rather than an expense — the existing `negateCents`
 convention (a typed `40.00` is stored as `-€40`) already turns a typed
 `-15.00` into a stored `+€15` for free, so refunds needed no change to
@@ -466,7 +466,7 @@ button per row (`Domain.Types.toggleCleared`) so you can mark what the
 bank has actually shown you so far; the Accounts page then has a
 one-field "Reconcile" form per account that compares `clearedBalance`
 to whatever you type in. The statement-balance field is signed
-(`Api.Money.parseSignedEuros`, zero included) so an overdrawn checking
+(`Domain.Money.parseSignedEuros`, zero included) so an overdrawn checking
 account or a negative-balance liability can reconcile too; an Alpine
 `reconcileCalc` component (`static/app.js`) reads the account's current
 `clearedBalance` off a `data-cleared-cents` attribute the server
@@ -689,9 +689,9 @@ The ABN AMRO bank-statement importer (`Track C`) is structured around pure parsi
 | Change recurring obligations, sinking-fund accruals, `/recurring` status, or one-click funding | `migrations/0004_recurring_rules.sql`; `src/Domain/Recurring.hs` (`RecurringRule`, `clampDayInMonth`, `monthlyAccrualForMonth`, `fixedObligationMonthlyBaseline`, `evaluateRecurringMonth`, `computeFundingPlan`); `src/Db/Recurring.hs` (CRUD, `applyFundingPlan`) & `src/Db/Budget.hs` (`loadBudgetHistory`); `src/Db/Field.hs` (`RecurringRuleId`, `RecurringCadence`); `src/Api/Recurring.hs` (`/recurring` routes & PRG handlers) & `src/Api/View/Recurring.hs` (Lucid views, `editRuleForm`); `static/app.css` (`.badge-*`, `.rule-payee-subtitle`); `test/{Domain,Db,Api}/RecurringSpec.hs` |
 | Change a validation rule (e.g. a name's or payee's max length) | `src/Domain/Validation.hs` (`nonEmptyName` — trimmed, `<= 80` chars, no control chars; `validatePayee` — trimmed, `<= 160` chars, no control chars) |
 | Add a new kind of domain error | `src/Domain/Error.hs` (`DomainError`); whichever `Domain`/`Db` function should raise it; `src/Api/Error.hs` (`domainErrorText` — exhaustive under `-Werror`, no wildcard `_ ->`, plus any handler-local phrasing overrides in `Api.*`) |
-| Change SQLite pragmas, transaction locking, pool size, or backup behavior | `src/Db/Handle.hs` (opaque `DbPool`/`DbConn` boundary); `src/Db/Pool.hs` (`openConfigured` pragma order, single-stripe `createPool` max 4 conns + `hasPendingUpgrade` pre-migration auto-backup, `closePool` WAL `TRUNCATE` checkpoint, `openExistingForMaintenance` non-mutating CLI opener); `src/Db/Tx.hs` (`withImmediateTransaction` / `withImmediateTransactionE` `BEGIN IMMEDIATE` writes with `COMMIT` rollback guard, `ReadTx`/`WriteTx` tokens, `withReadSnapshot` consistent WAL reads); `src/Db/Backup.hs` (UUID `.tmp`-staged 100-page chunked online backup + `PRAGMA integrity_check(10)` + collision-safe `createTimestampedBackup`/`pruneBackups`/`mkSerializedBackupAction`); `src/Api/Monad.hs` (`appCreateBackup` / `HasCreateBackup` capability); `src/Api/Accounts.hs` (`POST /accounts/backup` running `appCreateBackup` outside `withConnEnv`); `app/Main.hs` (`bracket` `DbPool` lifecycle + `--init-db`/`--integrity-check`/`--backup [DEST]` CLI flags + Warp `setOnExceptionResponse`) |
-| Change an env var, its default, or the port | `src/Config.hs` (`validatePort` `1..65535`, `validateDbPath`); then update `CLAUDE.md`'s "Config" line, `README.md`, and `docs/RUNBOOK.md` |
-| Change how euros or integers/dates are parsed/formatted | `src/Domain/Parse.hs` (`parseBoundedInteger`, `parseStrictInt`, `parseStrictInt64`, `parseIsoDashedDate` preventing `Int64` modular wraparound); `src/Domain/Money.hs` & `src/Api/Money.hs` (`parseSignedEuros`/`parseNonZeroSignedEuros`/`parsePositiveEuros`/`centsToEuroText`/`basisPointsToPercentText`, shared by every module — DECISIONS.md §12). Which euro parser encodes that field's legal range (e.g. reconcile statement balance or budget assignment via `parseSignedEuros`, split line/inflow via `parseNonZeroSignedEuros`, transfer via `parsePositiveEuros`) |
+| Change SQLite pragmas, transaction locking, pool size, or backup behavior | `src/Db/Handle.hs` (opaque `DbPool`/`DbConn` boundary); `src/Db/Pool.hs` (`openConfigured` pragma order, single-stripe `createPool` max 4 conns + `hasPendingUpgrade` pre-migration auto-backup, `closePool` WAL `TRUNCATE` checkpoint, `openExistingForMaintenance` `MaintenanceMode` non-mutating CLI opener enforcing `PRAGMA foreign_keys = ON`); `src/Db/Tx.hs` (`withImmediateTransaction` / `withImmediateTransactionE` `BEGIN IMMEDIATE` writes with `COMMIT` rollback guard, `ReadTx`/`WriteTx` tokens, `withReadSnapshot` consistent WAL reads); `src/Db/Backup.hs` (UUID `.tmp`-staged 100-page chunked online backup + `PRAGMA integrity_check(10)` + collision-safe `createTimestampedBackup`/`pruneBackups`/`mkSerializedBackupAction`); `src/Api/Monad.hs` (`appCreateBackup` / `HasCreateBackup` capability); `src/Api/Accounts.hs` (`POST /accounts/backup` running `appCreateBackup` outside `withConnEnv`); `app/Main.hs` (`bracket` `DbPool` lifecycle + `--init-db`/`--integrity-check`/`--backup [DEST]` CLI flags + Warp `setOnExceptionResponse`) |
+| Change an env var, its default, or the port | `src/Config.hs` (`parsePort` `1..65535`, `parseSqlTraceMs` `1..86400000`, `validateDbPath` via `Domain.Parse.parseStrictInt`); then update `CLAUDE.md`'s "Config" line, `README.md`, and `docs/RUNBOOK.md` |
+| Change how euros or integers/dates are parsed/formatted | `src/Domain/Parse.hs` (`parseBoundedInteger`, `parseStrictInt`, `parseStrictInt64`, `parseIsoDashedDate` preventing `Int64` modular wraparound); `src/Domain/Money.hs` (`parseSignedEuros`/`parseNonZeroSignedEuros`/`parsePositiveEuros`/`centsToEuroText`/`basisPointsToPercentText`, shared by every module — DECISIONS.md §12). Which euro parser encodes that field's legal range (e.g. reconcile statement balance or budget assignment via `parseSignedEuros`, split line/inflow via `parseNonZeroSignedEuros`, transfer via `parsePositiveEuros`) |
 | Add or remove a split line, or change how many a transaction can have | `src/Api/Transactions.hs` — `NewSpendingForm`'s `FromForm` instance (`lookupAll "lineCategoryId"`/`"lineAmount"`) collects `lineCategoryId`/`lineAmount` pairs (`validateSpendingForm` rejects unequal counts and caps at `<= 50` split lines); `parseSplitLines` parses them; `src/Api/View/Transactions/Forms.hs` renders `splitLineRow`. Client-side add/remove rows: `static/app.js`'s `splitEditor` Alpine component |
 | Change what deleting/editing a transaction allows or blocks | `src/Db/Transaction.hs` facade -> `src/Db/Transaction/{Row,Query,Write,Edit}.hs` — `withReplaceable` (over `withImmediateTransactionE` + `transferSiblingsOf` lock check), `deleteTransaction`, `updateInflow`/`updateSpending`/`updateTransfer` (`preservedImportHash`, `expectInflow`/`expectCategorized`/`expectTransferLeg`, in-tx `requireActiveAccount*`/`requireActiveCategory*`); `src/Api/View/Transactions.hs` (`isLockedTransaction`) & `src/Api/Transactions.hs` (`movesOntoArchived*`); `src/Domain/Error.hs` (`CannotModifyReconciledTransaction`, `TransactionKindMismatch`, `UnknownAccountId`, `ArchivedAccount`, `ArchivedCategory`); `test/Db/TransactionSpec.hs` |
 | Change month navigation, the local-date default, or add it to a new page | `src/Api/Monad.hs` (`MonadIO`-polymorphic `localToday`, `resolveViewedMonth` — shared by every page with a `?month=`); `src/Domain/Types.hs` (`mkYearMonth` `[1900, 2200]` year bound, `yearMonthToText`/`parseYearMonth`); `src/Domain/Parse.hs` (`parseIsoDashedDate`); `src/Api/View/Common.hs` (`monthNav`, `monthNavWithSuffix` — deliberately a `<ul>`, never a `<nav>` — see "Month navigation, local dates, and the account filter") |
