@@ -52,7 +52,7 @@ Bucktracker is built through a structured three-role collaboration loop:
 
 | Order | Spec | Scope Summary |
 |---:|---|---|
-| **8b–8d (Next Up)** | [`phases/hardening-wave-4-audit-36-40-spec.md`](phases/hardening-wave-4-audit-36-40-spec.md) | **Hardening Wave 4 (`AUDIT-36`–`37` ✅, `AUDIT-38`–`40` next):** `AUDIT-38` (`Domain.Codec` `TextEnum` CAF + `AsPositiveId`, $O(N \log N)$ `resolveCommitBatch`) → `AUDIT-39` (`ReadTx`/`WriteTx` + 1-snapshot unification + atomic `/budget` batches) → `AUDIT-40` (named `*Fields` + `AppError`) before Track 8. |
+| **8c–8d (Next Up)** | [`phases/hardening-wave-4-audit-36-40-spec.md`](phases/hardening-wave-4-audit-36-40-spec.md) | **Hardening Wave 4 (`AUDIT-36`–`38` ✅, `AUDIT-39`–`40` next):** `AUDIT-39` (`ReadTx`/`WriteTx` + 1-snapshot unification + atomic `/budget` batches) → `AUDIT-40` (named `*Fields` + `AppError`) before Track 8. |
 | **9** | [`phases/schema-squash-v1-spec.md`](phases/schema-squash-v1-spec.md) | Canonical Squashed SQLite v1 Schema (`migrations/0001_initial.sql`: `STRICT`, `WITHOUT ROWID`, native `CHECK`s — executed right before importing real personal ledger). |
 | **10** | [`phases/track-api-json-plugins-spec.md`](phases/track-api-json-plugins-spec.md) | Content-Negotiated `HTML`+`JSON` (`PageResponse a` + `422` `UVerb` over `AppError`), `/api/v1/*` + OpenAPI 3.1, scoped `bt_pat_` tokens, HMAC webhooks & `bucktracker-exe --mcp`. |
 | **11** | [`phases/storage-decoupling-level2-spec.md`](phases/storage-decoupling-level2-spec.md) | `Store.Ledger.LedgerStore` Handle pattern isolating SQLite cleanly ahead of PostgreSQL. |
@@ -107,3 +107,4 @@ Bucktracker is built through a structured three-role collaboration loop:
 - [`handoffs/2026-12-09-audit-36-safety-ghc2024-and-pruning.md`](handoffs/2026-12-09-audit-36-safety-ghc2024-and-pruning.md) — Hardening Wave 4 `AUDIT-36` exit gate (`1,211` tests)
 - [`handoffs/2026-12-09-track-7-step2-and-track-complete.md`](handoffs/2026-12-09-track-7-step2-and-track-complete.md) — Track 7 Complete exit gate (`T7-1` + `T7-2`, `1,228` tests)
 - [`handoffs/2026-12-09-audit-37-calendar-bounds-and-qc-laws.md`](handoffs/2026-12-09-audit-37-calendar-bounds-and-qc-laws.md) — Hardening Wave 4 `AUDIT-37` exit gate (`1,299` tests)
+- [`handoffs/2026-12-10-audit-38-codecs-pure-extractions-and-import-batch.md`](handoffs/2026-12-10-audit-38-codecs-pure-extractions-and-import-batch.md) — Hardening Wave 4 `AUDIT-38` exit gate (`1,350` tests)
