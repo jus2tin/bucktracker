@@ -59,21 +59,22 @@ upgraded, `runMigrations` once on pool creation, and
 `tryAny` so clean exits fold `.db-wal` back into the main DB file). Every
 HTTP handler in `src/Api/*` checks out **one** opaque
 `Db.Handle.DbConn` per request (`Api.Monad.withConnEnv` / `runConnMutation`
-over `DbPool`, packing `ConnEnv` for `ConnM` / `ActionM` via
-`HasDbConn`/`HasCsrfToken`/`HasCreateBackup` and single-line `db`/`dbE`
-helpers — with `withConn` kept for raw WAI `Api.Import`, never importing
+over `DbPool`, packing `ConnEnv { connApp :: AppEnv, connDb :: DbConn }` for
+`ConnM` / `ActionM` via a single `HasAppEnv` class for boot-time capabilities
+and `MonadReader ConnEnv`-constrained `db`/`dbE`/`askDbConn` preserving the
+compile-time `AppM` pool-checkout firewall — never importing
 `Database.SQLite.*` or `Db.Tx` directly, enforced by
 `.hlint.yaml`), running multi-statement writes and read-then-write checks
-through `Db.Tx.withImmediateTransaction` / `withImmediateTransactionE`
+through `Db.Tx.withWriteTxE` / `withImmediateTransactionE`
 (`BEGIN IMMEDIATE`, wrapping `COMMIT` inside `onException ... ROLLBACK`,
 automatically rolling back `Left`, and enforcing `ReadTx`/`WriteTx`
 separation inside `Db.*`) and multi-table page renders through cohesive
-`Db.*` snapshot loaders (`Db.Budget.loadBudgetHistory`/`loadReportsSnapshot`,
-`Db.Transaction.loadAccountsSnapshot`/`loadAccountsStripSnapshot`/
-`loadTransactionsPage`, `Db.Category.loadCategoriesSnapshot`,
-`Db.Recurring.loadRecurringSnapshot`,
-`Db.Import.loadImportContext`/`preparePreview`) backed by
-`Db.Tx.withReadSnapshot` (`BEGIN DEFERRED` consistent WAL snapshots).
+single-snapshot `Db.*` loaders (`Db.Budget.loadBudgetHistorySnapshot` /
+`loadBudgetPageSnapshot` / `loadReportsSnapshot`, `Db.Forecast.loadForecastSnapshot`
+with 4-query bulk `listForecastScenariosTx`, `Db.Export.loadExportSnapshot`,
+`Db.Transaction.loadAccountsSnapshot`, `Db.Category.loadCategoriesSnapshot`,
+`Db.Recurring.loadRecurringSnapshot`, `Db.Import.loadImportPageSnapshot`)
+backed by `Db.Tx.withReadTx` (`BEGIN DEFERRED` consistent WAL snapshots).
 `Db.Transaction` acts as a thin `DbConn` facade over
 `Db.Transaction.{Row,Query,Write,Edit}` (and exposes the plain
 `AccountStripItem` DTO with module-local `DuplicateRecordFields`/
@@ -688,7 +689,7 @@ The ABN AMRO bank-statement importer (`Track C`) is structured around pure parsi
 | Change recurring obligations, sinking-fund accruals, `/recurring` status, or one-click funding | `migrations/0004_recurring_rules.sql`; `src/Domain/Recurring.hs` (`RecurringRule`, `clampDayInMonth`, `monthlyAccrualForMonth`, `fixedObligationMonthlyBaseline`, `evaluateRecurringMonth`, `computeFundingPlan`); `src/Db/Recurring.hs` (CRUD, `applyFundingPlan`) & `src/Db/Budget.hs` (`loadBudgetHistory`); `src/Db/Field.hs` (`RecurringRuleId`, `RecurringCadence`); `src/Api/Recurring.hs` (`/recurring` routes & PRG handlers) & `src/Api/View/Recurring.hs` (Lucid views, `editRuleForm`); `static/app.css` (`.badge-*`, `.rule-payee-subtitle`); `test/{Domain,Db,Api}/RecurringSpec.hs` |
 | Change a validation rule (e.g. a name's or payee's max length) | `src/Domain/Validation.hs` (`nonEmptyName` — trimmed, `<= 80` chars, no control chars; `validatePayee` — trimmed, `<= 160` chars, no control chars) |
 | Add a new kind of domain error | `src/Domain/Error.hs` (`DomainError`); whichever `Domain`/`Db` function should raise it; `src/Api/Error.hs` (`domainErrorText` — exhaustive under `-Werror`, no wildcard `_ ->`, plus any handler-local phrasing overrides in `Api.*`) |
-| Change SQLite pragmas, transaction locking, pool size, or backup behavior | `src/Db/Handle.hs` (opaque `DbPool`/`DbConn` boundary); `src/Db/Pool.hs` (`openConfigured` pragma order, single-stripe `createPool` max 4 conns + `hasPendingUpgrade` pre-migration auto-backup, `closePool` WAL `TRUNCATE` checkpoint, `openExistingForMaintenance` `MaintenanceMode` non-mutating CLI opener enforcing `PRAGMA foreign_keys = ON`); `src/Db/Tx.hs` (`withImmediateTransaction` / `withImmediateTransactionE` `BEGIN IMMEDIATE` writes with `COMMIT` rollback guard, `ReadTx`/`WriteTx` tokens, `withReadSnapshot` consistent WAL reads); `src/Db/Backup.hs` (UUID `.tmp`-staged 100-page chunked online backup + `PRAGMA integrity_check(10)` + collision-safe `createTimestampedBackup`/`pruneBackups`/`mkSerializedBackupAction`); `src/Api/Monad.hs` (`appCreateBackup` / `HasCreateBackup` capability); `src/Api/Accounts.hs` (`POST /accounts/backup` running `appCreateBackup` outside `withConnEnv`); `app/Main.hs` (`bracket` `DbPool` lifecycle + `--init-db`/`--integrity-check`/`--backup [DEST]` CLI flags + Warp `setOnExceptionResponse`) |
+| Change SQLite pragmas, transaction locking, pool size, or backup behavior | `src/Db/Handle.hs` (opaque `DbPool`/`DbConn` boundary); `src/Db/Pool.hs` (`openConfigured` pragma order, single-stripe `createPool` max 4 conns + `hasPendingUpgrade` pre-migration auto-backup, `closePool` WAL `TRUNCATE` checkpoint, `openExistingForMaintenance` `MaintenanceMode` non-mutating CLI opener enforcing `PRAGMA foreign_keys = ON`); `src/Db/Tx.hs` (`withImmediateTransaction` / `withImmediateTransactionE` `BEGIN IMMEDIATE` writes with `COMMIT` rollback guard, `ReadTx`/`WriteTx` tokens, `withReadSnapshot` consistent WAL reads); `src/Db/Backup.hs` (UUID `.tmp`-staged 100-page chunked online backup + `PRAGMA integrity_check(10)` + collision-safe `createTimestampedBackup`/`pruneBackups`/`mkSerializedBackupAction`); `src/Api/Monad.hs` (`HasAppEnv` / `ConnEnv` embedding `AppEnv`, `appCreateBackup`, `MonadReader ConnEnv`-scoped `db`/`dbE`); `src/Api/Accounts.hs` (`POST /accounts/backup` running `appCreateBackup` outside `withConnEnv`); `app/Main.hs` (`bracket` `DbPool` lifecycle + `--init-db`/`--integrity-check`/`--backup [DEST]` CLI flags + Warp `setOnExceptionResponse`) |
 | Change an env var, its default, or the port | `src/Config.hs` (`parsePort` `1..65535`, `parseSqlTraceMs` `1..86400000`, `validateDbPath` via `Domain.Parse.parseStrictInt`); then update `CLAUDE.md`'s "Config" line, `README.md`, and `docs/RUNBOOK.md` |
 | Change how enums or entity IDs encode/decode across SQLite, HTTP forms, and JSON | `src/Domain/Codec.hs` (`TextEnum` with 0-arity `textEnumInverseMap` CAF, `AsTextEnum`, `AsPositiveId`); `src/Domain/Id.hs` (`IdKey`, `mkPositiveId`); `src/Db/Field.hs` (`ToField`/`FromField` via `AsTextEnum`), `src/Api/Form.hs` (`ToHttpApiData`/`FromHttpApiData` via `AsTextEnum`/`AsPositiveId`, `parsePositiveId`), `src/Domain/Archive.hs` (`ToJSON`/`FromJSON` via `AsTextEnum`); `test/Domain/CodecSpec.hs` (`Test.Laws.textEnumLaws`) |
 | Change how euros or integers/dates are parsed/formatted | `src/Domain/Parse.hs` (`parseBoundedInteger`, `parseStrictInt`, `parseStrictInt64`, `parseIsoDashedDate` preventing `Int64` modular wraparound); `src/Domain/Money.hs` (`parseScaledDecimal2`, `parseSignedEuros`/`parseNonZeroSignedEuros`/`parsePositiveEuros`/`parsePercentToBasisPoints`/`centsToEuroText`/`basisPointsToPercentText`, shared by every module — DECISIONS.md §12). Which euro parser encodes that field's legal range (e.g. reconcile statement balance or budget assignment via `parseSignedEuros`, split line/inflow via `parseNonZeroSignedEuros`, transfer via `parsePositiveEuros`) |
