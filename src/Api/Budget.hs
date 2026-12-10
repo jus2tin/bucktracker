@@ -7,8 +7,8 @@
 -- *local* calendar month, not UTC — see 'Api.Monad.localToday', Track A
 -- Step 5, S-4), with its carry-in (both per-category and Ready to
 -- Assign) folded forward from every earlier month with any activity via
--- 'Db.Budget.loadBudgetHistory'\/'Domain.Budget.rolloverMonths', instead
--- of always starting at 'zeroCents' (DECISIONS.md §8, H-5).
+-- 'Db.Budget.loadBudgetPageSnapshot'\/'Domain.Budget.rolloverMonths',
+-- instead of always starting at 'zeroCents' (DECISIONS.md §8, H-5).
 --
 -- Track UX Step UX-3 folds category\/group management directly into
 -- this page (@budget\/groups@\/@budget\/categories@ and friends,
@@ -40,7 +40,7 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
-import Api.Form (ensure, hoistEither, hoistMaybe, parsePositiveCategoryGroupId, parsePositiveCategoryId, parseSurplusPolicyFields)
+import Api.Form (hoistEither, hoistMaybe, parsePositiveCategoryGroupId, parsePositiveCategoryId, parseSurplusPolicyFields)
 import Api.Monad (AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
 import Domain.Money (centsToEuroText, parsePositiveEuros, parseSignedEuros)
 import Api.View.Budget (BudgetPageView (..), budgetContent)
@@ -50,7 +50,6 @@ import qualified Db.Budget as Db
 import qualified Db.Category as Db
 import qualified Db.Goal as Db
 import qualified Db.Recurring as Db
-import qualified Db.Settings as Db
 import Domain.Account (buildAccountsStrip)
 import Domain.Budget
   ( CategoryMonth (..)
@@ -60,11 +59,9 @@ import Domain.Budget
   , MoveSource (..)
   , budgetFor
   , carriedDebtTotal
-  , copyAssignmentsFromPreviousMonth
-  , coverOverspentPlan
   , savingsGroupParity
   )
-import Domain.Category (ReorderDirection (MoveDown, MoveUp), isArchivedCategory, isArchivedGroup)
+import Domain.Category (ReorderDirection (MoveDown, MoveUp), isArchivedGroup)
 import Domain.Goal (CategoryGoal, GoalKind (TargetByMonth), fundUnderfundedGoals, goalKindFromText, mkCategoryGoal)
 import Domain.Parse (parseStrictInt)
 import Domain.Recurring (FundMode (FundAll))
@@ -266,8 +263,9 @@ budgetServer =
 -- | Exactly one pool checkout per request (Track B §1.4): every read
 -- this handler needs — resolving @?month=@ touches no database at all,
 -- and 'renderFragment' folds its own several reads into one
--- 'Db.Budget.loadBudgetHistory' — happens on the single 'Db.Handle.DbConn'
--- 'withConnEnv' borrows here, never a second checkout partway through.
+-- 'Db.Budget.loadBudgetPageSnapshot' — happens on the single
+-- 'Db.Handle.DbConn' 'withConnEnv' borrows here, never a second
+-- checkout partway through.
 listBudgetHandler :: Maybe Text -> AppM (Html ())
 listBudgetHandler monthParam = do
   ym <- resolveViewedMonth monthParam
@@ -303,9 +301,6 @@ assignHandler hx form = do
   runConnMutation (renderOutcome hx ym) $ do
     cid <- hoistMaybe "Unknown category." (parsePositiveCategoryId form.assignCategoryId)
     amt <- hoistMaybe "Invalid amount." (parseSignedEuros form.assignAmount)
-    categories <- db Db.listCategories
-    cat <- hoistMaybe "Unknown category." (find ((== cid) . (.id)) categories)
-    ensure "Cannot assign money to an archived category." (not (isArchivedCategory cat))
     _ <- dbE domainErrorText (\conn -> Db.setAssignmentIfActive conn cid ym amt)
     pure Nothing
 
@@ -354,8 +349,6 @@ createBudgetCategoryHandler hx form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
     gid <- hoistMaybe "Unknown category group." (parsePositiveCategoryGroupId form.newCategoryGroupId)
-    groups <- db Db.listCategoryGroups
-    ensure "Unknown category group." (any ((== gid) . (.id)) groups)
     _ <- dbE domainErrorText (\conn -> Db.insertCategory conn gid form.newCategoryName)
     pure Nothing
 
@@ -497,11 +490,8 @@ copyPreviousHandler :: Maybe Text -> CopyPreviousForm -> AppM (Html ())
 copyPreviousHandler hx form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    categories <- db Db.listCategories
-    assignments <- db Db.listAllAssignments
     let mode = parseCopyAssignmentMode form.copyMode
-        toCopy = Map.toList (copyAssignmentsFromPreviousMonth mode ym categories assignments)
-    n <- dbE domainErrorText (\conn -> Db.setAssignmentsBatchIfActive conn ym toCopy)
+    n <- dbE domainErrorText (\conn -> Db.applyCopyPreviousMonth conn ym mode)
     pure (Just ("Copied " <> Text.pack (show n) <> " categories from last month."))
 
 -- | "Cover Overspent from Ready to Assign" (Track G Step G-3):
@@ -515,9 +505,7 @@ coverOverspentHandler :: Maybe Text -> MonthContextForm -> AppM (Html ())
 coverOverspentHandler hx form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    (_, _, categories, budgets, _) <- db (`Db.loadBudgetHistory` ym)
-    let plan = coverOverspentPlan categories (budgetFor ym budgets)
-    _ <- dbE domainErrorText (\conn -> Db.setAssignmentsBatchIfActive conn ym (Map.toList plan.assignments))
+    plan <- dbE domainErrorText (`Db.applyCoverOverspent` ym)
     pure (Just (coverOverspentMessage plan))
 
 -- | The success banner 'coverOverspentHandler' shows: how many
@@ -558,11 +546,7 @@ fundUnderfundedHandler :: Maybe Text -> MonthContextForm -> AppM (Html ())
 fundUnderfundedHandler hx form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    (_, _, categories, budgets, _) <- db (`Db.loadBudgetHistory` ym)
-    goals <- db Db.loadCategoryGoals
-    rules <- db Db.listRecurringRules
-    let plan = fundUnderfundedGoals ym categories goals (budgetFor ym budgets).categoryMonths rules
-    n <- dbE domainErrorText (\conn -> Db.setAssignmentsBatchIfActive conn ym (Map.toList plan))
+    n <- dbE domainErrorText (`Db.applyFundUnderfunded` ym)
     pure (Just ("Funded " <> Text.pack (show n) <> " underfunded goals."))
 
 -- | @"rta"@ -> straight out of Ready to Assign; @"category:<id>"@ ->
@@ -631,7 +615,7 @@ moveMoneyHandler hx form = do
 -- back — the progressive-enhancement fallback for when HTMX didn't
 -- load — an HTMX request gets just the @#budget-content@ fragment
 -- it's about to swap in (hx-swap="outerHTML"); see
--- 'Api.View.Common.pageOrFragmentWithStrip'. 'Db.Budget.loadBudgetHistory'
+-- 'Api.View.Common.pageOrFragmentWithStrip'. 'Db.Budget.loadBudgetPageSnapshot'
 -- wraps its several reads in one read snapshot (Track B §1.4) so they
 -- all see the same point-in-time view of the ledger, instead of each
 -- potentially racing a write landing on a different connection in
@@ -642,11 +626,16 @@ renderFragment :: Maybe Text -> YearMonth -> Maybe Text -> Maybe Text -> ConnM (
 renderFragment hx ym err successMsg = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
-  settings <- db Db.getUserSettings
-  (accounts, groups, categories, budgets, txs) <- db (`Db.loadBudgetHistory` ym)
-  goals <- db Db.loadCategoryGoals
-  rules <- db Db.listRecurringRules
-  let stripItems = buildAccountsStrip accounts txs
+  snap <- db (`Db.loadBudgetPageSnapshot` ym)
+  let settings = snap.history.settings
+      accounts = snap.history.accounts
+      groups = snap.history.groups
+      categories = snap.history.categories
+      budgets = snap.history.budgets
+      txs = snap.history.transactions
+      goals = snap.goals
+      rules = snap.recurringRules
+      stripItems = buildAccountsStrip accounts txs
       viewedBudget = budgetFor ym budgets
       goalPlan = fundUnderfundedGoals ym categories goals viewedBudget.categoryMonths rules
       oldAssignedFor cid = maybe zeroCents (.assigned) (find ((== cid) . (.categoryId)) viewedBudget.categoryMonths)

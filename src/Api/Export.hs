@@ -57,7 +57,6 @@ import Api.View.Export (exportContent)
 import qualified Db.Archive as Archive
 import qualified Db.Backup as Backup
 import qualified Db.Export as Db
-import qualified Db.Settings as Db
 import Domain.Account (buildAccountsStrip)
 import Domain.Archive (ArchiveEnvelope)
 import Domain.Export
@@ -144,10 +143,9 @@ renderExportFragment :: Maybe Text -> Maybe Text -> ConnM (Html ())
 renderExportFragment err successMsg = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
-  settings <- db Db.getUserSettings
   snapshot <- db Db.loadExportSnapshot
   let stripItems = buildAccountsStrip snapshot.accounts snapshot.transactions
-  pure (pageWithStrip manifest csrf settings "Export" stripItems (exportContent csrf err successMsg))
+  pure (pageWithStrip manifest csrf snapshot.settings "Export" stripItems (exportContent csrf err successMsg))
 
 exportLedgerCsvHandler :: AppM (Headers '[Header "Content-Disposition" Text] Text)
 exportLedgerCsvHandler = withConnEnv $ do
@@ -213,11 +211,10 @@ exportTransactionsCsvHandler = withConnEnv $ do
 -- export can never disagree with it.
 exportBudgetCsvHandler :: AppM (Headers '[Header "Content-Disposition" Text] Text)
 exportBudgetCsvHandler = withConnEnv $ do
-  settings <- db Db.getUserSettings
   snapshot <- db Db.loadExportSnapshot
   let rows =
         buildBudgetCsvRows
-          settings
+          snapshot.settings
           snapshot.accounts
           snapshot.categoryGroups
           snapshot.categories

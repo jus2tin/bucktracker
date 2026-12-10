@@ -9,7 +9,6 @@ module Db.Recurring
   , archiveRecurringRule
   , unarchiveRecurringRule
   , applyFundingPlan
-  , loadRecurringSnapshot
   ) where
 
 import Control.Exception (Exception, throwIO)
@@ -32,16 +31,12 @@ import Database.SQLite.Simple
   , query
   , query_
   )
-import qualified Db.Budget as Budget
 import Db.Assignment (listAssignmentsForMonth)
 import Db.Category (listCategories)
 import Db.Field ()
 import Db.Handle (DbConn, unwrapDbConn)
 import Db.Sql (archiveById, isActiveCategory)
-import Db.Tx (ReadTx, readTxConn, withImmediateTransaction, withImmediateTransactionE, withReadTx)
-import Domain.Account (Account)
-import Domain.Budget (MonthlyBudget)
-import Domain.Category (Category, CategoryGroup)
+import Db.Tx (ReadTx, readTxConn, withImmediateTransaction, withImmediateTransactionE)
 import Domain.Error (DomainError (ArchivedTargetCategory))
 import Domain.Recurring
   ( FundMode
@@ -54,7 +49,6 @@ import Domain.Recurring
   , unsafeReconstructRecurringRule
   , validateRecurringInputs
   )
-import Domain.Transaction (Transaction)
 import Domain.Types
   ( CategoryId
   , Cents
@@ -281,19 +275,8 @@ applyFundingPlan dbConn ym mode = withImmediateTransaction conn $ do
   where
     conn = unwrapDbConn dbConn
 
--- | 'Api.Recurring''s one read-snapshot (DECOUPLE-01): 'Db.Budget.loadBudgetHistoryTx''s
--- own five-table rollover fold, plus the recurring rules it's evaluated
--- against, now on the very same 'Db.Tx.withReadTx' snapshot (MOD-2 —
--- this used to call the self-wrapping, self-closing
--- 'Db.Budget.loadBudgetHistory' and then 'listRecurringRules'
--- separately, leaving a window between the two where a concurrent
--- write could make the rules evaluate against a different point in
--- time than the budget history they're paired with).
-loadRecurringSnapshot
-  :: DbConn
-  -> YearMonth
-  -> IO ([Account], [CategoryGroup], [Category], [MonthlyBudget], [Transaction], [RecurringRule])
-loadRecurringSnapshot dbConn ym = withReadTx (unwrapDbConn dbConn) $ \tx -> do
-  (accounts, groups, categories, budgets, txs) <- Budget.loadBudgetHistoryTx tx ym
-  rules <- listRecurringRulesTx tx
-  pure (accounts, groups, categories, budgets, txs, rules)
+-- | 'Api.Recurring''s one read-snapshot moved to
+-- 'Db.Budget.loadBudgetPageSnapshotTx' (AUDIT-39): that module already
+-- owns the rollover fold this needed to pair with 'listRecurringRulesTx',
+-- and having it call back in here for the rules would have made
+-- "Db.Budget" and "Db.Recurring" import each other.

@@ -8,7 +8,9 @@
 module Db.Account
   ( insertAccount
   , getAccount
+  , getAccountTx
   , listAccounts
+  , listAccountsTx
   , archiveAccount
   , archiveAccountIfClean
   , unarchiveAccount
@@ -21,8 +23,7 @@ import Control.Monad.IO.Class (liftIO)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import Database.SQLite.Simple
-  ( Connection
-  , FromRow (..)
+  ( FromRow (..)
   , Only (Only)
   , execute
   , field
@@ -30,13 +31,14 @@ import Database.SQLite.Simple
   , query
   , query_
   )
+import qualified Db.Category as Category
 import Db.Field ()
 import Db.Handle (DbConn, dbConnSqlTraceMs, unwrapDbConn)
-import Db.Sql (archiveById, queryScalar, unarchiveById)
-import Db.Tx (withImmediateTransaction, withImmediateTransactionE)
+import Db.Sql (archiveById, queryRead, queryRead_, queryScalar, unarchiveById)
+import Db.Tx (ReadTx, WriteTx, withImmediateTransactionE, withWriteTxE, writeTxAsReadTx, writeTxConn)
 import Domain.Account (Account, unsafeReconstructAccount)
 import Domain.Error (DomainError (..))
-import Domain.Types (AccountId (..), AccountType (CreditCard), CategoryGroupId (..), CategoryId (..), Iban, mkIban, zeroCents)
+import Domain.Types (AccountId (..), AccountType (CreditCard), CategoryGroupId, CategoryId, Iban, mkIban, zeroCents)
 import Domain.Validation (nonEmptyName)
 
 instance FromRow Account where
@@ -58,16 +60,24 @@ instance FromRow Account where
 insertAccount :: DbConn -> Text -> AccountType -> Text -> IO (Either DomainError Account)
 insertAccount dbConn name ty rawIban = case nonEmptyName "account" name of
   Left err -> pure (Left err)
-  Right validName -> withImmediateTransaction conn $ do
-    paymentCid <- if ty == CreditCard then Just <$> ensureCreditCardPaymentCategory conn validName else pure Nothing
-    execute
-      conn
-      "INSERT INTO accounts (name, type, archived_at, iban, payment_category_id) VALUES (?, ?, NULL, ?, ?)"
-      (validName, ty, iban, paymentCid)
-    rowId <- lastInsertRowId conn
-    pure (Right (unsafeReconstructAccount (AccountId rowId) validName ty Nothing iban Nothing paymentCid))
+  Right validName -> withWriteTxE (unwrapDbConn dbConn) $ \tx -> do
+    let conn = writeTxConn tx
+    paymentResult <-
+      liftIO
+        ( if ty == CreditCard
+            then fmap Just <$> ensureCreditCardPaymentCategory tx validName
+            else pure (Right Nothing)
+        )
+    case paymentResult of
+      Left err -> throwError err
+      Right paymentCid -> liftIO $ do
+        execute
+          conn
+          "INSERT INTO accounts (name, type, archived_at, iban, payment_category_id) VALUES (?, ?, NULL, ?, ?)"
+          (validName, ty, iban, paymentCid)
+        rowId <- lastInsertRowId conn
+        pure (unsafeReconstructAccount (AccountId rowId) validName ty Nothing iban Nothing paymentCid)
   where
-    conn = unwrapDbConn dbConn
     iban = mkIban rawIban
 
 -- | The @"Credit Card Payments"@ 'Domain.Category.CategoryGroup' name
@@ -77,41 +87,37 @@ insertAccount dbConn name ty rawIban = case nonEmptyName "account" name of
 creditCardPaymentsGroupName :: Text
 creditCardPaymentsGroupName = "Credit Card Payments"
 
--- | Creates (inside the caller's already-open transaction) a fresh
--- 'Domain.Category.Category' named after @accountName@, in the active
--- @"Credit Card Payments"@ group (reusing it if one already exists —
--- e.g. this is the second card added — or creating it fresh the first
--- time). Named after the account, not generically, so several cards
--- sharing that one group stay distinguishable from each other.
+-- | Creates (inside the caller's already-open 'Db.Tx.WriteTx') a
+-- fresh 'Domain.Category.Category' named after @accountName@, in the
+-- active @"Credit Card Payments"@ group (reusing it if one already
+-- exists — e.g. this is the second card added — or creating it fresh
+-- the first time). Named after the account, not generically, so
+-- several cards sharing that one group stay distinguishable from each
+-- other.
 --
--- Deliberately raw SQL, duplicating a few lines of 'Db.Category.insertCategoryGroup'\/
--- 'Db.Category.insertCategory''s own sort-order logic, rather than
--- calling those directly: both open their *own* 'withImmediateTransactionE'\/
--- 'withImmediateTransaction', and SQLite refuses a @BEGIN@ nested
--- inside another already-open one on the same connection — this has to
--- run inside 'insertAccount''s own transaction instead.
-ensureCreditCardPaymentCategory :: Connection -> Text -> IO CategoryId
-ensureCreditCardPaymentCategory conn accountName = do
-  gid <- ensureCreditCardPaymentGroup conn
-  sortRows <- query conn "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM categories WHERE group_id = ?" (Only gid) :: IO [Only Int]
-  let sortOrder = case sortRows of
-        [Only n] -> n
-        _        -> 1
-  execute conn "INSERT INTO categories (group_id, name, archived_at, sort_order) VALUES (?, ?, NULL, ?)" (gid, accountName, sortOrder)
-  CategoryId <$> lastInsertRowId conn
+-- AUDIT-39: reuses 'Db.Category.insertCategoryGroupTx'\/
+-- 'Db.Category.insertCategoryTx' (both already @WriteTx@-scoped, so
+-- SQLite's refusal to nest a second @BEGIN@ is no longer a concern)
+-- instead of duplicating their sort-order\/insert SQL here. Both
+-- re-validate @accountName@ as a category name — a no-op in practice,
+-- since it already passed 'Domain.Validation.nonEmptyName' as an
+-- account name, and the two kinds share the same length\/control-
+-- character rules — so the only 'Left' this can realistically ever
+-- propagate is threaded straight back out to 'insertAccount''s own
+-- 'Either', never discarded.
+ensureCreditCardPaymentCategory :: WriteTx -> Text -> IO (Either DomainError CategoryId)
+ensureCreditCardPaymentCategory tx accountName = do
+  groupResult <- ensureCreditCardPaymentGroup tx
+  case groupResult of
+    Left err -> pure (Left err)
+    Right gid -> fmap (.id) <$> Category.insertCategoryTx tx gid accountName
 
-ensureCreditCardPaymentGroup :: Connection -> IO CategoryGroupId
-ensureCreditCardPaymentGroup conn = do
-  existing <- query conn "SELECT id FROM category_groups WHERE name = ? AND archived_at IS NULL LIMIT 1" (Only creditCardPaymentsGroupName)
+ensureCreditCardPaymentGroup :: WriteTx -> IO (Either DomainError CategoryGroupId)
+ensureCreditCardPaymentGroup tx = do
+  existing <- queryRead (writeTxAsReadTx tx) "SELECT id FROM category_groups WHERE name = ? AND archived_at IS NULL LIMIT 1" (Only creditCardPaymentsGroupName)
   case existing of
-    (Only gid : _) -> pure gid
-    [] -> do
-      sortRows <- query_ conn "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM category_groups" :: IO [Only Int]
-      let sortOrder = case sortRows of
-            [Only n] -> n
-            _        -> 1
-      execute conn "INSERT INTO category_groups (name, archived_at, sort_order) VALUES (?, NULL, ?)" (creditCardPaymentsGroupName, sortOrder)
-      CategoryGroupId <$> lastInsertRowId conn
+    (Only gid : _) -> pure (Right gid)
+    [] -> fmap (.id) <$> Category.insertCategoryGroupTx tx creditCardPaymentsGroupName
 
 getAccount :: DbConn -> AccountId -> IO (Maybe Account)
 getAccount dbConn aid = do
@@ -121,10 +127,27 @@ getAccount dbConn aid = do
       (Only aid)
   pure (listToMaybe rows)
 
+-- | Like 'getAccount', scoped to an open 'Db.Tx.ReadTx' (AUDIT-39).
+getAccountTx :: ReadTx -> AccountId -> IO (Maybe Account)
+getAccountTx tx aid = do
+  rows <-
+    queryRead tx
+      "SELECT id, name, type, archived_at, iban, last_reconciled_at, payment_category_id FROM accounts WHERE id = ?"
+      (Only aid)
+  pure (listToMaybe rows)
+
 listAccounts :: DbConn -> IO [Account]
 listAccounts dbConn =
   query_
     (unwrapDbConn dbConn)
+    "SELECT id, name, type, archived_at, iban, last_reconciled_at, payment_category_id FROM accounts ORDER BY id"
+
+-- | Like 'listAccounts', scoped to an open 'Db.Tx.ReadTx' (AUDIT-39) —
+-- mirrors 'Db.Category.listCategoryGroupsTx'.
+listAccountsTx :: ReadTx -> IO [Account]
+listAccountsTx tx =
+  queryRead_
+    tx
     "SELECT id, name, type, archived_at, iban, last_reconciled_at, payment_category_id FROM accounts ORDER BY id"
 
 -- | Sets (or clears, via 'Nothing') an account's linked IBAN —

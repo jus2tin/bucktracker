@@ -9,6 +9,12 @@ module Db.Sql
   , archiveById
   , unarchiveById
   , traceSlowQuery
+
+    -- * 'Db.Tx.ReadTx'-typed query runners (AUDIT-39)
+  , queryRead
+  , queryRead_
+  , queryScalarRead
+  , queryExistsRead
   ) where
 
 import Control.Monad (unless, when)
@@ -16,10 +22,11 @@ import Control.Monad.Except (ExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.Time (getCurrentTime)
 import qualified Data.Text as Text
-import Database.SQLite.Simple (Connection, Only (Only), Query, ToRow, execute, fromQuery, query)
+import Database.SQLite.Simple (Connection, FromRow, Only (Only), Query, ToRow, execute, fromQuery, query, query_)
 import Database.SQLite.Simple.FromField (FromField)
 import Database.SQLite.Simple.ToField (ToField)
 import Db.Field ()
+import Db.Tx (ReadTx, readTxConn)
 import Domain.Error (DomainError (ArchivedCategory))
 import Domain.Types (CategoryId)
 import GHC.Clock (getMonotonicTimeNSec)
@@ -103,3 +110,23 @@ archiveById conn sql rid = do
 -- active.
 unarchiveById :: ToField idType => Connection -> Query -> idType -> IO ()
 unarchiveById conn sql rid = execute conn sql (Only rid)
+
+-- | 'Database.SQLite.Simple.query', scoped to an open 'Db.Tx.ReadTx'
+-- instead of a bare 'Connection' (AUDIT-39) — so a table module never
+-- needs its own @let conn = wrapDbConn (readTxConn tx)@ just to compose
+-- a parameterized read against a snapshot it's already inside.
+queryRead :: (ToRow q, FromRow r) => ReadTx -> Query -> q -> IO [r]
+queryRead tx = query (readTxConn tx)
+
+-- | Like 'queryRead', for 'Database.SQLite.Simple.query_''s no-parameter
+-- shape.
+queryRead_ :: FromRow r => ReadTx -> Query -> IO [r]
+queryRead_ tx = query_ (readTxConn tx)
+
+-- | Like 'queryScalar', scoped to an open 'Db.Tx.ReadTx'.
+queryScalarRead :: (ToRow q, FromField a) => Maybe Int -> ReadTx -> a -> Query -> q -> IO a
+queryScalarRead traceMs tx = queryScalar traceMs (readTxConn tx)
+
+-- | Like 'queryExists', scoped to an open 'Db.Tx.ReadTx'.
+queryExistsRead :: ToRow q => ReadTx -> Query -> q -> IO Bool
+queryExistsRead tx = queryExists (readTxConn tx)

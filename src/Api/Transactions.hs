@@ -20,10 +20,13 @@
 -- account/category even if it's since been archived
 -- ('Api.View.Transactions.Forms.accountChoices'\/'categoryChoices'),
 -- but may never *move* it onto a *different*, newly chosen archived
--- one — 'movesOntoArchivedAccount'\/'movesOntoArchivedCategory'\/
--- 'movesOntoArchivedTransferAccount' (AUDIT-03.3) compare the posted
--- id(s) against the transaction's pre-edit id(s), not just against the
--- active-only picker a create form offers.
+-- one (AUDIT-03.3) — enforced entirely at the Db layer now
+-- ('Db.Transaction.Write.requireActiveAccountUnless'\/
+-- 'requireActiveCategoryUnless', AUDIT-39), which compares the posted
+-- id(s) against the transaction's pre-edit id(s) inside the same
+-- transaction as the write itself, rather than this module pre-fetching
+-- an unlocked account\/category list just to run that same comparison
+-- here first.
 module Api.Transactions
   ( TransactionsApi
   , transactionsServer
@@ -32,8 +35,8 @@ module Api.Transactions
 import Control.Monad (join, void)
 import Control.Monad.IO.Class (MonadIO)
 import qualified Data.ByteString as BS
-import Data.List (find)
 import Data.List.NonEmpty (NonEmpty ((:|)), toList)
+import Domain.Id (IdMap, fromListId, lookupId)
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -54,21 +57,19 @@ import Domain.Money (parseNonZeroSignedEuros, parsePositiveEuros, parseSignedEur
 import qualified Db.Account as Db
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
-import qualified Db.Settings as Db
 import qualified Db.Transaction as Db
 import Api.Nudge (overspendingBannerFor)
 import Api.Transactions.Form (NewInflowForm (..), NewSpendingForm (..), NewTransferForm (..))
 import Api.View.Common (accountsStripAside, pageOrFragmentWithStrip)
 import Api.View.Nudge (paydayCtaIfPositive)
 import Api.View.Transactions (TransactionsPageView (..), quickAddPanel, transactionsContent, triageBar)
-import Domain.Account (Account, buildAccountsStrip, isArchived)
+import Domain.Account (buildAccountsStrip)
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (..))
 import Domain.Parse (parseIsoDashedDate, parseStrictInt)
 import Domain.Transaction
-  ( Categorization (Categorized, TransferLeg)
-  , Transaction
+  ( Transaction
   , TransactionLine (..)
   )
 import Domain.Transaction.Filter
@@ -354,29 +355,20 @@ reconciledErrorText :: Text -> DomainError -> Text
 reconciledErrorText verb CannotModifyReconciledTransaction = "Cannot " <> verb <> " a reconciled transaction."
 reconciledErrorText _ err = domainErrorText err
 
--- | Fetches all accounts and checks every id in @aids@ is one of
--- them — the one existence check 'validateInflowForm'\/
--- 'validateSpendingForm'\/'validateTransferForm' otherwise each
--- repeated with a slightly different shape (one id, or a transfer's
--- two).
-knownAccounts :: [AccountId] -> ActionM [Account]
-knownAccounts aids = do
-  accounts <- db Db.listAccounts
-  ensure "Unknown account." (all (\aid -> any ((== aid) . (.id)) accounts) aids)
-  pure accounts
-
--- | Parses and validates an inflow form's fields; returns the fetched
--- accounts alongside the parsed values so 'createInflowHandler'\/
--- 'editInflowHandler' can run their own further archived-account
--- check on top without a second query.
-validateInflowForm :: NewInflowForm -> ActionM ([Account], AccountId, Day, Text, Cents)
+-- | Parses and validates an inflow form's fields — account existence
+-- and the archived-account rule (both brand new and "moves onto a
+-- different, newly chosen archived one", AUDIT-03.3) are now entirely
+-- 'Db.insertInflow'\/'Db.updateInflow''s own job, inside the same
+-- transaction as the write (AUDIT-39): this module no longer
+-- pre-fetches an unlocked account list just to run that same check
+-- here first.
+validateInflowForm :: NewInflowForm -> ActionM (AccountId, Day, Text, Cents)
 validateInflowForm form = do
   aid <- hoistMaybe "Unknown account." (parsePositiveAccountId form.accountId)
   day <- hoistMaybe "Invalid date." (parseIsoDashedDate form.date)
   amt <- hoistMaybe "Invalid amount." (parseNonZeroSignedEuros form.amount)
   payee <- either (const (throwError "Invalid payee.")) pure (validatePayee form.payee)
-  accounts <- knownAccounts [aid]
-  pure (accounts, aid, day, payee, amt)
+  pure (aid, day, payee, amt)
 
 -- | Unlike every other mutation here, a successful inflow doesn't just
 -- re-render @viewedCtx@'s own view — it also surfaces the Payday
@@ -388,8 +380,7 @@ createInflowHandler :: Maybe Text -> Maybe Text -> NewInflowForm -> AppM (Html (
 createInflowHandler hx currentUrl form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderInflowOutcome hx viewedCtx form.quickAddSource) $ do
-    (accounts, aid, day, payee, amt) <- validateInflowForm form
-    ensure "Cannot add a transaction to an archived account." (not (maybe False isArchived (find ((== aid) . (.id)) accounts)))
+    (aid, day, payee, amt) <- validateInflowForm form
     _ <- dbE domainErrorText (\conn -> Db.insertInflow conn aid day payee defaultStatus amt Nothing)
     pure day
 
@@ -397,22 +388,14 @@ editInflowHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewInflowForm 
 editInflowHandler hx currentUrl txId' form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderOutcome hx viewedCtx Nothing) $ do
-    (accounts, aid, day, payee, amt) <- validateInflowForm form
-    existing <- db (`Db.getTransaction` txId')
-    ensure "Cannot move a transaction onto an archived account." (not (maybe False (movesOntoArchivedAccount accounts aid) existing))
+    (aid, day, payee, amt) <- validateInflowForm form
     void (dbE (reconciledErrorText "edit") (\conn -> Db.updateInflow conn txId' aid day payee amt))
 
--- | True when @aid@ differs from @existing@'s current account and is
--- itself archived (AUDIT-03.3) — see the module header.
-movesOntoArchivedAccount :: [Account] -> AccountId -> Transaction -> Bool
-movesOntoArchivedAccount accounts aid existing =
-  aid /= existing.accountId && maybe False isArchived (find ((== aid) . (.id)) accounts)
-
--- | Parses and validates a spending (split) form's fields; returns
--- the fetched accounts\/categories alongside the parsed values — same
+-- | Parses and validates a spending (split) form's fields — account\/
+-- category existence and the archived rules are now entirely
+-- 'Db.insertSpending'\/'Db.updateSpending''s own job (AUDIT-39), same
 -- reasoning as 'validateInflowForm'.
-validateSpendingForm
-  :: NewSpendingForm -> ActionM ([Account], [Category], AccountId, Day, Text, NonEmpty TransactionLine)
+validateSpendingForm :: NewSpendingForm -> ActionM (AccountId, Day, Text, NonEmpty TransactionLine)
 validateSpendingForm form = do
   aid <- hoistMaybe "Unknown account." (parsePositiveAccountId form.accountId)
   day <- hoistMaybe "Invalid date." (parseIsoDashedDate form.date)
@@ -426,18 +409,13 @@ validateSpendingForm form = do
     [] -> throwError "A split needs at least one line."
     (line1 : restLines) -> pure (line1 :| restLines)
   payee <- either (const (throwError "Invalid payee.")) pure (validatePayee form.payee)
-  accounts <- knownAccounts [aid]
-  categories <- db Db.listCategories
-  ensure "Unknown category." (all (\l -> any ((== l.categoryId) . (.id)) categories) (toList lines'))
-  pure (accounts, categories, aid, day, payee, lines')
+  pure (aid, day, payee, lines')
 
 createSpendingHandler :: Maybe Text -> Maybe Text -> NewSpendingForm -> AppM (Html ())
 createSpendingHandler hx currentUrl form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderSpendingOutcome hx viewedCtx form.quickAddSource) $ do
-    (accounts, categories, aid, day, payee, lines') <- validateSpendingForm form
-    ensure "Cannot add a transaction to an archived account." (not (maybe False isArchived (find ((== aid) . (.id)) accounts)))
-    ensure "Cannot categorize a transaction against an archived category." (not (any (isArchivedLine categories) (toList lines')))
+    (aid, day, payee, lines') <- validateSpendingForm form
     _ <- dbE domainErrorText (\conn -> Db.insertSpending conn aid day payee defaultStatus lines' Nothing)
     pure (day, fmap (.categoryId) lines')
 
@@ -445,76 +423,33 @@ editSpendingHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewSpendingF
 editSpendingHandler hx currentUrl txId' form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderSpendingOutcome hx viewedCtx Nothing) $ do
-    (accounts, categories, aid, day, payee, lines') <- validateSpendingForm form
-    existing <- db (`Db.getTransaction` txId')
-    ensure "Cannot move a transaction onto an archived account." (not (maybe False (movesOntoArchivedAccount accounts aid) existing))
-    ensure
-      "Cannot categorize a transaction against a newly chosen archived category."
-      (not (maybe False (movesOntoArchivedCategory categories lines') existing))
+    (aid, day, payee, lines') <- validateSpendingForm form
     _ <- dbE (reconciledErrorText "edit") (\conn -> Db.updateSpending conn txId' aid day payee lines')
     pure (day, fmap (.categoryId) lines')
 
--- | Same reasoning as 'movesOntoArchivedAccount', but per split line's
--- category.
-movesOntoArchivedCategory :: [Category] -> NonEmpty TransactionLine -> Transaction -> Bool
-movesOntoArchivedCategory categories newLines existing = case existing.categorization of
-  Categorized oldLines ->
-    any
-      (\l -> l.categoryId `notElem` map (.categoryId) (toList oldLines) && archivedCat l.categoryId)
-      (toList newLines)
-  _ -> False
-  where
-    archivedCat cid = maybe False isArchivedCategory (find ((== cid) . (.id)) categories)
-
--- | Whether a split line's category is archived; 'Nothing' (unknown
--- category) is unreachable here since 'validateSpendingForm' already
--- checked existence.
-isArchivedLine :: [Category] -> TransactionLine -> Bool
-isArchivedLine categories l = maybe False isArchivedCategory (find ((== l.categoryId) . (.id)) categories)
-
--- | Parses and validates a transfer form's fields; returns the
--- fetched accounts alongside the parsed values — same reasoning as
--- 'validateInflowForm'.
-validateTransferForm :: NewTransferForm -> ActionM ([Account], AccountId, AccountId, Day, Cents)
+-- | Parses and validates a transfer form's fields — same reasoning as
+-- 'validateInflowForm', now for both of a transfer's accounts.
+validateTransferForm :: NewTransferForm -> ActionM (AccountId, AccountId, Day, Cents)
 validateTransferForm form = do
   fromAid <- hoistMaybe "Unknown account." (parsePositiveAccountId form.fromAccountId)
   toAid <- hoistMaybe "Unknown account." (parsePositiveAccountId form.toAccountId)
   day <- hoistMaybe "Invalid date." (parseIsoDashedDate form.date)
   amt <- hoistMaybe "Invalid amount." (parsePositiveEuros form.amount)
-  accounts <- knownAccounts [fromAid, toAid]
-  pure (accounts, fromAid, toAid, day, amt)
+  pure (fromAid, toAid, day, amt)
 
 createTransferHandler :: Maybe Text -> Maybe Text -> NewTransferForm -> AppM (Html ())
 createTransferHandler hx currentUrl form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderOutcome hx viewedCtx form.quickAddSource) $ do
-    (accounts, fromAid, toAid, day, amt) <- validateTransferForm form
-    ensure
-      "Cannot add a transaction to an archived account."
-      (not (any (\acc -> acc.id `elem` [fromAid, toAid] && isArchived acc) accounts))
+    (fromAid, toAid, day, amt) <- validateTransferForm form
     void (dbE domainErrorText (\conn -> Db.insertTransfer conn (fromAid, toAid) day defaultStatus amt))
 
 editTransferHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewTransferForm -> AppM (Html ())
 editTransferHandler hx currentUrl txId' form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderOutcome hx viewedCtx Nothing) $ do
-    (accounts, fromAid, toAid, day, amt) <- validateTransferForm form
-    existing <- db (`Db.getTransaction` txId')
-    ensure
-      "Cannot move a transfer onto an archived account."
-      (not (maybe False (movesOntoArchivedTransferAccount accounts fromAid toAid) existing))
+    (fromAid, toAid, day, amt) <- validateTransferForm form
     void (dbE (reconciledErrorText "edit") (\conn -> Db.updateTransfer conn txId' (fromAid, toAid) day amt))
-
--- | Same reasoning as 'movesOntoArchivedAccount', but either side of a
--- transfer's two accounts.
-movesOntoArchivedTransferAccount :: [Account] -> AccountId -> AccountId -> Transaction -> Bool
-movesOntoArchivedTransferAccount accounts fromAid toAid existing = case existing.categorization of
-  TransferLeg _ counterpartAcc _ ->
-    let oldAccs = [existing.accountId, counterpartAcc]
-    in any (\aid -> aid `notElem` oldAccs && archivedAcc aid) [fromAid, toAid]
-  _ -> False
-  where
-    archivedAcc aid = maybe False isArchived (find ((== aid) . (.id)) accounts)
 
 -- | Toggles Uncleared <-> Cleared (the first step of reconciling; the
 -- account-wide second step lives on Api.Accounts). A no-op on an
@@ -579,8 +514,8 @@ renderInflowOutcome hx (ym, filters) qas (Right day) =
 -- actually positive, see 'Api.View.Common.paydayCtaIfPositive'.
 paydayCtaFor :: Day -> ConnM (Html ())
 paydayCtaFor day = do
-  (_, _, _, budgets, _) <- db (`Db.loadBudgetHistory` dayToYearMonth day)
-  pure (paydayCtaIfPositive (dayToYearMonth day) budgets)
+  history <- db (`Db.loadBudgetHistorySnapshot` dayToYearMonth day)
+  pure (paydayCtaIfPositive (dayToYearMonth day) history.budgets)
 
 -- | 'createSpendingHandler'\/'editSpendingHandler''s own entry point
 -- (Track UX Step UX-4's Contextual Overspending Nudge) — like
@@ -615,8 +550,8 @@ renderSpendingOutcome hx (ym, filters) qas (Right (day, touchedCids)) =
 overspendingNudgeFor :: Day -> NonEmpty CategoryId -> ConnM (Html ())
 overspendingNudgeFor day touchedCids = do
   csrf <- askCsrfToken
-  (_, _, categories, budgets, _) <- db (`Db.loadBudgetHistory` ym)
-  pure (overspendingBannerFor csrf "/transactions" (toList touchedCids) categories budgets ym)
+  history <- db (`Db.loadBudgetHistorySnapshot` ym)
+  pure (overspendingBannerFor csrf "/transactions" (toList touchedCids) history.categories history.budgets ym)
   where
     ym = dayToYearMonth day
 
@@ -681,10 +616,15 @@ renderFragmentWithCta :: Maybe Text -> YearMonth -> TransactionFilter -> Maybe T
 renderFragmentWithCta hx ym filters err outcomeCta = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
-  settings <- db Db.getUserSettings
   today <- localToday
-  (accounts, _groups, categories, budgets, allTxs) <- db (`Db.loadBudgetHistory` ym)
-  let stripItems = buildAccountsStrip accounts allTxs
+  history <- db (`Db.loadBudgetHistorySnapshot` ym)
+  let settings = history.settings
+      accounts = history.accounts
+      categories = history.categories
+      budgets = history.budgets
+      allTxs = history.transactions
+      categoryIdx = fromListId [(c.id, c) | c <- categories] :: IdMap CategoryId Category
+      stripItems = buildAccountsStrip accounts allTxs
       transactionsInMonth = txsInYearMonth ym allTxs
       viewedBudget = budgetFor ym budgets
       matchedTxs = filter (matchesFilter filters) allTxs
@@ -696,7 +636,7 @@ renderFragmentWithCta hx ym filters err outcomeCta = do
           [ cm
           | cm <- viewedBudget.categoryMonths
           , available cm < zeroCents
-          , maybe False (not . isArchivedCategory) (find ((== cm.categoryId) . (.id)) categories)
+          , maybe False (not . isArchivedCategory) (lookupId cm.categoryId categoryIdx)
           ]
       triage = triageBar unclearedCount overspentCount viewedBudget.readyToAssign ym
       cta = outcomeCtaHtml csrf categories budgets outcomeCta
@@ -758,7 +698,7 @@ renderQuickAddPanelWithCta :: Maybe Text -> Maybe Text -> Html () -> ConnM (Html
 renderQuickAddPanelWithCta err successMsg cta = do
   csrf <- askCsrfToken
   today <- localToday
-  (accounts, txs) <- db Db.loadAccountsSnapshot
+  (_, accounts, txs) <- db Db.loadAccountsSnapshot
   categories <- db Db.listCategories
   let stripItems = buildAccountsStrip accounts txs
   pure (quickAddPanel csrf err successMsg cta today accounts categories <> accountsStripAside True csrf stripItems)

@@ -17,7 +17,7 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
-import Api.Form (ensure, hoistMaybe)
+import Api.Form (hoistMaybe)
 import Api.Monad
   ( AppM
   , ConnM
@@ -33,7 +33,6 @@ import Domain.Money (centsToEuroText, parseSignedEuros)
 import Api.View.Accounts (accountsContent)
 import Api.View.Common (accountsStripAsideWithBanner, pageOrFragmentWithStrip)
 import qualified Db.Account as Db
-import qualified Db.Settings as Db
 import qualified Db.Transaction as Db
 import Domain.Account (buildAccountsStrip)
 import Domain.Error (DomainError (EmptyName))
@@ -168,9 +167,7 @@ unarchiveAccountHandler hx aid = runConnMutation (renderOutcome hx) $ do
 reconcileAccountHandler :: Maybe Text -> AccountId -> ReconcileForm -> AppM (Html ())
 reconcileAccountHandler hx aid form = runConnMutation (renderReconcileOutcome hx form.returnTo) $ do
   stmt <- hoistMaybe "Invalid statement balance." (parseSignedEuros (statementBalance form))
-  accounts <- db Db.listAccounts
-  ensure "Unknown account." (any ((== aid) . (.id)) accounts)
-  result <- db (\conn -> Db.reconcileAccountIfMatches conn aid stmt)
+  result <- dbE domainErrorText (\conn -> Db.reconcileAccountIfMatches conn aid stmt)
   case result of
     Right () -> pure (Just "Account reconciled.")
     Left cleared ->
@@ -238,8 +235,7 @@ renderFragment hx returnToSel err successMsg = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
   canBackUp <- isJust <$> askCreateBackup
-  settings <- db Db.getUserSettings
-  (accounts, txs) <- db Db.loadAccountsSnapshot
+  (settings, accounts, txs) <- db Db.loadAccountsSnapshot
   let stripItems = buildAccountsStrip accounts txs
   pure $ case (hx, returnToSel) of
     (Just "true", Just "accounts-strip") ->

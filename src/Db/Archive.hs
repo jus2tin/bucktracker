@@ -39,7 +39,7 @@ import qualified Db.PayeeRule as PayeeRule
 import qualified Db.Recurring as Recurring
 import qualified Db.Settings as Settings
 import qualified Db.Transaction as Transaction
-import Db.Tx (ReadTx, readTxConn, withImmediateTransactionE, withReadTx)
+import Db.Tx (readTxConn, withImmediateTransactionE, withReadTx)
 
 import Domain.Account (Account)
 import Domain.Archive
@@ -69,7 +69,6 @@ import Domain.Types
   ( AccountId
   , CategoryId
   , Cents
-  , ScenarioId
   , TransferId
   , centsValue
   , dayOfMonthToInt
@@ -99,8 +98,7 @@ exportLedgerArchive conn exportedAt = do
     rules <- Recurring.listRecurringRulesTx tx
     payeeRulesList <- PayeeRule.listPayeeRulesTx tx
     settings' <- Settings.getUserSettings txConn
-    scenarioRows <- allScenarioRowsTx tx
-    scenarios <- traverse (Forecast.assembleScenario tx) scenarioRows
+    scenarios <- Forecast.listForecastScenariosTx Forecast.AllScenarios tx
     pure
       LedgerArchiveV1
         { settings = Just settings'
@@ -124,13 +122,6 @@ exportLedgerArchive conn exportedAt = do
 exportLedgerArchiveConn :: DbConn -> UTCTime -> IO ArchiveEnvelope
 exportLedgerArchiveConn dbConn = exportLedgerArchive (unwrapDbConn dbConn)
 
--- | Every @forecast_scenarios@ row, archived or not — 'Db.Forecast.listScenarioRowsTx'
--- itself only ever lists the unarchived ones (right for the live \/forecast
--- UI, wrong for a lossless export: an archived scenario must still come
--- back out on restore).
-allScenarioRowsTx :: ReadTx -> IO [(ScenarioId, Text, Bool, Bool)]
-allScenarioRowsTx tx =
-  query_ (readTxConn tx) "SELECT id, name, is_baseline, exclude_discretionary FROM forecast_scenarios ORDER BY id"
 
 -- * Restore
 

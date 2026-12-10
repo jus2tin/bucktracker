@@ -18,8 +18,8 @@ module Db.Forecast
   , deleteRuleOverride
   , ForecastSnapshot (..)
   , loadForecastSnapshot
-  , listScenarioRowsTx
-  , assembleScenario
+  , ScenarioFilter (..)
+  , listForecastScenariosTx
   , CorruptForecastRow (..)
   ) where
 
@@ -27,9 +27,10 @@ import Control.Exception (Exception, throwIO)
 import Control.Monad (unless, when)
 import Control.Monad.Except (ExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
+import Data.Int (Int64)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
-import Data.Time (Day, getCurrentTime)
+import Data.Time (Day, UTCTime, getCurrentTime)
 import Database.SQLite.Simple
   ( Connection
   , FromRow (..)
@@ -43,7 +44,7 @@ import Database.SQLite.Simple
   )
 import Db.Account (getAccount)
 import Db.Assignment (listAllAssignmentsTx)
-import Db.Budget (loadBudgetHistoryTx)
+import Db.Budget (BudgetHistorySnapshot (..), loadBudgetHistorySnapshotTx)
 import Db.Field ()
 import Db.Handle (DbConn, unwrapDbConn)
 import Db.Recurring (listRecurringRulesTx)
@@ -66,6 +67,7 @@ import Domain.Projection
   , unsafeReconstructForecastEvent
   )
 import Domain.Recurring (RecurringRule)
+import Domain.Settings (UserSettings)
 import Domain.Transaction (Transaction)
 import Domain.Types
   ( AccountId
@@ -393,88 +395,88 @@ assembleForecastEvent raw = do
     requireRight label = either (\_ -> throwIO (CorruptForecastEventRow label)) pure
     requireJust label = maybe (throwIO (CorruptForecastEventRow label)) pure
 
--- | Every (unarchived) scenario's own four plain columns, in display
--- order (baseline first) — not yet assembled with its events\/
--- overrides\/rates; see 'assembleScenario'. Exported alongside it
--- (Track G Step G-4) so "Db.Export" can fold both into its own
--- @\/export\/ledger.json@ snapshot, on the very same 'ReadTx'
--- 'loadForecastSnapshot' already uses them on.
-listScenarioRowsTx :: ReadTx -> IO [(ScenarioId, Text, Bool, Bool)]
-listScenarioRowsTx tx =
-  query_ (readTxConn tx) "SELECT id, name, is_baseline, exclude_discretionary FROM forecast_scenarios WHERE archived_at IS NULL ORDER BY is_baseline DESC, id"
-
-listForecastEventsForScenarioTx :: ReadTx -> ScenarioId -> IO [ForecastEvent]
-listForecastEventsForScenarioTx tx sid = do
-  rows <-
-    query
-      (readTxConn tx)
-      "SELECT id, scenario_id, name, account_id, kind, category_id, counterpart_account_id, amount, cadence, start_date, end_date, expected_day \
-        \FROM forecast_events WHERE scenario_id = ? ORDER BY id"
-      (Only sid)
-  traverse assembleForecastEvent rows
-
 -- | Only ever thrown if a 'forecast_rule_overrides'\/'forecast_account_rates'
 -- row has a shape that should be unreachable through the real, already-
 -- validated write paths ('upsertRuleOverride'\/'upsertAccountRate',
 -- AUDIT-36) — e.g. a non-paused override with no (or a non-positive)
 -- @override_amount@, or an @annual_rate_bp@ 'mkAccountGrowthRate' would
--- reject — rather than silently dropping the row ('listRuleOverridesForScenarioTx'
--- used to fold a bad row to @[]@) or skipping the bounds check entirely
--- ('listAccountRatesForScenarioTx' used to trust the column outright).
--- See 'CorruptForecastEventRow' for the same reasoning applied to
--- @forecast_events@.
+-- reject — rather than silently dropping the row or skipping the
+-- bounds check entirely. See 'CorruptForecastEventRow' for the same
+-- reasoning applied to @forecast_events@.
 newtype CorruptForecastRow = CorruptForecastRow Text deriving stock (Show)
 instance Exception CorruptForecastRow
 
-listRuleOverridesForScenarioTx :: ReadTx -> ScenarioId -> IO (Map.Map RecurringRuleId ForecastRuleOverride)
-listRuleOverridesForScenarioTx tx sid = do
-  rows <-
-    query
+-- | Which scenarios 'listForecastScenariosTx' returns: every
+-- @\/forecast@ page only ever shows the unarchived ones, but a full
+-- ledger export ("Db.Archive") must still round-trip an archived
+-- scenario losslessly (T71-03).
+data ScenarioFilter = ActiveScenariosOnly | AllScenarios deriving stock (Eq, Show)
+
+-- | Replaces the old "list scenario rows, then re-query each one's
+-- events\/overrides\/rates separately" @4N + 1@ loop (AUDIT-39) with
+-- exactly 4 bulk @SELECT@s total — every scenario (with @archived_at@,
+-- so an 'AllScenarios' caller gets it without a 5th re-query), every
+-- event, every rule override and every account rate across *all*
+-- scenarios at once — followed by a purely-in-Haskell grouping by
+-- 'ScenarioId'. 'Db.Export.loadExportSnapshot' and
+-- 'Db.Archive.exportLedgerArchive' both fold this in too (Track G Step
+-- G-4), rather than each re-deriving their own scenario listing.
+listForecastScenariosTx :: ScenarioFilter -> ReadTx -> IO [ForecastScenario]
+listForecastScenariosTx filt tx = do
+  scenarioRows <-
+    query_ (readTxConn tx) (scenarioListQuery filt) ::
+      IO [(ScenarioId, Text, Bool, Bool, Maybe UTCTime)]
+  eventRows <-
+    query_
       (readTxConn tx)
-      "SELECT recurring_rule_id, is_paused, override_amount FROM forecast_rule_overrides WHERE scenario_id = ?"
-      (Only sid)
-  Map.fromList <$> traverse toOverride rows
+      "SELECT id, scenario_id, name, account_id, kind, category_id, counterpart_account_id, amount, cadence, start_date, end_date, expected_day \
+        \FROM forecast_events ORDER BY id"
+  events <- traverse assembleForecastEvent eventRows
+  let eventsBySid = Map.fromListWith (flip (++)) [(e.scenarioId, [e]) | e <- events]
+  overrideRows <-
+    query_ (readTxConn tx) "SELECT scenario_id, recurring_rule_id, is_paused, override_amount FROM forecast_rule_overrides" ::
+      IO [(ScenarioId, RecurringRuleId, Bool, Maybe Cents)]
+  overridesBySid <- foldOverridesBySid overrideRows
+  rateRows <-
+    query_ (readTxConn tx) "SELECT scenario_id, account_id, annual_rate_bp FROM forecast_account_rates" ::
+      IO [(ScenarioId, AccountId, Int64)]
+  ratesBySid <- foldRatesBySid rateRows
+  pure
+    [ ForecastScenario
+        { id = sid
+        , name = nm
+        , isBaseline = isBase
+        , excludeDiscretionary = excl
+        , events = Map.findWithDefault [] sid eventsBySid
+        , ruleOverrides = Map.findWithDefault Map.empty sid overridesBySid
+        , accountRates = Map.findWithDefault Map.empty sid ratesBySid
+        , archivedAt = archivedAt'
+        }
+    | (sid, nm, isBase, excl, archivedAt') <- scenarioRows
+    ]
   where
-    toOverride (rid, isPaused, mAmt)
-      | isPaused = pure (rid, PauseRule)
+    scenarioListQuery ActiveScenariosOnly =
+      "SELECT id, name, is_baseline, exclude_discretionary, archived_at \
+        \FROM forecast_scenarios WHERE archived_at IS NULL ORDER BY is_baseline DESC, id"
+    scenarioListQuery AllScenarios =
+      "SELECT id, name, is_baseline, exclude_discretionary, archived_at \
+        \FROM forecast_scenarios ORDER BY is_baseline DESC, id"
+
+foldOverridesBySid :: [(ScenarioId, RecurringRuleId, Bool, Maybe Cents)] -> IO (Map.Map ScenarioId (Map.Map RecurringRuleId ForecastRuleOverride))
+foldOverridesBySid rows = Map.fromListWith Map.union <$> traverse toEntry rows
+  where
+    toEntry (sid, rid, isPaused, mAmt)
+      | isPaused = pure (sid, Map.singleton rid PauseRule)
       | otherwise = case mAmt >>= (either (const Nothing) Just . mkPositiveCents) of
-          Just amt -> pure (rid, OverrideAmount amt)
+          Just amt -> pure (sid, Map.singleton rid (OverrideAmount amt))
           Nothing -> throwIO (CorruptForecastRow "forecast_rule_overrides.override_amount")
 
-listAccountRatesForScenarioTx :: ReadTx -> ScenarioId -> IO (Map.Map AccountId BasisPoints)
-listAccountRatesForScenarioTx tx sid = do
-  rows <-
-    query (readTxConn tx) "SELECT account_id, annual_rate_bp FROM forecast_account_rates WHERE scenario_id = ?" (Only sid)
-  Map.fromList <$> traverse toRate rows
+foldRatesBySid :: [(ScenarioId, AccountId, Int64)] -> IO (Map.Map ScenarioId (Map.Map AccountId BasisPoints))
+foldRatesBySid rows = Map.fromListWith Map.union <$> traverse toEntry rows
   where
-    toRate (aid, bp) = case mkAccountGrowthRate aid (mkRawBasisPoints bp) of
-      Right _  -> pure (aid, mkRawBasisPoints bp)
+    toEntry (sid, aid, bp) = case mkAccountGrowthRate aid (mkRawBasisPoints bp) of
+      Right _  -> pure (sid, Map.singleton aid (mkRawBasisPoints bp))
       Left _   -> throwIO (CorruptForecastRow "forecast_account_rates.annual_rate_bp")
-
--- | Fills in one 'listScenarioRowsTx' row's own events\/overrides\/
--- rates — the full 'ForecastScenario' 'Domain.Projection.projectScenario'
--- needs, and (Track G Step G-4) "Db.Export" also folds into
--- @\/export\/ledger.json@.
-assembleScenario :: ReadTx -> (ScenarioId, Text, Bool, Bool) -> IO ForecastScenario
-assembleScenario tx (sid, nm, isBase, excl) = do
-  events <- listForecastEventsForScenarioTx tx sid
-  overrides <- listRuleOverridesForScenarioTx tx sid
-  rates <- listAccountRatesForScenarioTx tx sid
-  archivedRows <- query (readTxConn tx) "SELECT archived_at FROM forecast_scenarios WHERE id = ?" (Only sid)
-  let archivedAt' = case archivedRows of
-        (Only a : _) -> a
-        []           -> Nothing
-  pure
-    ForecastScenario
-      { id = sid
-      , name = nm
-      , isBaseline = isBase
-      , excludeDiscretionary = excl
-      , events = events
-      , ruleOverrides = overrides
-      , accountRates = rates
-      , archivedAt = archivedAt'
-      }
 
 -- | 'Api.Forecast''s one read-snapshot (TF1-02): a plain view record
 -- (no cross-field invariant of its own — each piece inside it is
@@ -485,9 +487,12 @@ assembleScenario tx (sid, nm, isBase, excl) = do
 -- including @assignments@, previously missing (TF1-02): without it, a
 -- Step F-2 handler would need a *second*, unsnapshotted DB checkout
 -- just to fetch assignments, breaking the single-snapshot-per-request
--- invariant (Track B §1.4).
+-- invariant (Track B §1.4). @settings@ (AUDIT-39) was previously
+-- fetched by 'Api.Forecast' via its own separate, unlocked
+-- 'Db.Settings.getUserSettings' call.
 data ForecastSnapshot = ForecastSnapshot
-  { accounts       :: [Account]
+  { settings       :: UserSettings
+  , accounts       :: [Account]
   , categoryGroups :: [CategoryGroup]
   , categories     :: [Category]
   , budgets        :: [MonthlyBudget]
@@ -497,25 +502,25 @@ data ForecastSnapshot = ForecastSnapshot
   , scenarios      :: [ForecastScenario]
   } deriving stock (Eq, Show)
 
--- | 'Db.Budget.loadBudgetHistoryTx''s usual five-table rollover fold,
--- Track E's rules, every assignment ever made, and every (unarchived)
--- 'Domain.Projection.ForecastScenario' — each fully assembled with its
--- own events\/overrides\/rates — all on the very same 'Db.Tx.withReadTx'
--- snapshot (mirrors 'Db.Recurring.loadRecurringSnapshot').
+-- | 'Db.Budget.loadBudgetHistorySnapshotTx''s usual rollover fold plus
+-- settings, Track E's rules, every assignment ever made, and every
+-- (unarchived) 'Domain.Projection.ForecastScenario' — each fully
+-- assembled via 'listForecastScenariosTx' (AUDIT-39, no more per-
+-- scenario N+1) — all on the very same 'Db.Tx.withReadTx' snapshot.
 loadForecastSnapshot :: DbConn -> YearMonth -> IO ForecastSnapshot
 loadForecastSnapshot dbConn ym = withReadTx (unwrapDbConn dbConn) $ \tx -> do
-  (accs, groups, cats, budgets, txs) <- loadBudgetHistoryTx tx ym
+  history <- loadBudgetHistorySnapshotTx tx ym
   rules <- listRecurringRulesTx tx
   assigns <- listAllAssignmentsTx tx
-  scenarioRows <- listScenarioRowsTx tx
-  scenarios <- traverse (assembleScenario tx) scenarioRows
+  scenarios <- listForecastScenariosTx ActiveScenariosOnly tx
   pure
     ForecastSnapshot
-      { accounts = accs
-      , categoryGroups = groups
-      , categories = cats
-      , budgets = budgets
-      , transactions = txs
+      { settings = history.settings
+      , accounts = history.accounts
+      , categoryGroups = history.groups
+      , categories = history.categories
+      , budgets = history.budgets
+      , transactions = history.transactions
       , rules = rules
       , assignments = assigns
       , scenarios = scenarios

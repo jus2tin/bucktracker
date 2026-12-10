@@ -6,6 +6,7 @@
 -- break), and written only by 'updateUserSettings'.
 module Db.Settings
   ( getUserSettings
+  , getUserSettingsTx
   , updateUserSettings
   ) where
 
@@ -19,7 +20,8 @@ import Database.SQLite.Simple (execute, query_, (:.) (..))
 
 import Db.Field ()
 import Db.Handle (DbConn, unwrapDbConn)
-import Db.Tx (withImmediateTransactionE)
+import Db.Sql (queryRead_)
+import Db.Tx (ReadTx, withImmediateTransactionE)
 import Domain.Error (DomainError)
 import Domain.Settings
   ( AccentPalette
@@ -46,6 +48,20 @@ getUserSettings dbConn = do
   rows <-
     query_
       (unwrapDbConn dbConn)
+      "SELECT theme_mode, accent_palette, ui_density, number_locale, default_landing, \
+        \default_overspend_policy, default_surplus_policy, default_surplus_cap_cents \
+        \FROM user_settings WHERE id = 1"
+  pure (maybe defaultUserSettings assembleUserSettings (listToMaybe rows))
+
+-- | Like 'getUserSettings', scoped to an open 'Db.Tx.ReadTx' (AUDIT-39)
+-- — so a caller folding this into a larger snapshot (e.g.
+-- 'Db.Budget.loadBudgetHistorySnapshotTx') never pays for a second,
+-- separate pool round-trip just for this one lockless row.
+getUserSettingsTx :: ReadTx -> IO UserSettings
+getUserSettingsTx tx = do
+  rows <-
+    queryRead_
+      tx
       "SELECT theme_mode, accent_palette, ui_density, number_locale, default_landing, \
         \default_overspend_policy, default_surplus_policy, default_surplus_cap_cents \
         \FROM user_settings WHERE id = 1"

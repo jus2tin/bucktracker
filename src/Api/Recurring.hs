@@ -37,9 +37,9 @@ import Api.Monad (AppM, ConnM, askAssetManifest, askCsrfToken, db, resolveViewed
 import Domain.Money (parsePositiveEuros)
 import Api.View.Common (pageWithStrip)
 import Api.View.Recurring (recurringContent)
+import qualified Db.Budget as Db
 import qualified Db.Category as Db
 import qualified Db.Recurring as Db
-import qualified Db.Settings as Db
 import Domain.Account (buildAccountsStrip)
 import Domain.Budget (budgetFor)
 import Domain.Category (Category, isArchivedCategory)
@@ -133,9 +133,14 @@ renderPage :: YearMonth -> Maybe Int -> Maybe Text -> ConnM (Html ())
 renderPage ym fundedParam err = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
-  settings <- db Db.getUserSettings
-  (accounts, _groups, categories, budgets, txs, rules) <- db (`Db.loadRecurringSnapshot` ym)
-  let stripItems = buildAccountsStrip accounts txs
+  snap <- db (`Db.loadBudgetPageSnapshot` ym)
+  let settings = snap.history.settings
+      accounts = snap.history.accounts
+      categories = snap.history.categories
+      budgets = snap.history.budgets
+      txs = snap.history.transactions
+      rules = snap.recurringRules
+      stripItems = buildAccountsStrip accounts txs
       mb = budgetFor ym budgets
       rms = evaluateRecurringMonth ym rules categories mb txs
       archivedRules = filter isArchivedRecurringRule rules

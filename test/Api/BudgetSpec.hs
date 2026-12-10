@@ -160,7 +160,7 @@ spec = withTestApp $ do
       _ <- postHtmlForm "/categories/1/archive" []
       month <- liftIO thisMonth
       response <- postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "50.00"), ("assignMonth", month)]
-      liftIO (bodyContains "archived category" response `shouldBe` True)
+      liftIO (bodyContains "This category is archived." response `shouldBe` True)
       liftIO (bodyContains "50.00" response `shouldBe` False)
 
   describe "Persistent Accounts Strip & consolidated nav (Track UX Step UX-2)" $ do

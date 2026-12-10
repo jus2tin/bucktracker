@@ -34,6 +34,7 @@ import Data.List.NonEmpty (NonEmpty, toList)
 import Data.Text (Text)
 import Data.Time (Day, getCurrentTime)
 import Database.SQLite.Simple (Connection, Only (Only), execute)
+import Db.Sql (queryExists)
 import Db.Transaction.Query (getTransaction, listTransactionsForAccount, transferSiblingsOf)
 import Db.Transaction.Write
   ( insertInflowRows
@@ -93,7 +94,8 @@ reconcileAccount conn aid =
     "UPDATE transactions SET status = ? WHERE account_id = ? AND status = ?"
     (Reconciled, aid, Cleared)
 
--- | Reconciliation's "commit" step, made atomic (AUDIT-05): computes
+-- | Reconciliation's "commit" step, made atomic (AUDIT-05, extended
+-- AUDIT-39 with its own existence check): computes
 -- 'Domain.Budget.clearedBalance' and compares it against
 -- @statementBalance@, and only on a match runs the write — both inside
 -- one SQL transaction, on one connection, so no concurrently-cleared
@@ -101,23 +103,31 @@ reconcileAccount conn aid =
 -- the read ('Domain.Budget.clearedBalance' over a separately-fetched
 -- transaction list) and the write ('reconcileAccount') were two
 -- separate pool checkouts, as in the original
--- 'Api.Accounts.reconcileAccountHandler'. 'Left' carries the actual
--- cleared balance back, for the "doesn't match" message; 'Right ()'
--- means the write happened — which, from Track UX Step UX-1 onward,
--- also stamps 'Domain.Account.Account''s @lastReconciledAt@
--- (@accounts.last_reconciled_at@) in the same transaction, so the two
--- never drift apart. Left untouched on a mismatch.
-reconcileAccountIfMatches :: Connection -> AccountId -> Cents -> IO (Either Cents ())
+-- 'Api.Accounts.reconcileAccountHandler'. 'Left (UnknownAccountId aid)'
+-- when @aid@ doesn't exist at all (AUDIT-39 — 'Api.Accounts' used to
+-- check this itself, via its own unlocked 'Db.Account.listAccounts'
+-- read, before ever calling this); 'Right (Left cleared)' carries the
+-- actual cleared balance back, for the "doesn't match" message;
+-- 'Right (Right ())' means the write happened — which, from Track UX
+-- Step UX-1 onward, also stamps 'Domain.Account.Account''s
+-- @lastReconciledAt@ (@accounts.last_reconciled_at@) in the same
+-- transaction, so the two never drift apart. Left untouched on a
+-- mismatch.
+reconcileAccountIfMatches :: Connection -> AccountId -> Cents -> IO (Either DomainError (Either Cents ()))
 reconcileAccountIfMatches conn aid statementBalance = withImmediateTransaction conn $ do
-  txs <- listTransactionsForAccount conn aid
-  let cleared = clearedBalance aid txs
-  if cleared == statementBalance
-    then do
-      reconcileAccount conn aid
-      now <- getCurrentTime
-      execute conn "UPDATE accounts SET last_reconciled_at = ? WHERE id = ?" (now, aid)
-      pure (Right ())
-    else pure (Left cleared)
+  exists <- queryExists conn "SELECT 1 FROM accounts WHERE id = ?" (Only aid)
+  if not exists
+    then pure (Left (UnknownAccountId aid))
+    else do
+      txs <- listTransactionsForAccount conn aid
+      let cleared = clearedBalance aid txs
+      if cleared == statementBalance
+        then do
+          reconcileAccount conn aid
+          now <- getCurrentTime
+          execute conn "UPDATE accounts SET last_reconciled_at = ? WHERE id = ?" (now, aid)
+          pure (Right (Right ()))
+        else pure (Right (Left cleared))
 
 -- | Deletes a transaction's row(s): both legs sharing a @transfer_id@
 -- plus the shared @transfers@ row for a transfer, otherwise just the
@@ -265,7 +275,7 @@ updateInflow conn txId' accId day payee amount =
   where
     precheck tx siblings = do
       pureCheck expectInflow tx siblings
-      _ <- requireActiveAccountUnless (tx.accountId == accId) conn accId
+      _ <- requireActiveAccountUnless MovesOntoArchivedAccount (tx.accountId == accId) conn accId
       pure ()
 
 -- | Edits a split transaction's date/payee/account/lines in place (same
@@ -292,12 +302,14 @@ updateSpending conn txId' accId day payee lines' =
   where
     precheck tx siblings = do
       pureCheck expectCategorized tx siblings
-      acc <- requireActiveAccountUnless (tx.accountId == accId) conn accId
+      acc <- requireActiveAccountUnless MovesOntoArchivedAccount (tx.accountId == accId) conn accId
       unless (isOnBudget acc) (throwError CategorizedTransactionRequiresOnBudgetAccount)
       let oldCategoryIds = case tx.categorization of
             Categorized oldLines -> toList (fmap (.categoryId) oldLines)
             _ -> []
-      mapM_ (\l -> requireActiveCategoryUnless (l.categoryId `elem` oldCategoryIds) conn l.categoryId) (toList lines')
+      mapM_
+        (\l -> requireActiveCategoryUnless MovesOntoArchivedCategory (l.categoryId `elem` oldCategoryIds) conn l.categoryId)
+        (toList lines')
 
 -- | Edits a transfer's date/amount/both accounts in place — both legs
 -- and the @transfers@ row are replaced together (there's no single
@@ -347,6 +359,6 @@ updateTransfer conn txId' (fromAccId, toAccId) day amount
       pureCheck expectTransferLeg tx siblings
       let oldLegs = tx : siblings
           alreadyInvolved aid = any ((== aid) . (.accountId)) oldLegs
-      fromAcc <- requireActiveAccountUnless (alreadyInvolved fromAccId) conn fromAccId
-      toAcc <- requireActiveAccountUnless (alreadyInvolved toAccId) conn toAccId
+      fromAcc <- requireActiveAccountUnless MovesOntoArchivedTransferAccount (alreadyInvolved fromAccId) conn fromAccId
+      toAcc <- requireActiveAccountUnless MovesOntoArchivedTransferAccount (alreadyInvolved toAccId) conn toAccId
       unless (sameBudgetStatus fromAcc toAcc) (throwError TransferRequiresMatchingBudgetStatus)

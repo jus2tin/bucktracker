@@ -2,6 +2,7 @@
 -- the 1:1 @category_goals@ table (@migrations/0011_category_goals.sql@).
 module Db.Goal
   ( loadCategoryGoals
+  , loadCategoryGoalsTx
   , getCategoryGoal
   , setCategoryGoal
   , deleteCategoryGoal
@@ -18,7 +19,7 @@ import Database.SQLite.Simple (FromRow (..), Only (Only), execute, field, query,
 import Db.Field ()
 import Db.Handle (DbConn, unwrapDbConn)
 import qualified Db.Sql as Sql
-import Db.Tx (withImmediateTransactionE)
+import Db.Tx (ReadTx, withImmediateTransactionE)
 import Domain.Error (DomainError)
 import Domain.Goal
   ( CategoryGoal
@@ -67,6 +68,18 @@ loadCategoryGoals dbConn = do
   rows <-
     query_
       (unwrapDbConn dbConn)
+      "SELECT category_id, goal_kind, target_cents, target_year, target_month FROM category_goals"
+  Map.fromList <$> traverse assembleCategoryGoal rows
+
+-- | Like 'loadCategoryGoals', scoped to an open 'Db.Tx.ReadTx'
+-- (AUDIT-39) — for folding into a larger snapshot (e.g.
+-- 'Db.Budget.loadBudgetPageSnapshotTx') without a second, separate
+-- pool round-trip.
+loadCategoryGoalsTx :: ReadTx -> IO (Map CategoryId CategoryGoal)
+loadCategoryGoalsTx tx = do
+  rows <-
+    Sql.queryRead_
+      tx
       "SELECT category_id, goal_kind, target_cents, target_year, target_month FROM category_goals"
   Map.fromList <$> traverse assembleCategoryGoal rows
 

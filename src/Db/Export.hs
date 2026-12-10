@@ -17,6 +17,7 @@ import qualified Db.Forecast as Forecast
 import Db.Handle (DbConn, unwrapDbConn, wrapDbConn)
 import qualified Db.PayeeRule as PayeeRule
 import qualified Db.Recurring as Recurring
+import qualified Db.Settings as Settings
 import qualified Db.Transaction as Transaction
 import Db.Tx (readTxConn, withReadTx)
 import Domain.Account (Account)
@@ -25,10 +26,12 @@ import Domain.Category (Category, CategoryGroup)
 import Domain.Import.Rules (PayeeRule)
 import Domain.Projection (ForecastScenario)
 import Domain.Recurring (RecurringRule)
+import Domain.Settings (UserSettings)
 import Domain.Transaction (Transaction)
 
 data ExportSnapshot = ExportSnapshot
-  { accounts       :: [Account]
+  { settings       :: UserSettings
+  , accounts       :: [Account]
   , categoryGroups :: [CategoryGroup]
   , categories     :: [Category]
   , assignments    :: [Assignment]
@@ -44,9 +47,13 @@ data ExportSnapshot = ExportSnapshot
 -- 'Db.Import.loadImportPageSnapshot' already use, plus
 -- 'Db.PayeeRule.listPayeeRulesTx' (neither of those two snapshots
 -- needs payee rules, so this is its own, export-specific combination).
+-- @settings@ (AUDIT-39) was previously fetched by two of
+-- "Api.Export"'s handlers via their own separate, unlocked
+-- 'Db.Settings.getUserSettings' call.
 loadExportSnapshot :: DbConn -> IO ExportSnapshot
 loadExportSnapshot dbConn = withReadTx (unwrapDbConn dbConn) $ \tx -> do
   let txConn = wrapDbConn (readTxConn tx)
+  settings' <- Settings.getUserSettingsTx tx
   accs <- Account.listAccounts txConn
   groups <- Category.listCategoryGroups txConn
   cats <- Category.listCategories txConn
@@ -54,11 +61,11 @@ loadExportSnapshot dbConn = withReadTx (unwrapDbConn dbConn) $ \tx -> do
   txs <- Transaction.listAllTransactionsTx tx
   rules <- Recurring.listRecurringRulesTx tx
   payeeRulesList <- PayeeRule.listPayeeRulesTx tx
-  scenarioRows <- Forecast.listScenarioRowsTx tx
-  scenarios <- traverse (Forecast.assembleScenario tx) scenarioRows
+  scenarios <- Forecast.listForecastScenariosTx Forecast.ActiveScenariosOnly tx
   pure
     ExportSnapshot
-      { accounts = accs
+      { settings = settings'
+      , accounts = accs
       , categoryGroups = groups
       , categories = cats
       , assignments = assigns

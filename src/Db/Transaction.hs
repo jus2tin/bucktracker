@@ -60,6 +60,7 @@ import Database.SQLite.Simple (Only (Only), query_)
 import qualified Db.Account as Account
 import qualified Db.Category as Category
 import Db.Handle (DbConn, unwrapDbConn, wrapDbConn)
+import qualified Db.Settings as Settings
 import qualified Db.Transaction.Edit as Edit
 import qualified Db.Transaction.Query as Query
 import Db.Transaction.Row (CorruptRow (..))
@@ -68,6 +69,7 @@ import Db.Tx (ReadTx, WriteTx, readTxConn, withReadTx, writeTxConn)
 import Domain.Account (Account, AccountStripItem (..), buildAccountsStrip)
 import Domain.Category (Category)
 import Domain.Error (DomainError)
+import Domain.Settings (UserSettings)
 import Domain.Transaction (Transaction, TransactionLine)
 import Domain.Types
   ( AccountId
@@ -199,7 +201,7 @@ setTransactionCleared conn = Edit.setTransactionCleared (unwrapDbConn conn)
 reconcileAccount :: DbConn -> AccountId -> IO ()
 reconcileAccount conn = Edit.reconcileAccount (unwrapDbConn conn)
 
-reconcileAccountIfMatches :: DbConn -> AccountId -> Cents -> IO (Either Cents ())
+reconcileAccountIfMatches :: DbConn -> AccountId -> Cents -> IO (Either DomainError (Either Cents ()))
 reconcileAccountIfMatches conn = Edit.reconcileAccountIfMatches (unwrapDbConn conn)
 
 deleteTransaction :: DbConn -> TransactionId -> IO (Either DomainError ())
@@ -216,17 +218,20 @@ updateTransfer
   :: DbConn -> TransactionId -> (AccountId, AccountId) -> Day -> Cents -> IO (Either DomainError (Maybe (Transaction, Transaction)))
 updateTransfer conn = Edit.updateTransfer (unwrapDbConn conn)
 
--- | 'Api.Accounts''s one read-snapshot (DECOUPLE-01): both lists on one
--- consistent point-in-time view of the ledger. Lives here, not in
--- "Db.Account", purely to avoid an import cycle: "Db.Transaction.Write"
+-- | 'Api.Accounts''s one read-snapshot (DECOUPLE-01): both lists, plus
+-- the user's settings (AUDIT-39 -- every caller used to fetch that one
+-- separately via its own unlocked 'Db.Settings.getUserSettings' call),
+-- all on one consistent point-in-time view of the ledger. Lives here,
+-- not in "Db.Account", purely to avoid an import cycle: "Db.Transaction.Write"
 -- already depends on "Db.Account" (for its own account-existence
 -- checks), so "Db.Account" depending back on this facade for
 -- 'listAllTransactions' would be circular.
-loadAccountsSnapshot :: DbConn -> IO ([Account], [Transaction])
+loadAccountsSnapshot :: DbConn -> IO (UserSettings, [Account], [Transaction])
 loadAccountsSnapshot conn = withReadTx (unwrapDbConn conn) $ \tx -> do
+  settings <- Settings.getUserSettingsTx tx
   accounts <- Account.listAccounts (wrapDbConn (readTxConn tx))
   txs <- listAllTransactionsTx tx
-  pure (accounts, txs)
+  pure (settings, accounts, txs)
 
 -- | 'Api.Transactions''s one read-snapshot (DECOUPLE-01): the viewed
 -- month's transactions alongside every account\/category its own
