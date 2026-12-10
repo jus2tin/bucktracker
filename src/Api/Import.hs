@@ -39,14 +39,13 @@ module Api.Import
   , MultipartVaultKey (..)
   ) where
 
-import Control.Monad (unless, when)
+import Control.Monad (when)
 import Control.Monad.Except (ExceptT, runExceptT)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans (lift)
 import Control.Exception.Safe (tryAny)
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.ByteString.Lazy.Char8 as LBS8
-import Data.Either (lefts)
 import Data.List (nub)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -73,7 +72,7 @@ import Servant.Server.Internal (DelayedIO, addBodyCheck, delayedFailFatal, withR
 import Api.Assets (AssetManifest)
 import Api.Error (domainErrorText)
 import Api.Form (hoistMaybe, parsePositiveAccountId)
-import Api.Import.Form (invalidRowsMessage, lookupAccount, lookupParam, parseIntParam, resolveCommitRow)
+import Api.Import.Form (invalidRowsMessage, lookupAccount, lookupParam, parseIntParam, resolveCommitBatch)
 import Api.Monad (AppM, askAssetManifest, askCsrfToken, localToday, withConn)
 import Api.Nudge (overspendingBannerFor)
 import Api.View.Nudge (paydayCtaIfPositive)
@@ -96,7 +95,7 @@ import Api.Middleware (CsrfToken)
 import Domain.Account (Account, buildAccountsStrip, isArchived)
 import Domain.Budget (MonthlyBudget)
 import Domain.Category (Category)
-import Domain.Id (fromListIdSet)
+import Domain.Id (fromListId, fromListIdSet)
 import Domain.Import
   ( ImportParseError (..)
   , ParsedStatement (..)
@@ -396,16 +395,17 @@ commitSteps manifest csrf hx (params, _files) = do
   rowCount <- maybe (throwError invalidSubmission) pure (lookupParam "rowCount" params >>= parseIntParam)
   targetAccount <- maybe (throwError invalidSubmission) pure (lookupAccount aid accounts)
   when (isArchived targetAccount) (throwError invalidSubmission)
-  let resolved = [resolveCommitRow targetAccount accounts categories params i | i <- [0 .. rowCount - 1]]
-      invalidRows = lefts resolved
-      inputs = [r | Right (Just r) <- resolved]
+  let accountsById = fromListId [(a.id, a) | a <- accounts]
+      categoriesById = fromListId [(c.id, c) | c <- categories]
   -- AUDIT-23: a checked-but-invalid row (an unselected category, an
   -- archived target, ...) used to be silently dropped here, so "OK: N
   -- row(s) imported" could quietly undercount what the user actually
   -- asked for. Any such row now aborts the whole commit — before
   -- 'commitImportBatch' ever runs — with a 400 naming every offending
   -- row.
-  unless (null invalidRows) (throwError (400, errorForm (Just (invalidRowsMessage invalidRows))))
+  inputs <- case resolveCommitBatch targetAccount accountsById categoriesById params rowCount of
+    Left invalidRows -> throwError (400, errorForm (Just (invalidRowsMessage invalidRows)))
+    Right inputs -> pure inputs
   result <- lift (withConn (\conn -> commitImportBatch conn targetAccount.id inputs))
   case result of
     -- AUDIT-23: commitImportBatch itself rolls back the *entire* batch

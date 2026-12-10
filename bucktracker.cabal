@@ -120,6 +120,7 @@ library
       Domain.Budget
       Domain.Calendar
       Domain.Category
+      Domain.Codec
       Domain.Error
       Domain.Export
       Domain.Goal
@@ -232,7 +233,7 @@ executable bucktracker-exe
 
 test-suite bucktracker-test
   type: exitcode-stdio-1.0
-  main-is: Spec.hs
+  main-is: Main.hs
   other-modules:
       Api.AccountsSpec
       Api.AssetsSpec
@@ -277,6 +278,7 @@ test-suite bucktracker-test
       Domain.BudgetSpec
       Domain.CalendarSpec
       Domain.CategorySpec
+      Domain.CodecSpec
       Domain.ExportSpec
       Domain.Gen
       Domain.GoalSpec
@@ -293,6 +295,7 @@ test-suite bucktracker-test
       Domain.TypesSpec
       Domain.ValidationSpec
       Infra.TraceSpec
+      Spec
       Test.Laws
       Paths_bucktracker
   hs-source-dirs:

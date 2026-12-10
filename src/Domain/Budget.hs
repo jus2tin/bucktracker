@@ -45,13 +45,12 @@ import Data.List.NonEmpty (toList)
 import Data.Map.Strict (Map)
 import Data.Maybe (fromMaybe)
 import qualified Data.Map.Strict as Map
-import qualified Data.Set as Set
 import Data.Traversable (mapAccumL)
 import Domain.Account (Account, isArchived, isOnBudget)
 import Domain.Algebra (jordanSplit)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (MoveRequiresDistinctCategories))
-import Domain.Id (IdMap, emptyIdMap, findWithDefaultId, fromListId)
+import Domain.Id (IdMap, emptyIdMap, findWithDefaultId, fromListId, fromListIdSet, memberIdSet)
 import Domain.Settings
   ( CategoryRolloverPolicy (..)
   , OverspendPolicy (CarryCategoryDebt, StrictRtaReset)
@@ -426,8 +425,8 @@ savingsGroupParity :: [Account] -> [Transaction] -> CategoryGroupId -> [Category
 savingsGroupParity accounts txs groupId categories mb = (accountsTotal, categoriesTotal, delta)
   where
     accountsTotal = mconcat [accountBalance a.id txs | a <- accounts, a.accountType == Savings, not (isArchived a)]
-    groupCategoryIds = Set.fromList [c.id | c <- categories, c.groupId == groupId, not (isArchivedCategory c)]
-    categoriesTotal = mconcat [available cm | cm <- mb.categoryMonths, Set.member cm.categoryId groupCategoryIds]
+    groupCategoryIds = fromListIdSet [c.id | c <- categories, c.groupId == groupId, not (isArchivedCategory c)]
+    categoriesTotal = mconcat [available cm | cm <- mb.categoryMonths, memberIdSet cm.categoryId groupCategoryIds]
     delta = accountsTotal <> negateCents categoriesTotal
 
 -- | One month's rollover-folded budget state: every tracked category's
@@ -536,7 +535,7 @@ rolloverMonthsWithDeltas
   -> [Account] -> [CategoryId] -> [YearMonth] -> [Assignment] -> [Transaction] -> [(MonthlyBudget, Map.Map CategoryId Cents)]
 rolloverMonthsWithDeltas policyFor accounts categoryIds months assignments txs = snd (mapAccumL stepRollover initialCarry months)
   where
-    onBudgetIds = Set.fromList [a.id | a <- accounts, isOnBudget a]
+    onBudgetIds = fromListIdSet [a.id | a <- accounts, isOnBudget a]
     cardPayCats = creditCardPaymentCategories accounts
     cardLedger = buildCreditCardLedger cardPayCats txs
 
@@ -558,7 +557,7 @@ rolloverMonthsWithDeltas policyFor accounts categoryIds months assignments txs =
     buckets = foldl' bucketTx (LedgerBuckets Map.empty Map.empty) txs
 
     bucketTx acc@(LedgerBuckets spending inflow) tx
-      | not (Set.member tx.accountId onBudgetIds) = acc
+      | not (memberIdSet tx.accountId onBudgetIds) = acc
       | otherwise = case tx.categorization of
           Categorized ls ->
             LedgerBuckets
@@ -723,10 +722,10 @@ data CoverOverspentPlan = CoverOverspentPlan
 coverOverspentPlan :: [Category] -> MonthlyBudget -> CoverOverspentPlan
 coverOverspentPlan categories mb = snd (foldl' step (startingRta, CoverOverspentPlan Map.empty zeroCents) overspent)
   where
-    activeIds = Set.fromList [c.id | c <- categories, not (isArchivedCategory c)]
+    activeIds = fromListIdSet [c.id | c <- categories, not (isArchivedCategory c)]
     overspent =
       sortOn (.categoryId)
-        [cm | cm <- mb.categoryMonths, Set.member cm.categoryId activeIds, available cm < zeroCents]
+        [cm | cm <- mb.categoryMonths, memberIdSet cm.categoryId activeIds, available cm < zeroCents]
     startingRta = max zeroCents mb.readyToAssign
     step (remainingRta, plan) cm
       | covered > zeroCents =

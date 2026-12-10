@@ -40,7 +40,7 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
-import Api.Form (ensure, hoistEither, hoistMaybe, parsePositiveCategoryGroupId, parsePositiveCategoryId)
+import Api.Form (ensure, hoistEither, hoistMaybe, parsePositiveCategoryGroupId, parsePositiveCategoryId, parseSurplusPolicyFields)
 import Api.Monad (AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
 import Domain.Money (centsToEuroText, parsePositiveEuros, parseSignedEuros)
 import Api.View.Budget (BudgetPageView (..), budgetContent)
@@ -65,14 +65,13 @@ import Domain.Budget
   , savingsGroupParity
   )
 import Domain.Category (ReorderDirection (MoveDown, MoveUp), isArchivedCategory, isArchivedGroup)
-import Domain.Goal (GoalKind (TargetByMonth), fundUnderfundedGoals, goalKindFromText, mkCategoryGoal)
+import Domain.Goal (CategoryGoal, GoalKind (TargetByMonth), fundUnderfundedGoals, goalKindFromText, mkCategoryGoal)
 import Domain.Parse (parseStrictInt)
 import Domain.Recurring (FundMode (FundAll))
 import Domain.Settings
   ( OverspendPolicy
   , SurplusPolicy
   , UserSettings (..)
-  , mkSurplusPolicy
   , overspendPolicyFromText
   )
 import Domain.Types (CategoryGroupId, CategoryId, PositiveCents, YearMonth, dayToYearMonth, mkPositiveCents, negateCents, zeroCents)
@@ -408,13 +407,7 @@ parseOverspendOverride t = maybe (Left "Invalid overspend policy.") (Right . Jus
 -- cap at all.
 parseSurplusOverride :: Text -> Text -> Either Text (Maybe SurplusPolicy)
 parseSurplusOverride "" _ = Right Nothing
-parseSurplusOverride tag capRaw = do
-  mCap <- case (tag, Text.strip capRaw) of
-    ("cap_carry_at", "") -> Right Nothing
-    ("cap_carry_at", raw) -> Just <$> maybe (Left "Invalid surplus cap amount.") Right (parseSignedEuros raw)
-    (_, _) -> Right Nothing
-  policy <- first domainErrorText (mkSurplusPolicy tag mCap)
-  Right (Just policy)
+parseSurplusOverride tag capRaw = Just <$> parseSurplusPolicyFields tag capRaw
 
 -- | Sets or clears a category's own Step SET-2 rollover policy override
 -- (@\/budget\/categories\/:id\/policy@, 'Api.View.Budget.categoryPolicyToggle')
@@ -459,26 +452,36 @@ parseOptionalBoundedField lo hi errMsg mt = case Text.strip <$> mt of
 -- values — 'mkCategoryGoal' rejects *any* year\/month on those two
 -- kinds, which used to turn an ordinary kind switch into a spurious
 -- @InvalidGoalTargetMonth@ error.
+-- | The pure parse half of 'categoryGoalHandler' (AUDIT-38): @Right
+-- Nothing@ clears any existing goal outright (blank @formGoalKind@),
+-- @Right (Just goal)@ is a sealed, ready-to-write 'Domain.Goal.CategoryGoal'
+-- — kept pure and total, so it is unit-testable without
+-- 'Api.Monad.ConnM' (CLAUDE.md "Pure extractions").
+parseCategoryGoalForm :: CategoryGoalForm -> Either Text (Maybe CategoryGoal)
+parseCategoryGoalForm form = case Text.strip form.formGoalKind of
+  "" -> Right Nothing
+  kindText -> do
+    kind <- maybe (Left "Invalid goal kind.") Right (goalKindFromText kindText)
+    amt <- maybe (Left "Invalid amount.") Right (parsePositiveEuros form.formGoalTarget)
+    (mYear, mMonth) <- case kind of
+      TargetByMonth -> do
+        y <- parseOptionalBoundedField 1900 2200 "Target year must be between 1900 and 2200." form.formGoalYear
+        m <- parseOptionalBoundedField 1 12 "Target month must be between 1 and 12." form.formGoalMonth
+        pure (y, m)
+      _ -> pure (Nothing, Nothing)
+    Just <$> first domainErrorText (mkCategoryGoal kind amt mYear mMonth)
+
 categoryGoalHandler :: Maybe Text -> CategoryId -> CategoryGoalForm -> AppM (Html ())
 categoryGoalHandler hx cid form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
-  runConnMutation (renderOutcome hx ym) $
-    case Text.strip form.formGoalKind of
-      "" -> do
-        db (`Db.deleteCategoryGoal` cid)
-        pure Nothing
-      kindText -> do
-        kind <- hoistMaybe "Invalid goal kind." (goalKindFromText kindText)
-        amt <- hoistMaybe "Invalid amount." (parsePositiveEuros form.formGoalTarget)
-        (mYear, mMonth) <- case kind of
-          TargetByMonth -> do
-            y <- hoistEither (parseOptionalBoundedField 1900 2200 "Target year must be between 1900 and 2200." form.formGoalYear)
-            m <- hoistEither (parseOptionalBoundedField 1 12 "Target month must be between 1 and 12." form.formGoalMonth)
-            pure (y, m)
-          _ -> pure (Nothing, Nothing)
-        goal <- hoistEither (first domainErrorText (mkCategoryGoal kind amt mYear mMonth))
+  runConnMutation (renderOutcome hx ym) $ do
+    mGoal <- hoistEither (parseCategoryGoalForm form)
+    case mGoal of
+      Nothing -> db (`Db.deleteCategoryGoal` cid)
+      Just goal -> do
         _ <- dbE domainErrorText (\conn -> Db.setCategoryGoal conn cid goal)
-        pure Nothing
+        pure ()
+    pure Nothing
 
 -- | @Just "overwrite"@ -> 'OverwriteAllActive', anything else
 -- (including 'Nothing') -> 'FillEmptyOnly' — see 'CopyPreviousForm'.

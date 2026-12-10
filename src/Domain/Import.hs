@@ -24,19 +24,30 @@ module Domain.Import
   , abnTabHash
   , csvRowHash
   , ynabRowHash
+
+    -- * Pure duplicate classification (AUDIT-38, moved out of Db.Import)
+  , classifyImportedRows
+
+    -- * Commit-batch vocabulary (AUDIT-38, moved out of Db.Import)
+  , CommitAction (..)
+  , CommitRowInput (..)
   ) where
 
 import qualified Crypto.Hash.SHA256 as SHA256
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Base16 as Base16
 import Data.Char (isDigit)
-import Data.Maybe (fromMaybe)
+import Data.List (sortOn)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe, listToMaybe, maybeToList)
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
-import Data.Time (Day)
+import Data.Time (Day, addDays)
 import Domain.Account (normalizeIban)
-import Domain.Types (Cents, ImportHash (..), TransactionId, centsValue)
+import Domain.Transaction (Transaction, transactionAmount)
+import Domain.Types (AccountId, CategoryId, Cents, ImportHash (..), TransactionId, centsValue)
 
 -- | Which bank-statement format a @POST \/import\/preview@ upload
 -- turned out to be — auto-detected in "Api.Import" by sniffing the
@@ -247,3 +258,112 @@ ynabRowHash accountRef bookingDate amountCents payee memo ordinal =
     , canonicalWhitespace memo
     , Text.pack (show ordinal)
     ]
+
+-- * Duplicate classification (AUDIT-38: moved out of @Db.Import@ —
+-- this was always pure, just stranded next to the 'IO' it has no
+-- actual dependency on; "Api.Import.Form"\/@test\/Domain\/ImportSpec.hs@
+-- can now both use it directly without ever touching @Db.*@).
+
+-- | Classifies every parsed row against the target account's existing
+-- transactions:
+--
+-- * 'ExactDuplicate' — some existing row on this account already
+--   carries exactly this 'ImportHash' (the @UNIQUE (account_id,
+--   import_hash)@ index would reject a second insert of it anyway;
+--   classifying it here lets the Import Preview UI show it
+--   collapsed\/skipped *before* ever attempting that insert).
+-- * 'PossibleDuplicate' — no hash match, but some existing row has the
+--   exact same signed amount within +/- 2 days (§2.3's cross-format\/
+--   manual-entry soft match) — the UI defaults this to unchecked
+--   (skip) rather than silently importing a probable re-entry.
+-- * 'NewEntry' — neither of the above.
+classifyImportedRows :: [Transaction] -> [ImportedRow] -> [(ImportedRow, DuplicateStatus)]
+classifyImportedRows existing = map (classifyOne (buildDupIndex existing))
+
+-- | Every existing transaction's 'ImportHash' and @(date, amount)@,
+-- indexed once per 'classifyImportedRows' call (MOD-2) instead of the
+-- @O(existing × rows)@ pair of linear scans ('any'\/'listToMaybe' over
+-- the whole @existing@ list, once per imported row) this replaces:
+-- @O((existing + rows) log existing)@ overall, each imported row now
+-- a handful of 'Set.member'\/'Map.lookup' probes instead of a full
+-- scan.
+data DupIndex = DupIndex
+  { diHashes      :: Set.Set ImportHash
+  , diByDayAmount :: Map.Map (Day, Cents) [(TransactionId, Day, Text)]
+  }
+
+buildDupIndex :: [Transaction] -> DupIndex
+buildDupIndex txs =
+  DupIndex
+    { diHashes = Set.fromList [h | tx <- txs, h <- maybeToList tx.importHash]
+    , diByDayAmount =
+        Map.fromListWith
+          (flip (++))
+          [((tx.date, transactionAmount tx), [(tx.id, tx.date, tx.payee)]) | tx <- txs]
+    }
+
+classifyOne :: DupIndex -> ImportedRow -> (ImportedRow, DuplicateStatus)
+classifyOne index row
+  | Set.member row.importHash index.diHashes = (row, ExactDuplicate)
+  | otherwise = case possibleMatch index row of
+      Just (tid, day, payee) -> (row, PossibleDuplicate tid day payee)
+      Nothing -> (row, NewEntry)
+
+-- | §4.2's internal-transfer dedup rule folds naturally into this
+-- same amount-\/date-based soft match: once Checking's import creates
+-- *both* legs of a transfer (hashing only Checking's own leg),
+-- Savings' still-unhashed @+€300@ leg is already sitting in
+-- @transactions@ — so when Savings' own statement is imported later,
+-- its matching @+€300@ row is classified 'PossibleDuplicate' against
+-- that exact leg, carrying its 'TransactionId'. "Api.Import"'s commit
+-- step uses that id to attach the new hash to the *existing* leg
+-- ('Db.Transaction.attachImportHash') instead of inserting a second
+-- transfer pair, rather than this module needing a second,
+-- transfer-specific lookup. Probes every day in the +\/- 2 day window
+-- at @row@'s own amount (five 'Map.lookup's, same window the original
+-- per-row scan checked), then — since each day's own bucket is already
+-- in ascending-'TransactionId' order ('buildDupIndex''s 'flip (++)')
+-- and a 'Data.List.sortOn' is stable — sorts the merged candidates by
+-- date so the earliest-dated match wins, exactly matching what a
+-- single linear scan over the already date\/id-ordered @existing@ list
+-- would have returned first.
+possibleMatch :: DupIndex -> ImportedRow -> Maybe (TransactionId, Day, Text)
+possibleMatch index row =
+  listToMaybe
+    ( sortOn
+        (\(_, day, _) -> day)
+        ( concat
+            [ Map.findWithDefault [] (addDays offset row.bookingDate, row.amount) index.diByDayAmount
+            | offset <- [-2 .. 2]
+            ]
+        )
+    )
+
+-- * Commit-batch vocabulary (AUDIT-38: moved out of @Db.Import@ — pure
+-- data, no reason to live next to the 'IO' that writes it).
+
+-- | What a checked, validated row is about to become — "Api.Import"
+-- has already resolved the posted @action@ string into one of these,
+-- checking the target category\/account actually exists and isn't
+-- archived, before this ever reaches the database.
+data CommitAction
+  = CommitInflow
+  | CommitCategory CategoryId
+  | -- | The transfer's *other* account, and — when this row matched an
+    -- existing, still-unhashed leg during classification
+    -- ('PossibleDuplicate') — that leg's id, to attach to instead of
+    -- inserting a fresh pair (§4.2's internal-transfer dedup rule).
+    CommitTransfer AccountId (Maybe TransactionId)
+  deriving stock (Eq, Show)
+
+-- | One row "Api.Import" has already validated and is ready to write:
+-- a non-empty payee, a non-zero amount, and an action whose target
+-- (category\/account) is confirmed to exist and be active.
+data CommitRowInput = CommitRowInput
+  { criDay      :: Day
+  , criAmount   :: Cents
+  , criPayee    :: Text
+  , criHash     :: ImportHash
+  , criAction   :: CommitAction
+  , criSaveRule :: Bool -- ^ Track G Step G-2's per-row "Save rule for payee" checkbox.
+  } deriving stock (Eq, Show)

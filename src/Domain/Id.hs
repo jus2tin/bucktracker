@@ -20,6 +20,7 @@ module Domain.Id
 
     -- * Int-keyed id maps/sets
   , IdKey (..)
+  , mkPositiveId
   , IdMap
   , emptyIdMap
   , insertId
@@ -73,41 +74,76 @@ newtype PayeeRuleId = PayeeRuleId Int64
   deriving stock (Eq, Ord, Show)
 
 -- | Converts one of the id newtypes above to the plain 'Int' an
--- 'IdMap'\/'IdSet' actually keys on. Not exported with its constructor
+-- 'IdMap'\/'IdSet' actually keys on (@idKeyInt@), or round-trips it
+-- through its underlying 'Int64' (@idKeyInt64@\/@unsafeIdFromInt64@,
+-- AUDIT-38: the pair 'mkPositiveId' and "Api.Form"'s @AsPositiveId@
+-- @deriving via@ instance need). Not exported with its constructor
 -- visible to anything outside this module: every instance here simply
--- unwraps the 'Int64' already inside the id, so there is nothing to
+-- (un)wraps the 'Int64' already inside the id, so there is nothing to
 -- validate and nothing another module could get wrong by handing it a
 -- different id type (the functional-dependency-free class still keeps
 -- every instance total and @O(1)@).
 class IdKey a where
   idKeyInt :: a -> Int
+  idKeyInt64 :: a -> Int64
+  unsafeIdFromInt64 :: Int64 -> a
 
 instance IdKey AccountId where
   idKeyInt (AccountId i) = fromIntegral i
+  idKeyInt64 (AccountId i) = i
+  unsafeIdFromInt64 = AccountId
 
 instance IdKey CategoryGroupId where
   idKeyInt (CategoryGroupId i) = fromIntegral i
+  idKeyInt64 (CategoryGroupId i) = i
+  unsafeIdFromInt64 = CategoryGroupId
 
 instance IdKey CategoryId where
   idKeyInt (CategoryId i) = fromIntegral i
+  idKeyInt64 (CategoryId i) = i
+  unsafeIdFromInt64 = CategoryId
 
 instance IdKey TransactionId where
   idKeyInt (TransactionId i) = fromIntegral i
+  idKeyInt64 (TransactionId i) = i
+  unsafeIdFromInt64 = TransactionId
 
 instance IdKey TransferId where
   idKeyInt (TransferId i) = fromIntegral i
+  idKeyInt64 (TransferId i) = i
+  unsafeIdFromInt64 = TransferId
 
 instance IdKey RecurringRuleId where
   idKeyInt (RecurringRuleId i) = fromIntegral i
+  idKeyInt64 (RecurringRuleId i) = i
+  unsafeIdFromInt64 = RecurringRuleId
 
 instance IdKey ScenarioId where
   idKeyInt (ScenarioId i) = fromIntegral i
+  idKeyInt64 (ScenarioId i) = i
+  unsafeIdFromInt64 = ScenarioId
 
 instance IdKey ForecastEventId where
   idKeyInt (ForecastEventId i) = fromIntegral i
+  idKeyInt64 (ForecastEventId i) = i
+  unsafeIdFromInt64 = ForecastEventId
 
 instance IdKey PayeeRuleId where
   idKeyInt (PayeeRuleId i) = fromIntegral i
+  idKeyInt64 (PayeeRuleId i) = i
+  unsafeIdFromInt64 = PayeeRuleId
+
+-- | 'Just' @id@ for any @n >= 1@, 'Nothing' for @n <= 0@ — the one
+-- place a raw 'Int64' (already parsed, e.g. by
+-- 'Domain.Parse.parseStrictInt64') becomes a strictly positive id of
+-- any 'IdKey' type (AUDIT-38): every entity id is a positive,
+-- auto-generated database key, so @0@\/a negative value is never a
+-- legitimate one to carry further, only to reject here instead of
+-- letting it reach a handler's own lookup.
+mkPositiveId :: IdKey a => Int64 -> Maybe a
+mkPositiveId n
+  | n >= 1 = Just (unsafeIdFromInt64 n)
+  | otherwise = Nothing
 
 -- | An 'Data.IntMap.Strict.IntMap' keyed by one of the id newtypes
 -- above instead of a bare 'Int' — every per-id accumulator in

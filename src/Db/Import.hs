@@ -16,13 +16,8 @@ module Db.Import
 import Control.Monad (foldM, unless, when)
 import Control.Monad.Except (ExceptT (ExceptT), throwError)
 import Control.Monad.IO.Class (liftIO)
-import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty ((:|)))
-import qualified Data.Map.Strict as Map
-import Data.Maybe (listToMaybe, maybeToList)
 import qualified Data.Set as Set
-import Data.Text (Text)
-import Data.Time (Day, addDays)
 import Database.SQLite.Simple (Connection, Only (Only), query)
 import qualified Db.Account as Account
 import Db.Category (listCategories)
@@ -34,16 +29,14 @@ import Domain.Account (Account, isOnBudget)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (ArchivedCategory, CategorizedTransactionRequiresOnBudgetAccount))
 import Domain.Id (IdSet, fromListIdSet, memberIdSet)
-import Domain.Import (DuplicateStatus (..), ImportedRow (..))
+import Domain.Import (CommitAction (..), CommitRowInput (..), DuplicateStatus (..), ImportedRow (..), classifyImportedRows)
 import Domain.Import.Rules (PayeeRule, PayeeRuleAction (ActionCategory, ActionInflow, ActionTransfer))
-import Domain.Transaction (Transaction, TransactionLine (TransactionLine), transactionAmount)
+import Domain.Transaction (Transaction, TransactionLine (TransactionLine))
 import Infra.Trace (withSpanIO)
 import Domain.Types
   ( AccountId
   , CategoryId
-  , Cents
   , ImportHash
-  , TransactionId
   , TransactionStatus (Cleared)
   , negateCents
   , zeroCents
@@ -80,67 +73,7 @@ classifyDuplicates dbConn aid rows = withReadTx (unwrapDbConn dbConn) (\tx -> cl
 classifyDuplicatesTx :: ReadTx -> AccountId -> [ImportedRow] -> IO [(ImportedRow, DuplicateStatus)]
 classifyDuplicatesTx tx aid rows = do
   existing <- Transaction.listTransactionsForAccountTx tx aid
-  let index = buildDupIndex existing
-  pure (map (classifyOne index) rows)
-
--- | Every existing transaction's 'ImportHash' and @(date, amount)@,
--- indexed once per 'classifyDuplicates' call (MOD-2) instead of the
--- @O(existing × rows)@ pair of linear scans ('any'\/'listToMaybe' over
--- the whole @existing@ list, once per imported row) this replaces:
--- @O((existing + rows) log existing)@ overall, each imported row now
--- a handful of 'Set.member'\/'Map.lookup' probes instead of a full
--- scan.
-data DupIndex = DupIndex
-  { diHashes      :: Set.Set ImportHash
-  , diByDayAmount :: Map.Map (Day, Cents) [(TransactionId, Day, Text)]
-  }
-
-buildDupIndex :: [Transaction] -> DupIndex
-buildDupIndex txs =
-  DupIndex
-    { diHashes = Set.fromList [h | tx <- txs, h <- maybeToList tx.importHash]
-    , diByDayAmount =
-        Map.fromListWith
-          (flip (++))
-          [((tx.date, transactionAmount tx), [(tx.id, tx.date, tx.payee)]) | tx <- txs]
-    }
-
-classifyOne :: DupIndex -> ImportedRow -> (ImportedRow, DuplicateStatus)
-classifyOne index row
-  | Set.member row.importHash (diHashes index) = (row, ExactDuplicate)
-  | otherwise = case possibleMatch index row of
-      Just (tid, day, payee) -> (row, PossibleDuplicate tid day payee)
-      Nothing -> (row, NewEntry)
-
--- | §4.2's internal-transfer dedup rule folds naturally into this
--- same amount-\/date-based soft match: once Checking's import creates
--- *both* legs of a transfer (hashing only Checking's own leg),
--- Savings' still-unhashed @+€300@ leg is already sitting in
--- @transactions@ — so when Savings' own statement is imported later,
--- its matching @+€300@ row is classified 'PossibleDuplicate' against
--- that exact leg, carrying its 'TransactionId'. "Api.Import"'s commit
--- step uses that id to attach the new hash to the *existing* leg
--- ('Db.Transaction.attachImportHash') instead of inserting a second
--- transfer pair, rather than this module needing a second,
--- transfer-specific lookup. Probes every day in the +\/- 2 day window
--- at @row@'s own amount (five 'Map.lookup's, same window the original
--- per-row scan checked), then — since each day's own bucket is already
--- in ascending-'TransactionId' order ('buildDupIndex''s 'flip (++)')
--- and a 'Data.List.sortOn' is stable — sorts the merged candidates by
--- date so the earliest-dated match wins, exactly matching what a
--- single linear scan over the already date\/id-ordered @existing@ list
--- would have returned first.
-possibleMatch :: DupIndex -> ImportedRow -> Maybe (TransactionId, Day, Text)
-possibleMatch index row =
-  listToMaybe
-    ( sortOn
-        (\(_, day, _) -> day)
-        ( concat
-            [ Map.findWithDefault [] (addDays offset row.bookingDate, row.amount) (diByDayAmount index)
-            | offset <- [-2 .. 2]
-            ]
-        )
-    )
+  pure (classifyImportedRows existing rows)
 
 -- | @GET \/import@'s own read: just the account list, for the "target
 -- account" picker (DECOUPLE-01).
@@ -180,32 +113,11 @@ preparePreview dbConn aid rows = withReadTx (unwrapDbConn dbConn) $ \tx -> do
   pure (categories, rules, classified)
 
 -- * Committing a batch (AUDIT-10)
-
--- | What a checked, validated row is about to become — "Api.Import"
--- has already resolved the posted @action@ string into one of these,
--- checking the target category\/account actually exists and isn't
--- archived, before this ever reaches the database.
-data CommitAction
-  = CommitInflow
-  | CommitCategory CategoryId
-  | -- | The transfer's *other* account, and — when this row matched an
-    -- existing, still-unhashed leg during classification
-    -- ('PossibleDuplicate') — that leg's id, to attach to instead of
-    -- inserting a fresh pair (§4.2's internal-transfer dedup rule).
-    CommitTransfer AccountId (Maybe TransactionId)
-  deriving stock (Eq, Show)
-
--- | One row "Api.Import" has already validated and is ready to write:
--- a non-empty payee, a non-zero amount, and an action whose target
--- (category\/account) is confirmed to exist and be active.
-data CommitRowInput = CommitRowInput
-  { criDay      :: Day
-  , criAmount   :: Cents
-  , criPayee    :: Text
-  , criHash     :: ImportHash
-  , criAction   :: CommitAction
-  , criSaveRule :: Bool -- ^ Track G Step G-2's per-row "Save rule for payee" checkbox.
-  } deriving stock (Eq, Show)
+--
+-- 'CommitAction'\/'CommitRowInput' themselves now live in
+-- "Domain.Import" (AUDIT-38: pure data, no reason to be defined next to
+-- the 'IO' that writes them) — re-exported from here unchanged, so
+-- "Api.Import"'s own import of them doesn't have to move.
 
 -- | The whole @POST \/import\/commit@ batch, in one 'Db.Tx.withWriteTxE'
 -- (AUDIT-10) — not one transaction per row, so a mid-batch failure
@@ -293,32 +205,32 @@ commitOneRow
   -> CommitRowInput
   -> ExceptT DomainError IO (Int, Set.Set ImportHash)
 commitOneRow tx targetAcc activeCategoryIds (imported, hashes) row
-  | Set.member (criHash row) hashes = pure (imported, hashes)
+  | Set.member row.criHash hashes = pure (imported, hashes)
   | otherwise = do
-      result <- case criAction row of
+      result <- case row.criAction of
         CommitInflow -> do
           _ <-
             liftIO
               ( Transaction.insertInflowRowsTx
-                  tx targetAcc.id (criDay row) (criPayee row) Cleared (criAmount row) (Just (criHash row))
+                  tx targetAcc.id row.criDay row.criPayee Cleared row.criAmount (Just row.criHash)
               )
-          pure (imported + 1, Set.insert (criHash row) hashes)
+          pure (imported + 1, Set.insert row.criHash hashes)
         CommitCategory cid -> do
           unless (isOnBudget targetAcc) (throwError CategorizedTransactionRequiresOnBudgetAccount)
           unless (memberIdSet cid activeCategoryIds) (throwError ArchivedCategory)
           _ <-
             liftIO
               ( Transaction.insertSpendingRowsTx
-                  tx targetAcc.id (criDay row) (criPayee row) Cleared (TransactionLine cid (criAmount row) :| [])
-                  (Just (criHash row))
+                  tx targetAcc.id row.criDay row.criPayee Cleared (TransactionLine cid row.criAmount :| [])
+                  (Just row.criHash)
               )
-          pure (imported + 1, Set.insert (criHash row) hashes)
+          pure (imported + 1, Set.insert row.criHash hashes)
         CommitTransfer _otherAccountId (Just existingLegId) -> do
           changed <-
-            liftIO (Transaction.attachImportHash (wrapDbConn (writeTxConn tx)) targetAcc.id existingLegId (criHash row))
+            liftIO (Transaction.attachImportHash (wrapDbConn (writeTxConn tx)) targetAcc.id existingLegId row.criHash)
           pure
             ( if changed then imported + 1 else imported
-            , if changed then Set.insert (criHash row) hashes else hashes
+            , if changed then Set.insert row.criHash hashes else hashes
             )
         CommitTransfer otherAccountId Nothing ->
           -- Direction, and which leg gets the hash, both follow the
@@ -331,15 +243,15 @@ commitOneRow tx targetAcc activeCategoryIds (imported, hashes) row
           -- varies per row and was never covered by the one,
           -- whole-batch @targetAccountId@ check.
           let (fromAccountId, toAccountId, transferAmount, legHashes)
-                | criAmount row < zeroCents =
-                    (targetAcc.id, otherAccountId, negateCents (criAmount row), (Just (criHash row), Nothing))
-                | otherwise = (otherAccountId, targetAcc.id, criAmount row, (Nothing, Just (criHash row)))
+                | row.criAmount < zeroCents =
+                    (targetAcc.id, otherAccountId, negateCents row.criAmount, (Just row.criHash, Nothing))
+                | otherwise = (otherAccountId, targetAcc.id, row.criAmount, (Nothing, Just row.criHash))
           in do
                _ <-
                  ExceptT
                    ( Transaction.insertTransferWithHashesInTx
-                       (wrapDbConn (writeTxConn tx)) (fromAccountId, toAccountId) (criDay row) Cleared transferAmount legHashes
+                       (wrapDbConn (writeTxConn tx)) (fromAccountId, toAccountId) row.criDay Cleared transferAmount legHashes
                    )
-               pure (imported + 1, Set.insert (criHash row) hashes)
-      when (criSaveRule row) (liftIO (PayeeRule.upsertPayeeRuleForPayeeTx (writeTxConn tx) (criPayee row) (commitActionToRuleAction (criAction row))))
+               pure (imported + 1, Set.insert row.criHash hashes)
+      when row.criSaveRule (liftIO (PayeeRule.upsertPayeeRuleForPayeeTx (writeTxConn tx) row.criPayee (commitActionToRuleAction row.criAction)))
       pure result

@@ -12,6 +12,7 @@ module Api.Form
   , ensure
 
     -- * Positive-id form-field parsers
+  , parsePositiveId
   , parsePositiveAccountId
   , parsePositiveCategoryId
   , parsePositiveCategoryGroupId
@@ -19,25 +20,35 @@ module Api.Form
   , parsePositiveRecurringRuleId
   , parsePositiveScenarioId
   , parsePositivePayeeRuleId
+
+    -- * Shared surplus-policy field parse (Api.Settings/Api.Budget)
+  , parseSurplusPolicyFields
   ) where
 
 import Control.Monad (unless)
 import Control.Monad.Except (MonadError, throwError)
-import Data.Int (Int64)
+import Data.Bifunctor (first)
 import Data.Text (Text)
+import qualified Data.Text as Text
 import Web.HttpApiData (FromHttpApiData (parseUrlPiece), ToHttpApiData (toUrlPiece))
 
+import Api.Error (domainErrorText)
+import Domain.Codec (AsPositiveId (..), AsTextEnum (..), TextEnum (textEnumToText), textEnumFromText)
+import Domain.Id (AccountId, CategoryGroupId, CategoryId, ForecastEventId, IdKey (idKeyInt64), PayeeRuleId, RecurringRuleId, ScenarioId, TransactionId, TransferId, mkPositiveId)
+import Domain.Money (parseSignedEuros)
 import Domain.Parse (parseStrictInt64)
 import Domain.Settings
   ( AccentPalette
   , DefaultLanding
   , NumberLocale
+  , SurplusPolicy
   , ThemeMode
   , UiDensity
   , accentPaletteFromText
   , accentPaletteToText
   , defaultLandingFromText
   , defaultLandingToText
+  , mkSurplusPolicy
   , numberLocaleFromText
   , numberLocaleToText
   , themeModeFromText
@@ -45,19 +56,7 @@ import Domain.Settings
   , uiDensityFromText
   , uiDensityToText
   )
-import Domain.Types
-  ( AccountId (AccountId)
-  , CategoryGroupId (CategoryGroupId)
-  , CategoryId (CategoryId)
-  , ForecastEventId (ForecastEventId)
-  , PayeeRuleId (PayeeRuleId)
-  , RecurringRuleId (RecurringRuleId)
-  , ScenarioId (ScenarioId)
-  , TransactionId (TransactionId)
-  , YearMonth
-  , parseYearMonth
-  , yearMonthToText
-  )
+import Domain.Types (YearMonth, parseYearMonth, yearMonthToText)
 
 -- | Lifts a 'Maybe', failing with @e@ on 'Nothing' — the generic
 -- equivalent of @maybe (throwError e) pure@, for "parse this form
@@ -83,68 +82,72 @@ ensure e cond = unless cond (throwError e)
 
 -- * 'Web.HttpApiData' instances for Domain ids and 'YearMonth'.
 --
--- Every id instance accepts the *full* 'Data.Int.Int64' range
--- (AUDIT-20's bounded parser, instead of 'Data.Text.Read.decimal'
--- silently wrapping an overlong digit string): these ids are opaque
--- database keys with no further invariant of their own, so narrowing
--- the range here would only reject values a @Capture \"id\" Int64@
--- used to accept just fine — the handler's own lookup (not this parse)
--- is what decides "not found". In practice this always means a
--- non-negative decimal id, never a signed one: 'parseInt64Piece' passes
--- @minBound@ as its lower bound purely so the whole 'Data.Int.Int64'
--- range reads as accepted at a glance, but 'Domain.Parse.parseBoundedInteger'
--- itself only ever decodes plain, sign-free decimal digits
--- ('Data.Text.Read.decimal' never consumes a leading @"-"@) — so a
--- negative route segment is already rejected by the parser itself,
--- long before that lower bound would ever matter.
+-- Every id instance rejects @<= 0@ (AUDIT-38, via 'AsPositiveId' —
+-- previously accepted the full 'Data.Int.Int64' range including @0@
+-- and let the handler's own lookup fail "not found" instead; an id is
+-- never legitimately non-positive, so there's no reason to let one
+-- past the parse at all): one generic 'FromHttpApiData'\/'ToHttpApiData'
+-- pair for @AsPositiveId id@ below, @deriving via@ for each of the 9
+-- concrete id types (including 'TransferId', previously missing this
+-- instance entirely).
 
-instance FromHttpApiData AccountId where
-  parseUrlPiece = fmap AccountId . parseInt64Piece
+instance IdKey id => FromHttpApiData (AsPositiveId id) where
+  parseUrlPiece = fmap AsPositiveId . parsePositiveIdPiece
 
-instance ToHttpApiData AccountId where
-  toUrlPiece (AccountId i) = toUrlPiece i
+instance IdKey id => ToHttpApiData (AsPositiveId id) where
+  toUrlPiece (AsPositiveId i) = toUrlPiece (idKeyInt64 i)
 
-instance FromHttpApiData CategoryGroupId where
-  parseUrlPiece = fmap CategoryGroupId . parseInt64Piece
+-- | Shared by every id instance above: accepts the full
+-- 'Data.Int.Int64' range at the decimal-parse step (AUDIT-20's bounded
+-- parser), then 'Domain.Id.mkPositiveId' rejects @<= 0@ — in practice
+-- this always means a non-negative decimal id, never a signed one:
+-- 'Domain.Parse.parseStrictInt64' itself only ever decodes plain,
+-- sign-free decimal digits ('Data.Text.Read.decimal' never consumes a
+-- leading @"-"@), so a negative route segment is already rejected by
+-- the parser itself, long before 'mkPositiveId''s own bound matters.
+parsePositiveIdPiece :: IdKey id => Text -> Either Text id
+parsePositiveIdPiece t = maybe (Left "invalid id") Right (parseStrictInt64 minBound maxBound t >>= mkPositiveId)
 
-instance ToHttpApiData CategoryGroupId where
-  toUrlPiece (CategoryGroupId i) = toUrlPiece i
+deriving via AsPositiveId AccountId instance FromHttpApiData AccountId
+deriving via AsPositiveId AccountId instance ToHttpApiData AccountId
 
-instance FromHttpApiData CategoryId where
-  parseUrlPiece = fmap CategoryId . parseInt64Piece
+deriving via AsPositiveId CategoryGroupId instance FromHttpApiData CategoryGroupId
+deriving via AsPositiveId CategoryGroupId instance ToHttpApiData CategoryGroupId
 
-instance ToHttpApiData CategoryId where
-  toUrlPiece (CategoryId i) = toUrlPiece i
+deriving via AsPositiveId CategoryId instance FromHttpApiData CategoryId
+deriving via AsPositiveId CategoryId instance ToHttpApiData CategoryId
 
-instance FromHttpApiData TransactionId where
-  parseUrlPiece = fmap TransactionId . parseInt64Piece
+deriving via AsPositiveId TransactionId instance FromHttpApiData TransactionId
+deriving via AsPositiveId TransactionId instance ToHttpApiData TransactionId
 
-instance ToHttpApiData TransactionId where
-  toUrlPiece (TransactionId i) = toUrlPiece i
+deriving via AsPositiveId TransferId instance FromHttpApiData TransferId
+deriving via AsPositiveId TransferId instance ToHttpApiData TransferId
 
-instance FromHttpApiData RecurringRuleId where
-  parseUrlPiece = fmap RecurringRuleId . parseInt64Piece
+deriving via AsPositiveId RecurringRuleId instance FromHttpApiData RecurringRuleId
+deriving via AsPositiveId RecurringRuleId instance ToHttpApiData RecurringRuleId
 
-instance ToHttpApiData RecurringRuleId where
-  toUrlPiece (RecurringRuleId i) = toUrlPiece i
+deriving via AsPositiveId ScenarioId instance FromHttpApiData ScenarioId
+deriving via AsPositiveId ScenarioId instance ToHttpApiData ScenarioId
 
-instance FromHttpApiData ScenarioId where
-  parseUrlPiece = fmap ScenarioId . parseInt64Piece
+deriving via AsPositiveId ForecastEventId instance FromHttpApiData ForecastEventId
+deriving via AsPositiveId ForecastEventId instance ToHttpApiData ForecastEventId
 
-instance ToHttpApiData ScenarioId where
-  toUrlPiece (ScenarioId i) = toUrlPiece i
+deriving via AsPositiveId PayeeRuleId instance FromHttpApiData PayeeRuleId
+deriving via AsPositiveId PayeeRuleId instance ToHttpApiData PayeeRuleId
 
-instance FromHttpApiData ForecastEventId where
-  parseUrlPiece = fmap ForecastEventId . parseInt64Piece
+-- | A generic 'FromHttpApiData'\/'ToHttpApiData' pair for
+-- @AsTextEnum a@ (AUDIT-38, mirroring "Db.Field"'s @ToField@\/
+-- @FromField@ pair) — available as a @deriving via@ target for any
+-- future 'Domain.Codec.TextEnum' route parameter; the 5 enum instances
+-- below predate it and keep their own hand-written, field-specific
+-- error messages ("invalid theme mode", "invalid density", ...)
+-- instead of switching to this instance's generic one, since
+-- @test\/Api\/FormSpec.hs@ already pins those exact messages.
+instance TextEnum a => FromHttpApiData (AsTextEnum a) where
+  parseUrlPiece t = maybe (Left "invalid value") (Right . AsTextEnum) (textEnumFromText t)
 
-instance ToHttpApiData ForecastEventId where
-  toUrlPiece (ForecastEventId i) = toUrlPiece i
-
-instance FromHttpApiData PayeeRuleId where
-  parseUrlPiece = fmap PayeeRuleId . parseInt64Piece
-
-instance ToHttpApiData PayeeRuleId where
-  toUrlPiece (PayeeRuleId i) = toUrlPiece i
+instance TextEnum a => ToHttpApiData (AsTextEnum a) where
+  toUrlPiece (AsTextEnum v) = textEnumToText v
 
 -- | Track Settings SET-1's 5 enum codecs (§2.3): not wired into
 -- @\/settings@'s own 'Web.FormUrlEncoded.FromForm' (every field there
@@ -188,41 +191,54 @@ instance FromHttpApiData YearMonth where
 instance ToHttpApiData YearMonth where
   toUrlPiece = yearMonthToText
 
--- | Shared by every id instance above.
-parseInt64Piece :: Text -> Either Text Int64
-parseInt64Piece t = maybe (Left "invalid id") Right (parseStrictInt64 minBound maxBound t)
-
 -- * Positive-id form-field parsers.
 --
 -- Every id a handler re-parses out of a plain POST-body form field
 -- (an HTML @\<select\>@'s value, a hidden input) rather than off a
 -- 'Servant.Capture'd route segment (see the 'FromHttpApiData'
 -- instances above for that) — total and without 'Prelude.read'
--- (CLAUDE.md "Total functions only"). Unlike 'parseInt64Piece', these
--- reject zero and negative values outright: a form field naming an
--- id is never legitimately non-positive, so there's no reason to let
--- one reach a handler's own lookup just to fail "not found" there
--- instead of here. Previously duplicated once per handler module
--- ('Api.Budget', 'Api.Categories', 'Api.Import', 'Api.Recurring',
--- 'Api.Transactions').
+-- (CLAUDE.md "Total functions only"). One polymorphic 'parsePositiveId'
+-- (AUDIT-38) via 'Domain.Id.mkPositiveId', with each previously
+-- near-identical @parsePositive*Id@ kept as a thin, concretely-typed
+-- alias — call-site type inference still benefits from a name that
+-- pins the result type without an explicit type application, and every
+-- existing caller ('Api.Budget', 'Api.Categories', 'Api.Import',
+-- 'Api.Recurring', 'Api.Transactions') keeps working unchanged.
+
+parsePositiveId :: IdKey id => Text -> Maybe id
+parsePositiveId t = parseStrictInt64 minBound maxBound t >>= mkPositiveId
 
 parsePositiveAccountId :: Text -> Maybe AccountId
-parsePositiveAccountId t = AccountId <$> parseStrictInt64 1 maxBound t
+parsePositiveAccountId = parsePositiveId
 
 parsePositiveCategoryId :: Text -> Maybe CategoryId
-parsePositiveCategoryId t = CategoryId <$> parseStrictInt64 1 maxBound t
+parsePositiveCategoryId = parsePositiveId
 
 parsePositiveCategoryGroupId :: Text -> Maybe CategoryGroupId
-parsePositiveCategoryGroupId t = CategoryGroupId <$> parseStrictInt64 1 maxBound t
+parsePositiveCategoryGroupId = parsePositiveId
 
 parsePositiveTransactionId :: Text -> Maybe TransactionId
-parsePositiveTransactionId t = TransactionId <$> parseStrictInt64 1 maxBound t
+parsePositiveTransactionId = parsePositiveId
 
 parsePositiveRecurringRuleId :: Text -> Maybe RecurringRuleId
-parsePositiveRecurringRuleId t = RecurringRuleId <$> parseStrictInt64 1 maxBound t
+parsePositiveRecurringRuleId = parsePositiveId
 
 parsePositiveScenarioId :: Text -> Maybe ScenarioId
-parsePositiveScenarioId t = ScenarioId <$> parseStrictInt64 1 maxBound t
+parsePositiveScenarioId = parsePositiveId
 
 parsePositivePayeeRuleId :: Text -> Maybe PayeeRuleId
-parsePositivePayeeRuleId t = PayeeRuleId <$> parseStrictInt64 1 maxBound t
+parsePositivePayeeRuleId = parsePositiveId
+
+-- | The shared SET1-02 "surplus cap" field parse: reads @capRaw@ back
+-- only when @tag@ is exactly @"cap_carry_at"@, then seals both through
+-- 'Domain.Settings.mkSurplusPolicy' — shared between a required field
+-- ("Api.Settings.updateSettingsHandler") and an optional per-category
+-- override ("Api.Budget.categoryPolicyHandler", whose own @""@ case
+-- means "no override" and is handled at its own call site, not here).
+parseSurplusPolicyFields :: Text -> Text -> Either Text SurplusPolicy
+parseSurplusPolicyFields tag capRaw = do
+  mCap <- case (tag, Text.strip capRaw) of
+    ("cap_carry_at", "") -> Right Nothing
+    ("cap_carry_at", raw) -> Just <$> maybe (Left "Invalid surplus cap amount.") Right (parseSignedEuros raw)
+    (_, _) -> Right Nothing
+  first domainErrorText (mkSurplusPolicy tag mCap)

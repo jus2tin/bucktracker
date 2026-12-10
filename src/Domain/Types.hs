@@ -79,6 +79,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Domain.Algebra (Cents, PositiveCents, cents, centsValue, mkPositiveCents, negateCents, positiveCentsToCents, scaleCents, splitEvenly, zeroCents)
 import Domain.Calendar (YearMonth, dayToYearMonth, mkYearMonth, nextYearMonth, parseYearMonth, prevYearMonth, yearMonthToText)
+import Domain.Codec (TextEnum (..), textEnumFromText)
 import Domain.Error (DomainError (..))
 import Domain.Id (AccountId (..), CategoryGroupId (..), CategoryId (..), ForecastEventId (..), PayeeRuleId (..), RecurringRuleId (..), ScenarioId (..), TransactionId (..), TransferId (..))
 
@@ -112,12 +113,10 @@ accountTypeToText Tracking   = "tracking"
 accountTypeToText CreditCard = "credit_card"
 
 accountTypeFromText :: Text -> Maybe AccountType
-accountTypeFromText "checking"    = Just Checking
-accountTypeFromText "savings"     = Just Savings
-accountTypeFromText "cash"        = Just Cash
-accountTypeFromText "tracking"    = Just Tracking
-accountTypeFromText "credit_card" = Just CreditCard
-accountTypeFromText _             = Nothing
+accountTypeFromText = textEnumFromText
+
+instance TextEnum AccountType where
+  textEnumToText = accountTypeToText
 
 data TransactionStatus = Uncleared | Cleared | Reconciled
   deriving stock (Eq, Ord, Show, Enum, Bounded)
@@ -128,10 +127,10 @@ transactionStatusToText Cleared    = "cleared"
 transactionStatusToText Reconciled = "reconciled"
 
 transactionStatusFromText :: Text -> Maybe TransactionStatus
-transactionStatusFromText "uncleared"  = Just Uncleared
-transactionStatusFromText "cleared"    = Just Cleared
-transactionStatusFromText "reconciled" = Just Reconciled
-transactionStatusFromText _            = Nothing
+transactionStatusFromText = textEnumFromText
+
+instance TextEnum TransactionStatus where
+  textEnumToText = transactionStatusToText
 
 -- | Toggling a transaction's cleared state from the register:
 -- 'Uncleared' becomes 'Cleared' and back. A 'Reconciled' transaction is
@@ -157,10 +156,10 @@ cadenceToText CadenceQuarterly = "quarterly"
 cadenceToText CadenceAnnual    = "annual"
 
 cadenceFromText :: Text -> Maybe RecurringCadence
-cadenceFromText "monthly"   = Just CadenceMonthly
-cadenceFromText "quarterly" = Just CadenceQuarterly
-cadenceFromText "annual"    = Just CadenceAnnual
-cadenceFromText _           = Nothing
+cadenceFromText = textEnumFromText
+
+instance TextEnum RecurringCadence where
+  textEnumToText = cadenceToText
 
 -- | A calendar day-of-month, @[1,31]@ (AUDIT-29, D-4A) — the same bound
 -- 'Domain.Error.InvalidExpectedDay' already enforced on a bare 'Int',

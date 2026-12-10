@@ -52,6 +52,7 @@ module Domain.Settings
 import Data.Text (Text)
 import qualified Data.Text as Text
 
+import Domain.Codec (TextEnum (..), textEnumFromText)
 import Domain.Error (DomainError (InvalidSurplusPolicy, SurplusCapMustBeNonNegative))
 import Domain.Types (Cents, centsValue, zeroCents)
 
@@ -69,10 +70,10 @@ themeModeToText ThemeLight = "light"
 themeModeToText ThemeDark = "dark"
 
 themeModeFromText :: Text -> Maybe ThemeMode
-themeModeFromText "system" = Just ThemeSystem
-themeModeFromText "light" = Just ThemeLight
-themeModeFromText "dark" = Just ThemeDark
-themeModeFromText _ = Nothing
+themeModeFromText = textEnumFromText
+
+instance TextEnum ThemeMode where
+  textEnumToText = themeModeToText
 
 -- | The 5 semantic accent palettes 'frontend\/css\/themes.css' defines
 -- one @[data-accent="..."]@ rule each for.
@@ -87,12 +88,10 @@ accentPaletteToText AccentAmber = "amber"
 accentPaletteToText AccentContrast = "contrast"
 
 accentPaletteFromText :: Text -> Maybe AccentPalette
-accentPaletteFromText "slate" = Just AccentSlate
-accentPaletteFromText "emerald" = Just AccentEmerald
-accentPaletteFromText "nord" = Just AccentNord
-accentPaletteFromText "amber" = Just AccentAmber
-accentPaletteFromText "contrast" = Just AccentContrast
-accentPaletteFromText _ = Nothing
+accentPaletteFromText = textEnumFromText
+
+instance TextEnum AccentPalette where
+  textEnumToText = accentPaletteToText
 
 data UiDensity = DensityComfortable | DensityCompact
   deriving stock (Eq, Ord, Show, Enum, Bounded)
@@ -102,9 +101,10 @@ uiDensityToText DensityComfortable = "comfortable"
 uiDensityToText DensityCompact = "compact"
 
 uiDensityFromText :: Text -> Maybe UiDensity
-uiDensityFromText "comfortable" = Just DensityComfortable
-uiDensityFromText "compact" = Just DensityCompact
-uiDensityFromText _ = Nothing
+uiDensityFromText = textEnumFromText
+
+instance TextEnum UiDensity where
+  textEnumToText = uiDensityToText
 
 -- | @nl-NL@ renders @1.234,56@ (@.@ thousands, @,@ decimal); @en-US@
 -- renders @1,234.56@ — see 'formatMoney'.
@@ -116,9 +116,10 @@ numberLocaleToText LocaleNl = "nl-NL"
 numberLocaleToText LocaleEnUs = "en-US"
 
 numberLocaleFromText :: Text -> Maybe NumberLocale
-numberLocaleFromText "nl-NL" = Just LocaleNl
-numberLocaleFromText "en-US" = Just LocaleEnUs
-numberLocaleFromText _ = Nothing
+numberLocaleFromText = textEnumFromText
+
+instance TextEnum NumberLocale where
+  textEnumToText = numberLocaleToText
 
 -- | Which page @\/@ redirects to ('Api.rootHandler') — a closed enum of
 -- the 4 real top-level routes, not a validated free-form path: rejects
@@ -134,11 +135,10 @@ defaultLandingToText LandingReports = "/reports"
 defaultLandingToText LandingForecast = "/forecast"
 
 defaultLandingFromText :: Text -> Maybe DefaultLanding
-defaultLandingFromText "/budget" = Just LandingBudget
-defaultLandingFromText "/transactions" = Just LandingTransactions
-defaultLandingFromText "/reports" = Just LandingReports
-defaultLandingFromText "/forecast" = Just LandingForecast
-defaultLandingFromText _ = Nothing
+defaultLandingFromText = textEnumFromText
+
+instance TextEnum DefaultLanding where
+  textEnumToText = defaultLandingToText
 
 -- * Default rollover policy (Step SET-2)
 
@@ -153,9 +153,10 @@ overspendPolicyToText StrictRtaReset = "strict_rta_reset"
 overspendPolicyToText CarryCategoryDebt = "carry_category_debt"
 
 overspendPolicyFromText :: Text -> Maybe OverspendPolicy
-overspendPolicyFromText "strict_rta_reset" = Just StrictRtaReset
-overspendPolicyFromText "carry_category_debt" = Just CarryCategoryDebt
-overspendPolicyFromText _ = Nothing
+overspendPolicyFromText = textEnumFromText
+
+instance TextEnum OverspendPolicy where
+  textEnumToText = overspendPolicyToText
 
 -- | What happens to a category's positive leftover at rollover —
 -- 'CapCarryAt''s own cap is never negative: unlike 'KeepInCategory'\/

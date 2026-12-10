@@ -8,12 +8,14 @@ import Data.List (find, nub)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
-import Data.Time (Day, fromGregorian, toGregorian)
+import Data.Time (Day, addDays, fromGregorian, toGregorian)
 import Data.Word (Word8)
 import Domain.Import
-  ( ImportParseError (..)
+  ( DuplicateStatus (..)
+  , ImportParseError (..)
   , ImportedRow (..)
   , ParsedStatement (..)
+  , classifyImportedRows
   )
 import Domain.Gen (genOverflowDigits)
 import Domain.Import.AbnTab (decodeBytesTotal, parseAbnTab)
@@ -27,7 +29,8 @@ import Domain.Import.Csv
   )
 import Domain.Money (centsToEuroText)
 import Domain.Parse (parseIsoDashedDate)
-import Domain.Types (Cents, cents)
+import Domain.Transaction (mkInflowTransaction)
+import Domain.Types (AccountId (AccountId), Cents, ImportHash (ImportHash), TransactionId (TransactionId), TransactionStatus (Cleared), cents)
 import Test.Hspec
 import Test.QuickCheck
 
@@ -456,6 +459,52 @@ spec = do
                        <> either show (const "Right _") sliceResult
                    )
                    False
+
+  describe "classifyImportedRows (AUDIT-38: moved out of Db.Import, now pure)" $ do
+    it "an ExactDuplicate hash match wins even when another existing row would also match it by date/amount (which, alone, would only be a PossibleDuplicate)" $
+      property $ \day amt ->
+        let hashMatch = mkInflowTransaction (TransactionId 1) (AccountId 1) day "Hash match" Cleared amt (Just (ImportHash "shared-hash"))
+            amountMatch = mkInflowTransaction (TransactionId 2) (AccountId 1) day "Amount match" Cleared amt (Just (ImportHash "other-hash"))
+            row = testImportedRow day amt (ImportHash "shared-hash")
+        in classifyImportedRows [hashMatch, amountMatch] [row] === [(row, ExactDuplicate)]
+
+    it "an amount match within +/- 2 days, with no hash match of its own, is a PossibleDuplicate naming that existing row" $
+      property $ \day amt -> forAll (choose (-2, 2)) $ \(offset :: Int) ->
+        let existingDay = addDays (fromIntegral offset) day
+            existing = mkInflowTransaction (TransactionId 7) (AccountId 1) existingDay "Earlier" Cleared amt (Just (ImportHash "existing-hash"))
+            row = testImportedRow day amt (ImportHash "row-hash")
+        in classifyImportedRows [existing] [row] === [(row, PossibleDuplicate (TransactionId 7) existingDay "Earlier")]
+
+    it "of two +/- 2 day amount matches, the earliest-dated one is the PossibleDuplicate reported" $
+      property $ \day amt ->
+        let later = mkInflowTransaction (TransactionId 3) (AccountId 1) (addDays 2 day) "Later" Cleared amt (Just (ImportHash "later-hash"))
+            earlier = mkInflowTransaction (TransactionId 4) (AccountId 1) (addDays (-1) day) "Earlier" Cleared amt (Just (ImportHash "earlier-hash"))
+            row = testImportedRow day amt (ImportHash "row-hash")
+        in classifyImportedRows [later, earlier] [row] === [(row, PossibleDuplicate (TransactionId 4) (addDays (-1) day) "Earlier")]
+
+    it "an amount match more than 2 days away (+/- 3) is a NewEntry, never a PossibleDuplicate" $
+      property $ \day amt ->
+        let tooEarly = mkInflowTransaction (TransactionId 5) (AccountId 1) (addDays (-3) day) "Too early" Cleared amt (Just (ImportHash "existing-hash-1"))
+            tooLate = mkInflowTransaction (TransactionId 6) (AccountId 1) (addDays 3 day) "Too late" Cleared amt (Just (ImportHash "existing-hash-2"))
+            row = testImportedRow day amt (ImportHash "row-hash")
+        in classifyImportedRows [tooEarly, tooLate] [row] === [(row, NewEntry)]
+
+-- | One otherwise-unremarkable 'ImportedRow' at @day@\/@amt@, carrying
+-- @hash@ as its own 'Domain.Types.ImportHash' -- the common shape every
+-- 'classifyImportedRows' property above builds its row from, varying
+-- only the one field each test actually cares about.
+testImportedRow :: Day -> Cents -> ImportHash -> ImportedRow
+testImportedRow day amt hash =
+  ImportedRow
+    { bookingDate = day
+    , valueDate = day
+    , amount = amt
+    , suggestedPayee = "Test Payee"
+    , counterpartyIban = Nothing
+    , remittance = ""
+    , bankTxCode = Nothing
+    , importHash = hash
+    }
 
 -- | Forces enough of a parse result to actually exercise the parser
 -- (every field is already 'StrictData', but a @[ImportedRow]@ field is

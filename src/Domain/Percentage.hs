@@ -16,10 +16,10 @@ module Domain.Percentage
 
 import Data.Group (Abelian, Group)
 import Data.Int (Int64)
-import Data.List (sortOn)
+import Data.List (sortBy)
 import qualified Data.IntSet as IntSet
 import Data.Monoid (Sum (..))
-import Data.Ord (Down (Down))
+import Data.Ord (Down (Down), comparing)
 import Domain.Algebra (Cents, centsValue, zeroCents)
 
 -- | Integer basis points: @10000 == 100.00%@, @-250 == -2.50%@. No
@@ -104,6 +104,6 @@ allocateBasisPoints total rows
       ]
     baseSum = sum [b | (_, _, b, _) <- shares]
     leftover = 10000 - baseSum
-    rankedByRemainder = sortOn (\(idx, _, _, remainder) -> (Down remainder, idx)) shares
+    rankedByRemainder = sortBy (comparing (\(idx, _, _, remainder) -> (Down remainder, idx))) shares
     bumped = IntSet.fromList [idx | (idx, _, _, _) <- take (fromInteger (max 0 leftover)) rankedByRemainder]
     bpFor idx base = BasisPoints (fromInteger (base + if IntSet.member idx bumped then 1 else 0))

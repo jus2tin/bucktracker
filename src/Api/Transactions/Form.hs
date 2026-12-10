@@ -31,6 +31,7 @@ module Api.Transactions.Form
 
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
+import GHC.Generics (Generic)
 import Web.FormUrlEncoded (Form, FromForm (fromForm), lookupAll, parseUnique)
 
 -- | Each form's own @quickAddSource@ (Track UX Step UX-2) is a manual
@@ -47,16 +48,8 @@ data NewInflowForm = NewInflowForm
   , amount         :: Text
   , quickAddSource :: Maybe Text
   }
-
-instance FromForm NewInflowForm where
-  fromForm :: Form -> Either Text NewInflowForm
-  fromForm f =
-    NewInflowForm
-      <$> parseUnique "accountId" f
-      <*> parseUnique "date" f
-      <*> parseUnique "payee" f
-      <*> parseUnique "amount" f
-      <*> pure (listToMaybe (lookupAll "quickAddSource" f))
+  deriving stock (Generic)
+  deriving anyclass (FromForm)
 
 -- | A manual 'FromForm' instance instead of 'Generic' deriving:
 -- @lineCategoryId@/@lineAmount@ each repeat once per split line
@@ -90,13 +83,5 @@ data NewTransferForm = NewTransferForm
   , amount         :: Text
   , quickAddSource :: Maybe Text
   }
-
-instance FromForm NewTransferForm where
-  fromForm :: Form -> Either Text NewTransferForm
-  fromForm f =
-    NewTransferForm
-      <$> parseUnique "fromAccountId" f
-      <*> parseUnique "toAccountId" f
-      <*> parseUnique "date" f
-      <*> parseUnique "amount" f
-      <*> pure (listToMaybe (lookupAll "quickAddSource" f))
+  deriving stock (Generic)
+  deriving anyclass (FromForm)

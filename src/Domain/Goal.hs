@@ -32,13 +32,14 @@ import Data.Int (Int64)
 import Data.List (find)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import qualified Data.Set as Set
 import Data.Text (Text)
 import Domain.Algebra (monus)
 import Domain.Budget (CategoryMonth (..), available)
 import Domain.Calendar (Months (..), diffMonths)
 import Domain.Category (Category, isArchivedCategory)
+import Domain.Codec (TextEnum (..), textEnumFromText)
 import Domain.Error (DomainError (GoalTargetMustBePositive, InvalidGoalTargetMonth))
+import Domain.Id (fromListIdSet, memberIdSet)
 import Domain.Recurring (RecurringRule, isArchivedRecurringRule, monthlyAccrualForMonth)
 import Domain.Types
   ( CategoryId
@@ -68,10 +69,10 @@ goalKindToText TargetBalance  = "target_balance"
 goalKindToText TargetByMonth  = "target_by_month"
 
 goalKindFromText :: Text -> Maybe GoalKind
-goalKindFromText "monthly_funding" = Just MonthlyFunding
-goalKindFromText "target_balance"  = Just TargetBalance
-goalKindFromText "target_by_month" = Just TargetByMonth
-goalKindFromText _                 = Nothing
+goalKindFromText = textEnumFromText
+
+instance TextEnum GoalKind where
+  textEnumToText = goalKindToText
 
 -- | A category's own funding target (§4). Every payload is already a
 -- sealed 'PositiveCents'/'YearMonth' by the time a 'CategoryGoal'
@@ -191,7 +192,7 @@ fundUnderfundedGoals ym categories goals categoryMonths rules =
   Map.fromList
     [ (cid, cm.assigned <> need)
     | (cid, goal) <- Map.toList goals
-    , Set.member cid activeCatIds
+    , memberIdSet cid activeCatIds
     , Just cm <- [find ((== cid) . (.categoryId)) categoryMonths]
     , let goalNeed = goalUnderfunded ym cm goal
     , let recurringNeed = monus (Map.findWithDefault zeroCents cid recurringRequiredMap) cm.assigned
@@ -199,11 +200,11 @@ fundUnderfundedGoals ym categories goals categoryMonths rules =
     , need > zeroCents
     ]
   where
-    activeCatIds = Set.fromList [c.id | c <- categories, not (isArchivedCategory c)]
+    activeCatIds = fromListIdSet [c.id | c <- categories, not (isArchivedCategory c)]
     activeRules =
       [ r
       | r <- rules
       , not (isArchivedRecurringRule r)
-      , Set.member r.categoryId activeCatIds
+      , memberIdSet r.categoryId activeCatIds
       ]
     recurringRequiredMap = Map.fromListWith (<>) [(r.categoryId, monthlyAccrualForMonth r ym) | r <- activeRules]

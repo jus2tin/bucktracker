@@ -2,17 +2,14 @@
 -- instances (CLAUDE.md "QuickCheck Lawfulness for Non-Derived Type
 -- Class Instances"): every id instance and 'Domain.Types.YearMonth'
 -- round-trips through 'parseUrlPiece' \/ 'toUrlPiece' for every
--- *non-negative* 'Data.Int.Int64' (the only range that can actually
--- occur here: an id is always a positive, auto-generated database key,
--- and 'Data.Text.Read.decimal' underneath 'Domain.Parse.parseStrictInt64'
--- never accepts a leading @-@ in the first place — so despite
--- "Api.Form"'s own Haddock describing the *bounds check* as covering
--- the full @Int64@ range, a negative id's rendered text never actually
--- parses back; see the dedicated negative-id test below, which pins
--- down that real behaviour instead of the wider claim). Every instance
--- also rejects garbage input instead of silently wrapping it. The
--- separate @parsePositiveXxxId@ form-field parsers additionally reject
--- zero and every negative id outright.
+-- *strictly positive* 'Data.Int.Int64' (AUDIT-38: every id instance now
+-- goes through 'Domain.Id.mkPositiveId' via @AsPositiveId@ — a
+-- 'Servant.Capture'd route segment now rejects @0@ and every negative
+-- id outright, exactly like the @parsePositiveXxxId@ form-field
+-- parsers already did, rather than letting either reach a handler's
+-- own "not found" lookup). Every instance also rejects garbage input
+-- (now including the literal @"0"@ and a negative digit string)
+-- instead of silently wrapping it.
 module Api.FormSpec (spec) where
 
 import Data.Either (isLeft)
@@ -24,7 +21,7 @@ import Web.FormUrlEncoded (urlDecodeAsForm)
 import Web.HttpApiData (FromHttpApiData (parseUrlPiece), ToHttpApiData (toUrlPiece))
 
 import Api.Form
-import Api.Transactions.Form (NewSpendingForm (..))
+import Api.Transactions.Form (NewInflowForm (..), NewSpendingForm (..), NewTransferForm (..))
 import Domain.Gen (genYearMonth)
 import Domain.Settings (AccentPalette, DefaultLanding, NumberLocale, ThemeMode, UiDensity)
 import Domain.Types
@@ -36,10 +33,11 @@ import Test.QuickCheck
 roundTrips :: (Eq a, FromHttpApiData a, ToHttpApiData a) => a -> Bool
 roundTrips x = parseUrlPiece (toUrlPiece x) == Right x
 
--- | A non-negative 'Int64', the only range an id's rendered text can
--- ever actually parse back from (see this module's header).
-genNonNegativeInt64 :: Gen Int64
-genNonNegativeInt64 = getNonNegative <$> arbitrary
+-- | A strictly positive 'Int64' (AUDIT-38) — the only range any id's
+-- 'FromHttpApiData' instance accepts at all now, via
+-- 'Domain.Id.mkPositiveId'.
+genPositiveInt64 :: Gen Int64
+genPositiveInt64 = getPositive <$> arbitrary
 
 -- | A digit string of 20-40 characters, always starting with a nonzero
 -- digit — unlike 'Domain.Gen.genOverflowDigits' (which allows a leading
@@ -64,20 +62,23 @@ garbageUrlPieces = oneof
   , pure "abc"
   , pure "12.5"
   , pure "-"
+  , pure "0"
+  , pure "-5"
   , genGuaranteedOverflowDigits
   ]
 
 spec :: Spec
 spec = do
   describe "FromHttpApiData/ToHttpApiData round-trip" $ do
-    it "AccountId" $ property $ forAll genNonNegativeInt64 $ roundTrips . AccountId
-    it "CategoryGroupId" $ property $ forAll genNonNegativeInt64 $ roundTrips . CategoryGroupId
-    it "CategoryId" $ property $ forAll genNonNegativeInt64 $ roundTrips . CategoryId
-    it "TransactionId" $ property $ forAll genNonNegativeInt64 $ roundTrips . TransactionId
-    it "RecurringRuleId" $ property $ forAll genNonNegativeInt64 $ roundTrips . RecurringRuleId
-    it "ScenarioId" $ property $ forAll genNonNegativeInt64 $ roundTrips . ScenarioId
-    it "ForecastEventId" $ property $ forAll genNonNegativeInt64 $ roundTrips . ForecastEventId
-    it "PayeeRuleId" $ property $ forAll genNonNegativeInt64 $ roundTrips . PayeeRuleId
+    it "AccountId" $ property $ forAll genPositiveInt64 $ roundTrips . AccountId
+    it "CategoryGroupId" $ property $ forAll genPositiveInt64 $ roundTrips . CategoryGroupId
+    it "CategoryId" $ property $ forAll genPositiveInt64 $ roundTrips . CategoryId
+    it "TransactionId" $ property $ forAll genPositiveInt64 $ roundTrips . TransactionId
+    it "TransferId" $ property $ forAll genPositiveInt64 $ roundTrips . TransferId
+    it "RecurringRuleId" $ property $ forAll genPositiveInt64 $ roundTrips . RecurringRuleId
+    it "ScenarioId" $ property $ forAll genPositiveInt64 $ roundTrips . ScenarioId
+    it "ForecastEventId" $ property $ forAll genPositiveInt64 $ roundTrips . ForecastEventId
+    it "PayeeRuleId" $ property $ forAll genPositiveInt64 $ roundTrips . PayeeRuleId
     it "YearMonth" $ property $ forAll genYearMonth roundTrips
     it "ThemeMode" $ property $ \m -> roundTrips (m :: ThemeMode)
     it "AccentPalette" $ property $ \p -> roundTrips (p :: AccentPalette)
@@ -85,8 +86,8 @@ spec = do
     it "NumberLocale" $ property $ \l -> roundTrips (l :: NumberLocale)
     it "DefaultLanding" $ property $ \l -> roundTrips (l :: DefaultLanding)
 
-    it "a negative AccountId does not round-trip (decimal parsing never accepts a leading '-')" $
-      property $ \(Positive i :: Positive Int64) -> isLeft (parseUrlPiece (toUrlPiece (AccountId (negate i))) :: Either Text AccountId)
+    it "a non-positive AccountId does not round-trip (AUDIT-38: 0 and every negative value are both rejected)" $
+      property $ \(n :: Int64) -> n <= 0 ==> isLeft (parseUrlPiece (toUrlPiece (AccountId n)) :: Either Text AccountId)
 
   describe "FromHttpApiData invalid URL piece rejection" $ do
     it "AccountId rejects garbage" $
@@ -97,6 +98,8 @@ spec = do
       property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid id" :: Either Text CategoryId)
     it "TransactionId rejects garbage" $
       property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid id" :: Either Text TransactionId)
+    it "TransferId rejects garbage" $
+      property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid id" :: Either Text TransferId)
     it "RecurringRuleId rejects garbage" $
       property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid id" :: Either Text RecurringRuleId)
     it "ScenarioId rejects garbage" $
@@ -200,6 +203,30 @@ spec = do
 
     it "rejects a form missing a required field (no date)" $
       isLeft (urlDecodeAsForm "accountId=5&payee=Groceries&lineCategoryId=1&lineAmount=12.34" :: Either Text NewSpendingForm)
+        `shouldBe` True
+
+  describe "FromForm NewInflowForm/NewTransferForm (AUDIT-38: Generic-derived)" $ do
+    it "NewInflowForm parses every field, defaulting a missing quickAddSource to Nothing" $
+      case (urlDecodeAsForm "accountId=5&date=2026-01-15&payee=Salary&amount=1200.00" :: Either Text NewInflowForm) of
+        Right f  -> (f.accountId, f.date, f.payee, f.amount, f.quickAddSource) `shouldBe` ("5", "2026-01-15", "Salary", "1200.00", Nothing)
+        Left err -> expectationFailure (Text.unpack err)
+
+    it "NewInflowForm carries quickAddSource through when present" $
+      case (urlDecodeAsForm "accountId=5&date=2026-01-15&payee=Salary&amount=1200.00&quickAddSource=quick-add" :: Either Text NewInflowForm) of
+        Right f  -> f.quickAddSource `shouldBe` Just "quick-add"
+        Left err -> expectationFailure (Text.unpack err)
+
+    it "NewInflowForm rejects a form missing a required field (no amount)" $
+      isLeft (urlDecodeAsForm "accountId=5&date=2026-01-15&payee=Salary" :: Either Text NewInflowForm)
+        `shouldBe` True
+
+    it "NewTransferForm parses every field, defaulting a missing quickAddSource to Nothing" $
+      case (urlDecodeAsForm "fromAccountId=1&toAccountId=2&date=2026-01-15&amount=50.00" :: Either Text NewTransferForm) of
+        Right f  -> (f.fromAccountId, f.toAccountId, f.date, f.amount, f.quickAddSource) `shouldBe` ("1", "2", "2026-01-15", "50.00", Nothing)
+        Left err -> expectationFailure (Text.unpack err)
+
+    it "NewTransferForm rejects a form missing a required field (no toAccountId)" $
+      isLeft (urlDecodeAsForm "fromAccountId=1&date=2026-01-15&amount=50.00" :: Either Text NewTransferForm)
         `shouldBe` True
 
     it "rejects a form missing a required field (no payee)" $
