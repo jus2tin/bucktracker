@@ -39,10 +39,9 @@ import Data.List (sortOn)
 import Data.List.NonEmpty (toList)
 import qualified Data.Map.Strict as Map
 import Data.Ord (Down (Down))
-import qualified Data.Set as Set
 import Domain.Account (Account, isOnBudget)
 import Domain.Category (Category, CategoryGroup)
-import Domain.Id (CategoryGroupId, CategoryId, IdMap, findWithDefaultId, fromListId, fromListWithId, lookupId)
+import Domain.Id (CategoryGroupId, CategoryId, IdMap, findWithDefaultId, fromListId, fromListIdSet, fromListWithId, lookupId, memberIdSet)
 import Domain.Percentage (BasisPoints, allocateBasisPoints, basisPointsValue, ratioBasisPoints, zeroBp)
 import Domain.Transaction (Categorization (..), Transaction, TransactionLine (..), transactionAmount)
 import Domain.Types
@@ -146,7 +145,7 @@ buildNetWorthSeries :: [Account] -> [YearMonth] -> [Transaction] -> [NetWorthPoi
 buildNetWorthSeries accounts months txs = zipWith attachChange (Nothing : map (Just . (.netWorth)) points) points
   where
     snapshots = buildAccountSnapshots accounts months txs
-    onBudgetIds = Set.fromList [a.id | a <- accounts, isOnBudget a]
+    onBudgetIds = fromListIdSet [a.id | a <- accounts, isOnBudget a]
 
     balancesByMonth :: Map.Map YearMonth [(AccountId, Cents)]
     balancesByMonth = Map.fromListWith (<>)
@@ -156,7 +155,7 @@ buildNetWorthSeries accounts months txs = zipWith attachChange (Nothing : map (J
 
     pointFor month' = NetWorthPoint
       { month               = month'
-      , onBudgetCash        = mconcat [bal | (aid, bal) <- rows, Set.member aid onBudgetIds]
+      , onBudgetCash        = mconcat [bal | (aid, bal) <- rows, memberIdSet aid onBudgetIds]
       , trackingAssets      = mconcat (filter (> zeroCents) trackingBalances)
       , trackingLiabilities = mconcat (filter (< zeroCents) trackingBalances)
       , totalAssets         = mconcat (filter (>= zeroCents) allBalances)
@@ -166,7 +165,7 @@ buildNetWorthSeries accounts months txs = zipWith attachChange (Nothing : map (J
       }
       where
         rows = Map.findWithDefault [] month' balancesByMonth
-        trackingBalances = [bal | (aid, bal) <- rows, not (Set.member aid onBudgetIds)]
+        trackingBalances = [bal | (aid, bal) <- rows, not (memberIdSet aid onBudgetIds)]
         allBalances = map snd rows
 
     attachChange prevNetWorth pt = pt { monthlyChange = fmap (\prev -> pt.netWorth <> negateCents prev) prevNetWorth }
@@ -222,13 +221,13 @@ instance Monoid SignSplit where
 buildSpendingBreakdown :: [Account] -> [Category] -> [CategoryGroup] -> YearMonth -> [Transaction] -> [GroupSpending]
 buildSpendingBreakdown accounts categories groups month' txs = sortOn (Down . (.netSpent)) (map toGroupSpending groups)
   where
-    onBudgetIds = Set.fromList [a.id | a <- accounts, isOnBudget a]
+    onBudgetIds = fromListIdSet [a.id | a <- accounts, isOnBudget a]
 
     monthLines =
       [ (l.categoryId, l.amount)
       | tx <- txs
       , dayToYearMonth tx.date == month'
-      , Set.member tx.accountId onBudgetIds
+      , memberIdSet tx.accountId onBudgetIds
       , Categorized ls <- [tx.categorization]
       , l <- toList ls
       ]
@@ -325,7 +324,7 @@ data OpeningBalancePolicy = IncludeOpeningBalances | ExcludeOpeningBalances
 buildCashFlowSeries :: OpeningBalancePolicy -> [Account] -> [YearMonth] -> [Transaction] -> [CashFlowMonth]
 buildCashFlowSeries openingPolicy accounts months txs = map pointFor months
   where
-    onBudgetIds = Set.fromList [a.id | a <- accounts, isOnBudget a]
+    onBudgetIds = fromListIdSet [a.id | a <- accounts, isOnBudget a]
     isOpeningBalance tx = tx.payee == "Opening Balance"
 
     -- Every on-budget transaction bucketed by its own 'YearMonth' in
@@ -334,7 +333,7 @@ buildCashFlowSeries openingPolicy accounts months txs = map pointFor months
     -- cost).
     txsByMonth :: Map.Map YearMonth [Transaction]
     txsByMonth = Map.fromListWith (++)
-      [ (dayToYearMonth tx.date, [tx]) | tx <- txs, Set.member tx.accountId onBudgetIds ]
+      [ (dayToYearMonth tx.date, [tx]) | tx <- txs, memberIdSet tx.accountId onBudgetIds ]
 
     pointFor month' = CashFlowMonth
       { month          = month'

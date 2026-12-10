@@ -40,7 +40,6 @@ import Servant.HTML.Lucid (HTML)
 import Api.Error (domainErrorText)
 import Api.Form
   ( hoistEither
-  , hoistMaybe
   , parsePositiveAccountId
   , parsePositiveCategoryId
   , parsePositiveRecurringRuleId
@@ -65,9 +64,13 @@ import Domain.Projection
   , forecastCadenceFromText
   , projectScenario
   )
+import Domain.Percentage (BasisPoints)
 import Domain.Report (buildNetWorthSeries)
 import Domain.Types
-  ( ForecastEventId
+  ( AccountId
+  , ForecastEventId
+  , PositiveCents
+  , RecurringRuleId
   , ScenarioId
   , YearMonth
   , dayToYearMonth
@@ -350,42 +353,52 @@ addEventHandler hx sid form = withConnEnv $ do
   outcome <- runExceptT (parseAndInsertEvent sid form)
   renderOutcome hx sid form.ctxCompare form.ctxHorizon outcome
 
--- | Parses every 'NewEventForm' field, resolves the right
--- 'ForecastAction' from @evActionKind@ ('parseEventAction'), then
--- writes via 'Db.Forecast.insertForecastEvent' — which does the
+-- | AUDIT-38: parses every 'NewEventForm' field and resolves the right
+-- 'ForecastAction' from @evActionKind@ ('parseEventAction') — both
+-- pure, since nothing here touches the database. The write, via
+-- 'Db.Forecast.insertForecastEvent', still does the
 -- account\/category existence\/archived checks this parse alone can't
 -- (same division of labor as 'Api.Recurring.parseRecurringForm').
 parseAndInsertEvent :: ScenarioId -> NewEventForm -> ExceptT Text ConnM ()
 parseAndInsertEvent sid form = do
-  aid <- hoistMaybe "Unknown account." (parsePositiveAccountId form.evAccountId)
-  amt <- hoistMaybe "Invalid amount." (parsePositiveEuros form.evAmount)
-  cadence <- hoistMaybe "Invalid cadence." (forecastCadenceFromText form.evCadence)
-  startDate <- hoistMaybe "Invalid start date." (parseIsoDashedDate form.evStartDate)
-  endDate <- case nonBlank =<< form.evEndDate of
-    Nothing -> pure Nothing
-    Just t  -> Just <$> hoistMaybe "Invalid end date." (parseIsoDashedDate t)
-  day <- hoistMaybe "Invalid expected day." (parseStrictInt 1 31 form.evExpectedDay)
-  dom <- hoistEither (first domainErrorText (mkDayOfMonth day))
-  action <- parseEventAction form
-  let draft =
-        ForecastEventDraft
-          { name = form.evName
-          , action = action
-          , amount = amt
-          , cadence = cadence
-          , startDate = startDate
-          , endDate = endDate
-          , expectedDay = dom
-          }
+  (aid, draft) <- hoistEither (parseNewEventForm form)
   _ <- dbE domainErrorText (\conn -> Db.insertForecastEvent conn sid aid draft)
   pure ()
 
-parseEventAction :: NewEventForm -> ExceptT Text ConnM ForecastAction
+-- | AUDIT-38: pure extraction of 'parseAndInsertEvent''s whole parse
+-- (previously inlined in 'ExceptT Text ConnM') — every field here is
+-- a total parse against plain 'Text', with no 'ConnM' dependency.
+parseNewEventForm :: NewEventForm -> Either Text (AccountId, ForecastEventDraft)
+parseNewEventForm form = do
+  aid <- maybe (Left "Unknown account.") Right (parsePositiveAccountId form.evAccountId)
+  amt <- maybe (Left "Invalid amount.") Right (parsePositiveEuros form.evAmount)
+  cadence <- maybe (Left "Invalid cadence.") Right (forecastCadenceFromText form.evCadence)
+  startDate <- maybe (Left "Invalid start date.") Right (parseIsoDashedDate form.evStartDate)
+  endDate <- case nonBlank =<< form.evEndDate of
+    Nothing -> Right Nothing
+    Just t  -> Just <$> maybe (Left "Invalid end date.") Right (parseIsoDashedDate t)
+  day <- maybe (Left "Invalid expected day.") Right (parseStrictInt 1 31 form.evExpectedDay)
+  dom <- first domainErrorText (mkDayOfMonth day)
+  action <- parseEventAction form
+  pure
+    ( aid
+    , ForecastEventDraft
+        { name = form.evName
+        , action = action
+        , amount = amt
+        , cadence = cadence
+        , startDate = startDate
+        , endDate = endDate
+        , expectedDay = dom
+        }
+    )
+
+parseEventAction :: NewEventForm -> Either Text ForecastAction
 parseEventAction form = case form.evActionKind of
-  "inflow" -> pure PlannedInflow
-  "expense" -> PlannedExpense <$> hoistMaybe "Unknown category." (form.evCategoryId >>= parsePositiveCategoryId)
-  "transfer" -> PlannedTransfer <$> hoistMaybe "Unknown counterpart account." (form.evCounterpartId >>= parsePositiveAccountId)
-  _ -> hoistMaybe "Invalid action kind." Nothing
+  "inflow" -> Right PlannedInflow
+  "expense" -> PlannedExpense <$> maybe (Left "Unknown category.") Right (form.evCategoryId >>= parsePositiveCategoryId)
+  "transfer" -> PlannedTransfer <$> maybe (Left "Unknown counterpart account.") Right (form.evCounterpartId >>= parsePositiveAccountId)
+  _ -> Left "Invalid action kind."
 
 deleteEventHandler :: Maybe Text -> ScenarioId -> ForecastEventId -> ForecastContextForm -> AppM (Html ())
 deleteEventHandler hx sid eid form = withConnEnv $ do
@@ -403,13 +416,23 @@ upsertRateHandler hx sid form = withConnEnv $ do
 -- it (see 'Api.View.Forecast.rateForm'\'s own placeholder text).
 parseAndUpsertRate :: ScenarioId -> RateForm -> ExceptT Text ConnM ()
 parseAndUpsertRate sid form = do
-  aid <- hoistMaybe "Unknown account." (parsePositiveAccountId form.rateAccountId)
-  case nonBlank form.ratePercent of
+  (aid, mBp) <- hoistEither (parseRateForm form)
+  case mBp of
     Nothing -> db (\conn -> Db.deleteAccountRate conn sid aid)
-    Just t -> do
-      bp <- hoistMaybe "Invalid rate." (parsePercentToBasisPoints t)
+    Just bp -> do
       _ <- dbE domainErrorText (\conn -> Db.upsertAccountRate conn sid aid bp)
       pure ()
+
+-- | AUDIT-38: pure extraction of 'parseAndUpsertRate''s parse — a
+-- blank @ratePercent@ is 'Nothing' (clear), not a parse failure.
+parseRateForm :: RateForm -> Either Text (AccountId, Maybe BasisPoints)
+parseRateForm form = do
+  aid <- maybe (Left "Unknown account.") Right (parsePositiveAccountId form.rateAccountId)
+  case nonBlank form.ratePercent of
+    Nothing -> Right (aid, Nothing)
+    Just t -> do
+      bp <- maybe (Left "Invalid rate.") Right (parsePercentToBasisPoints t)
+      Right (aid, Just bp)
 
 upsertRuleOverrideHandler :: Maybe Text -> ScenarioId -> RuleOverrideForm -> AppM (Html ())
 upsertRuleOverrideHandler hx sid form = withConnEnv $ do
@@ -423,15 +446,34 @@ upsertRuleOverrideHandler hx sid form = withConnEnv $ do
 -- "Save" doubles as "Clear" convention as 'parseAndUpsertRate'.
 parseAndUpsertOverride :: ScenarioId -> RuleOverrideForm -> ExceptT Text ConnM ()
 parseAndUpsertOverride sid form = do
-  rid <- hoistMaybe "Unknown recurring rule." (parsePositiveRecurringRuleId form.ovRuleId)
-  if isJust form.ovPaused
-    then do
+  (rid, choice) <- hoistEither (parseRuleOverrideForm form)
+  case choice of
+    ClearRuleOverride -> db (\conn -> Db.deleteRuleOverride conn sid rid)
+    PauseRuleOverride -> do
       _ <- dbE domainErrorText (\conn -> Db.upsertRuleOverride conn sid rid PauseRule)
       pure ()
-    else case nonBlank =<< form.ovAmount of
-      Nothing -> db (\conn -> Db.deleteRuleOverride conn sid rid)
-      Just t -> do
-        amt <- hoistMaybe "Invalid amount." (parsePositiveEuros t)
-        posAmt <- hoistEither (first domainErrorText (mkPositiveCents amt))
-        _ <- dbE domainErrorText (\conn -> Db.upsertRuleOverride conn sid rid (OverrideAmount posAmt))
-        pure ()
+    SetRuleOverrideAmount posAmt -> do
+      _ <- dbE domainErrorText (\conn -> Db.upsertRuleOverride conn sid rid (OverrideAmount posAmt))
+      pure ()
+
+-- | AUDIT-38: the three things a 'RuleOverrideForm' can resolve to,
+-- replacing 'parseAndUpsertOverride''s old nested 'if'\/'case' with a
+-- value 'parseRuleOverrideForm' alone decides.
+data RuleOverrideChoice
+  = ClearRuleOverride
+  | PauseRuleOverride
+  | SetRuleOverrideAmount PositiveCents
+
+parseRuleOverrideForm :: RuleOverrideForm -> Either Text (RecurringRuleId, RuleOverrideChoice)
+parseRuleOverrideForm form = do
+  rid <- maybe (Left "Unknown recurring rule.") Right (parsePositiveRecurringRuleId form.ovRuleId)
+  choice <-
+    if isJust form.ovPaused
+      then Right PauseRuleOverride
+      else case nonBlank =<< form.ovAmount of
+        Nothing -> Right ClearRuleOverride
+        Just t -> do
+          amt <- maybe (Left "Invalid amount.") Right (parsePositiveEuros t)
+          posAmt <- first domainErrorText (mkPositiveCents amt)
+          Right (SetRuleOverrideAmount posAmt)
+  Right (rid, choice)

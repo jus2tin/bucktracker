@@ -1,6 +1,7 @@
 module Api.ImportSpec (spec) where
 
 import Api.Import (MultipartVaultKey (..), VaultMultipart)
+import Api.Import.Form (resolveCommitBatch)
 import Api.Middleware (CsrfToken (unCsrfToken))
 import Api.Setup (bodyContains, withRawTestApp)
 import qualified Data.ByteString as BS
@@ -11,6 +12,10 @@ import qualified Data.Text.Encoding as TextEncoding
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
 import qualified Data.Vault.Lazy as Vault
+import Domain.Account (mkAccount)
+import Domain.Id (emptyIdMap, fromListId)
+import Domain.Import (CommitAction (CommitInflow), CommitRowInput (..))
+import Domain.Types (AccountId (AccountId), AccountType (Checking))
 import Network.HTTP.Types
   ( Header
   , hContentType
@@ -681,6 +686,41 @@ spec = describe "Api.Import (Track C §4.2)" $ do
             (previewRequestWithFile [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf] [("targetAccountId", "1")] ingCsv)
         simpleStatus resp `shouldBe` status200
         bodyContains "linked to a different IBAN" resp `shouldBe` True
+
+  describe "resolveCommitBatch first-key-wins semantics (AUDIT-38)" $ do
+    it "resolves a duplicate row0_action key by keeping its first occurrence (\"inflow\" before \"bogus\")" $ do
+      let targetAccount = unsafeFromRight (mkAccount (AccountId 1) "Checking" Checking "")
+          accountsById = fromListId [(AccountId 1, targetAccount)]
+          params = oneInflowRowParams ++ [("row0_action", "bogus")]
+      case resolveCommitBatch targetAccount accountsById emptyIdMap params 1 of
+        Left errs -> expectationFailure ("expected success, got " <> show errs)
+        Right [row] -> row.criAction `shouldBe` CommitInflow
+        Right rows -> expectationFailure ("expected exactly one resolved row, got " <> show (length rows))
+
+    it "resolves the same duplicate key the other way round (\"bogus\" before \"inflow\") to the first, now-invalid value" $ do
+      let targetAccount = unsafeFromRight (mkAccount (AccountId 1) "Checking" Checking "")
+          accountsById = fromListId [(AccountId 1, targetAccount)]
+          params = ("row0_action", "bogus") : oneInflowRowParams
+      resolveCommitBatch targetAccount accountsById emptyIdMap params 1 `shouldBe` Left [(1, "invalid action")]
+
+-- | One selected, otherwise-valid "inflow" row's own form fields
+-- (AUDIT-38's own 'resolveCommitBatch' coverage) — @row0_action@ is
+-- deliberately included here too, so both tests above can simply
+-- append\/prepend a conflicting duplicate of it and let
+-- 'Data.Map.Strict.fromListWith'' own first-key-wins semantics decide
+-- which one 'resolveCommitBatch' actually sees.
+oneInflowRowParams :: [Param]
+oneInflowRowParams =
+  [ ("row0_selected", "on")
+  , ("row0_date", "2026-01-01")
+  , ("row0_amount", "10.00")
+  , ("row0_payee", "Test Payee")
+  , ("row0_hash", "deadbeef")
+  , ("row0_action", "inflow")
+  ]
+
+unsafeFromRight :: Show e => Either e a -> a
+unsafeFromRight = either (error . show) id
 
 -- | Grabs from @marker@ (e.g. @"category:1"@) up to the end of that
 -- @\<option\>@'s own opening tag, and checks whether @"selected"@

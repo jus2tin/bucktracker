@@ -17,7 +17,7 @@ module Db.Field
 import Data.Int (Int64)
 import Data.Proxy (Proxy (Proxy))
 import qualified Data.Text as Text
-import Data.Typeable (Typeable, typeRep)
+import Data.Typeable (typeRep)
 import Database.SQLite.Simple (SQLData (SQLText), field)
 import Database.SQLite.Simple.FromField
   ( Field
@@ -29,9 +29,10 @@ import Database.SQLite.Simple.FromField
 import Database.SQLite.Simple.FromRow (RowParser, fieldWith)
 import Database.SQLite.Simple.Ok (Ok (Errors, Ok))
 import Database.SQLite.Simple.ToField (ToField (..))
-import Domain.Goal (GoalKind (..), goalKindFromText, goalKindToText)
-import Domain.Import.Rules (PayeeMatchMode (..), payeeMatchModeFromText, payeeMatchModeToText)
-import Domain.Projection (ForecastCadence (..), forecastCadenceFromText, forecastCadenceToText)
+import Domain.Codec (AsTextEnum (..), TextEnum (..), textEnumFromText)
+import Domain.Goal (GoalKind (..))
+import Domain.Import.Rules (PayeeMatchMode (..))
+import Domain.Projection (ForecastCadence (..))
 import Domain.Settings
   ( AccentPalette (..)
   , DefaultLanding (..)
@@ -39,18 +40,6 @@ import Domain.Settings
   , OverspendPolicy (..)
   , ThemeMode (..)
   , UiDensity (..)
-  , accentPaletteFromText
-  , accentPaletteToText
-  , defaultLandingFromText
-  , defaultLandingToText
-  , numberLocaleFromText
-  , numberLocaleToText
-  , overspendPolicyFromText
-  , overspendPolicyToText
-  , themeModeFromText
-  , themeModeToText
-  , uiDensityFromText
-  , uiDensityToText
   )
 import Domain.Types
 
@@ -125,21 +114,12 @@ instance FromField Iban where
 
 -- * Enums, as TEXT (readable in a DB browser, and the SQL CHECK
 -- constraints in the migrations pin down the same valid values). The
--- text <-> value mapping itself lives in Domain.Types (canonical, also
--- used by the Api layer for form values); 'TextEnum' (MOD-2) is just
--- that mapping lifted to a class, so 'AsTextEnum' can give every
--- instance of it the exact same 'FromField'\/'ToField' behaviour via
--- one shared 'DerivingVia' clause per type, instead of three
--- hand-written copies of 'parseTextField' this replaces.
-class Typeable a => TextEnum a where
-  textEnumToText :: a -> Text.Text
-  textEnumFromText :: Text.Text -> Maybe a
-
--- | A 'DerivingVia' target, never a value anyone constructs directly:
--- "any 'TextEnum' instance stores and reads back as its own
--- 'textEnumToText'\/'textEnumFromText' mapping, over a TEXT column".
-newtype AsTextEnum a = AsTextEnum a
-
+-- text <-> value mapping itself lives alongside each enum's own type
+-- (canonical, also used by the Api layer for form values) via its own
+-- 'TextEnum' instance ("Domain.Codec", AUDIT-38); 'AsTextEnum' just
+-- gives every instance of it the exact same 'FromField'\/'ToField'
+-- behaviour via one shared 'DerivingVia' clause per type below,
+-- instead of a hand-written copy of 'parseTextField' per enum.
 instance TextEnum a => ToField (AsTextEnum a) where
   toField (AsTextEnum v) = SQLText (textEnumToText v)
 
@@ -149,54 +129,6 @@ instance TextEnum a => FromField (AsTextEnum a) where
       Just v -> Ok (AsTextEnum v)
       Nothing -> returnError ConversionFailed f ("unknown " ++ show (typeRep (Proxy @a)) ++ ": " ++ Text.unpack t)
     _ -> returnError Incompatible f ("expected a text column for " ++ show (typeRep (Proxy @a)))
-
-instance TextEnum AccountType where
-  textEnumToText = accountTypeToText
-  textEnumFromText = accountTypeFromText
-
-instance TextEnum TransactionStatus where
-  textEnumToText = transactionStatusToText
-  textEnumFromText = transactionStatusFromText
-
-instance TextEnum RecurringCadence where
-  textEnumToText = cadenceToText
-  textEnumFromText = cadenceFromText
-
-instance TextEnum ForecastCadence where
-  textEnumToText = forecastCadenceToText
-  textEnumFromText = forecastCadenceFromText
-
-instance TextEnum PayeeMatchMode where
-  textEnumToText = payeeMatchModeToText
-  textEnumFromText = payeeMatchModeFromText
-
-instance TextEnum ThemeMode where
-  textEnumToText = themeModeToText
-  textEnumFromText = themeModeFromText
-
-instance TextEnum AccentPalette where
-  textEnumToText = accentPaletteToText
-  textEnumFromText = accentPaletteFromText
-
-instance TextEnum UiDensity where
-  textEnumToText = uiDensityToText
-  textEnumFromText = uiDensityFromText
-
-instance TextEnum NumberLocale where
-  textEnumToText = numberLocaleToText
-  textEnumFromText = numberLocaleFromText
-
-instance TextEnum DefaultLanding where
-  textEnumToText = defaultLandingToText
-  textEnumFromText = defaultLandingFromText
-
-instance TextEnum OverspendPolicy where
-  textEnumToText = overspendPolicyToText
-  textEnumFromText = overspendPolicyFromText
-
-instance TextEnum GoalKind where
-  textEnumToText = goalKindToText
-  textEnumFromText = goalKindFromText
 
 deriving via AsTextEnum AccountType instance ToField AccountType
 deriving via AsTextEnum AccountType instance FromField AccountType

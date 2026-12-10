@@ -17,6 +17,17 @@
 -- foreign key, a transfer missing its other leg, the Track 6 Step
 -- SET-4 credit-card conservation law) are instead checked once, in
 -- bulk, by 'validateAndVerifyArchive' itself.
+--
+-- The 'ToJSON'\/'FromJSON' pair for @AsTextEnum a@ below is this
+-- module's one orphan instance (AUDIT-38, mirroring "Db.Field"'s
+-- @ToField@\/@FromField@ pair and "Api.Form"'s
+-- @FromHttpApiData@\/@ToHttpApiData@ pair at the other two text\/
+-- storage edges) — 'parseEnumText' itself still reports its own
+-- per-field label on failure rather than switching every call site
+-- over to it, but it is the generic, available building block a
+-- future enum field that *can* just take Aeson's own generic decode
+-- failure should use.
+{-# OPTIONS_GHC -Wno-orphans #-}
 module Domain.Archive
   ( -- * Envelope & canonical format
     archiveFormat
@@ -61,7 +72,8 @@ import Domain.Budget
   )
 import Domain.Calendar (parseYearMonth, yearMonthToText)
 import Domain.Category (Category, CategoryGroup, unsafeReconstructCategory, unsafeReconstructCategoryGroup)
-import Domain.Goal (CategoryGoal, goalKind, goalKindFromText, goalKindToText, goalTarget, goalTargetMonth, mkCategoryGoal)
+import Domain.Codec (AsTextEnum (..), TextEnum (..), textEnumFromText)
+import Domain.Goal (CategoryGoal, goalKind, goalKindToText, goalTarget, goalTargetMonth, mkCategoryGoal)
 import Domain.Id
   ( IdKey (..)
   , IdSet
@@ -73,7 +85,6 @@ import Domain.Import.Rules
   ( PayeeRule
   , PayeeRuleAction (..)
   , mkPayeeRuleAction
-  , payeeMatchModeFromText
   , payeeMatchModeToText
   , payeeRuleActionParts
   , unsafeReconstructPayeeRule
@@ -85,7 +96,6 @@ import Domain.Projection
   , ForecastEvent
   , ForecastRuleOverride (..)
   , ForecastScenario (..)
-  , forecastCadenceFromText
   , forecastCadenceToText
   , mkAccountGrowthRate
   , unsafeReconstructForecastEvent
@@ -101,21 +111,15 @@ import Domain.Recurring
 import Domain.Settings
   ( SurplusPolicy
   , UserSettings (..)
-  , accentPaletteFromText
   , accentPaletteToText
-  , defaultLandingFromText
   , defaultLandingToText
   , defaultUserSettings
   , mkSurplusPolicy
-  , numberLocaleFromText
   , numberLocaleToText
-  , overspendPolicyFromText
   , overspendPolicyToText
   , surplusPolicyCap
   , surplusPolicyTag
-  , themeModeFromText
   , themeModeToText
-  , uiDensityFromText
   , uiDensityToText
   )
 import Domain.Transaction
@@ -137,7 +141,6 @@ import Domain.Types
   , ScenarioId (..)
   , TransactionId (..)
   , TransferId (..)
-  , accountTypeFromText
   , accountTypeToText
   , cadenceFromText
   , cadenceToText
@@ -151,7 +154,6 @@ import Domain.Types
   , mkPositiveCents
   , monthOfYearToInt
   , positiveCentsToCents
-  , transactionStatusFromText
   , transactionStatusToText
   , zeroCents
   )
@@ -316,7 +318,7 @@ accountFromJSON = withObject "Account" $ \o -> do
   aid <- AccountId . fromIntegral <$> (o .: "id" :: Parser Int)
   rawName <- o .: "name"
   tyText <- o .: "accountType"
-  ty <- parseEnumText "accountType" accountTypeFromText tyText
+  ty <- parseEnumText "accountType" tyText
   archivedAt <- o .:? "archivedAt"
   ibanText <- o .:? "iban"
   lastReconciledAt <- o .:? "lastReconciledAt"
@@ -385,14 +387,31 @@ categoryFromJSON = withObject "Category" $ \o -> do
   archivedAt <- o .:? "archivedAt"
   sortOrder <- o .: "sortOrder"
   mOverspendText <- o .:? "overspendOverride"
-  overspendOverride <- traverse (parseEnumText "overspendOverride" overspendPolicyFromText) mOverspendText
+  overspendOverride <- traverse (parseEnumText "overspendOverride") mOverspendText
   mSurplusV <- o .:? "surplusOverride"
   surplusOverride <- surplusOverrideFromJSON mSurplusV
   name <- either (fail . show) pure (nonEmptyName "category" rawName)
   pure (unsafeReconstructCategory cid gid name archivedAt sortOrder overspendOverride surplusOverride)
 
-parseEnumText :: String -> (Text -> Maybe a) -> Text -> Parser a
-parseEnumText label fromText t = maybe (fail ("unknown " <> label <> ": " <> Text.unpack t)) pure (fromText t)
+-- | AUDIT-38: every one of this module's own @*FromText@ functions is
+-- now a thin 'Domain.Codec.textEnumFromText' alias (one shared
+-- injective dictionary per enum, instead of a hand-written
+-- pattern-match table per enum), so there is no longer a per-call
+-- function to pass in here — only the field's own @label@, for this
+-- function's own error message.
+parseEnumText :: TextEnum a => String -> Text -> Parser a
+parseEnumText label t = maybe (fail ("unknown " <> label <> ": " <> Text.unpack t)) pure (textEnumFromText t)
+
+-- | The generic 'ToJSON'\/'FromJSON' pair for @AsTextEnum a@ (AUDIT-38)
+-- — see this module's own header for why it lives here rather than in
+-- "Domain.Codec" itself (kept free of any @aeson@ dependency).
+instance TextEnum a => ToJSON (AsTextEnum a) where
+  toJSON (AsTextEnum v) = toJSON (textEnumToText v)
+
+instance TextEnum a => FromJSON (AsTextEnum a) where
+  parseJSON v = do
+    t <- parseJSON v
+    maybe (fail ("unknown enum value: " <> Text.unpack t)) (pure . AsTextEnum) (textEnumFromText t)
 
 -- ** CategoryGoal (paired with its CategoryId)
 
@@ -410,7 +429,7 @@ categoryGoalPairFromJSON :: Value -> Parser (CategoryId, CategoryGoal)
 categoryGoalPairFromJSON = withObject "CategoryGoal" $ \o -> do
   cid <- CategoryId . fromIntegral <$> (o .: "categoryId" :: Parser Int)
   kindText <- o .: "goalKind"
-  kind <- parseEnumText "goalKind" goalKindFromText kindText
+  kind <- parseEnumText "goalKind" kindText
   targetCents <- o .: "targetCents"
   targetYear <- o .:? "targetYear"
   targetMonth <- o .:? "targetMonth"
@@ -475,7 +494,7 @@ transactionFromJSON = withObject "Transaction" $ \o -> do
   date' <- o .: "date"
   rawPayee <- o .: "payee"
   statusText <- o .: "status"
-  status <- parseEnumText "status" transactionStatusFromText statusText
+  status <- parseEnumText "status" statusText
   importHash <- fmap ImportHash <$> o .:? "importHash"
   kindText <- o .: "kind"
   categorization <- case kindText :: Text of
@@ -556,7 +575,7 @@ payeeRuleFromJSON = withObject "PayeeRule" $ \o -> do
   rid <- PayeeRuleId . fromIntegral <$> (o .: "id" :: Parser Int)
   rawPattern <- o .: "pattern"
   matchModeText <- o .: "matchMode"
-  matchMode <- parseEnumText "matchMode" payeeMatchModeFromText matchModeText
+  matchMode <- parseEnumText "matchMode" matchModeText
   actionV <- o .: "action"
   action <- flip (withObject "PayeeRuleAction") actionV $ \ao -> do
     kindText <- ao .: "kind"
@@ -611,7 +630,7 @@ forecastEventFromJSON = withObject "ForecastEvent" $ \o -> do
   action <- forecastEventActionFromJSON actionV
   amtCents <- o .: "amountCents"
   cadenceText <- o .: "cadence"
-  cadence <- parseEnumText "forecast cadence" forecastCadenceFromText cadenceText
+  cadence <- parseEnumText "forecast cadence" cadenceText
   startDate' <- o .: "startDate"
   endDate' <- o .:? "endDate"
   expectedDayInt <- o .: "expectedDay"
@@ -718,12 +737,12 @@ userSettingsFromJSON = withObject "UserSettings" $ \o -> do
   overspendText <- o .: "defaultOverspendPolicy"
   surplusTag <- o .: "defaultSurplusPolicy"
   surplusCap <- o .:? "defaultSurplusCapCents"
-  theme <- parseEnumText "themeMode" themeModeFromText themeText
-  accent <- parseEnumText "accentPalette" accentPaletteFromText accentText
-  density <- parseEnumText "uiDensity" uiDensityFromText densityText
-  locale <- parseEnumText "numberLocale" numberLocaleFromText localeText
-  landing <- parseEnumText "defaultLanding" defaultLandingFromText landingText
-  overspend <- parseEnumText "defaultOverspendPolicy" overspendPolicyFromText overspendText
+  theme <- parseEnumText "themeMode" themeText
+  accent <- parseEnumText "accentPalette" accentText
+  density <- parseEnumText "uiDensity" densityText
+  locale <- parseEnumText "numberLocale" localeText
+  landing <- parseEnumText "defaultLanding" landingText
+  overspend <- parseEnumText "defaultOverspendPolicy" overspendText
   surplus <- either (fail . show) pure (mkSurplusPolicy surplusTag (cents <$> surplusCap))
   pure
     UserSettings

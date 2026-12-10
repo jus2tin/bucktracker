@@ -43,6 +43,7 @@ import Data.Maybe (isJust, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (UTCTime)
+import Domain.Codec (TextEnum (..), textEnumFromText)
 import Domain.Error (DomainError (EmptyName, InvalidCharacters, InvalidPayeeRuleAction, NameTooLong))
 import Domain.Id (IdSet, memberIdSet)
 import Domain.Types (AccountId, CategoryId, PayeeRuleId)
@@ -64,10 +65,10 @@ payeeMatchModeToText MatchExact = "exact"
 payeeMatchModeToText MatchPrefix = "prefix"
 
 payeeMatchModeFromText :: Text -> Maybe PayeeMatchMode
-payeeMatchModeFromText "contains" = Just MatchContains
-payeeMatchModeFromText "exact" = Just MatchExact
-payeeMatchModeFromText "prefix" = Just MatchPrefix
-payeeMatchModeFromText _ = Nothing
+payeeMatchModeFromText = textEnumFromText
+
+instance TextEnum PayeeMatchMode where
+  textEnumToText = payeeMatchModeToText
 
 -- | @MatchExact > MatchPrefix > MatchContains@ (§3.2\/§6.1.2): the
 -- @specificity DESC@ half of 'findMatchingRule''s own sort key — a

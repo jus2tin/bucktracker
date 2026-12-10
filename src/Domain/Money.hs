@@ -10,7 +10,8 @@
 -- balance can be negative, a split line or a transfer amount never
 -- should be.
 module Domain.Money
-  ( parseSignedEuros
+  ( parseScaledDecimal2
+  , parseSignedEuros
   , parseNonZeroSignedEuros
   , parsePositiveEuros
   , parsePercentToBasisPoints
@@ -23,33 +24,52 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Domain.Parse (parseStrictInt64)
 import Domain.Percentage (BasisPoints, basisPointsValue, mkRawBasisPoints)
-import Domain.Types (Cents, cents, centsValue, negateCents, zeroCents)
+import Domain.Types (Cents, cents, centsValue, zeroCents)
 
--- | Parses a decimal euro amount with an optional leading @-@ and
--- either @.@ or @,@ as the decimal separator (@"-25.50"@, @"12,34"@,
--- @"12"@) into whole cents, total and without 'Prelude.read'.
+-- | Parses a decimal amount with an optional leading @+@\/@-@ and
+-- either @.@ or @,@ as the decimal separator (@"-25.50"@, @"+25,50"@,
+-- @"12"@) into a scaled-by-100 'Data.Int.Int64' (AUDIT-38: the shared
+-- core behind 'parseSignedEuros' and 'parsePercentToBasisPoints', which
+-- used to be two independently-copy-pasted copies of the same parse —
+-- only their own whole-part bound and result wrapper actually differ).
+-- Total and without 'Prelude.read'.
 --
--- Bounded to whole-euro amounts @<= 100,000,000,000@ (one hundred
--- billion) specifically so @whole * 100 + frac@ can never overflow
--- 'Data.Int.Int64' (max ~9.22 quintillion) — the bound is enforced by
--- 'Domain.Parse.parseStrictInt64' on the unbounded 'Integer' it parses
--- into first, so an arbitrarily long digit string is rejected cleanly
--- instead of silently wrapping (AUDIT-20).
-parseSignedEuros :: Text -> Maybe Cents
-parseSignedEuros raw0 = do
+-- @maxWhole@ bounds the whole-number part specifically so
+-- @whole * 100 + frac@ can never overflow 'Data.Int.Int64' (max ~9.22
+-- quintillion) — the bound is enforced by 'Domain.Parse.parseStrictInt64'
+-- on the unbounded 'Integer' it parses into first, so an arbitrarily
+-- long digit string is rejected cleanly instead of silently wrapping
+-- (AUDIT-20).
+parseScaledDecimal2 :: Int64 -> Text -> Maybe Int64
+parseScaledDecimal2 maxWhole raw0 = do
   let raw = Text.strip raw0
   (negative, unsigned) <- case Text.uncons raw of
     Just ('-', rest) -> Just (True, rest)
+    Just ('+', rest) -> Just (False, rest)
     Just _           -> Just (False, raw)
     Nothing          -> Nothing
   let normalized = Text.map (\c -> if c == ',' then '.' else c) unsigned
-  amt <- case Text.splitOn "." normalized of
-    [wholePart] -> centsFromParts wholePart "00"
+  scaledAbs <- case Text.splitOn "." normalized of
+    [wholePart] -> scaledFromParts wholePart "00"
     [wholePart, fracPart]
-      | Text.length fracPart == 1 -> centsFromParts wholePart (fracPart <> "0")
-      | Text.length fracPart == 2 -> centsFromParts wholePart fracPart
+      | Text.length fracPart == 1 -> scaledFromParts wholePart (fracPart <> "0")
+      | Text.length fracPart == 2 -> scaledFromParts wholePart fracPart
     _ -> Nothing
-  Just (if negative then negateCents amt else amt)
+  Just (if negative then negate scaledAbs else scaledAbs)
+  where
+    scaledFromParts :: Text -> Text -> Maybe Int64
+    scaledFromParts wholePart fracPart
+      | Text.null wholePart = Nothing
+      | otherwise = do
+          whole <- parseStrictInt64 0 maxWhole wholePart
+          frac <- parseStrictInt64 0 99 fracPart
+          Just (whole * 100 + frac)
+
+-- | Parses a decimal euro amount (@"-25.50"@, @"12,34"@, @"12"@) into
+-- whole cents — bounded to whole-euro amounts @<= 100,000,000,000@
+-- (one hundred billion), see 'parseScaledDecimal2'.
+parseSignedEuros :: Text -> Maybe Cents
+parseSignedEuros raw = cents <$> parseScaledDecimal2 100000000000 raw
 
 -- | Like 'parseSignedEuros', but rejects an amount of exactly zero —
 -- for inputs where "didn't change anything" should be a validation
@@ -68,46 +88,16 @@ parsePositiveEuros raw = do
   amt <- parseSignedEuros raw
   if amt > zeroCents then Just amt else Nothing
 
-centsFromParts :: Text -> Text -> Maybe Cents
-centsFromParts wholePart fracPart
-  | Text.null wholePart = Nothing
-  | otherwise = do
-      whole <- parseStrictInt64 0 100000000000 wholePart
-      frac <- parseStrictInt64 0 99 fracPart
-      Just (cents (whole * 100 + frac))
-
--- | Parses a decimal percent string (optional leading @-@, @.@ or @,@
--- decimal separator — @"4.50"@, @"-2.5"@, @"12"@) into 'BasisPoints'
--- (@100.00% == 10000bp@): the same scaled-by-100 shape as
--- 'parseSignedEuros', just against hundredths of a percent instead of
--- euro cents. Track F's own @[-50.00%, 50.00%]@ bound
+-- | Parses a decimal percent string (optional leading @+@\/@-@, @.@ or
+-- @,@ decimal separator — @"4.50"@, @"-2.5"@, @"12"@) into
+-- 'BasisPoints' (@100.00% == 10000bp@), see 'parseScaledDecimal2'.
+-- Track F's own @[-50.00%, 50.00%]@ bound
 -- ('Domain.Projection.mkAccountGrowthRate') is enforced by the caller,
 -- not here — this parser itself accepts any decimal percent text, same
 -- division of labor as 'parsePositiveEuros' leaving
 -- 'Domain.Types.mkPositiveCents' to do its own bounds check.
 parsePercentToBasisPoints :: Text -> Maybe BasisPoints
-parsePercentToBasisPoints raw0 = do
-  let raw = Text.strip raw0
-  (negative, unsigned) <- case Text.uncons raw of
-    Just ('-', rest) -> Just (True, rest)
-    Just _ -> Just (False, raw)
-    Nothing -> Nothing
-  let normalized = Text.map (\c -> if c == ',' then '.' else c) unsigned
-  bpAbs <- case Text.splitOn "." normalized of
-    [wholePart] -> bpFromParts wholePart "00"
-    [wholePart, fracPart]
-      | Text.length fracPart == 1 -> bpFromParts wholePart (fracPart <> "0")
-      | Text.length fracPart == 2 -> bpFromParts wholePart fracPart
-    _ -> Nothing
-  Just (mkRawBasisPoints (if negative then negate bpAbs else bpAbs))
-  where
-    bpFromParts :: Text -> Text -> Maybe Int64
-    bpFromParts wholePart fracPart
-      | Text.null wholePart = Nothing
-      | otherwise = do
-          whole <- parseStrictInt64 0 1000000 wholePart
-          frac <- parseStrictInt64 0 99 fracPart
-          Just (whole * 100 + frac)
+parsePercentToBasisPoints raw = mkRawBasisPoints <$> parseScaledDecimal2 1000000 raw
 
 -- | Formats a signed, scaled-by-100 'Integer' as @"-25.50"@\/@"12.00"@
 -- (MOD-1: the one shared formatter behind both 'centsToEuroText' and

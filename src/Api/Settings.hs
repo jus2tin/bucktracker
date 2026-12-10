@@ -10,9 +10,7 @@ module Api.Settings
 import Control.Monad.Except (ExceptT, runExceptT)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans (lift)
-import Data.Bifunctor (first)
 import Data.Text (Text)
-import qualified Data.Text as Text
 import GHC.Generics (Generic)
 import Lucid (Html, renderBS)
 import Network.HTTP.Types (hContentType)
@@ -21,9 +19,8 @@ import Servant.HTML.Lucid (HTML)
 import Web.FormUrlEncoded (FromForm)
 
 import Api.Error (domainErrorText)
-import Api.Form (hoistEither, hoistMaybe)
+import Api.Form (hoistEither, parseSurplusPolicyFields)
 import Api.Monad (AppM, ConnM, askAssetManifest, askCsrfToken, askDbConn, db, dbE, runConnMutation, withConnEnv)
-import Domain.Money (parseSignedEuros)
 import Api.View.Common (pageOrFragmentWithStrip)
 import Api.View.Settings (settingsContent)
 import qualified Db.Maintenance as Maintenance
@@ -34,7 +31,6 @@ import Domain.Settings
   ( UserSettings (..)
   , accentPaletteFromText
   , defaultLandingFromText
-  , mkSurplusPolicy
   , numberLocaleFromText
   , overspendPolicyFromText
   , themeModeFromText
@@ -89,40 +85,39 @@ listSettingsHandler = withConnEnv (renderFragment Nothing Nothing Nothing)
 
 updateSettingsHandler :: Maybe Text -> UpdateSettingsForm -> AppM (Html ())
 updateSettingsHandler hx form = runConnMutation (renderOutcome hx) $ do
-  theme' <- hoistMaybe "Unknown theme." (themeModeFromText form.theme)
-  accent' <- hoistMaybe "Unknown accent palette." (accentPaletteFromText form.accent)
-  density' <- hoistMaybe "Unknown density." (uiDensityFromText form.density)
-  locale' <- hoistMaybe "Unknown locale." (numberLocaleFromText form.locale)
-  landing' <- hoistMaybe "Unknown default landing page." (defaultLandingFromText form.landing)
-  overspend' <- hoistMaybe "Unknown overspend policy." (overspendPolicyFromText form.overspendPolicy)
-  -- SET1-02: only read the cap field back when the submitted tag is
-  -- actually "cap_carry_at" — a stale, non-empty surplusCap left over
-  -- from a previous save (the <input> has no reason to self-clear
-  -- when the <select> next to it changes) must never block switching
-  -- to "keep_in_category"/"sweep_to_rta", both of which reject any
-  -- cap at all (see 'Domain.Settings.mkSurplusPolicy').
-  mCap <- case (form.surplusPolicy, Text.strip form.surplusCap) of
-    ("cap_carry_at", "") -> pure Nothing
-    ("cap_carry_at", raw) -> Just <$> hoistMaybe "Invalid surplus cap amount." (parseSignedEuros raw)
-    (_, _) -> pure Nothing
-  surplus' <- hoistEither (first domainErrorText (mkSurplusPolicy form.surplusPolicy mCap))
-  _ <-
-    dbE
-      domainErrorText
-      ( \conn ->
-          Db.updateUserSettings
-            conn
-            UserSettings
-              { themeMode = theme'
-              , accentPalette = accent'
-              , uiDensity = density'
-              , numberLocale = locale'
-              , defaultLanding = landing'
-              , defaultOverspendPolicy = overspend'
-              , defaultSurplusPolicy = surplus'
-              }
-      )
+  settings' <- hoistEither (parseUpdateSettingsForm form)
+  _ <- dbE domainErrorText (`Db.updateUserSettings` settings')
   pure (Just "Settings saved.")
+
+-- | AUDIT-38: pure extraction of 'updateSettingsHandler''s whole
+-- field-by-field parse — every field here is a total parse against
+-- plain 'Text', with no 'ConnM' dependency.
+--
+-- SET1-02: only reads the cap field back when the submitted tag is
+-- actually "cap_carry_at" — a stale, non-empty surplusCap left over
+-- from a previous save (the <input> has no reason to self-clear
+-- when the <select> next to it changes) must never block switching
+-- to "keep_in_category"/"sweep_to_rta", both of which reject any
+-- cap at all (see 'Api.Form.parseSurplusPolicyFields').
+parseUpdateSettingsForm :: UpdateSettingsForm -> Either Text UserSettings
+parseUpdateSettingsForm form = do
+  theme' <- maybe (Left "Unknown theme.") Right (themeModeFromText form.theme)
+  accent' <- maybe (Left "Unknown accent palette.") Right (accentPaletteFromText form.accent)
+  density' <- maybe (Left "Unknown density.") Right (uiDensityFromText form.density)
+  locale' <- maybe (Left "Unknown locale.") Right (numberLocaleFromText form.locale)
+  landing' <- maybe (Left "Unknown default landing page.") Right (defaultLandingFromText form.landing)
+  overspend' <- maybe (Left "Unknown overspend policy.") Right (overspendPolicyFromText form.overspendPolicy)
+  surplus' <- parseSurplusPolicyFields form.surplusPolicy form.surplusCap
+  pure
+    UserSettings
+      { themeMode = theme'
+      , accentPalette = accent'
+      , uiDensity = density'
+      , numberLocale = locale'
+      , defaultLanding = landing'
+      , defaultOverspendPolicy = overspend'
+      , defaultSurplusPolicy = surplus'
+      }
 
 -- | @docs\/phases\/gdpr-portable-bundle-spec.md@ §4's web GDPR hard
 -- erasure: requires the exact confirmation phrase @"ERASE"@ before a

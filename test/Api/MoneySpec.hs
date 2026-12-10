@@ -59,6 +59,9 @@ spec = do
     it "rejects a 20-digit whole-euro amount with no decimal part (AUDIT-20)" $
       parseSignedEuros "18446744073709551622" `shouldBe` Nothing
 
+    it "accepts an explicit leading + (AUDIT-38: parseScaledDecimal2's shared optional-sign parse)" $
+      parseSignedEuros "+25,50" `shouldBe` Just (cents 2550)
+
   describe "parseNonZeroSignedEuros" $ do
     it "rejects a zero amount" $ do
       parseNonZeroSignedEuros "0" `shouldBe` Nothing
@@ -132,6 +135,9 @@ spec = do
 
     it "rejects a 20-digit whole-percent amount that would otherwise wrap Int64" $
       parsePercentToBasisPoints "18446744073709551622" `shouldBe` Nothing
+
+    it "accepts an explicit leading + (AUDIT-38)" $
+      parsePercentToBasisPoints "+4.50" `shouldBe` Just (mkRawBasisPoints 450)
 
     it "round-trips every in-bounds BasisPoints through its own basisPointsToPercentText rendering (minus the trailing %, which this parser never consumes)" $
       property $

@@ -67,6 +67,7 @@ import Data.Traversable (mapAccumL)
 import Domain.Account (Account, isArchived, isOnBudget, sameBudgetStatus)
 import Domain.Budget (Assignment, CategoryMonth (..), MonthlyBudget (..), available, budgetFor, monthsThrough, rolloverMonths)
 import Domain.Category (Category)
+import Domain.Codec (TextEnum (..), textEnumFromText)
 import Domain.Error (DomainError (..))
 import Domain.Id (AccountId, CategoryId, ForecastEventId, RecurringRuleId, ScenarioId)
 import Domain.Percentage (BasisPoints, basisPointsValue, zeroBp)
@@ -127,11 +128,10 @@ forecastCadenceToText ForecastQuarterly = "quarterly"
 forecastCadenceToText ForecastAnnual    = "annual"
 
 forecastCadenceFromText :: Text -> Maybe ForecastCadence
-forecastCadenceFromText "once"      = Just ForecastOnce
-forecastCadenceFromText "monthly"   = Just ForecastMonthly
-forecastCadenceFromText "quarterly" = Just ForecastQuarterly
-forecastCadenceFromText "annual"    = Just ForecastAnnual
-forecastCadenceFromText _           = Nothing
+forecastCadenceFromText = textEnumFromText
+
+instance TextEnum ForecastCadence where
+  textEnumToText = forecastCadenceToText
 
 -- | Where a 'ForecastEvent''s amount goes.
 data ForecastAction
