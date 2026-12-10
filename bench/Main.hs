@@ -36,7 +36,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import qualified Data.Vault.Lazy as Vault
 import Db.Backup (mkSerializedBackupAction)
-import Db.Budget (loadBudgetHistory)
+import Db.Budget (BudgetHistorySnapshot (..), loadBudgetHistorySnapshot)
 import Db.Handle (DbPool, withDbConn, wrapDbPool)
 import Db.Import (CommitAction (CommitInflow), CommitRowInput (..), classifyDuplicates, commitImportBatch)
 import Db.Pool (closePool, createPool)
@@ -305,17 +305,17 @@ suffixImportHash n (ImportHash h) = ImportHash (h <> Text.pack ('-' : show n))
 
 loadAndRenderBudget :: DbPool -> YearMonth -> IO LBS.ByteString
 loadAndRenderBudget pool ym = withDbConn pool $ \conn -> do
-  (_accounts, groups, categories, budgets, _txs) <- loadBudgetHistory conn ym
+  history <- loadBudgetHistorySnapshot conn ym
   csrf <- generateCsrfToken
-  let viewedBudget = budgetFor ym budgets
+  let viewedBudget = budgetFor ym history.budgets
       view =
         BudgetPageView
           { csrf = csrf
           , err = Nothing
           , successMsg = Nothing
           , ym = ym
-          , groups = groups
-          , categories = categories
+          , groups = history.groups
+          , categories = history.categories
           , categoryMonths = viewedBudget.categoryMonths
           , rta = viewedBudget.readyToAssign
           , carriedDebt = carriedDebtTotal viewedBudget

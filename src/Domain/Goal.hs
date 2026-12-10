@@ -29,7 +29,6 @@ module Domain.Goal
 
 import Data.Bifunctor (first)
 import Data.Int (Int64)
-import Data.List (find)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -39,7 +38,7 @@ import Domain.Calendar (Months (..), diffMonths)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Codec (TextEnum (..), textEnumFromText)
 import Domain.Error (DomainError (GoalTargetMustBePositive, InvalidGoalTargetMonth))
-import Domain.Id (fromListIdSet, memberIdSet)
+import Domain.Id (fromListId, fromListIdSet, lookupId, memberIdSet)
 import Domain.Recurring (RecurringRule, isArchivedRecurringRule, monthlyAccrualForMonth)
 import Domain.Types
   ( CategoryId
@@ -193,13 +192,14 @@ fundUnderfundedGoals ym categories goals categoryMonths rules =
     [ (cid, cm.assigned <> need)
     | (cid, goal) <- Map.toList goals
     , memberIdSet cid activeCatIds
-    , Just cm <- [find ((== cid) . (.categoryId)) categoryMonths]
+    , Just cm <- [lookupId cid categoryMonthIdx]
     , let goalNeed = goalUnderfunded ym cm goal
     , let recurringNeed = monus (Map.findWithDefault zeroCents cid recurringRequiredMap) cm.assigned
     , let need = max goalNeed recurringNeed
     , need > zeroCents
     ]
   where
+    categoryMonthIdx = fromListId [(cm.categoryId, cm) | cm <- categoryMonths]
     activeCatIds = fromListIdSet [c.id | c <- categories, not (isArchivedCategory c)]
     activeRules =
       [ r

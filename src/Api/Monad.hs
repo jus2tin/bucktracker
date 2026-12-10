@@ -4,24 +4,24 @@
 -- 'AppEnv' and calling 'runAppM'.
 --
 -- MTL `Has*` `ReaderT`\/`ExceptT` pattern (Option B,
--- @docs\/phases\/mtl-has-reader-pattern-spec.md@): a request-scoped
--- 'ConnEnv' carries exactly the capabilities ('HasDbConn',
--- 'HasCsrfToken', 'HasCreateBackup') a handler needs, and
--- 'askCsrfToken'\/'askCreateBackup'\/'askDbConn'\/'db'\/'dbE' are
--- polymorphic over any 'MonadReader' environment that has them —
--- 'AppM', 'ConnM', 'ActionM', or a future test environment — instead of
--- each 'Api.*' module hand-rolling its own @runMutation@\/@hoistDb@ and
--- threading 'DbConn'\/'CsrfToken'\/@canBackUp@ through every call.
+-- @docs\/phases\/mtl-has-reader-pattern-spec.md@, simplified AUDIT-39):
+-- a request-scoped 'ConnEnv' embeds the whole boot-time 'AppEnv'
+-- alongside its own 'DbConn', and the single 'HasAppEnv' class (not one
+-- class per field) is all 'askCsrfToken'\/'askCreateBackup'\/
+-- 'askDbPath'\/'askAssetManifest' need — polymorphic over any
+-- 'MonadReader' environment that has an 'AppEnv' inside it ('AppM',
+-- 'ConnM', 'ActionM', or a future test environment) — instead of each
+-- 'Api.*' module hand-rolling its own @runMutation@\/@hoistDb@ and
+-- threading every one of 'AppEnv''s fields through separately. 'db'\/
+-- 'dbE'\/'askDbConn' stay concrete to 'ConnEnv' (the one environment
+-- that actually holds a checked-out 'DbConn'), preserving the
+-- single-pool-checkout firewall exactly as before.
 module Api.Monad
   ( AppEnv (..)
   , AppM
   , runAppM
   , withConn
-  , HasCsrfToken (..)
-  , HasCreateBackup (..)
-  , HasDbConn (..)
-  , HasDbPath (..)
-  , HasAssetManifest (..)
+  , HasAppEnv (..)
   , ConnEnv (..)
   , ConnM
   , ActionM
@@ -115,57 +115,31 @@ withConn action = do
   pool <- asks appPool
   liftIO (withDbConn pool action)
 
--- | Environment capabilities readable by 'AppM', 'ConnM', and
--- 'ActionM' (and any future test environment) via 'MonadReader' —
--- see the module header.
-class HasCsrfToken env where
-  getCsrfToken :: env -> CsrfToken
+-- | The one capability every environment below has: a way back to the
+-- boot-time 'AppEnv' — 'AppM' trivially (it already *is* one), 'ConnM'\/
+-- 'ActionM' via 'connApp' (AUDIT-39, replacing the former one-class-
+-- per-field 'HasCsrfToken'\/'HasCreateBackup'\/'HasAssetManifest'\/
+-- 'HasDbPath', none of which any 'Api.*' module ever needed in
+-- isolation from the others).
+class HasAppEnv env where
+  getAppEnv :: env -> AppEnv
 
-class HasCreateBackup env where
-  getCreateBackup :: env -> Maybe (IO (Either Text FilePath))
-
-class HasDbConn env where
-  getDbConn :: env -> DbConn
-
-class HasDbPath env where
-  getDbPath :: env -> FilePath
-
-class HasAssetManifest env where
-  getAssetManifest :: env -> AssetManifest
-
-instance HasCsrfToken AppEnv where
-  getCsrfToken = appCsrfToken
-
-instance HasCreateBackup AppEnv where
-  getCreateBackup = appCreateBackup
-
-instance HasAssetManifest AppEnv where
-  getAssetManifest = appAssetManifest
+instance HasAppEnv AppEnv where
+  getAppEnv = id
 
 -- | Single-connection request context created once per HTTP request by
--- 'withConnEnv' (preserving Track B §1.4's one-pool-checkout rule).
+-- 'withConnEnv' (preserving Track B §1.4's one-pool-checkout rule):
+-- the one 'DbConn' borrowed for this request, alongside the whole
+-- 'AppEnv' it was borrowed from (AUDIT-39) — so a handler running in
+-- 'ConnM'\/'ActionM' has every boot-time capability 'AppM' does,
+-- without 'ConnEnv' re-declaring one field per capability.
 data ConnEnv = ConnEnv
-  { connDb            :: DbConn
-  , connDbPath        :: FilePath
-  , connCsrfToken     :: CsrfToken
-  , connCreateBackup  :: Maybe (IO (Either Text FilePath))
-  , connAssetManifest :: AssetManifest
+  { connDb  :: DbConn
+  , connApp :: AppEnv
   }
 
-instance HasDbConn ConnEnv where
-  getDbConn = connDb
-
-instance HasDbPath ConnEnv where
-  getDbPath = connDbPath
-
-instance HasCsrfToken ConnEnv where
-  getCsrfToken = connCsrfToken
-
-instance HasCreateBackup ConnEnv where
-  getCreateBackup = connCreateBackup
-
-instance HasAssetManifest ConnEnv where
-  getAssetManifest = connAssetManifest
+instance HasAppEnv ConnEnv where
+  getAppEnv = connApp
 
 -- | The request-scoped monad every mutation\/read handler below runs
 -- in once it has checked out its one 'DbConn' via 'withConnEnv'.
@@ -176,39 +150,41 @@ type ConnM = ReaderT ConnEnv IO
 -- in the chain skips straight to 'runConnMutation''s @onOutcome@.
 type ActionM = ExceptT Text ConnM
 
--- | The current boot's CSRF secret — see 'appCsrfToken'\/'connCsrfToken'.
-askCsrfToken :: (MonadReader env m, HasCsrfToken env) => m CsrfToken
-askCsrfToken = asks getCsrfToken
+-- | The current boot's CSRF secret — see 'appCsrfToken'.
+askCsrfToken :: (MonadReader env m, HasAppEnv env) => m CsrfToken
+askCsrfToken = asks (appCsrfToken . getAppEnv)
 
 -- | The one backup action, if this backend has one — see
--- 'appCreateBackup'\/'connCreateBackup'.
-askCreateBackup :: (MonadReader env m, HasCreateBackup env) => m (Maybe (IO (Either Text FilePath)))
-askCreateBackup = asks getCreateBackup
+-- 'appCreateBackup'.
+askCreateBackup :: (MonadReader env m, HasAppEnv env) => m (Maybe (IO (Either Text FilePath)))
+askCreateBackup = asks (appCreateBackup . getAppEnv)
 
--- | The connection checked out for this request — see 'connDb'.
-askDbConn :: (MonadReader env m, HasDbConn env) => m DbConn
-askDbConn = asks getDbConn
+-- | The configured SQLite file's own on-disk path — see 'appDbPath'.
+askDbPath :: (MonadReader env m, HasAppEnv env) => m FilePath
+askDbPath = asks (appDbPath . getAppEnv)
 
--- | The configured SQLite file's own on-disk path — see 'appDbPath'\/'connDbPath'.
-askDbPath :: (MonadReader env m, HasDbPath env) => m FilePath
-askDbPath = asks getDbPath
+-- | The boot-time @\/static\/*@ content hash map — see 'appAssetManifest'.
+askAssetManifest :: (MonadReader env m, HasAppEnv env) => m AssetManifest
+askAssetManifest = asks (appAssetManifest . getAppEnv)
 
--- | The boot-time @\/static\/*@ content hash map — see
--- 'appAssetManifest'\/'connAssetManifest'.
-askAssetManifest :: (MonadReader env m, HasAssetManifest env) => m AssetManifest
-askAssetManifest = asks getAssetManifest
+-- | The connection checked out for this request — see 'connDb'. Stays
+-- concrete to 'ConnEnv' (AUDIT-39), the one environment that actually
+-- holds a checked-out 'DbConn' — unlike the capabilities above, no
+-- 'Api.*' module ever needs this one from plain 'AppM'.
+askDbConn :: MonadReader ConnEnv m => m DbConn
+askDbConn = asks connDb
 
 -- | Run a plain @Db.*@ query or action against the checked-out 'DbConn'
 -- without repeating @askDbConn@ + @liftIO@ at every handler call site.
 -- Maps 1:1 to a future @withStore@ combinator in Level 2.
-db :: (MonadIO m, MonadReader env m, HasDbConn env) => (DbConn -> IO a) -> m a
+db :: (MonadIO m, MonadReader ConnEnv m) => (DbConn -> IO a) -> m a
 db f = askDbConn >>= liftIO . f
 
 -- | Run a fallible @Db.*@ action returning @IO (Either DomainError a)@
 -- against the checked-out 'DbConn', mapping 'DomainError' into the
 -- active @MonadError Text@ stack via @toText@.
 dbE
-  :: (MonadIO m, MonadReader env m, HasDbConn env, MonadError Text m)
+  :: (MonadIO m, MonadReader ConnEnv m, MonadError Text m)
   => (DomainError -> Text)
   -> (DbConn -> IO (Either DomainError a))
   -> m a
@@ -218,20 +194,13 @@ dbE toText f = do
   either throwError pure (first toText result)
 
 -- | Checks out exactly one 'DbConn' from 'appPool' for the duration
--- of @action@, packing it alongside CSRF/backup capabilities into 'ConnEnv'.
+-- of @action@, pairing it with the whole 'AppEnv' it came from in
+-- 'ConnEnv' (AUDIT-39).
 withConnEnv :: ConnM a -> AppM a
 withConnEnv action = do
   env <- ask
   liftIO $ withDbConn (appPool env) $ \conn ->
-    runReaderT
-      action
-      ConnEnv
-        { connDb = conn
-        , connDbPath = appDbPath env
-        , connCsrfToken = appCsrfToken env
-        , connCreateBackup = appCreateBackup env
-        , connAssetManifest = appAssetManifest env
-        }
+    runReaderT action (ConnEnv conn env)
 
 -- | Shared entry point for HTMX/HTML mutations running inside one
 -- 'withConnEnv' checkout with linear 'ExceptT Text' error short-circuiting.

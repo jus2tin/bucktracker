@@ -15,7 +15,7 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Error (domainErrorText)
-import Api.Form (ensure, hoistMaybe, parsePositiveCategoryGroupId)
+import Api.Form (hoistMaybe, parsePositiveCategoryGroupId)
 import Api.Html (pageOrFragment)
 import Api.Monad (AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, runConnMutation, withConnEnv)
 import Api.View.Categories (categoriesContent)
@@ -101,8 +101,6 @@ unarchiveCategoryGroupHandler hx gid = runConnMutation (renderOutcome hx) $
 createCategoryHandler :: Maybe Text -> NewCategoryForm -> AppM (Html ())
 createCategoryHandler hx form = runConnMutation (renderOutcome hx) $ do
   gid <- hoistMaybe "Unknown category group." (parsePositiveCategoryGroupId (groupId form))
-  groups <- db Db.listCategoryGroups
-  ensure "Unknown category group." (any ((== gid) . (.id)) groups)
   void (dbE categoryErrorText (\conn -> Db.insertCategory conn gid (categoryName form)))
 
 -- | Blocks archiving a category that still carries a non-zero balance

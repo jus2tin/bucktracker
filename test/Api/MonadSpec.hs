@@ -1,9 +1,10 @@
 -- | MTL-03: focused unit tests for the MTL @Has*@ @ReaderT@\/@ExceptT@
--- pattern (@docs\/phases\/mtl-has-reader-pattern-spec.md@) — not an
--- end-to-end HTTP test (those already live in every other
--- "Api.*Spec"), just the plumbing itself: capability lookups over
--- 'ConnEnv', 'db'\/'dbE' against a real (in-memory) 'DbConn', and
--- 'runConnMutation''s 'Left'\/'Right' routing.
+-- pattern (@docs\/phases\/mtl-has-reader-pattern-spec.md@, simplified
+-- AUDIT-39) — not an end-to-end HTTP test (those already live in every
+-- other "Api.*Spec"), just the plumbing itself: 'HasAppEnv' capability
+-- lookups over 'ConnEnv' (which now embeds the whole 'AppEnv'), 'db'\/
+-- 'dbE' against a real (pooled) 'DbConn', and 'runConnMutation''s
+-- 'Left'\/'Right' routing.
 module Api.MonadSpec (spec) where
 
 import Control.Monad (void)
@@ -12,9 +13,8 @@ import Control.Monad.Reader (runReaderT)
 import Control.Exception (bracket)
 import qualified Data.Vault.Lazy as Vault
 import Data.Text (Text)
-import Db.Handle (wrapDbPool)
+import Db.Handle (wrapDbPool, withDbConn)
 import Db.Pool (closePool, createPool)
-import Db.Setup (withTestDbConn)
 import Servant (runHandler)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -22,11 +22,11 @@ import Test.Hspec
 
 import Api.Assets (emptyAssetManifest)
 import Api.Error (domainErrorText)
-import Api.Middleware (CsrfToken (CsrfToken), generateCsrfToken, unCsrfToken)
+import Api.Middleware (generateCsrfToken, unCsrfToken)
 import Api.Monad
   ( ActionM
-  , AppEnv (AppEnv)
-  , ConnEnv (ConnEnv)
+  , AppEnv (AppEnv, appCsrfToken, appPool)
+  , ConnEnv (ConnEnv, connApp)
   , askCreateBackup
   , askCsrfToken
   , askDbConn
@@ -41,33 +41,28 @@ import Domain.Types (AccountType (Checking))
 
 spec :: Spec
 spec = do
-  describe "Has* capability lookups over ConnEnv" $
-    around withTestDbConn $ do
-      it "askCsrfToken reads the ConnEnv's CsrfToken" $ \conn -> do
-        let env = ConnEnv conn "test.db" (CsrfToken "tok") Nothing emptyAssetManifest
+  describe "HasAppEnv capability lookups over ConnEnv" $
+    around withTestConnEnv $ do
+      it "askCsrfToken reads the embedded AppEnv's CsrfToken" $ \env -> do
         result <- runReaderT askCsrfToken env
-        unCsrfToken result `shouldBe` "tok"
+        unCsrfToken result `shouldBe` unCsrfToken env.connApp.appCsrfToken
 
-      it "askCreateBackup reads the ConnEnv's backup capability" $ \conn -> do
-        let env = ConnEnv conn "test.db" (CsrfToken "tok") Nothing emptyAssetManifest
+      it "askCreateBackup reads the embedded AppEnv's backup capability" $ \env -> do
         result <- runReaderT askCreateBackup env
         (case result of Nothing -> True; Just _ -> False) `shouldBe` True
 
-      it "askDbConn reads the ConnEnv's connection" $ \conn -> do
-        let env = ConnEnv conn "test.db" (CsrfToken "tok") Nothing emptyAssetManifest
+      it "askDbConn reads the ConnEnv's own connection" $ \env -> do
         borrowed <- runReaderT askDbConn env
         accounts <- Db.listAccounts borrowed
         accounts `shouldBe` []
 
   describe "db / dbE over ConnEnv" $
-    around withTestDbConn $ do
-      it "db runs a plain Db.* query against the checked-out connection" $ \conn -> do
-        let env = ConnEnv conn "test.db" (CsrfToken "tok") Nothing emptyAssetManifest
+    around withTestConnEnv $ do
+      it "db runs a plain Db.* query against the checked-out connection" $ \env -> do
         accounts <- runReaderT (db Db.listAccounts) env
         accounts `shouldBe` []
 
-      it "dbE passes through a Right result" $ \conn -> do
-        let env = ConnEnv conn "test.db" (CsrfToken "tok") Nothing emptyAssetManifest
+      it "dbE passes through a Right result" $ \env -> do
         outcome <-
           runExceptT
             (runReaderT (dbE domainErrorText (\c -> Db.insertAccount c "Checking" Checking "")) env)
@@ -75,8 +70,7 @@ spec = do
           Right acc -> acc.name `shouldBe` "Checking"
           Left err -> expectationFailure ("expected Right, got Left " <> show err)
 
-      it "dbE maps a Left DomainError via the supplied toText" $ \conn -> do
-        let env = ConnEnv conn "test.db" (CsrfToken "tok") Nothing emptyAssetManifest
+      it "dbE maps a Left DomainError via the supplied toText" $ \env -> do
         outcome <-
           runExceptT
             (runReaderT (dbE domainErrorText (\c -> Db.insertAccount c "" Checking "")) env)
@@ -116,9 +110,8 @@ listToMaybeAccount (x : _) = Just x
 
 -- | Builds a real, pooled 'AppEnv' (file-backed, migrated once via
 -- 'Db.Pool.createPool') for 'runConnMutation' tests, which need a
--- genuine 'Api.Monad.withConnEnv' pool checkout underneath — unlike the
--- bare-'DbConn' 'ConnEnv' tests above. No backup capability wired up
--- (not under test here).
+-- genuine 'Api.Monad.withConnEnv' pool checkout underneath. No backup
+-- capability wired up (not under test here).
 withTestAppEnv :: (AppEnv -> IO ()) -> IO ()
 withTestAppEnv action =
   withSystemTempDirectory "bucktracker-monad-test" $ \dir ->
@@ -126,3 +119,14 @@ withTestAppEnv action =
       csrfToken <- generateCsrfToken
       multipartVaultKey <- Vault.newKey
       action (AppEnv (wrapDbPool Nothing pool) dir (dir </> "test.db") 8080 csrfToken multipartVaultKey Nothing emptyAssetManifest)
+
+-- | 'withTestAppEnv', plus one 'DbConn' borrowed from that same pool
+-- for the duration — a 'ConnEnv' exactly as 'Api.Monad.withConnEnv'
+-- would build one (AUDIT-39: 'ConnEnv' now embeds the whole 'AppEnv' it
+-- came from, rather than one field per capability), for the
+-- capability-lookup\/'db'\/'dbE' tests above that exercise 'ConnEnv'
+-- directly without going through a real HTTP 'AppM' handler.
+withTestConnEnv :: (ConnEnv -> IO ()) -> IO ()
+withTestConnEnv action =
+  withTestAppEnv $ \env ->
+    withDbConn (appPool env) (\conn -> action (ConnEnv conn env))

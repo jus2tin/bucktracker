@@ -66,3 +66,8 @@ domainErrorText SurplusCapMustBeNonNegative = "Surplus cap must not be negative.
 domainErrorText GoalTargetMustBePositive = "Goal target must be a positive euro value."
 domainErrorText InvalidGoalTargetMonth =
   "Target month must be set for a target-by-month goal, and absent for any other goal kind."
+domainErrorText (UnknownCategoryGroupId _) = "Unknown category group."
+domainErrorText (UnknownCategoryId _) = "Unknown category."
+domainErrorText MovesOntoArchivedAccount = "Cannot move a transaction onto an archived account."
+domainErrorText MovesOntoArchivedCategory = "Cannot categorize a transaction against a newly chosen archived category."
+domainErrorText MovesOntoArchivedTransferAccount = "Cannot move a transfer onto an archived account."

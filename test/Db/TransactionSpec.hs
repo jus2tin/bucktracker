@@ -3,13 +3,17 @@ module Db.TransactionSpec (spec) where
 import Control.Concurrent.Async (concurrently_)
 import Control.Exception (bracket, try)
 import Control.Monad (forM_, replicateM_, void)
+import Data.Either (fromRight)
+import Data.List (find)
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import qualified Data.Text as Text
 import Data.Maybe (isJust)
 import Data.Time (fromGregorian)
 import Database.SQLite.Simple (execute_, open)
 import Db.Account (archiveAccount, getAccount, insertAccount)
+import Db.Assignment (setAssignment)
 import Db.Backup (checkIntegrity, createTimestampedBackup, offlineStepPages, offlineYieldMicros)
+import Db.Budget (BudgetHistorySnapshot (..), applyCoverOverspent, loadBudgetHistorySnapshot)
 import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
 import Db.Handle (wrapDbConn)
 import Db.Import (CommitAction (CommitCategory), CommitRowInput (..), classifyDuplicates, commitImportBatch)
@@ -40,6 +44,8 @@ import Domain.Error
       , ArchivedCategory
       , CannotModifyReconciledTransaction
       , CategorizedTransactionRequiresOnBudgetAccount
+      , MovesOntoArchivedAccount
+      , MovesOntoArchivedCategory
       , TransactionKindMismatch
       , TransferAmountMustBePositive
       , TransferRequiresDistinctAccounts
@@ -47,6 +53,7 @@ import Domain.Error
       , UnknownAccountId
       )
   )
+import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
 import Domain.Import (ImportedRow (..))
 import Domain.Transaction
   ( Categorization (Categorized, Inflow)
@@ -61,6 +68,7 @@ import Domain.Types
   , ImportHash (ImportHash)
   , TransactionId (TransactionId)
   , TransactionStatus (Cleared, Reconciled, Uncleared)
+  , Cents
   , cents
   , mkYearMonth
   , zeroCents
@@ -74,6 +82,7 @@ spec = do
   transactionCrudSpec
   corruptRowSpec
   walConcurrencySpec
+  coverOverspentConcurrencySpec
 
 transactionCrudSpec :: Spec
 transactionCrudSpec = around withTestDbConn $
@@ -453,7 +462,7 @@ transactionCrudSpec = around withTestDbConn $
       archiveAccount conn archived.id
       tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) Nothing >>= expectRight
       result <- updateInflow conn tx.id archived.id (fromGregorian 2026 1 2) "Moved" (cents 100)
-      result `shouldBe` Left ArchivedAccount
+      result `shouldBe` Left MovesOntoArchivedAccount
       afterAttempt <- getTransaction conn tx.id
       afterAttempt `shouldBe` Just tx
       onArchived <- listTransactionsForAccount conn archived.id
@@ -490,7 +499,7 @@ transactionCrudSpec = around withTestDbConn $
       -- archived category never on this transaction before, is rejected.
       let movedLines = TransactionLine freshlyArchived.id (cents (-3000)) :| []
       movedResult <- updateSpending conn newTx.id acc.id (fromGregorian 2026 1 7) "Moved" movedLines
-      movedResult `shouldBe` Left ArchivedCategory
+      movedResult `shouldBe` Left MovesOntoArchivedCategory
 
     it "insertTransferWithHashesInTx (bypassing the public wrapper's own guards) still rejects a same-account or non-positive-amount transfer (AUDIT-22)" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
@@ -511,7 +520,7 @@ transactionCrudSpec = around withTestDbConn $
       let lines' = TransactionLine cat.id (cents (-3000)) :| []
       tx <- insertSpending conn acc.id (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' Nothing >>= expectRight
       result <- updateSpending conn tx.id archived.id (fromGregorian 2026 1 6) "Moved" lines'
-      result `shouldBe` Left ArchivedAccount
+      result `shouldBe` Left MovesOntoArchivedAccount
       -- the original row is still exactly there, not deleted out from
       -- under a rolled-back replacement (the bug AUDIT-22 fixes:
       -- withReplaceable used to commit deleteRowsFor even when
@@ -526,7 +535,7 @@ transactionCrudSpec = around withTestDbConn $
       tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 10000) Nothing >>= expectRight
       setTransactionCleared conn tx.id
       result <- reconcileAccountIfMatches conn acc.id (cents 10000)
-      result `shouldBe` Right ()
+      result `shouldBe` Right (Right ())
       afterAttempt <- getTransaction conn tx.id
       fmap (.status) afterAttempt `shouldBe` Just Reconciled
 
@@ -535,7 +544,7 @@ transactionCrudSpec = around withTestDbConn $
       tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 10000) Nothing >>= expectRight
       setTransactionCleared conn tx.id
       result <- reconcileAccountIfMatches conn acc.id (cents 9999)
-      result `shouldBe` Left (cents 10000)
+      result `shouldBe` Right (Left (cents 10000))
       afterAttempt <- getTransaction conn tx.id
       fmap (.status) afterAttempt `shouldBe` Just Cleared
 
@@ -546,7 +555,7 @@ transactionCrudSpec = around withTestDbConn $
       beforeReconcile <- getAccount conn acc.id
       fmap (.lastReconciledAt) beforeReconcile `shouldBe` Just Nothing
       result <- reconcileAccountIfMatches conn acc.id (cents 10000)
-      result `shouldBe` Right ()
+      result `shouldBe` Right (Right ())
       afterReconcile <- getAccount conn acc.id
       fmap (isJust . (.lastReconciledAt)) afterReconcile `shouldBe` Just True
 
@@ -555,9 +564,13 @@ transactionCrudSpec = around withTestDbConn $
       tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 10000) Nothing >>= expectRight
       setTransactionCleared conn tx.id
       result <- reconcileAccountIfMatches conn acc.id (cents 9999)
-      result `shouldBe` Left (cents 10000)
+      result `shouldBe` Right (Left (cents 10000))
       afterAttempt <- getAccount conn acc.id
       fmap (.lastReconciledAt) afterAttempt `shouldBe` Just Nothing
+
+    it "reconcileAccountIfMatches reports UnknownAccountId for an id with no account row at all (AUDIT-39)" $ \conn -> do
+      result <- reconcileAccountIfMatches conn (AccountId 999999) (cents 10000)
+      result `shouldBe` Left (UnknownAccountId (AccountId 999999))
 
     describe "loadAccountsStripSnapshot (Track UX Step UX-1)" $ do
       it "reports balance, clearedBalance and unclearedCount for one account" $ \conn -> do
@@ -730,3 +743,76 @@ walConcurrencySpec =
 
           finalRows <- withConnection pool (\conn -> listTransactionsForAccount (wrapDbConn conn) importAcc.id)
           length finalRows `shouldBe` 10
+
+-- | AUDIT-39: 'Db.Budget.applyCoverOverspent' runs its own read
+-- ("which categories are overspent, how much Ready to Assign is
+-- there") and write (the raised assignments) inside one
+-- 'Db.Tx.withWriteTxE', closing the TOCTOU race the old @\/budget@
+-- handler had across two separate pool checkouts. Ten concurrent
+-- callers covering the *same* overspent category in the *same* month,
+-- racing against an unrelated 'setAssignment' write to a different
+-- category (real WAL contention, not a logical conflict), must never
+-- corrupt the database or double-cover: once any one call tops
+-- "Groceries" up to a zero balance, every later call finds nothing
+-- left to cover and is a no-op, so the final balance is exactly zero,
+-- never negative (undercovered) or positive (overcovered by a stale,
+-- concurrently-read snapshot).
+coverOverspentConcurrencySpec :: Spec
+coverOverspentConcurrencySpec =
+  describe "WAL concurrency (AUDIT-39)" $
+    it "runs concurrent applyCoverOverspent calls on the same overspent category without corrupting or double-covering" $
+      withSystemTempDirectory "bucktracker-cover-overspent-concurrency-test" $ \dir ->
+        bracket (createPool (dir </> "test.db") Nothing) closePool $ \pool -> do
+          let ym = fromRight (error "mkYearMonth 2026 1 is always valid") (mkYearMonth 2026 1)
+
+          (acc, overspentCat, otherCat) <- withConnection pool $ \conn -> do
+            let dc = wrapDbConn conn
+            account <- insertAccount dc "Checking" Checking "" >>= expectRight
+            grp <- insertCategoryGroup dc "Everyday" >>= expectRight
+            groceries <- insertCategory dc grp.id "Groceries" >>= expectRight
+            funMoney <- insertCategory dc grp.id "Fun Money" >>= expectRight
+            pure (account, groceries, funMoney)
+
+          -- Ready to Assign gets a large uncategorized inflow; "Groceries"
+          -- ends up overspent by 4000 (assigned 1000, spent 5000).
+          withConnection pool $ \conn -> do
+            let dc = wrapDbConn conn
+            _ <- insertInflow dc acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100000) Nothing >>= expectRight
+            setAssignment dc overspentCat.id ym (cents 1000)
+            _ <-
+              insertSpending
+                dc
+                acc.id
+                (fromGregorian 2026 1 2)
+                "Supermarket"
+                Uncleared
+                (TransactionLine overspentCat.id (cents (-5000)) :| [])
+                Nothing
+                >>= expectRight
+            pure ()
+
+          let coverLoop :: Int -> IO ()
+              coverLoop n = replicateM_ n $
+                withConnection pool $ \conn -> void (applyCoverOverspent (wrapDbConn conn) ym)
+
+              otherAssignLoop :: Int -> IO ()
+              otherAssignLoop n = forM_ [1 .. n] $ \i ->
+                withConnection pool $ \conn -> setAssignment (wrapDbConn conn) otherCat.id ym (cents (fromIntegral i * 100))
+
+          concurrently_ (coverLoop 10) (otherAssignLoop 10)
+
+          integrityResult <- withConnection pool checkIntegrity
+          integrityResult `shouldBe` Right ()
+
+          finalAvailable <- withConnection pool $ \conn -> do
+            snapshot <- loadBudgetHistorySnapshot (wrapDbConn conn) ym :: IO BudgetHistorySnapshot
+            let mb = budgetFor ym snapshot.budgets :: MonthlyBudget
+            pure (maybe zeroCents available (find ((== overspentCat.id) . (.categoryId)) mb.categoryMonths) :: Cents)
+          finalAvailable `shouldBe` zeroCents
+
+          finalOtherAssigned <- withConnection pool $ \conn -> do
+            snapshot <- loadBudgetHistorySnapshot (wrapDbConn conn) ym :: IO BudgetHistorySnapshot
+            let mb = budgetFor ym snapshot.budgets :: MonthlyBudget
+                cm = find ((== otherCat.id) . (.categoryId)) mb.categoryMonths :: Maybe CategoryMonth
+            pure (fmap (.assigned) cm)
+          finalOtherAssigned `shouldBe` Just (cents 1000)

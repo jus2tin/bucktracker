@@ -15,7 +15,7 @@ module Domain.Error
 
 import Data.Int (Int64)
 import Data.Text (Text)
-import Domain.Id (AccountId, RecurringRuleId, ScenarioId)
+import Domain.Id (AccountId, CategoryGroupId, CategoryId, RecurringRuleId, ScenarioId)
 
 -- Note: 'PayeeRuleId' is deliberately not imported here — no
 -- 'DomainError' constructor below needs to carry one (an unknown\/
@@ -229,4 +229,34 @@ data DomainError
     -- storage (defense in depth), even though the schema's own @CHECK@
     -- should make this unreachable for a row this application wrote.
     InvalidGoalTargetMonth
+  | -- | AUDIT-39: 'Db.Category.insertCategory' targeted a
+    -- 'Domain.Id.CategoryGroupId' that doesn't exist at all — distinct
+    -- from 'ArchivedCategoryGroup' (which the group *does* exist but is
+    -- archived), so the Api layer no longer needs its own unlocked
+    -- pre-check against a separately-fetched group list just to tell
+    -- the two apart for the user-facing message.
+    UnknownCategoryGroupId CategoryGroupId
+  | -- | AUDIT-39: 'Db.Assignment.setAssignmentIfActive'\/
+    -- 'setAssignmentsBatchIfActive' targeted a 'Domain.Id.CategoryId'
+    -- that doesn't exist at all — distinct from 'ArchivedCategory'
+    -- (which the category *does* exist but is archived), same
+    -- reasoning as 'UnknownCategoryGroupId'.
+    UnknownCategoryId CategoryId
+  | -- | AUDIT-39: 'Db.Transaction.Edit.updateInflow'\/'updateSpending'
+    -- moved a transaction onto a *different*, newly chosen account
+    -- that's already archived (AUDIT-03.3's rule, now enforced inside
+    -- the Db layer's own write transaction instead of an unlocked
+    -- pre-check in "Api.Transactions") — an edit may keep an existing
+    -- archived account, but never move onto a different one.
+    MovesOntoArchivedAccount
+  | -- | AUDIT-39: 'Db.Transaction.Edit.updateSpending' categorized a
+    -- transaction against a *different*, newly chosen category that's
+    -- already archived — the split-line counterpart to
+    -- 'MovesOntoArchivedAccount'.
+    MovesOntoArchivedCategory
+  | -- | AUDIT-39: 'Db.Transaction.Edit.updateTransfer' moved either leg
+    -- of a transfer onto a *different*, newly chosen account that's
+    -- already archived — the transfer counterpart to
+    -- 'MovesOntoArchivedAccount'.
+    MovesOntoArchivedTransferAccount
   deriving stock (Eq, Show)

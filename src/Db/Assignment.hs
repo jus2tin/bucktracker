@@ -5,8 +5,12 @@
 {-# OPTIONS_GHC -Wno-orphans #-}
 module Db.Assignment
   ( setAssignment
+  , setAssignmentTx
   , setAssignmentIfActive
+  , setAssignmentIfActiveTx
   , setAssignmentsBatchIfActive
+  , setAssignmentsBatchIfActiveTx
+  , requireActiveCategoryTx
   , moveAssignment
   , listAssignmentsForMonth
   , listAllAssignments
@@ -16,13 +20,13 @@ module Db.Assignment
 import Control.Monad (unless)
 import Control.Monad.Except (ExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
-import Database.SQLite.Simple (Connection, FromRow (..), execute, executeMany, field, query, query_)
+import Database.SQLite.Simple (Connection, FromRow (..), Only (Only), execute, executeMany, field, query, query_)
 import Db.Field (yearMonthField)
 import Db.Handle (DbConn, unwrapDbConn)
-import qualified Db.Sql as Sql
-import Db.Tx (ReadTx, readTxConn, withImmediateTransactionE)
+import Db.Sql (isActiveCategory, queryExists, queryExistsRead)
+import Db.Tx (ReadTx, WriteTx, readTxConn, withImmediateTransactionE, withWriteTxE, writeTxAsReadTx, writeTxConn)
 import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..), MoveSource (..), planMoveMoney)
-import Domain.Error (DomainError)
+import Domain.Error (DomainError (ArchivedCategory, UnknownCategoryId))
 import Domain.Types (CategoryId, Cents, PositiveCents, YearMonth, zeroCents)
 
 instance FromRow Assignment where
@@ -32,25 +36,54 @@ instance FromRow Assignment where
 -- category this month — one row per (category, month), see the
 -- UNIQUE constraint in the migration.
 setAssignment :: DbConn -> CategoryId -> YearMonth -> Cents -> IO ()
-setAssignment dbConn cid ym amount =
+setAssignment dbConn = setAssignmentConn (unwrapDbConn dbConn)
+
+setAssignmentConn :: Connection -> CategoryId -> YearMonth -> Cents -> IO ()
+setAssignmentConn conn cid ym amount =
   execute
-    (unwrapDbConn dbConn)
+    conn
     "INSERT INTO assignments (category_id, year, month, amount) VALUES (?, ?, ?, ?) \
       \ON CONFLICT (category_id, year, month) DO UPDATE SET amount = excluded.amount"
     (cid, ym.year, ym.month, amount)
 
--- | Rejects a target category that doesn't exist, or that's already
--- archived (both as 'Domain.Error.ArchivedCategory') — shared by
--- 'setAssignmentIfActive', 'setAssignmentsBatchIfActive' and
--- 'moveAssignment'. A thin 'DbConn' wrapper (MOD-2) around the one
--- @Db.*@-wide copy of this check, 'Db.Sql.requireActiveCategory'
--- (previously three independent copies of the same @SELECT@, across
--- this module, "Db.Transaction.Write" and "Db.Recurring"). Always runs
+-- | Like 'setAssignment', inside a caller's own already-open
+-- 'Db.Tx.WriteTx' (AUDIT-39) — for 'Db.Budget''s atomic @\/budget@
+-- batch writes.
+setAssignmentTx :: WriteTx -> CategoryId -> YearMonth -> Cents -> IO ()
+setAssignmentTx tx = setAssignmentConn (writeTxConn tx)
+
+-- | Rejects a target category that doesn't exist at all
+-- ('Domain.Error.UnknownCategoryId', AUDIT-39 — distinct from
+-- "exists but archived") or that's already archived
+-- ('Domain.Error.ArchivedCategory') — shared by 'setAssignmentIfActive',
+-- 'setAssignmentsBatchIfActive' and 'moveAssignment'. Always runs
 -- inside the caller's own 'withImmediateTransactionE' (AUDIT-22) so a
 -- concurrent archive can never land in the gap between this check and
 -- whatever write follows it.
+-- | Rejects a target category that doesn't exist at all
+-- ('Domain.Error.UnknownCategoryId', AUDIT-39 — distinct from "exists
+-- but archived") or that's already archived ('Domain.Error.ArchivedCategory')
+-- — the 'Db.Tx.WriteTx'-scoped core shared by 'setAssignmentIfActiveTx',
+-- 'setAssignmentsBatchIfActiveTx' and (via 'requireActiveCategory')
+-- 'moveAssignment'.
+requireActiveCategoryTx :: WriteTx -> CategoryId -> ExceptT DomainError IO ()
+requireActiveCategoryTx tx cid = do
+  exists <- liftIO (queryExistsRead (writeTxAsReadTx tx) "SELECT 1 FROM categories WHERE id = ?" (Only cid))
+  unless exists (throwError (UnknownCategoryId cid))
+  active <- liftIO (isActiveCategory (writeTxConn tx) cid)
+  unless active (throwError ArchivedCategory)
+
+-- | 'requireActiveCategoryTx', opening its own 'Db.Tx.WriteTx' on an
+-- already-unwrapped 'Connection' — for 'moveAssignment', which isn't
+-- itself yet 'Db.Tx.WriteTx'-scoped.
 requireActiveCategory :: DbConn -> CategoryId -> ExceptT DomainError IO ()
-requireActiveCategory dbConn = Sql.requireActiveCategory (unwrapDbConn dbConn)
+requireActiveCategory dbConn cid = do
+  exists <- liftIO (queryExists conn "SELECT 1 FROM categories WHERE id = ?" (Only cid))
+  unless exists (throwError (UnknownCategoryId cid))
+  active <- liftIO (isActiveCategory conn cid)
+  unless active (throwError ArchivedCategory)
+  where
+    conn = unwrapDbConn dbConn
 
 -- | Like 'setAssignment', but atomically (AUDIT-22) rejects assigning
 -- to a category that doesn't exist, or that's already archived —
@@ -59,33 +92,46 @@ requireActiveCategory dbConn = Sql.requireActiveCategory (unwrapDbConn dbConn)
 -- as two separate, unlocked pool checkouts — leaving a window for a
 -- concurrent archive of that category to land in between them.
 setAssignmentIfActive :: DbConn -> CategoryId -> YearMonth -> Cents -> IO (Either DomainError ())
-setAssignmentIfActive dbConn cid ym amount = withImmediateTransactionE (unwrapDbConn dbConn) $ do
-  requireActiveCategory dbConn cid
-  liftIO (setAssignment dbConn cid ym amount)
+setAssignmentIfActive dbConn cid ym amount =
+  withWriteTxE (unwrapDbConn dbConn) (\tx -> setAssignmentIfActiveTx tx cid ym amount)
+
+-- | 'setAssignmentIfActive''s body, inside a caller's own already-open
+-- 'Db.Tx.WriteTx' (AUDIT-39) — for 'Db.Budget''s atomic batch writes.
+setAssignmentIfActiveTx :: WriteTx -> CategoryId -> YearMonth -> Cents -> ExceptT DomainError IO ()
+setAssignmentIfActiveTx tx cid ym amount = do
+  requireActiveCategoryTx tx cid
+  liftIO (setAssignmentTx tx cid ym amount)
 
 -- | The batch form of 'setAssignmentIfActive' (Track UX Step UX-3's
 -- payday allocation loop — "Copy Last Month"\/"Fund Recurring" both
 -- write several @(category, amount)@ pairs in one click): every target
 -- 'CategoryId' is checked to exist and be unarchived *before* any row
--- is written, all inside one 'withImmediateTransactionE', so a batch
--- that includes even one bad id writes nothing at all rather than
--- silently applying a partial subset. Returns the number of rows
--- upserted on success.
+-- is written, all inside one transaction, so a batch that includes
+-- even one bad id writes nothing at all rather than silently applying
+-- a partial subset. Returns the number of rows upserted on success.
 setAssignmentsBatchIfActive :: DbConn -> YearMonth -> [(CategoryId, Cents)] -> IO (Either DomainError Int)
-setAssignmentsBatchIfActive dbConn ym assignmentsBatch = withImmediateTransactionE conn $ do
-  mapM_ (requireActiveCategory dbConn . fst) assignmentsBatch
+setAssignmentsBatchIfActive dbConn ym assignmentsBatch =
+  withWriteTxE (unwrapDbConn dbConn) (\tx -> setAssignmentsBatchIfActiveTx tx ym assignmentsBatch)
+
+-- | 'setAssignmentsBatchIfActive''s body, inside a caller's own
+-- already-open 'Db.Tx.WriteTx' (AUDIT-39) — for 'Db.Budget''s atomic
+-- @applyCopyPreviousMonth@\/@applyCoverOverspent@\/@applyFundUnderfunded@,
+-- which must run their own read-plan-write cycle, including this
+-- write, as a single lock instead of a separate read followed by this
+-- write's own, separately-opened transaction.
+setAssignmentsBatchIfActiveTx :: WriteTx -> YearMonth -> [(CategoryId, Cents)] -> ExceptT DomainError IO Int
+setAssignmentsBatchIfActiveTx tx ym assignmentsBatch = do
+  mapM_ (requireActiveCategoryTx tx . fst) assignmentsBatch
   liftIO $
     unless
       (null assignmentsBatch)
       ( executeMany
-          conn
+          (writeTxConn tx)
           "INSERT INTO assignments (category_id, year, month, amount) VALUES (?, ?, ?, ?) \
             \ON CONFLICT (category_id, year, month) DO UPDATE SET amount = excluded.amount"
           [(cid, ym.year, ym.month, amount) | (cid, amount) <- assignmentsBatch]
       )
   pure (length assignmentsBatch)
-  where
-    conn = unwrapDbConn dbConn
 
 -- | "Cover from another category" \/ "Move to category" (Track UX
 -- Step UX-4): checks @targetCid@ (and, for 'MoveFromCategory', the

@@ -220,8 +220,7 @@ importShowFormHandler = do
 -- time.
 renderImportPageConn :: AssetManifest -> CsrfToken -> DbConn -> Maybe Text -> IO (Html ())
 renderImportPageConn manifest csrf conn err = do
-  settings <- Db.getUserSettings conn
-  (accounts, txs, categories, rules) <- loadImportPageSnapshot conn
+  (settings, accounts, txs, categories, rules) <- loadImportPageSnapshot conn
   let stripItems = buildAccountsStrip accounts txs
       content = uploadForm csrf accounts Nothing >> payeeRulesSection csrf categories accounts rules
   pure (wrapPage manifest csrf settings Nothing stripItems mempty err Nothing content)
@@ -331,8 +330,23 @@ importPreviewHandler hx multipart = do
 -- up front stays accurate for every branch here.
 previewSteps :: AssetManifest -> CsrfToken -> Maybe Text -> ([Param], [File LBS.ByteString]) -> ExceptT (Html ()) AppM (Html ())
 previewSteps manifest csrf hx (params, files) = do
-  (accounts, stripItems, settings) <-
-    lift (withConn (\conn -> (,,) <$> loadImportContext conn <*> Db.loadAccountsStripSnapshot conn <*> Db.getUserSettings conn))
+  result <- lift (withConn (runPreviewSteps manifest csrf hx params files))
+  either throwError pure result
+
+-- | 'previewSteps''s body, inside the single pool checkout
+-- 'previewSteps' now makes (AUDIT-39 -- this used to be 2 separate
+-- 'withConn' checkouts: one for @(accounts, stripItems, settings)@,
+-- a second, further down, for 'preparePreview'). Every validation step
+-- in between (resolving @aid@, the archived-account check, parsing the
+-- uploaded file) needs no database access of its own, so nothing here
+-- actually depended on being split across two checkouts in the first
+-- place.
+runPreviewSteps
+  :: AssetManifest -> CsrfToken -> Maybe Text -> [Param] -> [File LBS.ByteString] -> DbConn -> IO (Either (Html ()) (Html ()))
+runPreviewSteps manifest csrf hx params files conn = runExceptT $ do
+  accounts <- liftIO (loadImportContext conn)
+  stripItems <- liftIO (Db.loadAccountsStripSnapshot conn)
+  settings <- liftIO (Db.getUserSettings conn)
   let errorForm msg = wrapPage manifest csrf settings hx stripItems mempty msg Nothing (uploadForm csrf accounts Nothing)
       reparseErrorPage parseErr = wrapPage manifest csrf settings hx stripItems mempty Nothing Nothing (uploadForm csrf accounts (Just parseErr))
   aid <- hoistMaybe (errorForm (Just "Choose a target account.")) (lookupParam "targetAccountId" params >>= parsePositiveAccountId)
@@ -344,7 +358,7 @@ previewSteps manifest csrf hx (params, files) = do
   case ibanConflict acc stmt of
     Just msg -> throwError (errorForm (Just msg))
     Nothing -> do
-      (categories, rules, classified) <- lift (withConn (\conn -> preparePreview conn aid stmt.rows))
+      (categories, rules, classified) <- liftIO (preparePreview conn aid stmt.rows)
       let activeCategoryIds = fromListIdSet [c.id | c <- categories]
           activeAccountIds = fromListIdSet [a.id | a <- accounts, not (isArchived a)]
           payeeDefault payee = (.action) <$> findMatchingRule activeCategoryIds activeAccountIds payee rules
@@ -384,11 +398,23 @@ importCommitHandler hx multipart = do
 -- that changes account balances.
 commitSteps :: AssetManifest -> CsrfToken -> Maybe Text -> ([Param], [File LBS.ByteString]) -> ExceptT (Int, Html ()) AppM (Html ())
 commitSteps manifest csrf hx (params, _files) = do
-  (accounts, categories, stripItems, settings) <-
-    lift
-      ( withConn
-          (\conn -> (,,,) <$> loadImportContext conn <*> Db.listCategories conn <*> Db.loadAccountsStripSnapshot conn <*> Db.getUserSettings conn)
-      )
+  result <- lift (withConn (runCommitSteps manifest csrf hx params))
+  either throwError pure result
+
+-- | 'commitSteps''s body, inside the single pool checkout 'commitSteps'
+-- now makes (AUDIT-39 -- this used to be 3 separate 'withConn'
+-- checkouts: the initial account\/category\/strip\/settings read,
+-- 'commitImportBatch''s own write, and a third, conditional read for
+-- the success path's fresh strip\/CTA\/nudge banners). All three now
+-- run sequentially against the one connection 'commitSteps' borrows
+-- once.
+runCommitSteps
+  :: AssetManifest -> CsrfToken -> Maybe Text -> [Param] -> DbConn -> IO (Either (Int, Html ()) (Html ()))
+runCommitSteps manifest csrf hx params conn = runExceptT $ do
+  accounts <- liftIO (loadImportContext conn)
+  categories <- liftIO (Db.listCategories conn)
+  stripItems <- liftIO (Db.loadAccountsStripSnapshot conn)
+  settings <- liftIO (Db.getUserSettings conn)
   let errorForm msg = wrapPage manifest csrf settings hx stripItems mempty msg Nothing (uploadForm csrf accounts Nothing)
       invalidSubmission = (200, errorForm (Just "Invalid import submission."))
   aid <- maybe (throwError invalidSubmission) pure (lookupParam "targetAccountId" params >>= parsePositiveAccountId)
@@ -406,13 +432,13 @@ commitSteps manifest csrf hx (params, _files) = do
   inputs <- case resolveCommitBatch targetAccount accountsById categoriesById params rowCount of
     Left invalidRows -> throwError (400, errorForm (Just (invalidRowsMessage invalidRows)))
     Right inputs -> pure inputs
-  result <- lift (withConn (\conn -> commitImportBatch conn targetAccount.id inputs))
+  result <- liftIO (commitImportBatch conn targetAccount.id inputs)
   case result of
     -- AUDIT-23: commitImportBatch itself rolls back the *entire* batch
     -- on any DomainError (e.g. a concurrent archive mid-batch) instead
     -- of silently discarding just that one row's write.
     Left domainErr -> throwError (400, errorForm (Just ("Could not import: " <> domainErrorText domainErr <> " Nothing was imported.")))
-    Right (imported, skipped) -> lift $ do
+    Right (imported, skipped) -> liftIO $ do
       -- Track UX Step UX-3's Payday Allocation CTA: only worth checking
       -- at all when at least one committed row actually had inflow
       -- impact (an Inflow, or a positive categorized line) — the CTA
@@ -430,14 +456,19 @@ commitSteps manifest csrf hx (params, _files) = do
           touchedByMonth = if imported == 0 then [] else touchedCategoriesByMonth inputs
           candidateYms = map dayToYearMonth qualifyingDays ++ map fst touchedByMonth
           targetYm = foldl' max (dayToYearMonth today) candidateYms
-      -- MOD-3b: one 'Db.Budget.loadBudgetHistory' read instead of this
-      -- success path's old separate 'Db.loadAccountsStripSnapshot' plus
-      -- a conditional second 'Db.Budget.loadBudgetHistory' — the fresh
-      -- strip is now derived purely via 'Domain.Account.buildAccountsStrip'
-      -- from that same snapshot's accounts\/transactions, matching
-      -- 'Api.Transactions.renderFragmentWithCta'.
-      (freshAccounts, _groups, budgetCategories, budgets, freshTxs) <- withConn (`Db.loadBudgetHistory` targetYm)
-      let freshStripItems = buildAccountsStrip freshAccounts freshTxs
+      -- MOD-3b: one 'Db.Budget.loadBudgetHistorySnapshot' read instead
+      -- of this success path's old separate 'Db.loadAccountsStripSnapshot'
+      -- plus a conditional second read, both now against the same
+      -- already-held connection (AUDIT-39) rather than a fresh
+      -- 'withConn' checkout — the fresh strip is derived purely via
+      -- 'Domain.Account.buildAccountsStrip' from that same snapshot's
+      -- accounts\/transactions, matching 'Api.Transactions.renderFragmentWithCta'.
+      freshHistory <- Db.loadBudgetHistorySnapshot conn targetYm
+      let freshAccounts = freshHistory.accounts
+          budgetCategories = freshHistory.categories
+          budgets = freshHistory.budgets
+          freshTxs = freshHistory.transactions
+          freshStripItems = buildAccountsStrip freshAccounts freshTxs
           ctaHtml = case qualifyingDays of
             [] -> mempty
             (d : ds) -> paydayCtaIfPositive (dayToYearMonth (foldl' max d ds)) budgets

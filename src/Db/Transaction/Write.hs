@@ -358,34 +358,53 @@ requireActiveAccount conn aid = do
   pure acc
 
 -- | 'requireAccount' when @alreadyOnThisAccount@ (the transaction\/leg
--- being edited already lived on this very account before the edit), or
--- 'requireActiveAccount' otherwise (AUDIT-22) — matches
+-- being edited already lived on this very account before the edit,
+-- which may keep it archived), or 'requireAccount' followed by a
+-- caller-chosen @onArchived@ 'DomainError' otherwise (AUDIT-22, exact
+-- wording per-caller since AUDIT-39 — 'updateInflow'\/'updateSpending'
+-- pass 'MovesOntoArchivedAccount', 'updateTransfer' passes
+-- 'MovesOntoArchivedTransferAccount' for either leg) — matches
 -- "Api.Transactions"'s own "an edit may keep an existing archived
 -- account, never move onto a different, newly chosen one" rule
--- (AUDIT-03.3) at the Db layer too, as defense in depth against the
--- same race 'requireActiveAccount' itself closes.
-requireActiveAccountUnless :: Bool -> Connection -> AccountId -> ExceptT DomainError IO Account
-requireActiveAccountUnless alreadyOnThisAccount conn aid
-  | alreadyOnThisAccount = requireAccount conn aid
-  | otherwise = requireActiveAccount conn aid
+-- (AUDIT-03.3) at the Db layer too, now the sole enforcement of it
+-- (AUDIT-39 deleted "Api.Transactions"'s own unlocked, pre-fetched-list
+-- duplicate of this same check).
+requireActiveAccountUnless :: DomainError -> Bool -> Connection -> AccountId -> ExceptT DomainError IO Account
+requireActiveAccountUnless _ True conn aid = requireAccount conn aid
+requireActiveAccountUnless onArchived False conn aid = do
+  acc <- requireAccount conn aid
+  when (isArchived acc) (throwError onArchived)
+  pure acc
 
 -- | Rejects a 'TransactionLine' whose 'CategoryId' doesn't exist, or
 -- already names an archived category (AUDIT-22) — the same
 -- "missing"\/"archived" conflation into a single 'ArchivedCategory' as
--- 'Db.Assignment.setAssignmentIfActive', checked against a fresh,
--- in-transaction read rather than a pre-fetched, unlocked @[Category]@
--- snapshot taken at the Api layer.
+-- 'Db.Assignment.setAssignmentIfActive' used to have, checked against a
+-- fresh, in-transaction read rather than a pre-fetched, unlocked
+-- @[Category]@ snapshot taken at the Api layer. The default for a
+-- brand new write (a fresh spending transaction can never target an
+-- archived category); see 'requireActiveCategoryUnless' for an edit,
+-- which may need to keep an existing archived category in place.
 requireActiveCategory :: Connection -> CategoryId -> ExceptT DomainError IO ()
 requireActiveCategory = Sql.requireActiveCategory
 
--- | Like 'requireActiveCategoryUnless' is to 'requireActiveAccountUnless'
--- — a no-op when @alreadyOnThisLine@ (this category was already one of
--- the transaction's existing split lines before the edit), matching
--- "Api.Transactions"'s own AUDIT-03.3 rule at the Db layer too.
-requireActiveCategoryUnless :: Bool -> Connection -> CategoryId -> ExceptT DomainError IO ()
-requireActiveCategoryUnless alreadyOnThisLine conn cid
-  | alreadyOnThisLine = pure ()
-  | otherwise = requireActiveCategory conn cid
+-- | Like 'requireActiveAccountUnless' is to 'requireAccount'\/
+-- 'requireActiveAccount' — a no-op when @alreadyOnThisLine@ (this
+-- category was already one of the transaction's existing split lines
+-- before the edit, which may keep it archived); otherwise distinguishes
+-- @cid@ not existing at all ('UnknownCategoryId', AUDIT-39) from it
+-- existing but archived (the caller-chosen @onArchived@ 'DomainError'
+-- — 'updateSpending' passes 'MovesOntoArchivedCategory'), rather than
+-- 'Db.Sql.requireActiveCategory''s single conflated 'ArchivedCategory'.
+-- Matches "Api.Transactions"'s own AUDIT-03.3 rule at the Db layer too,
+-- now the sole enforcement of it.
+requireActiveCategoryUnless :: DomainError -> Bool -> Connection -> CategoryId -> ExceptT DomainError IO ()
+requireActiveCategoryUnless _ True _ _ = pure ()
+requireActiveCategoryUnless onArchived False conn cid = do
+  exists <- liftIO (Sql.queryExists conn "SELECT 1 FROM categories WHERE id = ?" (Only cid))
+  unless exists (throwError (UnknownCategoryId cid))
+  active <- liftIO (Sql.isActiveCategory conn cid)
+  unless active (throwError onArchived)
 
 insertBothLegs
   :: Connection

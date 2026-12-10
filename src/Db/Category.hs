@@ -5,14 +5,19 @@
 module Db.Category
   ( insertCategoryGroup
   , listCategoryGroups
+  , listCategoryGroupsTx
   , getCategoryGroup
+  , getCategoryGroupTx
   , archiveCategoryGroup
   , archiveCategoryGroupIfEmpty
   , unarchiveCategoryGroup
   , renameCategoryGroup
   , reorderCategoryGroup
+  , insertCategoryGroupTx
   , insertCategory
+  , insertCategoryTx
   , listCategories
+  , listCategoriesTx
   , listCategoriesInGroup
   , archiveCategory
   , hasActiveRecurringRules
@@ -42,9 +47,9 @@ import Database.SQLite.Simple
   )
 import Database.SQLite.Simple.ToField (ToField)
 import Db.Field ()
-import Db.Handle (DbConn, unwrapDbConn)
-import Db.Sql (archiveById, unarchiveById)
-import Db.Tx (withImmediateTransaction, withImmediateTransactionE, withReadSnapshot)
+import Db.Handle (DbConn, unwrapDbConn, wrapDbConn)
+import Db.Sql (archiveById, queryRead, queryRead_, unarchiveById)
+import Db.Tx (ReadTx, WriteTx, withImmediateTransaction, withImmediateTransactionE, withReadTx, writeTxConn)
 import Domain.Category
   ( Category
   , CategoryGroup
@@ -109,23 +114,45 @@ nextCategorySortOrder conn gid = do
     _        -> 1)
 
 insertCategoryGroup :: DbConn -> Text -> IO (Either DomainError CategoryGroup)
-insertCategoryGroup dbConn name = case nonEmptyName "category group" name of
+insertCategoryGroup dbConn name = withImmediateTransaction conn (insertCategoryGroupConn conn name)
+  where
+    conn = unwrapDbConn dbConn
+
+insertCategoryGroupConn :: Connection -> Text -> IO (Either DomainError CategoryGroup)
+insertCategoryGroupConn conn name = case nonEmptyName "category group" name of
   Left err -> pure (Left err)
-  Right validName -> withImmediateTransaction conn $ do
+  Right validName -> do
     sortOrder <- nextCategoryGroupSortOrder conn
     execute conn "INSERT INTO category_groups (name, archived_at, sort_order) VALUES (?, NULL, ?)" (validName, sortOrder)
     rowId <- lastInsertRowId conn
     pure (Right (unsafeReconstructCategoryGroup (CategoryGroupId rowId) validName Nothing sortOrder))
-  where
-    conn = unwrapDbConn dbConn
+
+-- | Like 'insertCategoryGroup', but inside a caller's own already-open
+-- 'Db.Tx.WriteTx' (AUDIT-39) — for 'Db.Account.ensureCreditCardPaymentCategory',
+-- which must run this as part of a larger write already holding the
+-- lock, rather than opening a second, nested transaction.
+insertCategoryGroupTx :: WriteTx -> Text -> IO (Either DomainError CategoryGroup)
+insertCategoryGroupTx tx = insertCategoryGroupConn (writeTxConn tx)
 
 listCategoryGroups :: DbConn -> IO [CategoryGroup]
 listCategoryGroups dbConn =
   query_ (unwrapDbConn dbConn) "SELECT id, name, archived_at, sort_order FROM category_groups ORDER BY sort_order, id"
 
+-- | Like 'listCategoryGroups', but for a caller that already holds an
+-- open 'Db.Tx.ReadTx' and needs this read on that *exact* snapshot
+-- (AUDIT-39) — mirrors 'Db.Assignment.listAllAssignmentsTx'.
+listCategoryGroupsTx :: ReadTx -> IO [CategoryGroup]
+listCategoryGroupsTx tx = queryRead_ tx "SELECT id, name, archived_at, sort_order FROM category_groups ORDER BY sort_order, id"
+
 getCategoryGroup :: DbConn -> CategoryGroupId -> IO (Maybe CategoryGroup)
 getCategoryGroup dbConn gid = do
   rows <- query (unwrapDbConn dbConn) "SELECT id, name, archived_at, sort_order FROM category_groups WHERE id = ?" (Only gid)
+  pure (listToMaybe rows)
+
+-- | Like 'getCategoryGroup', scoped to an open 'Db.Tx.ReadTx' (AUDIT-39).
+getCategoryGroupTx :: ReadTx -> CategoryGroupId -> IO (Maybe CategoryGroup)
+getCategoryGroupTx tx gid = do
+  rows <- queryRead tx "SELECT id, name, archived_at, sort_order FROM category_groups WHERE id = ?" (Only gid)
   pure (listToMaybe rows)
 
 -- | Renames a category group in place, validated the same way
@@ -198,27 +225,45 @@ unarchiveCategoryGroup dbConn =
 -- (AUDIT-22): otherwise a concurrent archive of @gid@ could land in
 -- the narrow window between a separate check and this insert.
 insertCategory :: DbConn -> CategoryGroupId -> Text -> IO (Either DomainError Category)
-insertCategory dbConn gid name = case nonEmptyName "category" name of
+insertCategory dbConn gid name = withImmediateTransaction conn (insertCategoryConn conn gid name)
+  where
+    conn = unwrapDbConn dbConn
+
+insertCategoryConn :: Connection -> CategoryGroupId -> Text -> IO (Either DomainError Category)
+insertCategoryConn conn gid name = case nonEmptyName "category" name of
   Left err -> pure (Left err)
-  Right validName -> withImmediateTransactionE (unwrapDbConn dbConn) $ do
-    maybeGroup <- liftIO (getCategoryGroup dbConn gid)
+  Right validName -> do
+    maybeGroup <- getCategoryGroup (wrapDbConn conn) gid
     case maybeGroup of
-      Nothing -> throwError ArchivedCategoryGroup
-      Just grp | isArchivedGroup grp -> throwError ArchivedCategoryGroup
-      Just _ -> liftIO $ do
-        let conn = unwrapDbConn dbConn
+      Nothing -> pure (Left (UnknownCategoryGroupId gid))
+      Just grp | isArchivedGroup grp -> pure (Left ArchivedCategoryGroup)
+      Just _ -> do
         sortOrder <- nextCategorySortOrder conn gid
         execute
           conn
           "INSERT INTO categories (group_id, name, archived_at, sort_order) VALUES (?, ?, NULL, ?)"
           (gid, validName, sortOrder)
         rowId <- lastInsertRowId conn
-        pure (unsafeReconstructCategory (CategoryId rowId) gid validName Nothing sortOrder Nothing Nothing)
+        pure (Right (unsafeReconstructCategory (CategoryId rowId) gid validName Nothing sortOrder Nothing Nothing))
+
+-- | Like 'insertCategory', but inside a caller's own already-open
+-- 'Db.Tx.WriteTx' (AUDIT-39) — for 'Db.Account.ensureCreditCardPaymentCategory'.
+insertCategoryTx :: WriteTx -> CategoryGroupId -> Text -> IO (Either DomainError Category)
+insertCategoryTx tx = insertCategoryConn (writeTxConn tx)
 
 listCategories :: DbConn -> IO [Category]
 listCategories dbConn =
   query_
     (unwrapDbConn dbConn)
+    "SELECT id, group_id, name, archived_at, sort_order, overspend_policy, surplus_policy, surplus_cap_cents \
+      \FROM categories ORDER BY sort_order, id"
+
+-- | Like 'listCategories', but for a caller that already holds an open
+-- 'Db.Tx.ReadTx' (AUDIT-39) — mirrors 'listCategoryGroupsTx'.
+listCategoriesTx :: ReadTx -> IO [Category]
+listCategoriesTx tx =
+  queryRead_
+    tx
     "SELECT id, group_id, name, archived_at, sort_order, overspend_policy, surplus_policy, surplus_cap_cents \
       \FROM categories ORDER BY sort_order, id"
 
@@ -307,9 +352,9 @@ unarchiveCategory dbConn =
 -- one consistent point-in-time view of the ledger, instead of two
 -- separate, unsynchronized pool checkouts.
 loadCategoriesSnapshot :: DbConn -> IO ([CategoryGroup], [Category])
-loadCategoriesSnapshot dbConn = withReadSnapshot (unwrapDbConn dbConn) $ do
-  groups <- listCategoryGroups dbConn
-  categories <- listCategories dbConn
+loadCategoriesSnapshot dbConn = withReadTx (unwrapDbConn dbConn) $ \tx -> do
+  groups <- listCategoryGroupsTx tx
+  categories <- listCategoriesTx tx
   pure (groups, categories)
 
 -- | Shared by 'reorderCategoryGroup'\/'reorderCategory': finds @targetId@

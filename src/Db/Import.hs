@@ -23,6 +23,7 @@ import qualified Db.Account as Account
 import Db.Category (listCategories)
 import Db.Handle (DbConn, unwrapDbConn, wrapDbConn)
 import qualified Db.PayeeRule as PayeeRule
+import qualified Db.Settings as Settings
 import qualified Db.Transaction as Transaction
 import Db.Tx (ReadTx, WriteTx, readTxConn, withReadTx, withWriteTxE, writeTxConn)
 import Domain.Account (Account, isOnBudget)
@@ -31,6 +32,7 @@ import Domain.Error (DomainError (ArchivedCategory, CategorizedTransactionRequir
 import Domain.Id (IdSet, fromListIdSet, memberIdSet)
 import Domain.Import (CommitAction (..), CommitRowInput (..), DuplicateStatus (..), ImportedRow (..), classifyImportedRows)
 import Domain.Import.Rules (PayeeRule, PayeeRuleAction (ActionCategory, ActionInflow, ActionTransfer))
+import Domain.Settings (UserSettings)
 import Domain.Transaction (Transaction, TransactionLine (TransactionLine))
 import Infra.Trace (withSpanIO)
 import Domain.Types
@@ -85,17 +87,20 @@ loadImportContext = Account.listAccounts
 -- the account list (with every transaction, for the accounts strip),
 -- every category (including archived ones -- the rules management
 -- section still needs to show an archived rule's own target by name,
--- not just an active one's), and every payee rule, all on one
--- consistent 'Db.Tx.withReadTx' snapshot -- instead of three separate,
+-- not just an active one's), every payee rule, and the user's
+-- settings (AUDIT-39 -- 'Api.Import' used to fetch that one separately
+-- via its own unlocked 'Db.Settings.getUserSettings' call), all on one
+-- consistent 'Db.Tx.withReadTx' snapshot -- instead of several separate,
 -- uncoordinated pool checkouts that could each see a different,
 -- inconsistent point in time.
-loadImportPageSnapshot :: DbConn -> IO ([Account], [Transaction], [Category], [PayeeRule])
+loadImportPageSnapshot :: DbConn -> IO (UserSettings, [Account], [Transaction], [Category], [PayeeRule])
 loadImportPageSnapshot dbConn = withReadTx (unwrapDbConn dbConn) $ \tx -> do
+  settings <- Settings.getUserSettingsTx tx
   accounts <- Account.listAccounts (wrapDbConn (readTxConn tx))
   txs <- Transaction.listAllTransactionsTx tx
   categories <- listCategories (wrapDbConn (readTxConn tx))
   rules <- PayeeRule.listPayeeRulesTx tx
-  pure (accounts, txs, categories, rules)
+  pure (settings, accounts, txs, categories, rules)
 
 -- | @POST \/import\/preview@'s own read, once the uploaded statement has
 -- already been parsed (DECOUPLE-01): classifies every row against the

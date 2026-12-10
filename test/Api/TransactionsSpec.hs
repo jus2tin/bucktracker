@@ -240,7 +240,7 @@ spec = withTestApp $ do
         postHtmlForm
           "/transactions/inflow"
           [("accountId", "1"), ("date", day), ("payee", "Salary"), ("amount", "100.00")]
-      liftIO (bodyContains "archived account" response `shouldBe` True)
+      liftIO (bodyContains "This account is archived." response `shouldBe` True)
       liftIO (bodyContains "Salary" response `shouldBe` False)
 
   describe "POST /transactions/spending" $ do
@@ -362,7 +362,7 @@ spec = withTestApp $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
       day <- liftIO today
       response <- postHtmlForm "/transactions/spending" (singleLineSpending day "1" "999" "12.34")
-      liftIO (bodyContains "Unknown category" response `shouldBe` True)
+      liftIO (bodyContains "This category is archived." response `shouldBe` True)
 
     it "rejects a new expense on an archived account" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
@@ -371,7 +371,7 @@ spec = withTestApp $ do
       _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
       day <- liftIO today
       response <- postHtmlForm "/transactions/spending" (singleLineSpending day "1" "1" "12.34")
-      liftIO (bodyContains "archived account" response `shouldBe` True)
+      liftIO (bodyContains "This account is archived." response `shouldBe` True)
 
     it "rejects a split line against an archived category" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
@@ -380,7 +380,7 @@ spec = withTestApp $ do
       _ <- postHtmlForm "/categories/1/archive" []
       day <- liftIO today
       response <- postHtmlForm "/transactions/spending" (singleLineSpending day "1" "1" "12.34")
-      liftIO (bodyContains "archived category" response `shouldBe` True)
+      liftIO (bodyContains "This category is archived." response `shouldBe` True)
 
     it "the spending account picker excludes tracking accounts, unlike the inflow/transfer pickers" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
@@ -505,7 +505,7 @@ spec = withTestApp $ do
         postHtmlForm
           "/transactions/transfer"
           [("fromAccountId", "1"), ("toAccountId", "2"), ("date", day), ("amount", "50.00")]
-      liftIO (bodyContains "archived account" response `shouldBe` True)
+      liftIO (bodyContains "This account is archived." response `shouldBe` True)
 
   describe "POST /transactions/:id/clear" $
     it "toggles a transaction between Uncleared and Cleared (the first step of reconciling)" $ do

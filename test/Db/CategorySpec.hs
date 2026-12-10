@@ -30,6 +30,7 @@ import Domain.Error
       , CategoryHasActiveRecurringRules
       , CategoryHasNonZeroBalance
       , EmptyName
+      , UnknownCategoryGroupId
       )
   )
 import Domain.Recurring (RecurringRuleDraft (..), mkRecurringSchedule)
@@ -172,7 +173,7 @@ spec = around withTestDbConn $
 
     it "rejects a new category in a group that doesn't exist at all (AUDIT-22)" $ \conn -> do
       result <- insertCategory conn (CategoryGroupId 999999) "Rent"
-      result `shouldBe` Left ArchivedCategoryGroup
+      result `shouldBe` Left (UnknownCategoryGroupId (CategoryGroupId 999999))
       allCats <- listCategories conn
       allCats `shouldBe` []
 

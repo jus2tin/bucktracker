@@ -172,7 +172,6 @@ renderFragment :: Maybe Text -> Maybe Text -> Maybe Text -> ConnM (Html ())
 renderFragment hx err successMsg = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
-  settings <- db Db.getUserSettings
-  (accounts, txs) <- db Db.loadAccountsSnapshot
+  (settings, accounts, txs) <- db Db.loadAccountsSnapshot
   let stripItems = buildAccountsStrip accounts txs
   pure (pageOrFragmentWithStrip manifest csrf settings hx "Settings" stripItems (settingsContent csrf settings err successMsg))
