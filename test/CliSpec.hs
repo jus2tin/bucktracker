@@ -80,6 +80,12 @@ spec = describe "Cli.cliParserInfo" $ do
   it "Track 7 Step T7-1: rejects a bare --erase-ledger without --confirm-erase" $
     isParseFailure ["--erase-ledger"] `shouldBe` True
 
+  it "Track 8: parses --reset-db --yes-i-am-sure together" $
+    parse ["--reset-db", "--yes-i-am-sure"] `shouldBe` Just (Cmd ResetDb Nothing Nothing)
+
+  it "Track 8: rejects a bare --reset-db without --yes-i-am-sure" $
+    isParseFailure ["--reset-db"] `shouldBe` True
+
 parse :: [String] -> Maybe Cmd
 parse args = getParseResult (execParserPure defaultPrefs cliParserInfo args)
 

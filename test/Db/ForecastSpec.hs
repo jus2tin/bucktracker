@@ -6,7 +6,7 @@ import Data.List (find)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import Data.Time (Day, fromGregorian)
-import Database.SQLite.Simple (Connection, Only (Only), execute, query, query_)
+import Database.SQLite.Simple (Connection, Only (Only), execute, execute_, query, query_)
 import Db.Account (archiveAccount, insertAccount)
 import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
 import Db.Forecast
@@ -62,10 +62,19 @@ corruptForecastRowSpec =
       group <- insertCategoryGroup dbConn "Bills" >>= expectRight
       cat <- insertCategory dbConn group.id "Rent" >>= expectRight
       rule <- insertRecurringRule dbConn (simpleRuleDraft cat.id) >>= expectRight
-      -- migration 0007's own CHECK constraints allow this combination
-      -- (is_paused/override_amount are checked independently, not
-      -- jointly) -- unlike 'Db.TransactionSpec.corruptRowSpec', no
-      -- ad-hoc throwaway table is needed to reach it.
+      -- Track 8: the squashed schema's own CHECK on
+      -- forecast_rule_overrides now rejects this exact combination
+      -- natively (is_paused = 0 requires a non-null override_amount),
+      -- so reaching Db.Forecast's own defensive 'CorruptForecastRow'
+      -- guard needs an ad-hoc throwaway replacement table with the same
+      -- name but no CHECK -- the same "corrupt it at a layer below the
+      -- schema" trick 'Db.TransactionSpec.corruptRowSpec' already uses.
+      execute_ conn "DROP TABLE forecast_rule_overrides"
+      execute_
+        conn
+        "CREATE TABLE forecast_rule_overrides \
+        \(scenario_id INTEGER NOT NULL, recurring_rule_id INTEGER NOT NULL, \
+        \is_paused INTEGER NOT NULL, override_amount INTEGER, PRIMARY KEY (scenario_id, recurring_rule_id))"
       execute
         conn
         "INSERT INTO forecast_rule_overrides (scenario_id, recurring_rule_id, is_paused, override_amount) VALUES (?, ?, 0, NULL)"

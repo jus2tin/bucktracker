@@ -42,9 +42,9 @@ setAssignmentConn :: Connection -> CategoryId -> YearMonth -> Cents -> IO ()
 setAssignmentConn conn cid ym amount =
   execute
     conn
-    "INSERT INTO assignments (category_id, year, month, amount) VALUES (?, ?, ?, ?) \
-      \ON CONFLICT (category_id, year, month) DO UPDATE SET amount = excluded.amount"
-    (cid, ym.year, ym.month, amount)
+    "INSERT INTO assignments (year, month, category_id, amount) VALUES (?, ?, ?, ?) \
+      \ON CONFLICT (year, month, category_id) DO UPDATE SET amount = excluded.amount"
+    (ym.year, ym.month, cid, amount)
 
 -- | Like 'setAssignment', inside a caller's own already-open
 -- 'Db.Tx.WriteTx' (AUDIT-39) — for 'Db.Budget''s atomic @\/budget@
@@ -127,9 +127,9 @@ setAssignmentsBatchIfActiveTx tx ym assignmentsBatch = do
       (null assignmentsBatch)
       ( executeMany
           (writeTxConn tx)
-          "INSERT INTO assignments (category_id, year, month, amount) VALUES (?, ?, ?, ?) \
-            \ON CONFLICT (category_id, year, month) DO UPDATE SET amount = excluded.amount"
-          [(cid, ym.year, ym.month, amount) | (cid, amount) <- assignmentsBatch]
+          "INSERT INTO assignments (year, month, category_id, amount) VALUES (?, ?, ?, ?) \
+            \ON CONFLICT (year, month, category_id) DO UPDATE SET amount = excluded.amount"
+          [(ym.year, ym.month, cid, amount) | (cid, amount) <- assignmentsBatch]
       )
   pure (length assignmentsBatch)
 
