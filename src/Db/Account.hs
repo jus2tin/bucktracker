@@ -15,6 +15,7 @@ module Db.Account
   , archiveAccountIfClean
   , unarchiveAccount
   , setAccountIban
+  , insertAccountWithId
   ) where
 
 import Control.Monad (when)
@@ -36,13 +37,15 @@ import Db.Field ()
 import Db.Handle (DbConn, dbConnSqlTraceMs, unwrapDbConn)
 import Db.Sql (archiveById, queryRead, queryRead_, queryScalar, unarchiveById)
 import Db.Tx (ReadTx, WriteTx, withImmediateTransactionE, withWriteTxE, writeTxAsReadTx, writeTxConn)
-import Domain.Account (Account, unsafeReconstructAccount)
+import Domain.Account (Account, AccountFields (..), unsafeReconstructAccount)
 import Domain.Error (DomainError (..))
 import Domain.Types (AccountId (..), AccountType (CreditCard), CategoryGroupId, CategoryId, Iban, mkIban, zeroCents)
 import Domain.Validation (nonEmptyName)
 
 instance FromRow Account where
-  fromRow = unsafeReconstructAccount <$> field <*> field <*> field <*> field <*> field <*> field <*> field
+  fromRow =
+    fmap unsafeReconstructAccount
+      (AccountFields <$> field <*> field <*> field <*> field <*> field <*> field <*> field)
 
 -- | Validates the name and, if it's valid, inserts a new account (with
 -- an optional, 'Domain.Types.mkIban'-sealed IBAN — "" or an
@@ -76,7 +79,15 @@ insertAccount dbConn name ty rawIban = case nonEmptyName "account" name of
           "INSERT INTO accounts (name, type, archived_at, iban, payment_category_id) VALUES (?, ?, NULL, ?, ?)"
           (validName, ty, iban, paymentCid)
         rowId <- lastInsertRowId conn
-        pure (unsafeReconstructAccount (AccountId rowId) validName ty Nothing iban Nothing paymentCid)
+        pure $ unsafeReconstructAccount AccountFields
+          { id = AccountId rowId
+          , name = validName
+          , accountType = ty
+          , archivedAt = Nothing
+          , iban = iban
+          , lastReconciledAt = Nothing
+          , paymentCategoryId = paymentCid
+          }
   where
     iban = mkIban rawIban
 
@@ -156,6 +167,18 @@ listAccountsTx tx =
 -- labor as every other validated field).
 setAccountIban :: DbConn -> AccountId -> Maybe Iban -> IO ()
 setAccountIban dbConn aid iban = execute (unwrapDbConn dbConn) "UPDATE accounts SET iban = ? WHERE id = ?" (iban, aid)
+
+-- | Inserts @acc@ with its *own already-known* id, instead of letting
+-- SQLite allocate a fresh one (AUDIT-40) — the one insert site
+-- 'Db.Archive.insertVerifiedLedger' shares for @accounts@ when restoring
+-- a portable archive (Track 8 @schema-squash-v1@).
+insertAccountWithId :: WriteTx -> Account -> IO ()
+insertAccountWithId tx acc =
+  execute
+    (writeTxConn tx)
+    "INSERT INTO accounts (id, name, type, archived_at, iban, last_reconciled_at, payment_category_id) \
+      \VALUES (?, ?, ?, ?, ?, ?, ?)"
+    (acc.id, acc.name, acc.accountType, acc.archivedAt, acc.iban, acc.lastReconciledAt, acc.paymentCategoryId)
 
 -- | Idempotent (@AND archived_at IS NULL@): archiving an already-
 -- archived account a second time is a no-op rather than overwriting its

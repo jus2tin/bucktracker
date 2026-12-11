@@ -18,9 +18,11 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 import Web.FormUrlEncoded (FromForm)
 
-import Api.Error (domainErrorText)
+import Data.Bifunctor (first)
+
+import Api.Error (appErrorText)
 import Api.Form (hoistEither, parseSurplusPolicyFields)
-import Api.Monad (AppM, ConnM, askAssetManifest, askCsrfToken, askDbConn, db, dbE, runConnMutation, withConnEnv)
+import Api.Monad (AppError (..), AppM, ConnM, askAssetManifest, askCsrfToken, askDbConn, db, dbE, runConnMutation, withConnEnv)
 import Api.View.Common (pageOrFragmentWithStrip)
 import Api.View.Settings (settingsContent)
 import qualified Db.Maintenance as Maintenance
@@ -85,8 +87,8 @@ listSettingsHandler = withConnEnv (renderFragment Nothing Nothing Nothing)
 
 updateSettingsHandler :: Maybe Text -> UpdateSettingsForm -> AppM (Html ())
 updateSettingsHandler hx form = runConnMutation (renderOutcome hx) $ do
-  settings' <- hoistEither (parseUpdateSettingsForm form)
-  _ <- dbE domainErrorText (`Db.updateUserSettings` settings')
+  settings' <- hoistEither (first ErrForm (parseUpdateSettingsForm form))
+  _ <- dbE (`Db.updateUserSettings` settings')
   pure (Just "Settings saved.")
 
 -- | AUDIT-38: pure extraction of 'updateSettingsHandler''s whole
@@ -159,8 +161,8 @@ eraseLedgerHandler form = do
 
 -- | Every mutating handler's single entry point (AUDIT-28) — same
 -- shape as 'Api.Accounts.renderOutcome'.
-renderOutcome :: Maybe Text -> Either Text (Maybe Text) -> ConnM (Html ())
-renderOutcome hx (Left msg) = renderFragment hx (Just msg) Nothing
+renderOutcome :: Maybe Text -> Either AppError (Maybe Text) -> ConnM (Html ())
+renderOutcome hx (Left err) = renderFragment hx (Just (appErrorText err)) Nothing
 renderOutcome hx (Right successMsg) = renderFragment hx Nothing successMsg
 
 -- | A plain (non-HTMX) request gets a full page back — the

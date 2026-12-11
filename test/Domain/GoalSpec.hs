@@ -6,11 +6,11 @@ import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import Data.Time (UTCTime (UTCTime), fromGregorian)
 import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..), budgetBalancesAccounts, buildCategoryMonth, readyToAssign)
-import Domain.Category (Category, unsafeReconstructCategory)
+import Domain.Category (Category, CategoryFields (..), unsafeReconstructCategory)
 import Domain.Error (DomainError (GoalTargetMustBePositive, InvalidGoalTargetMonth))
 import Domain.Gen (World (..), genPositiveCents, genWorld)
 import Domain.Goal
-import Domain.Recurring (RecurringRule, mkRecurringSchedule, unsafeReconstructRecurringRule)
+import Domain.Recurring (RecurringRule, RecurringRuleFields (..), mkRecurringSchedule, unsafeReconstructRecurringRule)
 import Domain.Types
 import Test.Hspec
 import Test.QuickCheck
@@ -209,7 +209,9 @@ goalsFor :: [Category] -> YearMonth -> Gen (Map CategoryId CategoryGoal)
 goalsFor categories ym = Map.fromList <$> traverse (\c -> (,) c.id <$> genGoalFor ym) categories
 
 testCategory :: CategoryId -> Category
-testCategory cid = unsafeReconstructCategory cid (CategoryGroupId 1) "Test Category" Nothing 1 Nothing Nothing
+testCategory cid =
+  unsafeReconstructCategory
+    CategoryFields {id = cid, groupId = CategoryGroupId 1, name = "Test Category", archivedAt = Nothing, sortOrder = 1, overspendOverride = Nothing, surplusOverride = Nothing}
 
 -- | An active (never archived), monthly recurring rule on @cid@ for
 -- @amt@ a month — same "recurse on the unreachable Left" convention as
@@ -217,7 +219,18 @@ testCategory cid = unsafeReconstructCategory cid (CategoryGroupId 1) "Test Categ
 -- combination these composition tests need.
 testRule :: CategoryId -> Cents -> RecurringRule
 testRule cid amt =
-  unsafeReconstructRecurringRule (RecurringRuleId 1) "Rule" "Payee" cid (unsafePositive amt) schedule day False Nothing
+  unsafeReconstructRecurringRule
+    RecurringRuleFields
+      { id = RecurringRuleId 1
+      , name = "Rule"
+      , payeeMatch = "Payee"
+      , categoryId = cid
+      , amount = unsafePositive amt
+      , schedule = schedule
+      , expectedDay = day
+      , isFixedObligation = False
+      , archivedAt = Nothing
+      }
   where
     schedule = fromRight schedule (mkRecurringSchedule CadenceMonthly Nothing)
     day = fromRight day (mkDayOfMonth 1)
@@ -226,7 +239,16 @@ testRule cid amt =
 -- reasoning as 'Domain.RecurringSpec.archivedCopy'.
 archivedCopy :: Category -> Category
 archivedCopy cat =
-  unsafeReconstructCategory cat.id cat.groupId cat.name (Just someUtcTime) cat.sortOrder cat.overspendOverride cat.surplusOverride
+  unsafeReconstructCategory
+    CategoryFields
+      { id = cat.id
+      , groupId = cat.groupId
+      , name = cat.name
+      , archivedAt = Just someUtcTime
+      , sortOrder = cat.sortOrder
+      , overspendOverride = cat.overspendOverride
+      , surplusOverride = cat.surplusOverride
+      }
 
 someUtcTime :: UTCTime
 someUtcTime = UTCTime (fromGregorian 2026 1 1) 0

@@ -21,6 +21,10 @@ module Db.Forecast
   , ScenarioFilter (..)
   , listForecastScenariosTx
   , CorruptForecastRow (..)
+  , insertForecastScenarioRowWithId
+  , insertForecastEventWithId
+  , insertRuleOverrideRowWithId
+  , insertAccountRateRowWithId
   ) where
 
 import Control.Exception (Exception, throwIO)
@@ -49,7 +53,7 @@ import Db.Field ()
 import Db.Handle (DbConn, unwrapDbConn)
 import Db.Recurring (listRecurringRulesTx)
 import Db.Sql (queryExists, requireActiveCategory)
-import Db.Tx (ReadTx, readTxConn, withImmediateTransaction, withImmediateTransactionE, withReadTx)
+import Db.Tx (ReadTx, WriteTx, readTxConn, withImmediateTransaction, withImmediateTransactionE, withReadTx, writeTxConn)
 import Domain.Account (Account, isArchived)
 import Domain.Budget (Assignment, MonthlyBudget)
 import Domain.Category (Category, CategoryGroup)
@@ -60,6 +64,7 @@ import Domain.Projection
   , ForecastCadence
   , ForecastEvent
   , ForecastEventDraft (..)
+  , ForecastEventFields (..)
   , ForecastRuleOverride (..)
   , ForecastScenario (..)
   , mkAccountGrowthRate
@@ -218,6 +223,62 @@ assembleAction "expense" (Just cid) Nothing = Just (PlannedExpense cid)
 assembleAction "transfer" Nothing (Just aid) = Just (PlannedTransfer aid)
 assembleAction _ _ _ = Nothing
 
+-- | Inserts @scenario@'s own @forecast_scenarios@ row with its own
+-- already-known id and @asOf@ as its @created_at@ (AUDIT-40, no domain
+-- type carries that column) — the scenario row only; its
+-- events\/rule overrides\/account rates are each the caller's own
+-- separate 'insertForecastEventWithId'\/'insertRuleOverrideRowWithId'\/
+-- 'insertAccountRateRowWithId' call, mirroring 'ForecastScenario''s own
+-- shape. Shared by 'Db.Archive.insertVerifiedLedger' (Track 8
+-- @schema-squash-v1@).
+insertForecastScenarioRowWithId :: WriteTx -> UTCTime -> ForecastScenario -> IO ()
+insertForecastScenarioRowWithId tx asOf scenario =
+  execute
+    (writeTxConn tx)
+    "INSERT INTO forecast_scenarios (id, name, is_baseline, exclude_discretionary, created_at, archived_at) \
+      \VALUES (?, ?, ?, ?, ?, ?)"
+    (scenario.id, scenario.name, scenario.isBaseline, scenario.excludeDiscretionary, asOf, scenario.archivedAt)
+
+-- | Like 'insertForecastScenarioRowWithId', for one @forecast_events@
+-- row (AUDIT-40).
+insertForecastEventWithId :: WriteTx -> ForecastEvent -> IO ()
+insertForecastEventWithId tx ev =
+  execute
+    (writeTxConn tx)
+    "INSERT INTO forecast_events \
+      \(id, scenario_id, name, account_id, kind, category_id, counterpart_account_id, amount, cadence, start_date, end_date, expected_day) \
+      \VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ( (ev.id, ev.scenarioId, nonEmptyNameToText ev.name, ev.accountId, actionKind ev.action, actionCategoryId ev.action)
+        :. (actionCounterpartId ev.action, positiveCentsToCents ev.amount, ev.cadence, ev.startDate, ev.endDate, dayOfMonthToInt ev.expectedDay)
+    )
+
+-- | Like 'insertForecastScenarioRowWithId', for one
+-- @forecast_rule_overrides@ row (AUDIT-40) — a plain insert, unlike
+-- 'upsertRuleOverride''s @ON CONFLICT@ upsert, since a freshly-emptied
+-- restore target never already has one for this @(scenarioId, rid)@
+-- pair.
+insertRuleOverrideRowWithId :: WriteTx -> ScenarioId -> (RecurringRuleId, ForecastRuleOverride) -> IO ()
+insertRuleOverrideRowWithId tx scenarioId (rid, ov) =
+  execute
+    (writeTxConn tx)
+    "INSERT INTO forecast_rule_overrides (scenario_id, recurring_rule_id, is_paused, override_amount) VALUES (?, ?, ?, ?)"
+    (scenarioId, rid, isPaused, overrideAmt)
+  where
+    (isPaused, overrideAmt) = case ov of
+      PauseRule -> (True, Nothing :: Maybe Cents)
+      OverrideAmount amt -> (False, Just (positiveCentsToCents amt))
+
+-- | Like 'insertForecastScenarioRowWithId', for one
+-- @forecast_account_rates@ row (AUDIT-40) — see
+-- 'insertRuleOverrideRowWithId' for why this is a plain insert, not
+-- 'upsertAccountRate''s upsert.
+insertAccountRateRowWithId :: WriteTx -> ScenarioId -> (AccountId, BasisPoints) -> IO ()
+insertAccountRateRowWithId tx scenarioId (aid, bp) =
+  execute
+    (writeTxConn tx)
+    "INSERT INTO forecast_account_rates (scenario_id, account_id, annual_rate_bp) VALUES (?, ?, ?)"
+    (scenarioId, aid, basisPointsValue bp)
+
 -- | Validates @aid@ exists and isn't archived, inside the caller's own
 -- open write transaction — shared by 'insertForecastEvent' for both the
 -- event's own account and (for a 'PlannedTransfer') its counterpart.
@@ -285,11 +346,18 @@ insertForecastEvent dbConn sid aid draft = withImmediateTransactionE conn $ do
           :. (validated.cadence, validated.startDate, validated.endDate, dayOfMonthToInt validated.expectedDay)
       )
     rowId <- lastInsertRowId conn
-    pure
-      ( unsafeReconstructForecastEvent
-          (ForecastEventId rowId) sid validated.name acc.id validated.action validated.amount
-          validated.cadence validated.startDate validated.endDate validated.expectedDay
-      )
+    pure $ unsafeReconstructForecastEvent ForecastEventFields
+      { id = ForecastEventId rowId
+      , scenarioId = sid
+      , name = validated.name
+      , accountId = acc.id
+      , action = validated.action
+      , amount = validated.amount
+      , cadence = validated.cadence
+      , startDate = validated.startDate
+      , endDate = validated.endDate
+      , expectedDay = validated.expectedDay
+      }
   where
     conn = unwrapDbConn dbConn
 
@@ -387,10 +455,18 @@ assembleForecastEvent raw = do
   dom <- requireRight "expected_day" (mkDayOfMonth raw.rawExpectedDay)
   nm <- requireRight "name" (mkNonEmptyName "forecast event" raw.rawName)
   action <- requireJust "kind/category_id/counterpart_account_id" (assembleAction raw.rawKind raw.rawCategoryId raw.rawCounterpartAccountId)
-  pure
-    ( unsafeReconstructForecastEvent
-        raw.rawId raw.rawScenarioId nm raw.rawAccountId action amt raw.rawCadence raw.rawStartDate raw.rawEndDate dom
-    )
+  pure $ unsafeReconstructForecastEvent ForecastEventFields
+    { id = raw.rawId
+    , scenarioId = raw.rawScenarioId
+    , name = nm
+    , accountId = raw.rawAccountId
+    , action = action
+    , amount = amt
+    , cadence = raw.rawCadence
+    , startDate = raw.rawStartDate
+    , endDate = raw.rawEndDate
+    , expectedDay = dom
+    }
   where
     requireRight label = either (\_ -> throwIO (CorruptForecastEventRow label)) pure
     requireJust label = maybe (throwIO (CorruptForecastEventRow label)) pure

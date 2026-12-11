@@ -5,13 +5,13 @@ import Data.List (find)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as Map
 import Data.Time (UTCTime (UTCTime), fromGregorian)
-import Domain.Account (Account, mkAccount, unsafeReconstructAccount)
+import Domain.Account (Account, AccountFields (..), mkAccount, unsafeReconstructAccount)
 import Domain.Budget
-import Domain.Category (Category, mkCategory, unsafeReconstructCategory)
+import Domain.Category (Category, CategoryFields (..), mkCategory, unsafeReconstructCategory)
 import Domain.Error (DomainError (MoveRequiresDistinctCategories))
 import Domain.Gen
 import Domain.Settings (CategoryRolloverPolicy (..), OverspendPolicy (..), SurplusPolicy (..), mkSurplusPolicy)
-import Domain.Transaction (Transaction, TransactionLine (..), mkInflowTransaction, mkSpendingTransaction, mkTransferPair, transactionAmount, unsafeReconstructTransaction)
+import Domain.Transaction (Transaction, TransactionFields (..), TransactionLine (..), mkInflowTransaction, mkSpendingTransaction, mkTransferPair, transactionAmount, unsafeReconstructTransaction)
 import Domain.Types
 import Test.Hspec
 import Test.QuickCheck
@@ -143,7 +143,7 @@ spec = do
 
     it "ignores an Uncleared transaction entirely" $
       property $ \aid (tx :: Transaction) ->
-        let tx' = unsafeReconstructTransaction tx.id aid tx.date tx.payee Uncleared tx.categorization tx.importHash
+        let tx' = unsafeReconstructTransaction TransactionFields {id = tx.id, accountId = aid, date = tx.date, payee = tx.payee, status = Uncleared, categorization = tx.categorization, importHash = tx.importHash}
         in clearedBalance aid [tx'] == zeroCents
 
   describe "budgetBalancesAccounts (invariant 1: the ledger balances)" $
@@ -260,7 +260,7 @@ spec = do
       case mkYearMonth 2026 2 of
         Right february ->
           let archivedAt = UTCTime (fromGregorian 2026 1 1) 0
-              archivedCat = unsafeReconstructCategory (CategoryId 1) (CategoryGroupId 1) "Old Category" (Just archivedAt) 0 Nothing Nothing
+              archivedCat = unsafeReconstructCategory CategoryFields {id = CategoryId 1, groupId = CategoryGroupId 1, name = "Old Category", archivedAt = Just archivedAt, sortOrder = 0, overspendOverride = Nothing, surplusOverride = Nothing}
               prevAssignment = Assignment (CategoryId 1) (prevYearMonth february) (cents 5000)
           in copyAssignmentsFromPreviousMonth FillEmptyOnly february [archivedCat] [prevAssignment] `shouldBe` Map.empty
         Left _ -> expectationFailure "mkYearMonth 2026 2 should succeed"
@@ -287,7 +287,7 @@ spec = do
       case mkYearMonth 2026 2 of
         Right february ->
           let archivedAt = UTCTime (fromGregorian 2026 1 1) 0
-              archivedCat = unsafeReconstructCategory (CategoryId 1) (CategoryGroupId 1) "Old Category" (Just archivedAt) 0 Nothing Nothing
+              archivedCat = unsafeReconstructCategory CategoryFields {id = CategoryId 1, groupId = CategoryGroupId 1, name = "Old Category", archivedAt = Just archivedAt, sortOrder = 0, overspendOverride = Nothing, surplusOverride = Nothing}
               prevAssignment = Assignment (CategoryId 1) (prevYearMonth february) (cents 5000)
           in copyAssignmentsFromPreviousMonth OverwriteAllActive february [archivedCat] [prevAssignment] `shouldBe` Map.empty
         Left _ -> expectationFailure "mkYearMonth 2026 2 should succeed"
@@ -321,7 +321,7 @@ spec = do
       case mkYearMonth 2026 3 of
         Right march ->
           let archivedAt = UTCTime (fromGregorian 2026 1 1) 0
-              archivedCat = unsafeReconstructCategory (CategoryId 1) (CategoryGroupId 1) "Old Category" (Just archivedAt) 0 Nothing Nothing
+              archivedCat = unsafeReconstructCategory CategoryFields {id = CategoryId 1, groupId = CategoryGroupId 1, name = "Old Category", archivedAt = Just archivedAt, sortOrder = 0, overspendOverride = Nothing, surplusOverride = Nothing}
               cm = CategoryMonth (CategoryId 1) march (cents 0) (cents (-3000)) (cents 0)
               mb = MonthlyBudget march [cm] (cents 10000)
               plan = coverOverspentPlan [archivedCat] mb
@@ -441,7 +441,7 @@ spec = do
     it "carries the reservation forward across a month rollover, and settles it to zero once the card is paid off" $
       case (mkAccount (AccountId 1) "Checking" Checking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment") of
         (Right checking, Right groceries, Right payment) ->
-          let card = unsafeReconstructAccount (AccountId 2) "ICS Visa" CreditCard Nothing Nothing Nothing (Just payment.id)
+          let card = unsafeReconstructAccount AccountFields {id = AccountId 2, name = "ICS Visa", accountType = CreditCard, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing, paymentCategoryId = Just payment.id}
               accounts' = [checking, card]
               month1 = fromRight month1 (mkYearMonth 2026 6)
               month2 = nextYearMonth month1
@@ -469,8 +469,8 @@ spec = do
            , mkCategory (CategoryId 3) (CategoryGroupId 1) "Card B Payment"
            ) of
         (Right checking, Right groceries, Right paymentA, Right paymentB) ->
-          let cardA = unsafeReconstructAccount (AccountId 2) "Card A" CreditCard Nothing Nothing Nothing (Just paymentA.id)
-              cardB = unsafeReconstructAccount (AccountId 3) "Card B" CreditCard Nothing Nothing Nothing (Just paymentB.id)
+          let cardA = unsafeReconstructAccount AccountFields {id = AccountId 2, name = "Card A", accountType = CreditCard, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing, paymentCategoryId = Just paymentA.id}
+              cardB = unsafeReconstructAccount AccountFields {id = AccountId 3, name = "Card B", accountType = CreditCard, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing, paymentCategoryId = Just paymentB.id}
               accounts' = [checking, cardA, cardB]
               month' = fromRight month' (mkYearMonth 2026 6)
               lineA = TransactionLine groceries.id (negateCents (cents 7000)) :| []
@@ -487,7 +487,7 @@ spec = do
     it "reserves nothing for a same-month purchase fully offset by a refund on the same card and category" $
       case (mkAccount (AccountId 1) "Checking" Checking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment") of
         (Right checking, Right groceries, Right payment) ->
-          let card = unsafeReconstructAccount (AccountId 2) "ICS Visa" CreditCard Nothing Nothing Nothing (Just payment.id)
+          let card = unsafeReconstructAccount AccountFields {id = AccountId 2, name = "ICS Visa", accountType = CreditCard, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing, paymentCategoryId = Just payment.id}
               accounts' = [checking, card]
               month' = fromRight month' (mkYearMonth 2026 6)
               purchaseLine = TransactionLine groceries.id (negateCents (cents 3000)) :| []
@@ -562,8 +562,8 @@ spec = do
     it "ignores an archived category within the group, and an archived Savings account (AUDIT SET4-03)" $
       case (mkAccount (AccountId 1) "Spaarrekening" Savings "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Vakantie", mkCategory (CategoryId 2) (CategoryGroupId 1) "Oude Auto") of
         (Right acc, Right vakantie, Right oldCat) ->
-          let archivedAcc = unsafeReconstructAccount acc.id acc.name Savings (Just (UTCTime (fromGregorian 2026 1 1) 0)) Nothing Nothing Nothing
-              archivedCat = unsafeReconstructCategory oldCat.id oldCat.groupId oldCat.name (Just (UTCTime (fromGregorian 2026 1 1) 0)) 0 Nothing Nothing
+          let archivedAcc = unsafeReconstructAccount AccountFields {id = acc.id, name = acc.name, accountType = Savings, archivedAt = Just (UTCTime (fromGregorian 2026 1 1) 0), iban = Nothing, lastReconciledAt = Nothing, paymentCategoryId = Nothing}
+              archivedCat = unsafeReconstructCategory CategoryFields {id = oldCat.id, groupId = oldCat.groupId, name = oldCat.name, archivedAt = Just (UTCTime (fromGregorian 2026 1 1) 0), sortOrder = 0, overspendOverride = Nothing, surplusOverride = Nothing}
               txs = [mkInflowTransaction (TransactionId 1) acc.id (fromGregorian 2026 1 1) "Opening" Cleared (cents 50000) Nothing]
               cmVakantie = CategoryMonth vakantie.id january2026 (cents 50000) zeroCents zeroCents
               cmOld = CategoryMonth oldCat.id january2026 (cents 999900) zeroCents zeroCents
@@ -600,7 +600,7 @@ creditCardFixture :: Cents -> Cents -> Maybe (CreditCardScenario, MonthlyBudget)
 creditCardFixture assignedAmt purchaseAmt =
   case (mkAccount (AccountId 1) "Checking" Checking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment") of
     (Right checking, Right groceries, Right payment) ->
-      let card = unsafeReconstructAccount (AccountId 2) "ICS Visa" CreditCard Nothing Nothing Nothing (Just payment.id)
+      let card = unsafeReconstructAccount AccountFields {id = AccountId 2, name = "ICS Visa", accountType = CreditCard, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing, paymentCategoryId = Just payment.id}
           accounts' = [checking, card]
           line = TransactionLine groceries.id (negateCents purchaseAmt) :| []
           tx = mkSpendingTransaction (TransactionId 1) card.id (fromGregorian 2026 6 15) "Bol.com" Cleared line Nothing
@@ -658,7 +658,7 @@ multiMonthCardFixture :: Cents -> Cents -> Cents -> Maybe MultiMonthCardScenario
 multiMonthCardFixture assignedAmt purchaseAmt payoffAmt =
   case (mkAccount (AccountId 1) "Checking" Checking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment") of
     (Right checking, Right groceries, Right payment) ->
-      let card = unsafeReconstructAccount (AccountId 2) "ICS Visa" CreditCard Nothing Nothing Nothing (Just payment.id)
+      let card = unsafeReconstructAccount AccountFields {id = AccountId 2, name = "ICS Visa", accountType = CreditCard, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing, paymentCategoryId = Just payment.id}
           accounts' = [checking, card]
           month1' = fromRight month1' (mkYearMonth 2026 6)
           month2' = nextYearMonth month1'

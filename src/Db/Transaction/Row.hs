@@ -39,6 +39,7 @@ import Domain.Id (IdMap, emptyIdMap, fromDistinctAscListId, lookupId)
 import Domain.Transaction
   ( Categorization (Categorized, Inflow, TransferLeg)
   , Transaction
+  , TransactionFields (..)
   , TransactionLine (..)
   , unsafeReconstructTransaction
   )
@@ -133,10 +134,15 @@ assembleTransaction fetchCategorizedLines row = do
         <*> requireField "transactions.amount (kind=transfer)" (trAmount row)
     "categorized" -> Categorized <$> fetchCategorizedLines
     other -> throwIO (CorruptRow ("unknown transactions.kind: " <> other))
-  pure
-    ( unsafeReconstructTransaction
-        (trId row) (trAccount row) (trDate row) (trPayee row) (trStatus row) categorization (trImportHash row)
-    )
+  pure $ unsafeReconstructTransaction TransactionFields
+    { id             = trId row
+    , accountId      = trAccount row
+    , date           = trDate row
+    , payee          = trPayee row
+    , status         = trStatus row
+    , categorization = categorization
+    , importHash     = trImportHash row
+    }
 
 -- | One row at a time, each with its own @SELECT@ for its lines (if
 -- any) — fine for 'Db.Transaction.Query.getTransaction'\/

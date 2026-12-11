@@ -9,9 +9,14 @@
 module Domain.IdSpec (spec) where
 
 import Data.Int (Int64)
+import Data.Proxy (Proxy (Proxy))
+import Domain.Gen ()
 import Domain.Id
+import Domain.Types (Cents, YearMonth)
 import Test.Hspec
 import Test.QuickCheck
+import Test.QuickCheck.Classes.Base (monoidLaws, semigroupLaws)
+import Test.Laws (testLaws)
 
 -- | For any id newtype wrapping an 'Int64': @idKeyInt@ matches a plain
 -- @fromIntegral@ of the wrapped value, and reconstructing an 'Int64'
@@ -33,3 +38,12 @@ spec = describe "IdKey (Int64 <-> Int bijection)" $ do
   it "ScenarioId" $ property (idKeyIsBijective ScenarioId)
   it "ForecastEventId" $ property (idKeyIsBijective ForecastEventId)
   it "PayeeRuleId" $ property (idKeyIsBijective PayeeRuleId)
+
+  -- AUDIT-40: pointwise 'Semigroup'\/'Monoid' on 'IdMap' (an
+  -- 'Data.IntMap.Strict.unionWith' @(<>)@ per entity id) and on the
+  -- zero-dep 'MonoidalMap' (the same, via 'Data.Map.Strict.unionWith'
+  -- @(<>)@, for a composite non-'IdKey' key).
+  testLaws (semigroupLaws (Proxy @(IdMap AccountId Cents)))
+  testLaws (monoidLaws (Proxy @(IdMap AccountId Cents)))
+  testLaws (semigroupLaws (Proxy @(MonoidalMap (YearMonth, CategoryId) Cents)))
+  testLaws (monoidLaws (Proxy @(MonoidalMap (YearMonth, CategoryId) Cents)))

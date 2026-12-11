@@ -16,27 +16,29 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Data.Time (UTCTime (..), fromGregorian)
 
-import Domain.Account (Account, mkAccount, unsafeReconstructAccount)
+import Domain.Account (Account, AccountFields (..), mkAccount, unsafeReconstructAccount)
 import Domain.Archive
 import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..), available, defaultCategoryRolloverPolicy, rolloverMonthsWithDeltas)
 import Domain.Category (Category, CategoryGroup, mkCategory, mkCategoryGroup)
 import Domain.Gen
 import Domain.Goal (CategoryGoal, GoalKind (..), mkCategoryGoal)
-import Domain.Import.Rules (PayeeMatchMode (..), PayeeRule, PayeeRuleAction (..), unsafeReconstructPayeeRule)
+import Domain.Import.Rules (PayeeMatchMode (..), PayeeRule, PayeeRuleAction (..), PayeeRuleFields (..), unsafeReconstructPayeeRule)
 import Domain.Percentage (mkRawBasisPoints)
 import Domain.Projection
   ( ForecastAction (..)
   , ForecastCadence (..)
   , ForecastEvent
+  , ForecastEventFields (..)
   , ForecastRuleOverride (..)
   , ForecastScenario (..)
   , unsafeReconstructForecastEvent
   )
-import Domain.Recurring (RecurringRule, mkRecurringSchedule, unsafeReconstructRecurringRule)
+import Domain.Recurring (RecurringRule, RecurringRuleFields (..), mkRecurringSchedule, unsafeReconstructRecurringRule)
 import Domain.Settings (UserSettings (..))
 import Domain.Transaction
   ( Categorization (..)
   , Transaction
+  , TransactionFields (..)
   , TransactionLine (..)
   , mkSpendingTransaction
   , mkTransferPair
@@ -97,15 +99,17 @@ genRecurringRule n categoryId = do
     (Right expectedDay, Right schedule) ->
       pure
         ( unsafeReconstructRecurringRule
-            (RecurringRuleId (fromIntegral n))
-            (Text.pack ("Rule " ++ show n))
-            (Text.pack ("Payee " ++ show n))
-            categoryId
-            amt
-            schedule
-            expectedDay
-            isFixed
-            Nothing
+            RecurringRuleFields
+              { id = RecurringRuleId (fromIntegral n)
+              , name = Text.pack ("Rule " ++ show n)
+              , payeeMatch = Text.pack ("Payee " ++ show n)
+              , categoryId = categoryId
+              , amount = amt
+              , schedule = schedule
+              , expectedDay = expectedDay
+              , isFixedObligation = isFixed
+              , archivedAt = Nothing
+              }
         )
     _ -> genRecurringRule n categoryId -- unreachable: every branch above supplies valid input
 
@@ -120,7 +124,16 @@ genPayeeRule n catIds accIds = do
           ++ [ActionTransfer <$> elements accIds | not (null accIds)]
       )
   pure
-    (unsafeReconstructPayeeRule (PayeeRuleId (fromIntegral n)) (Text.pack ("pattern " ++ show n)) matchMode action priority Nothing)
+    ( unsafeReconstructPayeeRule
+        PayeeRuleFields
+          { id = PayeeRuleId (fromIntegral n)
+          , rulePattern = Text.pack ("pattern " ++ show n)
+          , matchMode = matchMode
+          , action = action
+          , priority = priority
+          , archivedAt = Nothing
+          }
+    )
 
 genForecastEvent :: Int -> ScenarioId -> [AccountId] -> [CategoryId] -> Gen ForecastEvent
 genForecastEvent n scenarioId accIds catIds = do
@@ -139,7 +152,21 @@ genForecastEvent n scenarioId accIds catIds = do
   expectedDayInt <- choose (1, 28)
   case (mkDayOfMonth expectedDayInt, mkNonEmptyName "forecast event" (Text.pack ("Event " ++ show n))) of
     (Right expectedDay, Right name) ->
-      pure (unsafeReconstructForecastEvent (ForecastEventId (fromIntegral n)) scenarioId name accountId' action amt cadence startDate endDate expectedDay)
+      pure
+        ( unsafeReconstructForecastEvent
+            ForecastEventFields
+              { id = ForecastEventId (fromIntegral n)
+              , scenarioId = scenarioId
+              , name = name
+              , accountId = accountId'
+              , action = action
+              , amount = amt
+              , cadence = cadence
+              , startDate = startDate
+              , endDate = endDate
+              , expectedDay = expectedDay
+              }
+        )
     _ -> genForecastEvent n scenarioId accIds catIds -- unreachable: every branch above supplies valid input
 
 genScenario :: Int -> [AccountId] -> [CategoryId] -> [RecurringRuleId] -> Gen ForecastScenario
@@ -185,13 +212,15 @@ genLedger = do
         cardGroup <- genGroup 2
         let cardAcc =
               unsafeReconstructAccount
-                (AccountId (fromIntegral nextAccId))
-                (Text.pack ("Card " ++ show nextAccId))
-                CreditCard
-                Nothing
-                Nothing
-                Nothing
-                (Just cardCat.id)
+                AccountFields
+                  { id = AccountId (fromIntegral nextAccId)
+                  , name = Text.pack ("Card " ++ show nextAccId)
+                  , accountType = CreditCard
+                  , archivedAt = Nothing
+                  , iban = Nothing
+                  , lastReconciledAt = Nothing
+                  , paymentCategoryId = Just cardCat.id
+                  }
         pure (baseAccounts ++ [cardAcc], [baseGroup, cardGroup], baseCategories ++ [cardCat])
       else pure (baseAccounts, [baseGroup], baseCategories)
 
@@ -258,7 +287,16 @@ renumberTransfers = go (1 :: Int)
 
     retagTransferId n tx = case tx.categorization of
       TransferLeg _ otherAcc amt ->
-        unsafeReconstructTransaction tx.id tx.accountId tx.date tx.payee tx.status (TransferLeg (TransferId (fromIntegral n)) otherAcc amt) tx.importHash
+        unsafeReconstructTransaction
+          TransactionFields
+            { id = tx.id
+            , accountId = tx.accountId
+            , date = tx.date
+            , payee = tx.payee
+            , status = tx.status
+            , categorization = TransferLeg (TransferId (fromIntegral n)) otherAcc amt
+            , importHash = tx.importHash
+            }
       _ -> tx
 
 -- * Fixed fixtures for the negative cases
@@ -336,7 +374,17 @@ cardManualAssignmentWorld =
     payment' = unsafeFromRight (mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment")
     m1 = unsafeFromRight (mkYearMonth 2026 6)
     m2 = nextYearMonth m1
-    card' = unsafeReconstructAccount (AccountId 2) "ICS Visa" CreditCard Nothing Nothing Nothing (Just payment'.id)
+    card' =
+      unsafeReconstructAccount
+        AccountFields
+          { id = AccountId 2
+          , name = "ICS Visa"
+          , accountType = CreditCard
+          , archivedAt = Nothing
+          , iban = Nothing
+          , lastReconciledAt = Nothing
+          , paymentCategoryId = Just payment'.id
+          }
     purchaseLine = TransactionLine groceries'.id (negateCents (cents 3000)) :| []
     purchaseTx' = mkSpendingTransaction (TransactionId 1) card'.id (fromGregorian 2026 6 15) "Bol.com" Cleared purchaseLine Nothing
     assigns' =
@@ -388,13 +436,15 @@ spec = describe "Domain.Archive" $ do
     it "rejects a transfer leg without its matching counterpart" $ do
       let loneLeg =
             unsafeReconstructTransaction
-              (TransactionId 1)
-              (AccountId 1)
-              (fromGregorian 2026 1 1)
-              "Transfer"
-              Uncleared
-              (TransferLeg (TransferId 1) (AccountId 2) (cents 100))
-              Nothing
+              TransactionFields
+                { id = TransactionId 1
+                , accountId = AccountId 1
+                , date = fromGregorian 2026 1 1
+                , payee = "Transfer"
+                , status = Uncleared
+                , categorization = TransferLeg (TransferId 1) (AccountId 2) (cents 100)
+                , importHash = Nothing
+                }
           ledger = emptyLedger {accounts = [fixedAccountA, fixedAccountB], transactions = [loneLeg]}
       case validateAndVerifyArchive ledger of
         Left errs -> NE.toList errs `shouldSatisfy` any isInvalidTransfer
@@ -426,12 +476,26 @@ spec = describe "Domain.Archive" $ do
           accOther = unsafeFromRight (mkAccount (AccountId 3) "Other" Checking "")
           legA =
             unsafeReconstructTransaction
-              (TransactionId 1) accC.id (fromGregorian 2026 1 1) "Transfer" Uncleared
-              (TransferLeg (TransferId 1) accOther.id (negateCents (cents 100))) Nothing
+              TransactionFields
+                { id = TransactionId 1
+                , accountId = accC.id
+                , date = fromGregorian 2026 1 1
+                , payee = "Transfer"
+                , status = Uncleared
+                , categorization = TransferLeg (TransferId 1) accOther.id (negateCents (cents 100))
+                , importHash = Nothing
+                }
           legB =
             unsafeReconstructTransaction
-              (TransactionId 2) accS.id (fromGregorian 2026 1 1) "Transfer" Uncleared
-              (TransferLeg (TransferId 1) accOther.id (cents 100)) Nothing
+              TransactionFields
+                { id = TransactionId 2
+                , accountId = accS.id
+                , date = fromGregorian 2026 1 1
+                , payee = "Transfer"
+                , status = Uncleared
+                , categorization = TransferLeg (TransferId 1) accOther.id (cents 100)
+                , importHash = Nothing
+                }
           ledger = emptyLedger {accounts = [accC, accS, accOther], transactions = [legA, legB]}
       case validateAndVerifyArchive ledger of
         Left errs -> NE.toList errs `shouldSatisfy` any isInvalidTransfer
@@ -451,8 +515,28 @@ spec = describe "Domain.Archive" $ do
         Right _   -> expectationFailure "expected duplicate (categoryId, month) assignments to be rejected"
 
     it "rejects two transactions on the same account sharing an importHash (T71-03)" $ do
-      let txA = unsafeReconstructTransaction (TransactionId 1) fixedAccountA.id (fromGregorian 2026 1 1) "x" Uncleared (Inflow (cents 100)) (Just (ImportHash "h1"))
-          txB = unsafeReconstructTransaction (TransactionId 2) fixedAccountA.id (fromGregorian 2026 1 2) "y" Uncleared (Inflow (cents 200)) (Just (ImportHash "h1"))
+      let txA =
+            unsafeReconstructTransaction
+              TransactionFields
+                { id = TransactionId 1
+                , accountId = fixedAccountA.id
+                , date = fromGregorian 2026 1 1
+                , payee = "x"
+                , status = Uncleared
+                , categorization = Inflow (cents 100)
+                , importHash = Just (ImportHash "h1")
+                }
+          txB =
+            unsafeReconstructTransaction
+              TransactionFields
+                { id = TransactionId 2
+                , accountId = fixedAccountA.id
+                , date = fromGregorian 2026 1 2
+                , payee = "y"
+                , status = Uncleared
+                , categorization = Inflow (cents 200)
+                , importHash = Just (ImportHash "h1")
+                }
           ledger = emptyLedger {accounts = [fixedAccountA], transactions = [txA, txB]}
       case validateAndVerifyArchive ledger of
         Left errs -> NE.toList errs `shouldSatisfy` any isDuplicateImportHash

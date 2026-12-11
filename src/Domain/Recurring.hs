@@ -12,6 +12,7 @@ module Domain.Recurring
     RecurringRule
   , validateRecurringInputs
   , mkRecurringRule
+  , RecurringRuleFields (..)
   , unsafeReconstructRecurringRule
   , isArchivedRecurringRule
 
@@ -230,22 +231,25 @@ mkRecurringRule rid draft =
 
 -- | Rebuilds a 'RecurringRule' from data that's already valid — a row
 -- read back from storage. See 'Domain.Account.unsafeReconstructAccount'
--- for why this exists instead of exporting the raw constructor. Kept
--- positional (not a 'RecurringRuleDraft', which is specifically
--- pre-validation input data) — same convention as
--- 'Domain.Account.unsafeReconstructAccount'.
-unsafeReconstructRecurringRule
-  :: RecurringRuleId
-  -> Text
-  -> Text
-  -> CategoryId
-  -> PositiveCents
-  -> RecurringSchedule
-  -> DayOfMonth
-  -> Bool
-  -> Maybe UTCTime
-  -> RecurringRule
-unsafeReconstructRecurringRule = RecurringRule
+-- for why this exists instead of exporting the raw constructor. Named
+-- (AUDIT-40), not positional, and distinct from 'RecurringRuleDraft'
+-- (which is specifically pre-validation input data, missing @id@\/
+-- @archivedAt@).
+data RecurringRuleFields = RecurringRuleFields
+  { id                :: RecurringRuleId
+  , name              :: Text
+  , payeeMatch        :: Text
+  , categoryId        :: CategoryId
+  , amount            :: PositiveCents
+  , schedule          :: RecurringSchedule
+  , expectedDay       :: DayOfMonth
+  , isFixedObligation :: Bool
+  , archivedAt        :: Maybe UTCTime
+  } deriving stock (Eq, Show)
+
+unsafeReconstructRecurringRule :: RecurringRuleFields -> RecurringRule
+unsafeReconstructRecurringRule f =
+  RecurringRule f.id f.name f.payeeMatch f.categoryId f.amount f.schedule f.expectedDay f.isFixedObligation f.archivedAt
 
 isArchivedRecurringRule :: RecurringRule -> Bool
 isArchivedRecurringRule r = isJust r.archivedAt

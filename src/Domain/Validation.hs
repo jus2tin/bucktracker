@@ -9,6 +9,9 @@ module Domain.Validation
   , NonEmptyName
   , mkNonEmptyName
   , nonEmptyNameToText
+
+    -- * Accumulating validation (AUDIT-40)
+  , Validation (..)
   ) where
 
 import Data.Char (isControl)
@@ -63,3 +66,23 @@ mkNonEmptyName kind raw = NonEmptyName <$> nonEmptyName kind raw
 
 nonEmptyNameToText :: NonEmptyName -> Text
 nonEmptyNameToText (NonEmptyName t) = t
+
+-- | A zero-dependency error-accumulating validation (AUDIT-40, vetoed
+-- "validation-selective" under the Rent Test): unlike 'Either', whose
+-- 'Applicative' short-circuits on the first 'Left', @'Validation' e@'s
+-- own 'Applicative' instance combines *every* 'Failure' it meets via
+-- @e@'s 'Semigroup' — so 'Domain.Archive.Verify.validateAndVerifyArchive'
+-- can report every cross-entity problem a hand-edited archive has in one
+-- pass, instead of only the first.
+data Validation e a
+  = Failure e
+  | Success a
+  deriving stock (Eq, Show, Functor)
+
+instance Semigroup e => Applicative (Validation e) where
+  pure = Success
+
+  Failure e1 <*> Failure e2 = Failure (e1 <> e2)
+  Failure e1 <*> Success _  = Failure e1
+  Success _  <*> Failure e2 = Failure e2
+  Success f  <*> Success a  = Success (f a)

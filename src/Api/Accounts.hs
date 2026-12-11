@@ -16,10 +16,11 @@ import Lucid (Html)
 import Servant
 import Servant.HTML.Lucid (HTML)
 
-import Api.Error (domainErrorText)
+import Api.Error (appErrorText)
 import Api.Form (hoistMaybe)
 import Api.Monad
-  ( AppM
+  ( AppError (..)
+  , AppM
   , ConnM
   , askAssetManifest
   , askCreateBackup
@@ -110,31 +111,31 @@ listAccountsHandler = withConnEnv (renderFragment Nothing Nothing Nothing Nothin
 -- @#accounts-content@ (@returnTo = Nothing@) — every non-reconcile
 -- mutation here (archive\/unarchive\/IBAN\/new account\/backup) only
 -- ever happens from the Accounts page itself, never from the strip.
-renderOutcome :: Maybe Text -> Either Text (Maybe Text) -> ConnM (Html ())
-renderOutcome hx (Left msg) = renderFragment hx Nothing (Just msg) Nothing
+renderOutcome :: Maybe Text -> Either AppError (Maybe Text) -> ConnM (Html ())
+renderOutcome hx (Left err) = renderFragment hx Nothing (Just (accountErrorText err)) Nothing
 renderOutcome hx (Right successMsg) = renderFragment hx Nothing Nothing successMsg
 
 -- | Like 'renderOutcome', but threading 'ReconcileForm''s own
 -- @returnTo@ through — the one mutation here the persistent strip's
 -- own inline reconcile drawer can also trigger (Track UX Step UX-2).
-renderReconcileOutcome :: Maybe Text -> Maybe Text -> Either Text (Maybe Text) -> ConnM (Html ())
-renderReconcileOutcome hx returnToSel (Left msg) = renderFragment hx returnToSel (Just msg) Nothing
+renderReconcileOutcome :: Maybe Text -> Maybe Text -> Either AppError (Maybe Text) -> ConnM (Html ())
+renderReconcileOutcome hx returnToSel (Left err) = renderFragment hx returnToSel (Just (accountErrorText err)) Nothing
 renderReconcileOutcome hx returnToSel (Right successMsg) = renderFragment hx returnToSel Nothing successMsg
 
 -- | "Name must not be empty." — this page's own, non-generic wording
 -- for 'Domain.Error.EmptyName' (every constructor's @kind@ argument,
 -- e.g. @"account"@, is lower-case and meant for mid-sentence use
 -- elsewhere, not as the subject of this message) — every other
--- constructor, including 'Domain.Error.NameTooLong'\/
--- 'Domain.Error.InvalidCharacters', takes 'domainErrorText' as-is.
-accountErrorText :: DomainError -> Text
-accountErrorText (EmptyName _) = "Name must not be empty."
-accountErrorText err = domainErrorText err
+-- 'AppError', including an 'ErrForm' or any other 'Domain.Error.DomainError'
+-- constructor, takes 'appErrorText' as-is (AUDIT-40).
+accountErrorText :: AppError -> Text
+accountErrorText (ErrDomain (EmptyName _)) = "Name must not be empty."
+accountErrorText err = appErrorText err
 
 createAccountHandler :: Maybe Text -> NewAccountForm -> AppM (Html ())
 createAccountHandler hx form = runConnMutation (renderOutcome hx) $ do
-  ty <- hoistMaybe "Unknown account type." (accountTypeFromText (accountType form))
-  _ <- dbE accountErrorText (\conn -> Db.insertAccount conn (name form) ty (fromMaybe "" (accountIban form)))
+  ty <- hoistMaybe (ErrForm "Unknown account type.") (accountTypeFromText (accountType form))
+  _ <- dbE (\conn -> Db.insertAccount conn (name form) ty (fromMaybe "" (accountIban form)))
   pure Nothing
 
 -- | Blocks archiving an account that still has a non-zero balance, or
@@ -145,7 +146,7 @@ createAccountHandler hx form = runConnMutation (renderOutcome hx) $ do
 -- otherwise lose its only path to ever reconciling those rows.
 archiveAccountHandler :: Maybe Text -> AccountId -> AppM (Html ())
 archiveAccountHandler hx aid = runConnMutation (renderOutcome hx) $ do
-  _ <- dbE accountErrorText (`Db.archiveAccountIfClean` aid)
+  _ <- dbE (`Db.archiveAccountIfClean` aid)
   pure Nothing
 
 unarchiveAccountHandler :: Maybe Text -> AccountId -> AppM (Html ())
@@ -166,17 +167,19 @@ unarchiveAccountHandler hx aid = runConnMutation (renderOutcome hx) $ do
 -- connection (AUDIT-05).
 reconcileAccountHandler :: Maybe Text -> AccountId -> ReconcileForm -> AppM (Html ())
 reconcileAccountHandler hx aid form = runConnMutation (renderReconcileOutcome hx form.returnTo) $ do
-  stmt <- hoistMaybe "Invalid statement balance." (parseSignedEuros (statementBalance form))
-  result <- dbE domainErrorText (\conn -> Db.reconcileAccountIfMatches conn aid stmt)
+  stmt <- hoistMaybe (ErrForm "Invalid statement balance.") (parseSignedEuros (statementBalance form))
+  result <- dbE (\conn -> Db.reconcileAccountIfMatches conn aid stmt)
   case result of
     Right () -> pure (Just "Account reconciled.")
     Left cleared ->
       throwError
-        ( "Doesn't match: your cleared transactions add up to "
-            <> centsToEuroText cleared
-            <> ", not "
-            <> centsToEuroText stmt
-            <> ". Nothing was changed — check for a missing, duplicate, or uncleared transaction."
+        ( ErrForm
+            ( "Doesn't match: your cleared transactions add up to "
+                <> centsToEuroText cleared
+                <> ", not "
+                <> centsToEuroText stmt
+                <> ". Nothing was changed — check for a missing, duplicate, or uncleared transaction."
+            )
         )
 
 -- | Links (or, on a blank submission, unlinks) an account's IBAN

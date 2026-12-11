@@ -26,6 +26,8 @@ module Db.Category
   , reorderCategory
   , setCategoryRolloverPolicy
   , loadCategoriesSnapshot
+  , insertCategoryGroupWithId
+  , insertCategoryWithId
   ) where
 
 import Control.Monad.Except (throwError)
@@ -44,6 +46,7 @@ import Database.SQLite.Simple
   , lastInsertRowId
   , query
   , query_
+  , (:.) (..)
   )
 import Database.SQLite.Simple.ToField (ToField)
 import Db.Field ()
@@ -52,7 +55,9 @@ import Db.Sql (archiveById, queryRead, queryRead_, unarchiveById)
 import Db.Tx (ReadTx, WriteTx, withImmediateTransaction, withImmediateTransactionE, withReadTx, writeTxConn)
 import Domain.Category
   ( Category
+  , CategoryFields (..)
   , CategoryGroup
+  , CategoryGroupFields (..)
   , ReorderDirection (MoveDown, MoveUp)
   , isArchivedCategory
   , isArchivedGroup
@@ -60,12 +65,14 @@ import Domain.Category
   , unsafeReconstructCategoryGroup
   )
 import Domain.Error (DomainError (..))
-import Domain.Settings (OverspendPolicy, SurplusPolicy, mkSurplusPolicy, surplusPolicyCap, surplusPolicyTag)
+import Domain.Settings (OverspendPolicy, SurplusPolicy, mkSurplusPolicy, overspendPolicyToText, surplusPolicyCap, surplusPolicyTag)
 import Domain.Types (CategoryGroupId (..), CategoryId (..), cents)
 import Domain.Validation (nonEmptyName)
 
 instance FromRow CategoryGroup where
-  fromRow = unsafeReconstructCategoryGroup <$> field <*> field <*> field <*> field
+  fromRow =
+    fmap unsafeReconstructCategoryGroup
+      (CategoryGroupFields <$> field <*> field <*> field <*> field)
 
 instance FromRow Category where
   fromRow = do
@@ -76,9 +83,16 @@ instance FromRow Category where
     sortOrder <- field
     overspendOverride <- field
     surplusTag <- field
-    unsafeReconstructCategory cid gid name archivedAt sortOrder overspendOverride
-      . resolveSurplusOverride surplusTag
-      <$> field
+    surplusCap <- field
+    pure $ unsafeReconstructCategory CategoryFields
+      { id = cid
+      , groupId = gid
+      , name = name
+      , archivedAt = archivedAt
+      , sortOrder = sortOrder
+      , overspendOverride = overspendOverride
+      , surplusOverride = resolveSurplusOverride surplusTag surplusCap
+      }
 
 -- | Assembles a category's own 'SurplusPolicy' override from its raw
 -- @(surplus_policy, surplus_cap_cents)@ column pair, re-validating via
@@ -125,7 +139,12 @@ insertCategoryGroupConn conn name = case nonEmptyName "category group" name of
     sortOrder <- nextCategoryGroupSortOrder conn
     execute conn "INSERT INTO category_groups (name, archived_at, sort_order) VALUES (?, NULL, ?)" (validName, sortOrder)
     rowId <- lastInsertRowId conn
-    pure (Right (unsafeReconstructCategoryGroup (CategoryGroupId rowId) validName Nothing sortOrder))
+    pure $ Right $ unsafeReconstructCategoryGroup CategoryGroupFields
+      { id = CategoryGroupId rowId
+      , name = validName
+      , archivedAt = Nothing
+      , sortOrder = sortOrder
+      }
 
 -- | Like 'insertCategoryGroup', but inside a caller's own already-open
 -- 'Db.Tx.WriteTx' (AUDIT-39) — for 'Db.Account.ensureCreditCardPaymentCategory',
@@ -244,7 +263,15 @@ insertCategoryConn conn gid name = case nonEmptyName "category" name of
           "INSERT INTO categories (group_id, name, archived_at, sort_order) VALUES (?, ?, NULL, ?)"
           (gid, validName, sortOrder)
         rowId <- lastInsertRowId conn
-        pure (Right (unsafeReconstructCategory (CategoryId rowId) gid validName Nothing sortOrder Nothing Nothing))
+        pure $ Right $ unsafeReconstructCategory CategoryFields
+          { id = CategoryId rowId
+          , groupId = gid
+          , name = validName
+          , archivedAt = Nothing
+          , sortOrder = sortOrder
+          , overspendOverride = Nothing
+          , surplusOverride = Nothing
+          }
 
 -- | Like 'insertCategory', but inside a caller's own already-open
 -- 'Db.Tx.WriteTx' (AUDIT-39) — for 'Db.Account.ensureCreditCardPaymentCategory'.
@@ -356,6 +383,33 @@ loadCategoriesSnapshot dbConn = withReadTx (unwrapDbConn dbConn) $ \tx -> do
   groups <- listCategoryGroupsTx tx
   categories <- listCategoriesTx tx
   pure (groups, categories)
+
+-- | Inserts @cg@ with its *own already-known* id, instead of letting
+-- SQLite allocate a fresh one (AUDIT-40) — the one insert site
+-- 'Db.Archive.insertVerifiedLedger' shares for @category_groups@ when
+-- restoring a portable archive, so there is exactly one place this
+-- table's column list is ever spelled out (Track 8 @schema-squash-v1@).
+insertCategoryGroupWithId :: WriteTx -> CategoryGroup -> IO ()
+insertCategoryGroupWithId tx cg =
+  execute
+    (writeTxConn tx)
+    "INSERT INTO category_groups (id, name, archived_at, sort_order) VALUES (?, ?, ?, ?)"
+    (cg.id, cg.name, cg.archivedAt, cg.sortOrder)
+
+-- | Like 'insertCategoryGroupWithId', for @categories@ (AUDIT-40).
+insertCategoryWithId :: WriteTx -> Category -> IO ()
+insertCategoryWithId tx cat =
+  execute
+    (writeTxConn tx)
+    "INSERT INTO categories \
+      \(id, group_id, name, archived_at, sort_order, overspend_policy, surplus_policy, surplus_cap_cents) \
+      \VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+    ( (cat.id, cat.groupId, cat.name, cat.archivedAt, cat.sortOrder)
+        :. ( fmap overspendPolicyToText cat.overspendOverride
+           , fmap surplusPolicyTag cat.surplusOverride
+           , cat.surplusOverride >>= surplusPolicyCap
+           )
+    )
 
 -- | Shared by 'reorderCategoryGroup'\/'reorderCategory': finds @targetId@
 -- in the already-@sort_order, id@-ordered @rows@ and, if it has a

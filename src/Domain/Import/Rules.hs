@@ -30,6 +30,7 @@ module Domain.Import.Rules
   , validatePayeeRulePattern
   , PayeeRuleDraft (..)
   , mkPayeeRule
+  , PayeeRuleFields (..)
   , unsafeReconstructPayeeRule
   , isArchivedPayeeRule
 
@@ -210,8 +211,18 @@ mkPayeeRule rid draft =
 
 -- | Rebuilds a 'PayeeRule' from data that's already valid — a row read
 -- back from storage (mirrors 'Domain.Recurring.unsafeReconstructRecurringRule').
-unsafeReconstructPayeeRule :: PayeeRuleId -> Text -> PayeeMatchMode -> PayeeRuleAction -> Int -> Maybe UTCTime -> PayeeRule
-unsafeReconstructPayeeRule = PayeeRule
+-- Named (AUDIT-40), not positional.
+data PayeeRuleFields = PayeeRuleFields
+  { id :: PayeeRuleId
+  , rulePattern :: Text
+  , matchMode :: PayeeMatchMode
+  , action :: PayeeRuleAction
+  , priority :: Int
+  , archivedAt :: Maybe UTCTime
+  } deriving stock (Eq, Show)
+
+unsafeReconstructPayeeRule :: PayeeRuleFields -> PayeeRule
+unsafeReconstructPayeeRule f = PayeeRule f.id f.rulePattern f.matchMode f.action f.priority f.archivedAt
 
 isArchivedPayeeRule :: PayeeRule -> Bool
 isArchivedPayeeRule r = isJust r.archivedAt

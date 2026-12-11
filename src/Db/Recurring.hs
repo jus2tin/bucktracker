@@ -9,6 +9,7 @@ module Db.Recurring
   , archiveRecurringRule
   , unarchiveRecurringRule
   , applyFundingPlan
+  , insertRecurringRuleWithId
   ) where
 
 import Control.Exception (Exception, throwIO)
@@ -30,18 +31,20 @@ import Database.SQLite.Simple
   , lastInsertRowId
   , query
   , query_
+  , (:.) (..)
   )
 import Db.Assignment (listAssignmentsForMonth)
 import Db.Category (listCategories)
 import Db.Field ()
 import Db.Handle (DbConn, unwrapDbConn)
 import Db.Sql (archiveById, isActiveCategory)
-import Db.Tx (ReadTx, readTxConn, withImmediateTransaction, withImmediateTransactionE)
+import Db.Tx (ReadTx, WriteTx, readTxConn, withImmediateTransaction, withImmediateTransactionE, writeTxConn)
 import Domain.Error (DomainError (ArchivedTargetCategory))
 import Domain.Recurring
   ( FundMode
   , RecurringRule
   , RecurringRuleDraft (..)
+  , RecurringRuleFields (..)
   , computeFundingPlan
   , mkRecurringSchedule
   , scheduleAnchorMonth
@@ -108,10 +111,17 @@ assembleRecurringRule raw = do
   amt <- requireRight "amount" (mkPositiveCents raw.rawAmount)
   dom <- requireRight "expected_day" (mkDayOfMonth raw.rawExpectedDay)
   sch <- requireRight "cadence/anchor_month" (mkRecurringSchedule raw.rawCadence raw.rawAnchorMonth)
-  pure
-    ( unsafeReconstructRecurringRule
-        raw.rawId raw.rawName raw.rawPayeeMatch raw.rawCategoryId amt sch dom raw.rawIsFixed raw.rawArchivedAt
-    )
+  pure $ unsafeReconstructRecurringRule RecurringRuleFields
+    { id = raw.rawId
+    , name = raw.rawName
+    , payeeMatch = raw.rawPayeeMatch
+    , categoryId = raw.rawCategoryId
+    , amount = amt
+    , schedule = sch
+    , expectedDay = dom
+    , isFixedObligation = raw.rawIsFixed
+    , archivedAt = raw.rawArchivedAt
+    }
   where
     requireRight label = either (\_ -> throwIO (CorruptRecurringRuleRow label)) pure
 
@@ -175,11 +185,17 @@ insertRecurringRule dbConn draft =
             \VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)"
           (validName, validPayee, draft.categoryId, amt, cadence, day, mAnchor, draft.isFixedObligation)
         rowId <- lastInsertRowId conn
-        pure
-          ( unsafeReconstructRecurringRule
-              (RecurringRuleId rowId) validName validPayee draft.categoryId draft.amount draft.schedule
-              draft.expectedDay draft.isFixedObligation Nothing
-          )
+        pure $ unsafeReconstructRecurringRule RecurringRuleFields
+          { id = RecurringRuleId rowId
+          , name = validName
+          , payeeMatch = validPayee
+          , categoryId = draft.categoryId
+          , amount = draft.amount
+          , schedule = draft.schedule
+          , expectedDay = draft.expectedDay
+          , isFixedObligation = draft.isFixedObligation
+          , archivedAt = Nothing
+          }
 
 -- | Like 'Db.Sql.requireActiveCategory', but rejects with
 -- 'ArchivedTargetCategory' instead of the generic 'ArchivedCategory'
@@ -220,6 +236,21 @@ updateRecurringRule dbConn rid draft =
         if n == 0
           then pure Nothing
           else getRecurringRule dbConn rid
+
+-- | Inserts @r@ with its own already-known id, instead of letting
+-- SQLite allocate a fresh one (AUDIT-40) — the one insert site
+-- 'Db.Archive.insertVerifiedLedger' shares for @recurring_rules@ when
+-- restoring a portable archive (Track 8 @schema-squash-v1@).
+insertRecurringRuleWithId :: WriteTx -> RecurringRule -> IO ()
+insertRecurringRuleWithId tx r =
+  execute
+    (writeTxConn tx)
+    "INSERT INTO recurring_rules \
+      \(id, name, payee_match, target_category_id, amount, cadence, expected_day, anchor_month, is_fixed_obligation, archived_at) \
+      \VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ( (r.id, r.name, r.payeeMatch, r.categoryId, positiveCentsToCents r.amount, scheduleCadence r.schedule, dayOfMonthToInt r.expectedDay)
+        :. (fmap monthOfYearToInt (scheduleAnchorMonth r.schedule), r.isFixedObligation, r.archivedAt)
+    )
 
 -- | Idempotent (@AND archived_at IS NULL@) — see 'Db.Account.archiveAccount'.
 archiveRecurringRule :: DbConn -> RecurringRuleId -> IO ()

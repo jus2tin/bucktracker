@@ -117,6 +117,9 @@ library
       Domain.Account
       Domain.Algebra
       Domain.Archive
+      Domain.Archive.Codec
+      Domain.Archive.Types
+      Domain.Archive.Verify
       Domain.Budget
       Domain.Calendar
       Domain.Category

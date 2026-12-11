@@ -14,10 +14,10 @@ import Lucid (Html)
 import Servant
 import Servant.HTML.Lucid (HTML)
 
-import Api.Error (domainErrorText)
+import Api.Error (appErrorText)
 import Api.Form (hoistMaybe, parsePositiveCategoryGroupId)
 import Api.Html (pageOrFragment)
-import Api.Monad (AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, runConnMutation, withConnEnv)
+import Api.Monad (AppError (..), AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, runConnMutation, withConnEnv)
 import Api.View.Categories (categoriesContent)
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
@@ -66,23 +66,25 @@ listCategoriesHandler = withConnEnv (renderFragment Nothing Nothing)
 
 -- | Every mutating handler's single entry point (AUDIT-28) — same
 -- shape as 'Api.Accounts.renderOutcome'/'Api.Transactions.renderOutcome'.
-renderOutcome :: Maybe Text -> Either Text () -> ConnM (Html ())
-renderOutcome hx (Left msg) = renderFragment hx (Just msg)
+renderOutcome :: Maybe Text -> Either AppError () -> ConnM (Html ())
+renderOutcome hx (Left err) = renderFragment hx (Just (categoryErrorText err))
 renderOutcome hx (Right ()) = renderFragment hx Nothing
 
 -- | "Name must not be empty." — see 'Api.Accounts.accountErrorText'
 -- (same reasoning: every constructor's @kind@ argument is lower-case
 -- and meant for mid-sentence use, not as this message's subject).
--- Every other constructor, including 'Domain.Error.NameTooLong'\/
--- 'Domain.Error.InvalidCharacters'\/'Domain.Error.ArchivedCategoryGroup',
--- takes 'domainErrorText' as-is.
-categoryErrorText :: DomainError -> Text
-categoryErrorText (EmptyName _) = "Name must not be empty."
-categoryErrorText err = domainErrorText err
+-- Every other 'AppError', including an 'ErrForm' or any other
+-- 'Domain.Error.DomainError' constructor such as
+-- 'Domain.Error.NameTooLong'\/'Domain.Error.InvalidCharacters'\/
+-- 'Domain.Error.ArchivedCategoryGroup', takes 'appErrorText' as-is
+-- (AUDIT-40).
+categoryErrorText :: AppError -> Text
+categoryErrorText (ErrDomain (EmptyName _)) = "Name must not be empty."
+categoryErrorText err = appErrorText err
 
 createCategoryGroupHandler :: Maybe Text -> NewCategoryGroupForm -> AppM (Html ())
 createCategoryGroupHandler hx form = runConnMutation (renderOutcome hx) $
-  void (dbE categoryErrorText (\conn -> Db.insertCategoryGroup conn (name form)))
+  void (dbE (\conn -> Db.insertCategoryGroup conn (name form)))
 
 -- | Blocks archiving a group that still has active (non-archived)
 -- categories in it (DECISIONS.md §11): otherwise those categories would
@@ -92,7 +94,7 @@ createCategoryGroupHandler hx form = runConnMutation (renderOutcome hx) $
 -- just makes that ordering explicit instead of a confusing dead end.
 archiveCategoryGroupHandler :: Maybe Text -> CategoryGroupId -> AppM (Html ())
 archiveCategoryGroupHandler hx gid = runConnMutation (renderOutcome hx) $
-  dbE categoryErrorText (`Db.archiveCategoryGroupIfEmpty` gid)
+  dbE (`Db.archiveCategoryGroupIfEmpty` gid)
 
 unarchiveCategoryGroupHandler :: Maybe Text -> CategoryGroupId -> AppM (Html ())
 unarchiveCategoryGroupHandler hx gid = runConnMutation (renderOutcome hx) $
@@ -100,8 +102,8 @@ unarchiveCategoryGroupHandler hx gid = runConnMutation (renderOutcome hx) $
 
 createCategoryHandler :: Maybe Text -> NewCategoryForm -> AppM (Html ())
 createCategoryHandler hx form = runConnMutation (renderOutcome hx) $ do
-  gid <- hoistMaybe "Unknown category group." (parsePositiveCategoryGroupId (groupId form))
-  void (dbE categoryErrorText (\conn -> Db.insertCategory conn gid (categoryName form)))
+  gid <- hoistMaybe (ErrForm "Unknown category group.") (parsePositiveCategoryGroupId (groupId form))
+  void (dbE (\conn -> Db.insertCategory conn gid (categoryName form)))
 
 -- | Blocks archiving a category that still carries a non-zero balance
 -- in today's local month *or any later one already on the books*
@@ -120,7 +122,7 @@ createCategoryHandler hx form = runConnMutation (renderOutcome hx) $ do
 archiveCategoryHandler :: Maybe Text -> CategoryId -> AppM (Html ())
 archiveCategoryHandler hx cid = runConnMutation (renderOutcome hx) $ do
   today <- localToday
-  void (dbE categoryErrorText (\conn -> Db.archiveCategoryIfClean conn (dayToYearMonth today) cid))
+  void (dbE (\conn -> Db.archiveCategoryIfClean conn (dayToYearMonth today) cid))
 
 unarchiveCategoryHandler :: Maybe Text -> CategoryId -> AppM (Html ())
 unarchiveCategoryHandler hx cid = runConnMutation (renderOutcome hx) $

@@ -19,6 +19,8 @@ module Db.Transaction.Write
   , requireActiveAccountUnless
   , requireActiveCategory
   , requireActiveCategoryUnless
+  , insertTransferRowWithId
+  , insertTransactionWithId
   ) where
 
 import Control.Monad (unless, when)
@@ -26,17 +28,18 @@ import Control.Monad.Except (ExceptT, runExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.List.NonEmpty (NonEmpty, toList)
 import Data.Text (Text)
-import Data.Time (Day, getCurrentTime)
-import Database.SQLite.Simple (Connection, Only (Only), changes, execute, executeMany, lastInsertRowId)
+import Data.Time (Day, UTCTime, getCurrentTime)
+import Database.SQLite.Simple (Connection, Only (Only), changes, execute, executeMany, lastInsertRowId, (:.) (..))
 import Db.Account (getAccount)
 import Db.Handle (wrapDbConn)
 import qualified Db.Sql as Sql
-import Db.Tx (withImmediateTransactionE)
+import Db.Tx (WriteTx, withImmediateTransactionE, writeTxConn)
 import Domain.Account (Account, isArchived, isOnBudget, sameBudgetStatus)
 import Domain.Error (DomainError (..))
 import Domain.Transaction
-  ( Categorization (TransferLeg)
+  ( Categorization (Categorized, Inflow, TransferLeg)
   , Transaction
+  , TransactionFields (..)
   , TransactionLine (..)
   , mkInflowTransaction
   , mkSpendingTransaction
@@ -406,6 +409,48 @@ requireActiveCategoryUnless onArchived False conn cid = do
   active <- liftIO (Sql.isActiveCategory conn cid)
   unless active (throwError onArchived)
 
+-- | Inserts @tid@'s own @transfers@ row with its own already-known id
+-- and @asOf@ as its @created_at@ (AUDIT-40, no domain type carries that
+-- column) — the one insert site 'Db.Archive.insertVerifiedLedger'
+-- shares when restoring a portable archive (Track 8 @schema-squash-v1@).
+insertTransferRowWithId :: WriteTx -> TransferId -> UTCTime -> IO ()
+insertTransferRowWithId tx tid asOf =
+  execute (writeTxConn tx) "INSERT INTO transfers (id, created_at) VALUES (?, ?)" (tid, asOf)
+
+-- | Inserts @t@ (and, for a 'Categorized' transaction, its split lines)
+-- with its own already-known id, instead of letting SQLite allocate a
+-- fresh one (AUDIT-40) — the one insert site
+-- 'Db.Archive.insertVerifiedLedger' shares for @transactions@\/
+-- @transaction_lines@.
+insertTransactionWithId :: WriteTx -> Transaction -> IO ()
+insertTransactionWithId tx t = do
+  let conn = writeTxConn tx
+      (kindText, amt, transferId, counterpartId) = categorizationColumns t.categorization
+  execute
+    conn
+    "INSERT INTO transactions \
+      \(id, account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
+      \VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ( (t.id, t.accountId, t.date, t.payee, t.status, kindText :: Text, amt)
+        :. (transferId, counterpartId, t.importHash)
+    )
+  case t.categorization of
+    Categorized ls ->
+      executeMany
+        conn
+        "INSERT INTO transaction_lines (transaction_id, category_id, amount) VALUES (?, ?, ?)"
+        [(t.id, line.categoryId, line.amount) | line <- toList ls]
+    _ -> pure ()
+
+-- | The @(kind, amount, transfer_id, counterpart_account_id)@ column
+-- values @transactions@' own kind-coupling @CHECK@ requires — shared by
+-- 'insertTransactionWithId' (AUDIT-40; previously restated independently
+-- in "Db.Archive").
+categorizationColumns :: Categorization -> (Text, Maybe Cents, Maybe TransferId, Maybe AccountId)
+categorizationColumns (Categorized _) = ("categorized", Nothing, Nothing, Nothing)
+categorizationColumns (Inflow amt) = ("inflow", Just amt, Nothing, Nothing)
+categorizationColumns (TransferLeg tid otherAcc amt) = ("transfer", Just amt, Just tid, Just otherAcc)
+
 insertBothLegs
   :: Connection
   -> AccountId
@@ -422,8 +467,14 @@ insertBothLegs conn fromAccId toAccId day fromStatus toStatus fromHash toHash am
   fromTxId <- insertTransferLeg conn transferId fromAccId day fromStatus (negateCents amount) toAccId fromHash
   toTxId <- insertTransferLeg conn transferId toAccId day toStatus amount fromAccId toHash
   pure
-    ( unsafeReconstructTransaction fromTxId fromAccId day "Transfer" fromStatus (TransferLeg transferId toAccId (negateCents amount)) fromHash
-    , unsafeReconstructTransaction toTxId toAccId day "Transfer" toStatus (TransferLeg transferId fromAccId amount) toHash
+    ( unsafeReconstructTransaction TransactionFields
+        { id = fromTxId, accountId = fromAccId, date = day, payee = "Transfer", status = fromStatus
+        , categorization = TransferLeg transferId toAccId (negateCents amount), importHash = fromHash
+        }
+    , unsafeReconstructTransaction TransactionFields
+        { id = toTxId, accountId = toAccId, date = day, payee = "Transfer", status = toStatus
+        , categorization = TransferLeg transferId fromAccId amount, importHash = toHash
+        }
     )
 
 allocateTransferId :: Connection -> IO TransferId

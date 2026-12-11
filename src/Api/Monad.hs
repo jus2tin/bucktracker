@@ -25,6 +25,7 @@ module Api.Monad
   , ConnEnv (..)
   , ConnM
   , ActionM
+  , AppError (..)
   , askCsrfToken
   , askCreateBackup
   , askDbConn
@@ -43,7 +44,6 @@ import Api.Middleware (CsrfToken)
 import Control.Monad.Except (ExceptT, MonadError, runExceptT, throwError)
 import Control.Monad.IO.Class (MonadIO, liftIO)
 import Control.Monad.Reader (MonadReader, ReaderT, ask, asks, runReaderT)
-import Data.Bifunctor (first)
 import qualified Data.ByteString.Lazy as LBS
 import Data.Text (Text)
 import Data.Time (Day)
@@ -148,7 +148,20 @@ type ConnM = ReaderT ConnEnv IO
 -- | 'ConnM' plus linear 'ExceptT' error short-circuiting — a mutating
 -- handler's validation pipeline runs here, so a 'throwError' anywhere
 -- in the chain skips straight to 'runConnMutation''s @onOutcome@.
-type ActionM = ExceptT Text ConnM
+type ActionM = ExceptT AppError ConnM
+
+-- | Every error an 'ActionM' pipeline can short-circuit on (AUDIT-40):
+-- a plain form/parse message at the HTTP edge ('ErrForm', never seen
+-- outside 'Api.*'), or a structured 'DomainError' surfaced by 'dbE'
+-- from a 'Db.*' write. Kept as a sum rather than flattening both to
+-- 'Text' at the 'dbE' call site itself, so a page-specific override
+-- (e.g. 'Api.Transactions.reconciledErrorText') can still pattern-match
+-- the original 'DomainError' constructor at its own @onOutcome@
+-- rendering boundary, ahead of Track 9's @200@\/@422@ split.
+data AppError
+  = ErrForm Text
+  | ErrDomain DomainError
+  deriving stock (Eq, Show)
 
 -- | The current boot's CSRF secret — see 'appCsrfToken'.
 askCsrfToken :: (MonadReader env m, HasAppEnv env) => m CsrfToken
@@ -181,17 +194,19 @@ db :: (MonadIO m, MonadReader ConnEnv m) => (DbConn -> IO a) -> m a
 db f = askDbConn >>= liftIO . f
 
 -- | Run a fallible @Db.*@ action returning @IO (Either DomainError a)@
--- against the checked-out 'DbConn', mapping 'DomainError' into the
--- active @MonadError Text@ stack via @toText@.
+-- against the checked-out 'DbConn', wrapping any 'DomainError' as
+-- 'ErrDomain' in the active @MonadError AppError@ stack (AUDIT-40) —
+-- callers that need a page-specific wording override apply it at their
+-- own @onOutcome@ rendering boundary instead of here (see
+-- 'Api.Transactions.reconciledErrorText').
 dbE
-  :: (MonadIO m, MonadReader ConnEnv m, MonadError Text m)
-  => (DomainError -> Text)
-  -> (DbConn -> IO (Either DomainError a))
+  :: (MonadIO m, MonadReader ConnEnv m, MonadError AppError m)
+  => (DbConn -> IO (Either DomainError a))
   -> m a
-dbE toText f = do
+dbE f = do
   conn <- askDbConn
   result <- liftIO (f conn)
-  either throwError pure (first toText result)
+  either (throwError . ErrDomain) pure result
 
 -- | Checks out exactly one 'DbConn' from 'appPool' for the duration
 -- of @action@, pairing it with the whole 'AppEnv' it came from in
@@ -203,8 +218,9 @@ withConnEnv action = do
     runReaderT action (ConnEnv conn env)
 
 -- | Shared entry point for HTMX/HTML mutations running inside one
--- 'withConnEnv' checkout with linear 'ExceptT Text' error short-circuiting.
-runConnMutation :: (Either Text a -> ConnM b) -> ActionM a -> AppM b
+-- 'withConnEnv' checkout with linear 'ExceptT AppError' error
+-- short-circuiting.
+runConnMutation :: (Either AppError a -> ConnM b) -> ActionM a -> AppM b
 runConnMutation onOutcome action =
   withConnEnv (runExceptT action >>= onOutcome)
 
