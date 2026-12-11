@@ -18,7 +18,7 @@ import Control.Exception (Exception, throwIO)
 import Control.Exception.Safe (finally)
 import Control.Monad (forM_, unless, when)
 import qualified Data.ByteString as BS
-import Data.List (isPrefixOf, sort)
+import Data.List (sort)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Data.Text.Encoding (decodeUtf8')
@@ -116,12 +116,28 @@ instance Show LegacyPreSquashDatabase where
 
 instance Exception LegacyPreSquashDatabase
 
--- | Every pre-squash migration filename that once existed under
--- @migrations\/@ (Track 8) -- @0002_*.sql@ through @0012_*.sql@, by
--- their exact numeric prefix rather than full name, so this guard
--- doesn't itself have to hardcode their long-deleted full filenames.
-legacyPreSquashPrefixes :: [FilePath]
-legacyPreSquashPrefixes = ["0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012"]
+-- | The exact filenames of the 11 pre-squash migrations that once
+-- existed under @migrations\/@ (Track 8) and were deleted outright, not
+-- merely renumbered -- matched by full filename rather than by numeric
+-- prefix (AUDIT T8-01), since a later track's own @0002_*.sql@ (e.g.
+-- Track 9's @0002_api_tokens_and_webhooks.sql@) would otherwise collide
+-- with the old @0002@..@0012@ prefix range and be wrongly rejected as
+-- legacy on every subsequent startup.
+legacyPreSquashFilenames :: Set.Set FilePath
+legacyPreSquashFilenames =
+  Set.fromList
+    [ "0002_import_index_and_constraints.sql"
+    , "0003_account_iban.sql"
+    , "0004_recurring_rules.sql"
+    , "0005_schema_check_constraints.sql"
+    , "0006_ux_ordering_and_reconciled_at.sql"
+    , "0007_forecast_scenarios.sql"
+    , "0008_payee_rules.sql"
+    , "0009_user_settings.sql"
+    , "0010_category_rollover_policies.sql"
+    , "0011_category_goals.sql"
+    , "0012_credit_card_accounts.sql"
+    ]
 
 -- | Fails outright (never a silent, partial upgrade) the moment
 -- @schema_migrations@ already names a pre-squash migration file this
@@ -130,7 +146,7 @@ rejectLegacyPreSquashDatabase :: Set.Set FilePath -> IO ()
 rejectLegacyPreSquashDatabase applied =
   unless (null legacyApplied) (throwIO (LegacyPreSquashDatabase legacyApplied))
   where
-    legacyApplied = sort [f | f <- Set.toList applied, any (`isPrefixOf` f) legacyPreSquashPrefixes]
+    legacyApplied = sort (Set.toList (Set.intersection applied legacyPreSquashFilenames))
 
 -- | Thrown if a migration file isn't valid UTF-8, instead of silently
 -- mis-decoding it using whatever the system locale happens to be (e.g.
