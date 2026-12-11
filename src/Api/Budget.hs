@@ -39,9 +39,9 @@ import Lucid (Html)
 import Servant
 import Servant.HTML.Lucid (HTML)
 
-import Api.Error (domainErrorText)
+import Api.Error (appErrorText, domainErrorText)
 import Api.Form (hoistEither, hoistMaybe, parsePositiveCategoryGroupId, parsePositiveCategoryId, parseSurplusPolicyFields)
-import Api.Monad (AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
+import Api.Monad (AppError (..), AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
 import Domain.Money (centsToEuroText, parsePositiveEuros, parseSignedEuros)
 import Api.View.Budget (BudgetPageView (..), budgetContent)
 import Api.View.Common (pageOrFragmentWithStrip)
@@ -278,8 +278,8 @@ listBudgetHandler monthParam = do
 -- optional success message ('Api.Accounts.renderOutcome'\'s own
 -- shape) — 'Nothing' for an ordinary mutation, @Just "Funded N..."@
 -- for 'copyPreviousHandler'\/'fundRecurringHandler'.
-renderOutcome :: Maybe Text -> YearMonth -> Either Text (Maybe Text) -> ConnM (Html ())
-renderOutcome hx ym (Left msg) = renderFragment hx ym (Just msg) Nothing
+renderOutcome :: Maybe Text -> YearMonth -> Either AppError (Maybe Text) -> ConnM (Html ())
+renderOutcome hx ym (Left err) = renderFragment hx ym (Just (appErrorText err)) Nothing
 renderOutcome hx ym (Right successMsg) = renderFragment hx ym Nothing successMsg
 
 -- | @"up"@\/@"down"@ — see 'ReorderForm'.
@@ -299,30 +299,30 @@ assignHandler :: Maybe Text -> NewAssignmentForm -> AppM (Html ())
 assignHandler hx form = do
   ym <- resolveViewedMonth (Just form.assignMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    cid <- hoistMaybe "Unknown category." (parsePositiveCategoryId form.assignCategoryId)
-    amt <- hoistMaybe "Invalid amount." (parseSignedEuros form.assignAmount)
-    _ <- dbE domainErrorText (\conn -> Db.setAssignmentIfActive conn cid ym amt)
+    cid <- hoistMaybe (ErrForm "Unknown category.") (parsePositiveCategoryId form.assignCategoryId)
+    amt <- hoistMaybe (ErrForm "Invalid amount.") (parseSignedEuros form.assignAmount)
+    _ <- dbE (\conn -> Db.setAssignmentIfActive conn cid ym amt)
     pure Nothing
 
 createCategoryGroupHandler :: Maybe Text -> NewCategoryGroupForm -> AppM (Html ())
 createCategoryGroupHandler hx form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    _ <- dbE domainErrorText (\conn -> Db.insertCategoryGroup conn form.groupName)
+    _ <- dbE (\conn -> Db.insertCategoryGroup conn form.groupName)
     pure Nothing
 
 renameCategoryGroupHandler :: Maybe Text -> CategoryGroupId -> RenameForm -> AppM (Html ())
 renameCategoryGroupHandler hx gid form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    _ <- dbE domainErrorText (\conn -> Db.renameCategoryGroup conn gid form.renameName)
+    _ <- dbE (\conn -> Db.renameCategoryGroup conn gid form.renameName)
     pure Nothing
 
 reorderCategoryGroupHandler :: Maybe Text -> CategoryGroupId -> ReorderForm -> AppM (Html ())
 reorderCategoryGroupHandler hx gid form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    dir <- hoistMaybe "Invalid reorder direction." (parseReorderDirection form.reorderDirection)
+    dir <- hoistMaybe (ErrForm "Invalid reorder direction.") (parseReorderDirection form.reorderDirection)
     db (\conn -> Db.reorderCategoryGroup conn gid dir)
     pure Nothing
 
@@ -334,7 +334,7 @@ archiveCategoryGroupHandler :: Maybe Text -> CategoryGroupId -> MonthContextForm
 archiveCategoryGroupHandler hx gid form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    _ <- dbE domainErrorText (`Db.archiveCategoryGroupIfEmpty` gid)
+    _ <- dbE (`Db.archiveCategoryGroupIfEmpty` gid)
     pure Nothing
 
 unarchiveCategoryGroupHandler :: Maybe Text -> CategoryGroupId -> MonthContextForm -> AppM (Html ())
@@ -348,22 +348,22 @@ createBudgetCategoryHandler :: Maybe Text -> NewBudgetCategoryForm -> AppM (Html
 createBudgetCategoryHandler hx form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    gid <- hoistMaybe "Unknown category group." (parsePositiveCategoryGroupId form.newCategoryGroupId)
-    _ <- dbE domainErrorText (\conn -> Db.insertCategory conn gid form.newCategoryName)
+    gid <- hoistMaybe (ErrForm "Unknown category group.") (parsePositiveCategoryGroupId form.newCategoryGroupId)
+    _ <- dbE (\conn -> Db.insertCategory conn gid form.newCategoryName)
     pure Nothing
 
 renameBudgetCategoryHandler :: Maybe Text -> CategoryId -> RenameForm -> AppM (Html ())
 renameBudgetCategoryHandler hx cid form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    _ <- dbE domainErrorText (\conn -> Db.renameCategory conn cid form.renameName)
+    _ <- dbE (\conn -> Db.renameCategory conn cid form.renameName)
     pure Nothing
 
 reorderBudgetCategoryHandler :: Maybe Text -> CategoryId -> ReorderForm -> AppM (Html ())
 reorderBudgetCategoryHandler hx cid form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    dir <- hoistMaybe "Invalid reorder direction." (parseReorderDirection form.reorderDirection)
+    dir <- hoistMaybe (ErrForm "Invalid reorder direction.") (parseReorderDirection form.reorderDirection)
     db (\conn -> Db.reorderCategory conn cid dir)
     pure Nothing
 
@@ -376,7 +376,7 @@ archiveBudgetCategoryHandler hx cid form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
     today <- localToday
-    _ <- dbE domainErrorText (\conn -> Db.archiveCategoryIfClean conn (dayToYearMonth today) cid)
+    _ <- dbE (\conn -> Db.archiveCategoryIfClean conn (dayToYearMonth today) cid)
     pure Nothing
 
 unarchiveBudgetCategoryHandler :: Maybe Text -> CategoryId -> MonthContextForm -> AppM (Html ())
@@ -412,8 +412,8 @@ categoryPolicyHandler :: Maybe Text -> CategoryId -> CategoryPolicyForm -> AppM 
 categoryPolicyHandler hx cid form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    overspendOverride <- hoistEither (parseOverspendOverride form.policyOverspend)
-    surplusOverride <- hoistEither (parseSurplusOverride form.policySurplus form.policySurplusCap)
+    overspendOverride <- hoistEither (first ErrForm (parseOverspendOverride form.policyOverspend))
+    surplusOverride <- hoistEither (first ErrForm (parseSurplusOverride form.policySurplus form.policySurplusCap))
     db (\conn -> Db.setCategoryRolloverPolicy conn cid overspendOverride surplusOverride)
     pure Nothing
 
@@ -468,11 +468,11 @@ categoryGoalHandler :: Maybe Text -> CategoryId -> CategoryGoalForm -> AppM (Htm
 categoryGoalHandler hx cid form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    mGoal <- hoistEither (parseCategoryGoalForm form)
+    mGoal <- hoistEither (first ErrForm (parseCategoryGoalForm form))
     case mGoal of
       Nothing -> db (`Db.deleteCategoryGoal` cid)
       Just goal -> do
-        _ <- dbE domainErrorText (\conn -> Db.setCategoryGoal conn cid goal)
+        _ <- dbE (\conn -> Db.setCategoryGoal conn cid goal)
         pure ()
     pure Nothing
 
@@ -491,7 +491,7 @@ copyPreviousHandler hx form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
     let mode = parseCopyAssignmentMode form.copyMode
-    n <- dbE domainErrorText (\conn -> Db.applyCopyPreviousMonth conn ym mode)
+    n <- dbE (\conn -> Db.applyCopyPreviousMonth conn ym mode)
     pure (Just ("Copied " <> Text.pack (show n) <> " categories from last month."))
 
 -- | "Cover Overspent from Ready to Assign" (Track G Step G-3):
@@ -505,7 +505,7 @@ coverOverspentHandler :: Maybe Text -> MonthContextForm -> AppM (Html ())
 coverOverspentHandler hx form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    plan <- dbE domainErrorText (`Db.applyCoverOverspent` ym)
+    plan <- dbE (`Db.applyCoverOverspent` ym)
     pure (Just (coverOverspentMessage plan))
 
 -- | The success banner 'coverOverspentHandler' shows: how many
@@ -546,7 +546,7 @@ fundUnderfundedHandler :: Maybe Text -> MonthContextForm -> AppM (Html ())
 fundUnderfundedHandler hx form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    n <- dbE domainErrorText (`Db.applyFundUnderfunded` ym)
+    n <- dbE (`Db.applyFundUnderfunded` ym)
     pure (Just ("Funded " <> Text.pack (show n) <> " underfunded goals."))
 
 -- | @"rta"@ -> straight out of Ready to Assign; @"category:<id>"@ ->

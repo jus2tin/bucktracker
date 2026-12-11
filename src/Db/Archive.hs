@@ -19,12 +19,10 @@ module Db.Archive
 import Control.Monad (forM_, unless)
 import Control.Monad.Except (ExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
-import qualified Data.List.NonEmpty as NE
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map.Strict as Map
-import Data.Text (Text)
 import Data.Time (UTCTime)
-import Database.SQLite.Simple (Connection, Only (Only), execute, executeMany, query_, (:.) (..))
+import Database.SQLite.Simple (Connection, Only (Only), execute, query_, (:.) (..))
 
 import qualified Db.Account as Account
 import qualified Db.Assignment as Assignment
@@ -39,9 +37,9 @@ import qualified Db.PayeeRule as PayeeRule
 import qualified Db.Recurring as Recurring
 import qualified Db.Settings as Settings
 import qualified Db.Transaction as Transaction
-import Db.Tx (readTxConn, withImmediateTransactionE, withReadTx)
+import qualified Db.Transaction.Write as TransactionWrite
+import Db.Tx (WriteTx, readTxConn, withReadTx, withWriteTxE, writeTxConn)
 
-import Domain.Account (Account)
 import Domain.Archive
   ( ArchiveEnvelope (..)
   , ArchiveError
@@ -52,30 +50,11 @@ import Domain.Archive
   , verifyPayloadSha256
   )
 import Domain.Budget (Assignment (..))
-import Domain.Category (Category, CategoryGroup)
 import Domain.Goal (CategoryGoal, goalKind, goalTarget, goalTargetMonth)
-import Domain.Import.Rules (PayeeRule, payeeRuleActionParts)
-import Domain.Percentage (basisPointsValue)
-import Domain.Projection
-  ( ForecastAction (..)
-  , ForecastEvent
-  , ForecastRuleOverride (..)
-  , ForecastScenario (..)
-  )
-import Domain.Recurring (RecurringRule, scheduleAnchorMonth, scheduleCadence)
-import Domain.Settings (UserSettings (..), overspendPolicyToText, surplusPolicyCap, surplusPolicyTag)
-import Domain.Transaction (Categorization (..), Transaction, TransactionLine (..))
-import Domain.Types
-  ( AccountId
-  , CategoryId
-  , Cents
-  , TransferId
-  , centsValue
-  , dayOfMonthToInt
-  , monthOfYearToInt
-  , positiveCentsToCents
-  )
-import Domain.Validation (nonEmptyNameToText)
+import Domain.Projection (ForecastScenario (..))
+import Domain.Settings (UserSettings (..), surplusPolicyCap, surplusPolicyTag)
+import Domain.Transaction (Categorization (TransferLeg), Transaction)
+import Domain.Types (CategoryId, TransferId, centsValue, positiveCentsToCents)
 
 -- | Every table 'Domain.Archive.LedgerArchiveV1' models, read off one
 -- 'Db.Tx.withReadTx' snapshot — same reasoning as "Db.Export"'s own
@@ -171,7 +150,7 @@ restoreLedgerArchive conn dbPath mode envelope
         prep <- prepareTarget
         case prep of
           Left err -> pure (Left err)
-          Right () -> withImmediateTransactionE conn (insertIntoEmptiedTarget (verifiedLedger verified))
+          Right () -> withWriteTxE conn (insertIntoEmptiedTarget (verifiedLedger verified))
   where
     prepareTarget = case mode of
       IntoEmpty -> pure (Right ())
@@ -184,14 +163,14 @@ restoreLedgerArchive conn dbPath mode envelope
             Maintenance.eraseAllLedgerData conn
             pure (Right ())
 
-    insertIntoEmptiedTarget :: LedgerArchiveV1 -> ExceptT RestoreError IO ()
-    insertIntoEmptiedTarget ledger' = do
+    insertIntoEmptiedTarget :: LedgerArchiveV1 -> WriteTx -> ExceptT RestoreError IO ()
+    insertIntoEmptiedTarget ledger' tx = do
       case mode of
         IntoEmpty -> do
-          isEmpty <- liftIO (isLedgerEmpty conn)
+          isEmpty <- liftIO (isLedgerEmpty (writeTxConn tx))
           unless isEmpty (throwError RestoreTargetNotEmpty)
         ReplaceWithBackup -> pure ()
-      liftIO (insertVerifiedLedger conn envelope.exportedAt ledger')
+      liftIO (insertVerifiedLedger tx envelope.exportedAt ledger')
 
 -- | 'restoreLedgerArchive', through the opaque 'DbConn' boundary
 -- instead of a raw 'Database.SQLite.Simple.Connection' — "Api.Export"'s
@@ -219,80 +198,39 @@ isLedgerEmpty conn = do
 -- dependency order (category groups, then categories, then accounts —
 -- a credit card's own @payment_category_id@ must already exist — then
 -- transfers\/transactions\/lines, then everything else), preserving
--- every original id exactly. @asOf@ stands in for the one column no
--- domain type here carries (@transfers.created_at@, @forecast_scenarios.created_at@):
--- the archive's own 'Domain.Archive.exportedAt' timestamp, since the
+-- every original id exactly, by delegating to each owning @Db.*@
+-- module's own explicit-id @*WithId@ 'WriteTx' helper (AUDIT-40) —
+-- so there is exactly one place each table's own @INSERT@ column list
+-- is spelled out (Track 8 @schema-squash-v1@), this module included.
+-- @asOf@ stands in for the one column no domain type here carries
+-- (@transfers.created_at@, @forecast_scenarios.created_at@): the
+-- archive's own 'Domain.Archive.exportedAt' timestamp, since the
 -- original value was never part of what "Domain.Archive" models and so
 -- was never preserved losslessly in the first place. Runs no
 -- transaction of its own — the caller ('restoreLedgerArchive') always
--- runs this inside its own 'Db.Tx.withImmediateTransactionE', alongside
--- the 'IntoEmpty' emptiness check.
-insertVerifiedLedger :: Connection -> UTCTime -> LedgerArchiveV1 -> IO ()
-insertVerifiedLedger conn asOf ledger' = do
-  forM_ ledger'.categoryGroups insertCategoryGroup
-  forM_ ledger'.categories insertCategory
-  forM_ ledger'.accounts insertAccount
-  forM_ (transferIdsOf ledger'.transactions) insertTransfer
-  forM_ ledger'.transactions insertTransaction
+-- runs this inside its own already-open 'Db.Tx.WriteTx', alongside the
+-- 'IntoEmpty' emptiness check.
+insertVerifiedLedger :: WriteTx -> UTCTime -> LedgerArchiveV1 -> IO ()
+insertVerifiedLedger tx asOf ledger' = do
+  forM_ ledger'.categoryGroups (Category.insertCategoryGroupWithId tx)
+  forM_ ledger'.categories (Category.insertCategoryWithId tx)
+  forM_ ledger'.accounts (Account.insertAccountWithId tx)
+  forM_ (transferIdsOf ledger'.transactions) (\tid -> TransactionWrite.insertTransferRowWithId tx tid asOf)
+  forM_ ledger'.transactions (TransactionWrite.insertTransactionWithId tx)
   forM_ ledger'.assignments insertAssignment
   forM_ ledger'.categoryGoals insertCategoryGoal
-  forM_ ledger'.recurringRules insertRecurringRule
-  forM_ ledger'.payeeRules insertPayeeRule
+  forM_ ledger'.recurringRules (Recurring.insertRecurringRuleWithId tx)
+  forM_ ledger'.payeeRules (PayeeRule.insertPayeeRuleWithId tx)
   forM_ ledger'.forecastScenarios insertForecastScenario
   forM_ ledger'.settings insertUserSettings
   where
-    insertCategoryGroup :: CategoryGroup -> IO ()
-    insertCategoryGroup cg =
-      execute
-        conn
-        "INSERT INTO category_groups (id, name, archived_at, sort_order) VALUES (?, ?, ?, ?)"
-        (cg.id, cg.name, cg.archivedAt, cg.sortOrder)
+    conn = writeTxConn tx
 
-    insertCategory :: Category -> IO ()
-    insertCategory cat =
-      execute
-        conn
-        "INSERT INTO categories \
-          \(id, group_id, name, archived_at, sort_order, overspend_policy, surplus_policy, surplus_cap_cents) \
-          \VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-        ( (cat.id, cat.groupId, cat.name, cat.archivedAt, cat.sortOrder)
-            :. ( fmap overspendPolicyToText cat.overspendOverride
-               , fmap surplusPolicyTag cat.surplusOverride
-               , cat.surplusOverride >>= surplusPolicyCap
-               )
-        )
-
-    insertAccount :: Account -> IO ()
-    insertAccount acc =
-      execute
-        conn
-        "INSERT INTO accounts (id, name, type, archived_at, iban, last_reconciled_at, payment_category_id) \
-          \VALUES (?, ?, ?, ?, ?, ?, ?)"
-        (acc.id, acc.name, acc.accountType, acc.archivedAt, acc.iban, acc.lastReconciledAt, acc.paymentCategoryId)
-
-    insertTransfer :: TransferId -> IO ()
-    insertTransfer tid =
-      execute conn "INSERT INTO transfers (id, created_at) VALUES (?, ?)" (tid, asOf)
-
-    insertTransaction :: Transaction -> IO ()
-    insertTransaction tx = do
-      let (kindText, amt, transferId, counterpartId) = categorizationColumns tx.categorization
-      execute
-        conn
-        "INSERT INTO transactions \
-          \(id, account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
-          \VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-        ( (tx.id, tx.accountId, tx.date, tx.payee, tx.status, kindText :: Text, amt)
-            :. (transferId, counterpartId, tx.importHash)
-        )
-      case tx.categorization of
-        Categorized ls ->
-          executeMany
-            conn
-            "INSERT INTO transaction_lines (transaction_id, category_id, amount) VALUES (?, ?, ?)"
-            [(tx.id, l.categoryId, l.amount) | l <- NE.toList ls]
-        _ -> pure ()
-
+    -- Not delegated to a shared @Db.Assignment@\/@Db.Goal@\/@Db.Settings@
+    -- helper (unlike every table above): none of those three tables has
+    -- its own surrogate @id@ column for this restore to preserve, so
+    -- there is no "explicit-id insert" distinct from each module's
+    -- existing upsert-oriented write path to delegate to.
     insertAssignment :: Assignment -> IO ()
     insertAssignment a =
       execute
@@ -309,65 +247,12 @@ insertVerifiedLedger conn asOf ledger' = do
             :. (fmap (.year) (goalTargetMonth goal), fmap (.month) (goalTargetMonth goal))
         )
 
-    insertRecurringRule :: RecurringRule -> IO ()
-    insertRecurringRule r =
-      execute
-        conn
-        "INSERT INTO recurring_rules \
-          \(id, name, payee_match, target_category_id, amount, cadence, expected_day, anchor_month, is_fixed_obligation, archived_at) \
-          \VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-        ( (r.id, r.name, r.payeeMatch, r.categoryId, positiveCentsToCents r.amount, scheduleCadence r.schedule, dayOfMonthToInt r.expectedDay)
-            :. (fmap monthOfYearToInt (scheduleAnchorMonth r.schedule), r.isFixedObligation, r.archivedAt)
-        )
-
-    insertPayeeRule :: PayeeRule -> IO ()
-    insertPayeeRule rule =
-      execute
-        conn
-        "INSERT INTO payee_rules \
-          \(id, pattern, match_mode, action_kind, target_category_id, target_account_id, priority, archived_at) \
-          \VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-        ((rule.id, rule.rulePattern, rule.matchMode, kindText :: Text, targetCid) :. (targetAid, rule.priority, rule.archivedAt))
-      where
-        (kindText, targetCid, targetAid) = payeeRuleActionParts rule.action
-
     insertForecastScenario :: ForecastScenario -> IO ()
     insertForecastScenario scenario = do
-      execute
-        conn
-        "INSERT INTO forecast_scenarios (id, name, is_baseline, exclude_discretionary, created_at, archived_at) \
-          \VALUES (?, ?, ?, ?, ?, ?)"
-        (scenario.id, scenario.name, scenario.isBaseline, scenario.excludeDiscretionary, asOf, scenario.archivedAt)
-      forM_ scenario.events insertForecastEvent
-      forM_ (Map.toList scenario.ruleOverrides) (insertRuleOverride scenario.id)
-      forM_ (Map.toList scenario.accountRates) (insertAccountRate scenario.id)
-
-    insertForecastEvent :: ForecastEvent -> IO ()
-    insertForecastEvent ev =
-      execute
-        conn
-        "INSERT INTO forecast_events \
-          \(id, scenario_id, name, account_id, kind, category_id, counterpart_account_id, amount, cadence, start_date, end_date, expected_day) \
-          \VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-        ( (ev.id, ev.scenarioId, nonEmptyNameToText ev.name, ev.accountId, actKind :: Text, actCid)
-            :. (actAid, positiveCentsToCents ev.amount, ev.cadence, ev.startDate, ev.endDate, dayOfMonthToInt ev.expectedDay)
-        )
-      where
-        (actKind, actCid, actAid) = forecastActionParts ev.action
-
-    insertRuleOverride scenarioId (rid, ov) =
-      execute
-        conn
-        "INSERT INTO forecast_rule_overrides (scenario_id, recurring_rule_id, is_paused, override_amount) VALUES (?, ?, ?, ?)"
-        (scenarioId, rid, isPaused, overrideAmt)
-      where
-        (isPaused, overrideAmt) = ruleOverrideColumns ov
-
-    insertAccountRate scenarioId (aid, bp) =
-      execute
-        conn
-        "INSERT INTO forecast_account_rates (scenario_id, account_id, annual_rate_bp) VALUES (?, ?, ?)"
-        (scenarioId, aid, basisPointsValue bp)
+      Forecast.insertForecastScenarioRowWithId tx asOf scenario
+      forM_ scenario.events (Forecast.insertForecastEventWithId tx)
+      forM_ (Map.toList scenario.ruleOverrides) (Forecast.insertRuleOverrideRowWithId tx scenario.id)
+      forM_ (Map.toList scenario.accountRates) (Forecast.insertAccountRateRowWithId tx scenario.id)
 
     insertUserSettings :: UserSettings -> IO ()
     insertUserSettings s =
@@ -387,26 +272,3 @@ insertVerifiedLedger conn asOf ledger' = do
 -- 'Data.List.nub'.
 transferIdsOf :: [Transaction] -> [TransferId]
 transferIdsOf txs = Map.keys (Map.fromList [(tid, ()) | tx <- txs, TransferLeg tid _ _ <- [tx.categorization]])
-
--- | The @(kind, amount, transfer_id, counterpart_account_id)@ column
--- values @transactions@' own kind-coupling @CHECK@ requires — mirrors
--- 'Db.Transaction.Write''s insert conventions exactly.
-categorizationColumns :: Categorization -> (Text, Maybe Cents, Maybe TransferId, Maybe AccountId)
-categorizationColumns (Categorized _) = ("categorized", Nothing, Nothing, Nothing)
-categorizationColumns (Inflow amt) = ("inflow", Just amt, Nothing, Nothing)
-categorizationColumns (TransferLeg tid otherAcc amt) = ("transfer", Just amt, Just tid, Just otherAcc)
-
--- | The @(kind, category_id, counterpart_account_id)@ column values
--- @forecast_events@' own kind-coupling @CHECK@ requires — mirrors
--- 'Db.Forecast.actionKind'\/'Db.Forecast.actionCategoryId'\/'Db.Forecast.actionCounterpartId'
--- (not exported, so restated here rather than imported).
-forecastActionParts :: ForecastAction -> (Text, Maybe CategoryId, Maybe AccountId)
-forecastActionParts PlannedInflow = ("inflow", Nothing, Nothing)
-forecastActionParts (PlannedExpense cid) = ("expense", Just cid, Nothing)
-forecastActionParts (PlannedTransfer aid) = ("transfer", Nothing, Just aid)
-
--- | The @(is_paused, override_amount)@ column pair — mirrors
--- 'Db.Forecast.upsertRuleOverride''s own @case@ exactly.
-ruleOverrideColumns :: ForecastRuleOverride -> (Bool, Maybe Cents)
-ruleOverrideColumns PauseRule = (True, Nothing)
-ruleOverrideColumns (OverrideAmount amt) = (False, Just (positiveCentsToCents amt))

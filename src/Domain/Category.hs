@@ -6,9 +6,11 @@
 module Domain.Category
   ( CategoryGroup
   , mkCategoryGroup
+  , CategoryGroupFields (..)
   , unsafeReconstructCategoryGroup
   , Category
   , mkCategory
+  , CategoryFields (..)
   , unsafeReconstructCategory
   , isArchivedGroup
   , isArchivedCategory
@@ -60,9 +62,17 @@ mkCategoryGroup gid name =
 
 -- | Rebuilds a 'CategoryGroup' from data that's already valid — see
 -- 'Domain.Account.unsafeReconstructAccount' for why this exists instead
--- of exporting the raw constructor (DECISIONS.md §8, M-10).
-unsafeReconstructCategoryGroup :: CategoryGroupId -> Text -> Maybe UTCTime -> Int -> CategoryGroup
-unsafeReconstructCategoryGroup = CategoryGroup
+-- of exporting the raw constructor (DECISIONS.md §8, M-10). Named
+-- (AUDIT-40), not positional.
+data CategoryGroupFields = CategoryGroupFields
+  { id         :: CategoryGroupId
+  , name       :: Text
+  , archivedAt :: Maybe UTCTime
+  , sortOrder  :: Int
+  } deriving stock (Eq, Show)
+
+unsafeReconstructCategoryGroup :: CategoryGroupFields -> CategoryGroup
+unsafeReconstructCategoryGroup f = CategoryGroup f.id f.name f.archivedAt f.sortOrder
 
 isArchivedGroup :: CategoryGroup -> Bool
 isArchivedGroup cg = case cg.archivedAt of
@@ -125,9 +135,21 @@ mkCategory cid gid name =
 
 -- | Rebuilds a 'Category' from data that's already valid — see
 -- 'Domain.Account.unsafeReconstructAccount' for why this exists instead
--- of exporting the raw constructor (DECISIONS.md §8, M-10).
-unsafeReconstructCategory :: CategoryId -> CategoryGroupId -> Text -> Maybe UTCTime -> Int -> Maybe OverspendPolicy -> Maybe SurplusPolicy -> Category
-unsafeReconstructCategory = Category
+-- of exporting the raw constructor (DECISIONS.md §8, M-10). Named
+-- (AUDIT-40), not positional.
+data CategoryFields = CategoryFields
+  { id                :: CategoryId
+  , groupId           :: CategoryGroupId
+  , name              :: Text
+  , archivedAt        :: Maybe UTCTime
+  , sortOrder         :: Int
+  , overspendOverride :: Maybe OverspendPolicy
+  , surplusOverride   :: Maybe SurplusPolicy
+  } deriving stock (Eq, Show)
+
+unsafeReconstructCategory :: CategoryFields -> Category
+unsafeReconstructCategory f =
+  Category f.id f.groupId f.name f.archivedAt f.sortOrder f.overspendOverride f.surplusOverride
 
 isArchivedCategory :: Category -> Bool
 isArchivedCategory cat = case cat.archivedAt of

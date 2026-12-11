@@ -30,7 +30,16 @@ someTime = UTCTime (fromGregorian 2026 1 1) 0
 -- convention 'Db.Recurring'\'s own row-assembly code uses to rebuild an
 -- already-valid value via 'unsafeReconstructRecurringRule'.
 mkRule :: Int64 -> Text -> PayeeMatchMode -> PayeeRuleAction -> Int -> Maybe UTCTime -> PayeeRule
-mkRule rid = unsafeReconstructPayeeRule (PayeeRuleId rid)
+mkRule rid rulePattern matchMode action priority archivedAt =
+  unsafeReconstructPayeeRule
+    PayeeRuleFields
+      { id = PayeeRuleId rid
+      , rulePattern = rulePattern
+      , matchMode = matchMode
+      , action = action
+      , priority = priority
+      , archivedAt = archivedAt
+      }
 
 cat :: Int -> CategoryId
 cat = CategoryId . fromIntegral

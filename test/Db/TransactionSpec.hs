@@ -58,6 +58,7 @@ import Domain.Import (ImportedRow (..))
 import Domain.Transaction
   ( Categorization (Categorized, Inflow)
   , Transaction
+  , TransactionFields (..)
   , TransactionLine (TransactionLine)
   , transactionAmount
   , unsafeReconstructTransaction
@@ -631,7 +632,17 @@ isLeftCorruptRow (Right _) = False
 -- so this goes through 'unsafeReconstructTransaction' rather than
 -- record-update syntax).
 withStatus :: TransactionStatus -> Transaction -> Transaction
-withStatus status tx = unsafeReconstructTransaction tx.id tx.accountId tx.date tx.payee status tx.categorization tx.importHash
+withStatus status tx =
+  unsafeReconstructTransaction
+    TransactionFields
+      { id = tx.id
+      , accountId = tx.accountId
+      , date = tx.date
+      , payee = tx.payee
+      , status = status
+      , categorization = tx.categorization
+      , importHash = tx.importHash
+      }
 
 -- | AUDIT-33: a real, file-backed, WAL-mode pooled database (unlike
 -- every other test above, which uses a fresh @:memory:@ connection via

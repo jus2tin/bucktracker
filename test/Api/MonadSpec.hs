@@ -21,11 +21,11 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import Api.Assets (emptyAssetManifest)
-import Api.Error (domainErrorText)
 import Api.Middleware (generateCsrfToken, unCsrfToken)
 import Api.Monad
   ( ActionM
   , AppEnv (AppEnv, appCsrfToken, appPool)
+  , AppError (ErrDomain, ErrForm)
   , ConnEnv (ConnEnv, connApp)
   , askCreateBackup
   , askCsrfToken
@@ -65,22 +65,22 @@ spec = do
       it "dbE passes through a Right result" $ \env -> do
         outcome <-
           runExceptT
-            (runReaderT (dbE domainErrorText (\c -> Db.insertAccount c "Checking" Checking "")) env)
+            (runReaderT (dbE (\c -> Db.insertAccount c "Checking" Checking "")) env)
         case outcome of
           Right acc -> acc.name `shouldBe` "Checking"
           Left err -> expectationFailure ("expected Right, got Left " <> show err)
 
-      it "dbE maps a Left DomainError via the supplied toText" $ \env -> do
+      it "dbE wraps a Left DomainError as ErrDomain" $ \env -> do
         outcome <-
           runExceptT
-            (runReaderT (dbE domainErrorText (\c -> Db.insertAccount c "" Checking "")) env)
-        outcome `shouldBe` Left (domainErrorText (EmptyName "account"))
+            (runReaderT (dbE (\c -> Db.insertAccount c "" Checking "")) env)
+        outcome `shouldBe` Left (ErrDomain (EmptyName "account"))
 
   describe "runConnMutation" $
     around withTestAppEnv $ do
       it "routes a Left outcome into the onOutcome callback" $ \env -> do
         result <- runHandler (runAppM env (runConnMutation pure failingAction))
-        result `shouldBe` Right (Left "boom")
+        result `shouldBe` Right (Left (ErrForm "boom"))
 
       it "routes a Right outcome into the onOutcome callback" $ \env -> do
         result <- runHandler (runAppM env (runConnMutation pure (pure "ok" :: ActionM Text)))
@@ -102,7 +102,7 @@ spec = do
           Left err -> expectationFailure ("expected a successful ServerError-free run, got " <> show err)
 
 failingAction :: ActionM Text
-failingAction = throwError "boom"
+failingAction = throwError (ErrForm "boom")
 
 listToMaybeAccount :: [a] -> Maybe a
 listToMaybeAccount []      = Nothing

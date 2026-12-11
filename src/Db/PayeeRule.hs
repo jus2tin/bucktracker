@@ -10,6 +10,7 @@ module Db.PayeeRule
   , unarchivePayeeRule
   , deletePayeeRule
   , upsertPayeeRuleForPayeeTx
+  , insertPayeeRuleWithId
   ) where
 
 import Control.Exception (Exception, throwIO)
@@ -28,12 +29,13 @@ import Database.SQLite.Simple
   , lastInsertRowId
   , query
   , query_
+  , (:.) (..)
   )
 import Db.Account (getAccount)
 import Db.Field ()
 import Db.Handle (DbConn, unwrapDbConn, wrapDbConn)
 import Db.Sql (archiveById, isActiveCategory)
-import Db.Tx (ReadTx, readTxConn, withImmediateTransactionE)
+import Db.Tx (ReadTx, WriteTx, readTxConn, withImmediateTransactionE, writeTxConn)
 import Domain.Account (isArchived)
 import Domain.Error (DomainError (ArchivedTargetAccount, ArchivedTargetCategory))
 import Domain.Import.Rules
@@ -41,6 +43,7 @@ import Domain.Import.Rules
   , PayeeRule
   , PayeeRuleAction (ActionCategory, ActionInflow, ActionTransfer)
   , PayeeRuleDraft (..)
+  , PayeeRuleFields (..)
   , mkPayeeRuleAction
   , payeeRuleActionParts
   , unsafeReconstructPayeeRule
@@ -82,7 +85,14 @@ assemblePayeeRule :: RawPayeeRuleRow -> IO PayeeRule
 assemblePayeeRule raw = do
   pat <- requireRight "pattern" (validatePayeeRulePattern raw.rawPattern)
   action <- requireRight "action" (mkPayeeRuleAction raw.rawActionKind raw.rawTargetCategoryId raw.rawTargetAccountId)
-  pure (unsafeReconstructPayeeRule raw.rawId pat raw.rawMatchMode action raw.rawPriority raw.rawArchivedAt)
+  pure $ unsafeReconstructPayeeRule PayeeRuleFields
+    { id = raw.rawId
+    , rulePattern = pat
+    , matchMode = raw.rawMatchMode
+    , action = action
+    , priority = raw.rawPriority
+    , archivedAt = raw.rawArchivedAt
+    }
   where
     requireRight label = either (\_ -> throwIO (CorruptPayeeRuleRow label)) pure
 
@@ -156,7 +166,29 @@ insertPayeeRule dbConn draft =
           \VALUES (?, ?, ?, ?, ?, ?, NULL)"
           (validPattern, draft.matchMode, actionKind, targetCat, targetAcc, draft.priority)
         rowId <- lastInsertRowId conn
-        pure (unsafeReconstructPayeeRule (PayeeRuleId rowId) validPattern draft.matchMode draft.action draft.priority Nothing)
+        pure $ unsafeReconstructPayeeRule PayeeRuleFields
+          { id = PayeeRuleId rowId
+          , rulePattern = validPattern
+          , matchMode = draft.matchMode
+          , action = draft.action
+          , priority = draft.priority
+          , archivedAt = Nothing
+          }
+
+-- | Inserts @rule@ with its own already-known id, instead of letting
+-- SQLite allocate a fresh one (AUDIT-40) — the one insert site
+-- 'Db.Archive.insertVerifiedLedger' shares for @payee_rules@ when
+-- restoring a portable archive (Track 8 @schema-squash-v1@).
+insertPayeeRuleWithId :: WriteTx -> PayeeRule -> IO ()
+insertPayeeRuleWithId tx rule =
+  execute
+    (writeTxConn tx)
+    "INSERT INTO payee_rules \
+      \(id, pattern, match_mode, action_kind, target_category_id, target_account_id, priority, archived_at) \
+      \VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+    ((rule.id, rule.rulePattern, rule.matchMode, kindText :: Text, targetCid) :. (targetAid, rule.priority, rule.archivedAt))
+  where
+    (kindText, targetCid, targetAid) = payeeRuleActionParts rule.action
 
 -- | Idempotent (@AND archived_at IS NULL@) — see 'Db.Sql.archiveById'.
 archivePayeeRule :: DbConn -> PayeeRuleId -> IO ()

@@ -37,7 +37,7 @@ import Lucid (Html)
 import Servant
 import Servant.HTML.Lucid (HTML)
 
-import Api.Error (domainErrorText)
+import Api.Error (appErrorText, domainErrorText)
 import Api.Form
   ( hoistEither
   , parsePositiveAccountId
@@ -46,7 +46,7 @@ import Api.Form
   , parsePositiveScenarioId
   )
 import Api.Html (errorBanner)
-import Api.Monad (AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, withConnEnv)
+import Api.Monad (AppError (..), AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, withConnEnv)
 import Domain.Money (parsePercentToBasisPoints, parsePositiveEuros)
 import Api.View.Common (pageOrFragmentWithStrip)
 import Api.View.Forecast (ForecastPageView (..), forecastContent)
@@ -294,12 +294,12 @@ resolveScenario scenarioParam baseId scenarios =
 -- @ctxScenario@ (see 'ForecastContextForm'\'s own Haddock) — carrying
 -- forward only the comparison scenario and horizon the toolbar had
 -- selected.
-renderOutcome :: Maybe Text -> ScenarioId -> Maybe Text -> Text -> Either Text () -> ConnM (Html ())
+renderOutcome :: Maybe Text -> ScenarioId -> Maybe Text -> Text -> Either AppError () -> ConnM (Html ())
 renderOutcome hx sid ctxCompareRaw ctxHorizonRaw outcome = do
   today <- localToday
   let compareId = ctxCompareRaw >>= parsePositiveScenarioId
   case outcome of
-    Left msg -> renderPage hx today (Just sid) compareId (Just ctxHorizonRaw) (Just msg)
+    Left err -> renderPage hx today (Just sid) compareId (Just ctxHorizonRaw) (Just (appErrorText err))
     Right () -> renderPage hx today (Just sid) compareId (Just ctxHorizonRaw) Nothing
 
 nonBlank :: Text -> Maybe Text
@@ -316,22 +316,22 @@ createScenarioHandler hx form = withConnEnv $ do
   let compareId = form.ctxCompare >>= parsePositiveScenarioId
   outcome <- runCreate
   case outcome of
-    Left msg -> renderPage hx today (parsePositiveScenarioId form.ctxScenario) compareId (Just form.ctxHorizon) (Just msg)
+    Left err -> renderPage hx today (parsePositiveScenarioId form.ctxScenario) compareId (Just form.ctxHorizon) (Just (appErrorText err))
     Right newId -> renderPage hx today (Just newId) compareId (Just form.ctxHorizon) Nothing
   where
-    runCreate :: ConnM (Either Text ScenarioId)
+    runCreate :: ConnM (Either AppError ScenarioId)
     runCreate = case nonBlank =<< form.cloneFromId of
       Just t -> case parsePositiveScenarioId t of
-        Nothing -> pure (Left "Unknown scenario to clone.")
+        Nothing -> pure (Left (ErrForm "Unknown scenario to clone."))
         Just srcId -> do
           result <- db (\conn -> Db.cloneScenario conn srcId form.newScenarioName)
           pure $ case result of
-            Left domainErr      -> Left (domainErrorText domainErr)
-            Right Nothing       -> Left "Unknown scenario to clone."
+            Left domainErr      -> Left (ErrDomain domainErr)
+            Right Nothing       -> Left (ErrForm "Unknown scenario to clone.")
             Right (Just newId)  -> Right newId
       Nothing -> do
         result <- db (`Db.insertScenario` form.newScenarioName)
-        pure (either (Left . domainErrorText) Right result)
+        pure (either (Left . ErrDomain) Right result)
 
 toggleDiscretionaryHandler :: Maybe Text -> ScenarioId -> ForecastContextForm -> AppM (Html ())
 toggleDiscretionaryHandler hx sid form = withConnEnv $ do
@@ -346,7 +346,7 @@ toggleDiscretionaryHandler hx sid form = withConnEnv $ do
 deleteScenarioHandler :: Maybe Text -> ScenarioId -> ForecastContextForm -> AppM (Html ())
 deleteScenarioHandler hx sid form = withConnEnv $ do
   result <- db (`Db.deleteScenario` sid)
-  renderOutcome hx sid form.ctxCompare form.ctxHorizon (either (Left . domainErrorText) Right result)
+  renderOutcome hx sid form.ctxCompare form.ctxHorizon (either (Left . ErrDomain) Right result)
 
 addEventHandler :: Maybe Text -> ScenarioId -> NewEventForm -> AppM (Html ())
 addEventHandler hx sid form = withConnEnv $ do
@@ -359,10 +359,10 @@ addEventHandler hx sid form = withConnEnv $ do
 -- 'Db.Forecast.insertForecastEvent', still does the
 -- account\/category existence\/archived checks this parse alone can't
 -- (same division of labor as 'Api.Recurring.parseRecurringForm').
-parseAndInsertEvent :: ScenarioId -> NewEventForm -> ExceptT Text ConnM ()
+parseAndInsertEvent :: ScenarioId -> NewEventForm -> ExceptT AppError ConnM ()
 parseAndInsertEvent sid form = do
-  (aid, draft) <- hoistEither (parseNewEventForm form)
-  _ <- dbE domainErrorText (\conn -> Db.insertForecastEvent conn sid aid draft)
+  (aid, draft) <- hoistEither (first ErrForm (parseNewEventForm form))
+  _ <- dbE (\conn -> Db.insertForecastEvent conn sid aid draft)
   pure ()
 
 -- | AUDIT-38: pure extraction of 'parseAndInsertEvent''s whole parse
@@ -414,13 +414,13 @@ upsertRateHandler hx sid form = withConnEnv $ do
 -- ('Db.Forecast.deleteAccountRate') rather than erroring — the "Save"
 -- button doubles as "Clear" so the page needs no separate control for
 -- it (see 'Api.View.Forecast.rateForm'\'s own placeholder text).
-parseAndUpsertRate :: ScenarioId -> RateForm -> ExceptT Text ConnM ()
+parseAndUpsertRate :: ScenarioId -> RateForm -> ExceptT AppError ConnM ()
 parseAndUpsertRate sid form = do
-  (aid, mBp) <- hoistEither (parseRateForm form)
+  (aid, mBp) <- hoistEither (first ErrForm (parseRateForm form))
   case mBp of
     Nothing -> db (\conn -> Db.deleteAccountRate conn sid aid)
     Just bp -> do
-      _ <- dbE domainErrorText (\conn -> Db.upsertAccountRate conn sid aid bp)
+      _ <- dbE (\conn -> Db.upsertAccountRate conn sid aid bp)
       pure ()
 
 -- | AUDIT-38: pure extraction of 'parseAndUpsertRate''s parse — a
@@ -444,16 +444,16 @@ upsertRuleOverrideHandler hx sid form = withConnEnv $ do
 -- @ovAmount@ clears any existing override
 -- ('Db.Forecast.deleteRuleOverride') rather than erroring — same
 -- "Save" doubles as "Clear" convention as 'parseAndUpsertRate'.
-parseAndUpsertOverride :: ScenarioId -> RuleOverrideForm -> ExceptT Text ConnM ()
+parseAndUpsertOverride :: ScenarioId -> RuleOverrideForm -> ExceptT AppError ConnM ()
 parseAndUpsertOverride sid form = do
-  (rid, choice) <- hoistEither (parseRuleOverrideForm form)
+  (rid, choice) <- hoistEither (first ErrForm (parseRuleOverrideForm form))
   case choice of
     ClearRuleOverride -> db (\conn -> Db.deleteRuleOverride conn sid rid)
     PauseRuleOverride -> do
-      _ <- dbE domainErrorText (\conn -> Db.upsertRuleOverride conn sid rid PauseRule)
+      _ <- dbE (\conn -> Db.upsertRuleOverride conn sid rid PauseRule)
       pure ()
     SetRuleOverrideAmount posAmt -> do
-      _ <- dbE domainErrorText (\conn -> Db.upsertRuleOverride conn sid rid (OverrideAmount posAmt))
+      _ <- dbE (\conn -> Db.upsertRuleOverride conn sid rid (OverrideAmount posAmt))
       pure ()
 
 -- | AUDIT-38: the three things a 'RuleOverrideForm' can resolve to,

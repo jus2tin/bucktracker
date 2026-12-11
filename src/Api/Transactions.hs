@@ -49,10 +49,12 @@ import Network.HTTP.Types.URI (Query, parseQuery)
 import Servant
 import Servant.HTML.Lucid (HTML)
 
-import Api.Error (domainErrorText)
+import Data.Bifunctor (first)
+
+import Api.Error (appErrorText)
 import Api.Form (ensure, hoistEither, hoistMaybe, parsePositiveAccountId, parsePositiveCategoryId)
 import Api.Middleware (CsrfToken)
-import Api.Monad (ActionM, AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
+import Api.Monad (ActionM, AppError (..), AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
 import Domain.Money (parseNonZeroSignedEuros, parsePositiveEuros, parseSignedEuros)
 import qualified Db.Account as Db
 import qualified Db.Budget as Db
@@ -292,9 +294,19 @@ resolveMonthScope monthParam ym flt
 -- actually showing (see 'viewedContextFromCurrentUrl'), so re-rendering
 -- after the mutation lands back on that same view instead of always
 -- snapping to today's unfiltered month.
-renderOutcome :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either Text () -> ConnM (Html ())
-renderOutcome hx viewedCtx qas (Left msg) = withError hx viewedCtx qas msg
+renderOutcome :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either AppError () -> ConnM (Html ())
+renderOutcome hx viewedCtx qas (Left err) = withError hx viewedCtx qas (appErrorText err)
 renderOutcome hx viewedCtx qas (Right ()) = renderDefault hx viewedCtx qas
+
+-- | Like 'renderOutcome', but overriding 'Domain.Error.CannotModifyReconciledTransaction'\'s
+-- wording with @verb@ (AUDIT-40, preserving the exact per-call-site
+-- phrasing 'dbE''s own removed @(DomainError -> Text)@ callback used to
+-- carry) — see 'reconciledErrorText'. Shared by every edit\/delete
+-- handler below, each of which always passes @qas = Nothing@ (none of
+-- them are reachable from the quick-add dialog).
+renderReconciledOutcome :: Text -> Maybe Text -> (YearMonth, TransactionFilter) -> Either AppError () -> ConnM (Html ())
+renderReconciledOutcome verb hx viewedCtx (Left err) = withError hx viewedCtx Nothing (reconciledErrorText verb err)
+renderReconciledOutcome _ hx viewedCtx (Right ()) = renderDefault hx viewedCtx Nothing
 
 -- | Resolves the full search\/filter\/pagination context
 -- ('Domain.Transaction.Filter.TransactionFilter', Track G Step G-1) a
@@ -350,10 +362,12 @@ lookupQueryText key items = do
 
 -- | "Cannot <verb> a reconciled transaction." — the one
 -- 'DomainError' constructor whose wording differs per call site
--- (edit vs. delete); everything else takes 'domainErrorText' as-is.
-reconciledErrorText :: Text -> DomainError -> Text
-reconciledErrorText verb CannotModifyReconciledTransaction = "Cannot " <> verb <> " a reconciled transaction."
-reconciledErrorText _ err = domainErrorText err
+-- (edit vs. delete); every other 'AppError', including an 'ErrForm' or
+-- any other 'Domain.Error.DomainError' constructor, takes
+-- 'appErrorText' as-is (AUDIT-40).
+reconciledErrorText :: Text -> AppError -> Text
+reconciledErrorText verb (ErrDomain CannotModifyReconciledTransaction) = "Cannot " <> verb <> " a reconciled transaction."
+reconciledErrorText _ err = appErrorText err
 
 -- | Parses and validates an inflow form's fields — account existence
 -- and the archived-account rule (both brand new and "moves onto a
@@ -364,10 +378,10 @@ reconciledErrorText _ err = domainErrorText err
 -- here first.
 validateInflowForm :: NewInflowForm -> ActionM (AccountId, Day, Text, Cents)
 validateInflowForm form = do
-  aid <- hoistMaybe "Unknown account." (parsePositiveAccountId form.accountId)
-  day <- hoistMaybe "Invalid date." (parseIsoDashedDate form.date)
-  amt <- hoistMaybe "Invalid amount." (parseNonZeroSignedEuros form.amount)
-  payee <- either (const (throwError "Invalid payee.")) pure (validatePayee form.payee)
+  aid <- hoistMaybe (ErrForm "Unknown account.") (parsePositiveAccountId form.accountId)
+  day <- hoistMaybe (ErrForm "Invalid date.") (parseIsoDashedDate form.date)
+  amt <- hoistMaybe (ErrForm "Invalid amount.") (parseNonZeroSignedEuros form.amount)
+  payee <- either (const (throwError (ErrForm "Invalid payee."))) pure (validatePayee form.payee)
   pure (aid, day, payee, amt)
 
 -- | Unlike every other mutation here, a successful inflow doesn't just
@@ -381,15 +395,15 @@ createInflowHandler hx currentUrl form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderInflowOutcome hx viewedCtx form.quickAddSource) $ do
     (aid, day, payee, amt) <- validateInflowForm form
-    _ <- dbE domainErrorText (\conn -> Db.insertInflow conn aid day payee defaultStatus amt Nothing)
+    _ <- dbE (\conn -> Db.insertInflow conn aid day payee defaultStatus amt Nothing)
     pure day
 
 editInflowHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewInflowForm -> AppM (Html ())
 editInflowHandler hx currentUrl txId' form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
-  runConnMutation (renderOutcome hx viewedCtx Nothing) $ do
+  runConnMutation (renderReconciledOutcome "edit" hx viewedCtx) $ do
     (aid, day, payee, amt) <- validateInflowForm form
-    void (dbE (reconciledErrorText "edit") (\conn -> Db.updateInflow conn txId' aid day payee amt))
+    void (dbE (\conn -> Db.updateInflow conn txId' aid day payee amt))
 
 -- | Parses and validates a spending (split) form's fields — account\/
 -- category existence and the archived rules are now entirely
@@ -397,18 +411,18 @@ editInflowHandler hx currentUrl txId' form = do
 -- reasoning as 'validateInflowForm'.
 validateSpendingForm :: NewSpendingForm -> ActionM (AccountId, Day, Text, NonEmpty TransactionLine)
 validateSpendingForm form = do
-  aid <- hoistMaybe "Unknown account." (parsePositiveAccountId form.accountId)
-  day <- hoistMaybe "Invalid date." (parseIsoDashedDate form.date)
+  aid <- hoistMaybe (ErrForm "Unknown account.") (parsePositiveAccountId form.accountId)
+  day <- hoistMaybe (ErrForm "Invalid date.") (parseIsoDashedDate form.date)
   -- AUDIT-03.4: a crafted POST submitting unequal numbers of
   -- lineCategoryId/lineAmount fields would otherwise have 'zip'
   -- silently drop whichever trailing fields don't pair up.
-  ensure "Mismatched category/amount fields." (length form.lineCategoryIds == length form.lineAmounts)
-  ensure "Too many split lines (maximum 50)." (length form.lineCategoryIds <= 50)
-  parsedLines <- hoistEither (parseSplitLines (zip form.lineCategoryIds form.lineAmounts))
+  ensure (ErrForm "Mismatched category/amount fields.") (length form.lineCategoryIds == length form.lineAmounts)
+  ensure (ErrForm "Too many split lines (maximum 50).") (length form.lineCategoryIds <= 50)
+  parsedLines <- hoistEither (first ErrForm (parseSplitLines (zip form.lineCategoryIds form.lineAmounts)))
   lines' <- case parsedLines of
-    [] -> throwError "A split needs at least one line."
+    [] -> throwError (ErrForm "A split needs at least one line.")
     (line1 : restLines) -> pure (line1 :| restLines)
-  payee <- either (const (throwError "Invalid payee.")) pure (validatePayee form.payee)
+  payee <- either (const (throwError (ErrForm "Invalid payee."))) pure (validatePayee form.payee)
   pure (aid, day, payee, lines')
 
 createSpendingHandler :: Maybe Text -> Maybe Text -> NewSpendingForm -> AppM (Html ())
@@ -416,25 +430,25 @@ createSpendingHandler hx currentUrl form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderSpendingOutcome hx viewedCtx form.quickAddSource) $ do
     (aid, day, payee, lines') <- validateSpendingForm form
-    _ <- dbE domainErrorText (\conn -> Db.insertSpending conn aid day payee defaultStatus lines' Nothing)
+    _ <- dbE (\conn -> Db.insertSpending conn aid day payee defaultStatus lines' Nothing)
     pure (day, fmap (.categoryId) lines')
 
 editSpendingHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewSpendingForm -> AppM (Html ())
 editSpendingHandler hx currentUrl txId' form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
-  runConnMutation (renderSpendingOutcome hx viewedCtx Nothing) $ do
+  runConnMutation (renderReconciledSpendingOutcome hx viewedCtx) $ do
     (aid, day, payee, lines') <- validateSpendingForm form
-    _ <- dbE (reconciledErrorText "edit") (\conn -> Db.updateSpending conn txId' aid day payee lines')
+    _ <- dbE (\conn -> Db.updateSpending conn txId' aid day payee lines')
     pure (day, fmap (.categoryId) lines')
 
 -- | Parses and validates a transfer form's fields — same reasoning as
 -- 'validateInflowForm', now for both of a transfer's accounts.
 validateTransferForm :: NewTransferForm -> ActionM (AccountId, AccountId, Day, Cents)
 validateTransferForm form = do
-  fromAid <- hoistMaybe "Unknown account." (parsePositiveAccountId form.fromAccountId)
-  toAid <- hoistMaybe "Unknown account." (parsePositiveAccountId form.toAccountId)
-  day <- hoistMaybe "Invalid date." (parseIsoDashedDate form.date)
-  amt <- hoistMaybe "Invalid amount." (parsePositiveEuros form.amount)
+  fromAid <- hoistMaybe (ErrForm "Unknown account.") (parsePositiveAccountId form.fromAccountId)
+  toAid <- hoistMaybe (ErrForm "Unknown account.") (parsePositiveAccountId form.toAccountId)
+  day <- hoistMaybe (ErrForm "Invalid date.") (parseIsoDashedDate form.date)
+  amt <- hoistMaybe (ErrForm "Invalid amount.") (parsePositiveEuros form.amount)
   pure (fromAid, toAid, day, amt)
 
 createTransferHandler :: Maybe Text -> Maybe Text -> NewTransferForm -> AppM (Html ())
@@ -442,14 +456,14 @@ createTransferHandler hx currentUrl form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderOutcome hx viewedCtx form.quickAddSource) $ do
     (fromAid, toAid, day, amt) <- validateTransferForm form
-    void (dbE domainErrorText (\conn -> Db.insertTransfer conn (fromAid, toAid) day defaultStatus amt))
+    void (dbE (\conn -> Db.insertTransfer conn (fromAid, toAid) day defaultStatus amt))
 
 editTransferHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewTransferForm -> AppM (Html ())
 editTransferHandler hx currentUrl txId' form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
-  runConnMutation (renderOutcome hx viewedCtx Nothing) $ do
+  runConnMutation (renderReconciledOutcome "edit" hx viewedCtx) $ do
     (fromAid, toAid, day, amt) <- validateTransferForm form
-    void (dbE (reconciledErrorText "edit") (\conn -> Db.updateTransfer conn txId' (fromAid, toAid) day amt))
+    void (dbE (\conn -> Db.updateTransfer conn txId' (fromAid, toAid) day amt))
 
 -- | Toggles Uncleared <-> Cleared (the first step of reconciling; the
 -- account-wide second step lives on Api.Accounts). A no-op on an
@@ -465,8 +479,8 @@ toggleClearedHandler hx currentUrl txId' = do
 deleteTransactionHandler :: Maybe Text -> Maybe Text -> TransactionId -> AppM (Html ())
 deleteTransactionHandler hx currentUrl txId' = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
-  runConnMutation (renderOutcome hx viewedCtx Nothing) $
-    void (dbE (reconciledErrorText "delete") (`Db.deleteTransaction` txId'))
+  runConnMutation (renderReconciledOutcome "delete" hx viewedCtx) $
+    void (dbE (`Db.deleteTransaction` txId'))
 
 defaultStatus :: TransactionStatus
 defaultStatus = Uncleared
@@ -494,8 +508,8 @@ renderDefault hx (ym, filters) _ = renderFragment hx ym filters Nothing
 -- search\/filter context (see 'renderOutcome'\/'viewedContextFromCurrentUrl'),
 -- with the CTA folded in alongside it; the quick-add panel path has no
 -- filter context of its own to preserve.
-renderInflowOutcome :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either Text Day -> ConnM (Html ())
-renderInflowOutcome hx viewedCtx qas (Left msg) = withError hx viewedCtx qas msg
+renderInflowOutcome :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either AppError Day -> ConnM (Html ())
+renderInflowOutcome hx viewedCtx qas (Left err) = withError hx viewedCtx qas (appErrorText err)
 renderInflowOutcome hx (ym, filters) qas (Right day) =
   case qas of
     Just "quick-add" -> do
@@ -524,8 +538,8 @@ paydayCtaFor day = do
 -- 'overspendingNudgeFor' can check *those* categories specifically
 -- (not every category in the budget) for a now-negative balance.
 renderSpendingOutcome
-  :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either Text (Day, NonEmpty CategoryId) -> ConnM (Html ())
-renderSpendingOutcome hx viewedCtx qas (Left msg) = withError hx viewedCtx qas msg
+  :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either AppError (Day, NonEmpty CategoryId) -> ConnM (Html ())
+renderSpendingOutcome hx viewedCtx qas (Left err) = withError hx viewedCtx qas (appErrorText err)
 renderSpendingOutcome hx (ym, filters) qas (Right (day, touchedCids)) =
   case qas of
     Just "quick-add" -> do
@@ -538,6 +552,17 @@ renderSpendingOutcome hx (ym, filters) qas (Right (day, touchedCids)) =
     -- POST \/transactions\/spending. 'SpendingNudgeFor' instead folds
     -- the nudge into that one shared snapshot.
     _ -> renderFragmentWithCta hx ym filters Nothing (SpendingNudgeFor day touchedCids)
+
+-- | Like 'renderSpendingOutcome', but for 'editSpendingHandler' alone
+-- (AUDIT-40): overrides 'Domain.Error.CannotModifyReconciledTransaction'\'s
+-- wording with @"edit"@ (see 'renderReconciledOutcome') — @editSpendingHandler@
+-- never passes a quick-add @qas@, so unlike 'renderSpendingOutcome' there
+-- is nothing here to dispatch on.
+renderReconciledSpendingOutcome
+  :: Maybe Text -> (YearMonth, TransactionFilter) -> Either AppError (Day, NonEmpty CategoryId) -> ConnM (Html ())
+renderReconciledSpendingOutcome hx viewedCtx (Left err) = withError hx viewedCtx Nothing (reconciledErrorText "edit" err)
+renderReconciledSpendingOutcome hx (ym, filters) (Right (day, touchedCids)) =
+  renderFragmentWithCta hx ym filters Nothing (SpendingNudgeFor day touchedCids)
 
 -- | The Contextual Overspending Nudge (Track UX Step UX-4): for each of
 -- @touchedCids@ that's still active and now has a negative

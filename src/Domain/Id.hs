@@ -23,6 +23,7 @@ module Domain.Id
   , mkPositiveId
   , IdMap
   , emptyIdMap
+  , singletonId
   , insertId
   , insertWithId
   , lookupId
@@ -36,11 +37,19 @@ module Domain.Id
   , insertIdSet
   , memberIdSet
   , fromListIdSet
+
+    -- * A composite-key pointwise map (AUDIT-40)
+  , MonoidalMap
+  , singletonMM
+  , lookupMM
+  , findWithDefaultMM
+  , fromListMM
   ) where
 
 import Data.Int (Int64)
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.IntSet as IntSet
+import qualified Data.Map.Strict as Map
 
 newtype AccountId = AccountId Int64
   deriving stock (Eq, Ord, Show)
@@ -164,6 +173,23 @@ newtype IdMap id v = IdMap (IntMap.IntMap v)
 emptyIdMap :: IdMap id v
 emptyIdMap = IdMap IntMap.empty
 
+-- | One key/value pair, as its own 'IdMap' (AUDIT-40) — the
+-- 'Semigroup'\/'Monoid' instances below let a per-id accumulator be
+-- built as @foldMap (\\x -> singletonId x.id x) xs@ instead of a bespoke
+-- @fromListWithId (<>)@ call at every fold site.
+singletonId :: IdKey id => id -> v -> IdMap id v
+singletonId k v = IdMap (IntMap.singleton (idKeyInt k) v)
+
+-- | Pointwise union: two maps combine key-by-key via @v@'s own 'Semigroup'
+-- (AUDIT-40, mirroring 'Data.IntMap.Strict.unionWith' @(<>)@) — never a
+-- left-biased 'IntMap.union', which would silently drop one side's value
+-- on every shared key instead of combining them.
+instance Semigroup v => Semigroup (IdMap id v) where
+  IdMap a <> IdMap b = IdMap (IntMap.unionWith (<>) a b)
+
+instance Semigroup v => Monoid (IdMap id v) where
+  mempty = emptyIdMap
+
 insertId :: IdKey id => id -> v -> IdMap id v -> IdMap id v
 insertId k v (IdMap m) = IdMap (IntMap.insert (idKeyInt k) v m)
 
@@ -215,3 +241,34 @@ memberIdSet k (IdSet s) = IntSet.member (idKeyInt k) s
 
 fromListIdSet :: IdKey id => [id] -> IdSet id
 fromListIdSet ks = IdSet (IntSet.fromList (map idKeyInt ks))
+
+-- | A zero-dependency pointwise map for composite, 'Ord'-only keys that
+-- aren't a single 'IdKey' (e.g. @(YearMonth, CategoryId)@) — AUDIT-40,
+-- vetoed "monoidal-containers" under the Rent Test. Plain
+-- 'Data.Map.Strict.Map' already composes this way under
+-- @'Map.unionWith' (<>)@\/@'Map.fromListWith' (<>)@; wrapping it in a
+-- 'Semigroup'\/'Monoid' instance lets a per-key accumulator be built as
+-- a plain @foldMap@ instead of repeating @fromListWith (<>)@ at every
+-- call site.
+newtype MonoidalMap k v = MonoidalMap (Map.Map k v)
+  deriving stock (Eq, Show)
+
+instance (Ord k, Semigroup v) => Semigroup (MonoidalMap k v) where
+  MonoidalMap a <> MonoidalMap b = MonoidalMap (Map.unionWith (<>) a b)
+
+instance (Ord k, Semigroup v) => Monoid (MonoidalMap k v) where
+  mempty = MonoidalMap Map.empty
+
+singletonMM :: k -> v -> MonoidalMap k v
+singletonMM k v = MonoidalMap (Map.singleton k v)
+
+lookupMM :: Ord k => k -> MonoidalMap k v -> Maybe v
+lookupMM k (MonoidalMap m) = Map.lookup k m
+
+findWithDefaultMM :: Ord k => v -> k -> MonoidalMap k v -> v
+findWithDefaultMM def k (MonoidalMap m) = Map.findWithDefault def k m
+
+-- | @O(n log n)@ construction, combining same-key values via @v@'s own
+-- 'Semigroup' (mirrors 'fromListWithId' @(<>)@).
+fromListMM :: (Ord k, Semigroup v) => [(k, v)] -> MonoidalMap k v
+fromListMM = foldMap (uncurry singletonMM)

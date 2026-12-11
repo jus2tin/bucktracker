@@ -36,6 +36,7 @@ module Domain.Projection
   , ForecastEvent
   , ForecastEventDraft (..)
   , mkForecastEvent
+  , ForecastEventFields (..)
   , unsafeReconstructForecastEvent
   , ForecastRuleOverride (..)
   , AccountGrowthRate
@@ -270,20 +271,25 @@ validateAction acc mCounterpart action = case action of
 
 -- | Rebuilds a 'ForecastEvent' from data that's already valid — a row
 -- read back from storage. See 'Domain.Account.unsafeReconstructAccount'
--- for why this exists instead of exporting the raw constructor.
-unsafeReconstructForecastEvent
-  :: ForecastEventId
-  -> ScenarioId
-  -> NonEmptyName
-  -> AccountId
-  -> ForecastAction
-  -> PositiveCents
-  -> ForecastCadence
-  -> Day
-  -> Maybe Day
-  -> DayOfMonth
-  -> ForecastEvent
-unsafeReconstructForecastEvent = ForecastEvent
+-- for why this exists instead of exporting the raw constructor. Named
+-- (AUDIT-40), not positional: with 10 fields, a positional call is
+-- especially easy to transpose (e.g. 'startDate'\/'endDate', both 'Day').
+data ForecastEventFields = ForecastEventFields
+  { id          :: ForecastEventId
+  , scenarioId  :: ScenarioId
+  , name        :: NonEmptyName
+  , accountId   :: AccountId
+  , action      :: ForecastAction
+  , amount      :: PositiveCents
+  , cadence     :: ForecastCadence
+  , startDate   :: Day
+  , endDate     :: Maybe Day
+  , expectedDay :: DayOfMonth
+  } deriving stock (Eq, Show)
+
+unsafeReconstructForecastEvent :: ForecastEventFields -> ForecastEvent
+unsafeReconstructForecastEvent f =
+  ForecastEvent f.id f.scenarioId f.name f.accountId f.action f.amount f.cadence f.startDate f.endDate f.expectedDay
 
 -- | A scenario-local tweak to one Track E 'RecurringRule', without ever
 -- touching the real rule row itself.

@@ -8,12 +8,25 @@
 -- at runtime.
 module Api.Error
   ( domainErrorText
+  , appErrorText
   ) where
 
 import Data.Text (Text)
 import qualified Data.Text as Text
 
+import Api.Monad (AppError (..))
 import Domain.Error (DomainError (..))
+
+-- | Renders any 'AppError' for display (AUDIT-40): an 'ErrForm'
+-- message is already user-facing text, an 'ErrDomain' one defers to
+-- 'domainErrorText'. The one place every page-agnostic error reaches
+-- the user; a page-specific wording override (e.g.
+-- 'Api.Transactions.reconciledErrorText') pattern-matches the
+-- underlying 'AppError' itself first and falls through to this only
+-- otherwise.
+appErrorText :: AppError -> Text
+appErrorText (ErrForm msg) = msg
+appErrorText (ErrDomain err) = domainErrorText err
 
 -- | See the module header.
 domainErrorText :: DomainError -> Text

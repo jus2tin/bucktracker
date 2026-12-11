@@ -27,10 +27,11 @@ import Data.Either (fromRight)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Text as Text
 import Data.Time (Day, UTCTime (UTCTime), fromGregorian, gregorianMonthLength)
-import Domain.Account (Account, StripAccumulator (..), mkAccount, unsafeReconstructAccount)
+import Domain.Account (Account, AccountFields (..), StripAccumulator (..), mkAccount, unsafeReconstructAccount)
 import Domain.Budget (Assignment (..), CategoryMonth (..))
 import Domain.Calendar (Months (..))
-import Domain.Category (Category, mkCategory, unsafeReconstructCategory)
+import Domain.Category (Category, CategoryFields (..), mkCategory, unsafeReconstructCategory)
+import Domain.Id (IdMap, MonoidalMap, fromListId, fromListMM)
 import Domain.Import.Rules (PayeeMatchMode (..))
 import Domain.Percentage (BasisPoints, mkRawBasisPoints)
 import Domain.Report (SignSplit (..))
@@ -48,6 +49,7 @@ import Domain.Settings
 import Domain.Transaction
   ( Categorization (..)
   , Transaction
+  , TransactionFields (..)
   , TransactionLine (..)
   , mkInflowTransaction
   , mkSpendingTransaction
@@ -70,7 +72,17 @@ import Test.QuickCheck
 -- are hidden, so this goes through 'unsafeReconstructTransaction'
 -- rather than record-update syntax).
 renumberTx :: TransactionId -> Transaction -> Transaction
-renumberTx tid tx = unsafeReconstructTransaction tid tx.accountId tx.date tx.payee tx.status tx.categorization tx.importHash
+renumberTx tid tx =
+  unsafeReconstructTransaction
+    TransactionFields
+      { id = tid
+      , accountId = tx.accountId
+      , date = tx.date
+      , payee = tx.payee
+      , status = tx.status
+      , categorization = tx.categorization
+      , importHash = tx.importHash
+      }
 
 genCents :: Gen Cents
 genCents =
@@ -121,6 +133,19 @@ genPositiveCents = do
 
 instance Arbitrary PositiveCents where
   arbitrary = genPositiveCents
+
+-- | AUDIT-40: 'quickcheck-classes-base''s 'semigroupLaws'\/'monoidLaws'
+-- need an ambient 'Arbitrary' for whichever concrete 'IdMap'\/
+-- 'MonoidalMap' instantiation 'Domain.IdSpec' exercises — built via
+-- 'fromListId'\/'fromListMM' from an arbitrary association list (a
+-- shorter list than 'AccountId''s own @(1, 20)@ generation range
+-- regularly produces duplicate keys, exactly what exercises the
+-- 'Semigroup' merge instead of every key always being distinct).
+instance Arbitrary v => Arbitrary (IdMap AccountId v) where
+  arbitrary = fromListId <$> arbitrary
+
+instance (Semigroup v, Arbitrary v) => Arbitrary (MonoidalMap (YearMonth, CategoryId) v) where
+  arbitrary = fromListMM <$> arbitrary
 
 instance Arbitrary AccountType where
   arbitrary = elements [minBound .. maxBound]
@@ -236,13 +261,15 @@ instance Arbitrary Categorization where
 instance Arbitrary Transaction where
   arbitrary =
     unsafeReconstructTransaction
-      <$> arbitrary
-      <*> arbitrary
-      <*> arbitrary
-      <*> pure "Payee"
-      <*> arbitrary
-      <*> arbitrary
-      <*> pure Nothing
+      <$> ( TransactionFields
+              <$> arbitrary
+              <*> arbitrary
+              <*> arbitrary
+              <*> pure "Payee"
+              <*> arbitrary
+              <*> arbitrary
+              <*> pure Nothing
+          )
 
 instance Arbitrary CategoryMonth where
   arbitrary = CategoryMonth <$> arbitrary <*> arbitrary <*> arbitrary <*> arbitrary <*> arbitrary
@@ -270,13 +297,34 @@ genCategory n gid =
 -- so it's a fixed, arbitrary instant rather than another generator.
 genArchivedAccount :: Int -> AccountType -> Gen Account
 genArchivedAccount n ty =
-  pure (unsafeReconstructAccount (AccountId (fromIntegral n)) (Text.pack ("Archived Account " ++ show n)) ty
-          (Just fixedArchivedAt) Nothing Nothing Nothing)
+  pure
+    ( unsafeReconstructAccount
+        AccountFields
+          { id = AccountId (fromIntegral n)
+          , name = Text.pack ("Archived Account " ++ show n)
+          , accountType = ty
+          , archivedAt = Just fixedArchivedAt
+          , iban = Nothing
+          , lastReconciledAt = Nothing
+          , paymentCategoryId = Nothing
+          }
+    )
 
 -- | An archived 'Category' (AUDIT-33) — see 'genArchivedAccount'.
 genArchivedCategory :: Int -> CategoryGroupId -> Gen Category
 genArchivedCategory n gid =
-  pure (unsafeReconstructCategory (CategoryId (fromIntegral n)) gid (Text.pack ("Archived Category " ++ show n)) (Just fixedArchivedAt) n Nothing Nothing)
+  pure
+    ( unsafeReconstructCategory
+        CategoryFields
+          { id = CategoryId (fromIntegral n)
+          , groupId = gid
+          , name = Text.pack ("Archived Category " ++ show n)
+          , archivedAt = Just fixedArchivedAt
+          , sortOrder = n
+          , overspendOverride = Nothing
+          , surplusOverride = Nothing
+          }
+    )
 
 fixedArchivedAt :: UTCTime
 fixedArchivedAt = UTCTime (fromGregorian 2026 1 1) 0

@@ -9,7 +9,7 @@ import qualified Data.Text as Text
 import Data.Time (UTCTime (UTCTime), fromGregorian, toGregorian)
 import Domain.Account (mkAccount)
 import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..))
-import Domain.Category (Category, mkCategory, unsafeReconstructCategory)
+import Domain.Category (Category, CategoryFields (..), mkCategory, unsafeReconstructCategory)
 import Domain.Error (DomainError (..))
 import Domain.Gen (genYearMonth)
 import Domain.Recurring
@@ -40,8 +40,19 @@ genCadenceAnchor =
 testRule
   :: RecurringRuleId -> Text -> Text -> CategoryId -> Cents -> RecurringCadence -> Int -> Maybe Int -> Bool
   -> Maybe UTCTime -> RecurringRule
-testRule rid name payee cid amt cadence day mAnchor =
-  unsafeReconstructRecurringRule rid name payee cid (toPositiveCents amt) (toSchedule cadence mAnchor) (toDayOfMonth day)
+testRule rid name payee cid amt cadence day mAnchor isFixed archivedAt =
+  unsafeReconstructRecurringRule
+    RecurringRuleFields
+      { id = rid
+      , name = name
+      , payeeMatch = payee
+      , categoryId = cid
+      , amount = toPositiveCents amt
+      , schedule = toSchedule cadence mAnchor
+      , expectedDay = toDayOfMonth day
+      , isFixedObligation = isFixed
+      , archivedAt = archivedAt
+      }
   where
     toPositiveCents c = fromRight (toPositiveCents (cents 1)) (mkPositiveCents c)
     toDayOfMonth d = fromRight (toDayOfMonth 1) (mkDayOfMonth d)
@@ -76,8 +87,17 @@ genAnyActiveFixedRule = do
 archivedCopy :: RecurringRule -> RecurringRule
 archivedCopy r =
   unsafeReconstructRecurringRule
-    r.id r.name r.payeeMatch r.categoryId r.amount r.schedule
-    r.expectedDay r.isFixedObligation (Just someUtcTime)
+    RecurringRuleFields
+      { id = r.id
+      , name = r.name
+      , payeeMatch = r.payeeMatch
+      , categoryId = r.categoryId
+      , amount = r.amount
+      , schedule = r.schedule
+      , expectedDay = r.expectedDay
+      , isFixedObligation = r.isFixedObligation
+      , archivedAt = Just someUtcTime
+      }
 
 someUtcTime :: UTCTime
 someUtcTime = UTCTime (fromGregorian 2026 1 1) 0
@@ -362,4 +382,14 @@ spec = do
 -- 'Domain.Category.unsafeReconstructCategory' the same way 'archivedCopy'
 -- does for 'RecurringRule'.
 archivedCat :: Category -> Category
-archivedCat cat = unsafeReconstructCategory cat.id cat.groupId cat.name (Just someUtcTime) cat.sortOrder cat.overspendOverride cat.surplusOverride
+archivedCat cat =
+  unsafeReconstructCategory
+    CategoryFields
+      { id = cat.id
+      , groupId = cat.groupId
+      , name = cat.name
+      , archivedAt = Just someUtcTime
+      , sortOrder = cat.sortOrder
+      , overspendOverride = cat.overspendOverride
+      , surplusOverride = cat.surplusOverride
+      }

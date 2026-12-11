@@ -7,6 +7,7 @@
 module Domain.Account
   ( Account
   , mkAccount
+  , AccountFields (..)
   , unsafeReconstructAccount
   , isOnBudget
   , isArchived
@@ -117,8 +118,22 @@ mkAccount aid name ty rawIban =
 -- into an 'Account' without re-running validation on every read; it is
 -- not a second smart constructor, and any other caller is responsible
 -- for the invariant itself.
-unsafeReconstructAccount :: AccountId -> Text -> AccountType -> Maybe UTCTime -> Maybe Iban -> Maybe UTCTime -> Maybe CategoryId -> Account
-unsafeReconstructAccount = Account
+-- Named (AUDIT-40), not positional: 'Account' carries two adjacent
+-- 'Maybe' 'UTCTime' fields ('archivedAt' and 'lastReconciledAt') that a
+-- positional call could silently transpose.
+data AccountFields = AccountFields
+  { id                :: AccountId
+  , name              :: Text
+  , accountType       :: AccountType
+  , archivedAt        :: Maybe UTCTime
+  , iban              :: Maybe Iban
+  , lastReconciledAt  :: Maybe UTCTime
+  , paymentCategoryId :: Maybe CategoryId
+  } deriving stock (Eq, Show)
+
+unsafeReconstructAccount :: AccountFields -> Account
+unsafeReconstructAccount f =
+  Account f.id f.name f.accountType f.archivedAt f.iban f.lastReconciledAt f.paymentCategoryId
 
 -- | Uppercase, alphanumeric-only, every whitespace character stripped
 -- (so "NL91 ABNA 0417 164300", copy-pasted with its usual grouping

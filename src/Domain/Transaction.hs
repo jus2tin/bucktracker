@@ -13,6 +13,7 @@ module Domain.Transaction
   , mkInflowTransaction
   , mkSpendingTransaction
   , mkTransferPair
+  , TransactionFields (..)
   , unsafeReconstructTransaction
   ) where
 
@@ -180,14 +181,18 @@ mkTransferPair tid (fromTxId, fromAcc) (toTxId, toAcc) day status amount
 
 -- | Rebuilds a 'Transaction' from data that's already valid — a row
 -- read back from storage. See 'Domain.Account.unsafeReconstructAccount'
--- for why this exists instead of exporting the raw constructor.
-unsafeReconstructTransaction
-  :: TransactionId
-  -> AccountId
-  -> Day
-  -> Text
-  -> TransactionStatus
-  -> Categorization
-  -> Maybe ImportHash
-  -> Transaction
-unsafeReconstructTransaction = Transaction
+-- for why this exists instead of exporting the raw constructor. Named
+-- (AUDIT-40), not positional.
+data TransactionFields = TransactionFields
+  { id             :: TransactionId
+  , accountId      :: AccountId
+  , date           :: Day
+  , payee          :: Text
+  , status         :: TransactionStatus
+  , categorization :: Categorization
+  , importHash     :: Maybe ImportHash
+  } deriving stock (Eq, Show)
+
+unsafeReconstructTransaction :: TransactionFields -> Transaction
+unsafeReconstructTransaction f =
+  Transaction f.id f.accountId f.date f.payee f.status f.categorization f.importHash
