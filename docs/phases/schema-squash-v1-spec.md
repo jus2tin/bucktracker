@@ -1,6 +1,6 @@
 # Engineering Specification — Canonical Squashed SQLite Schema v1 (`migrations/0001_initial.sql`)
 
-- **Date:** 2026-12-02 (Updated 2026-12-08: aligned `user_settings` DDL & added §4.1 active-constraint verification)
+- **Date:** 2026-12-02 (Updated 2026-12-11: aligned 1:1 with shipped `0001..0012` & `Domain.Codec.TextEnum` post-Wave 4)
 - **Author:** Carbon / Gemini (Architect), for Justin (Product Owner) & Claude (Developer)
 - **Execution Gate:** Execute **after** Track UX, Track F (`/forecast`), Track G (`payee_rules` & search), and Settings/Goals (`user_settings`, `category_goals`) land — **immediately before Justin imports his real personal bank ledger** (while user count is zero and dev databases can be wiped cleanly, or migrated losslessly via `--export-archive` / `--import-archive`).
 - **Parent Audit:** [`../reviews/2026-12-02-deep-maintenance-and-vision-audit.md`](../reviews/2026-12-02-deep-maintenance-and-vision-audit.md) §3
@@ -67,17 +67,18 @@ CREATE TABLE category_groups (
 ) STRICT;
 
 CREATE TABLE categories (
-    id               INTEGER PRIMARY KEY,
-    group_id         INTEGER NOT NULL REFERENCES category_groups (id) ON DELETE RESTRICT,
-    name             TEXT    NOT NULL CHECK (length(trim(name, char(9, 10, 13, 32))) > 0 AND length(name) <= 80),
-    sort_order       INTEGER NOT NULL DEFAULT 0,
-    overspend_policy TEXT             CHECK (overspend_policy IS NULL OR overspend_policy IN ('strict_rta', 'carry_debt')),
-    surplus_policy   TEXT             CHECK (surplus_policy IS NULL OR surplus_policy IN ('keep', 'sweep_rta', 'cap')),
-    surplus_cap      INTEGER          CHECK (
-        (surplus_policy = 'cap' AND surplus_cap IS NOT NULL AND surplus_cap >= 0)
-        OR (COALESCE(surplus_policy, '') != 'cap' AND surplus_cap IS NULL)
-    ),
-    archived_at      TEXT
+    id                INTEGER PRIMARY KEY,
+    group_id          INTEGER NOT NULL REFERENCES category_groups (id) ON DELETE RESTRICT,
+    name              TEXT    NOT NULL CHECK (length(trim(name, char(9, 10, 13, 32))) > 0 AND length(name) <= 80),
+    sort_order        INTEGER NOT NULL DEFAULT 0,
+    overspend_policy  TEXT             CHECK (overspend_policy IS NULL OR overspend_policy IN ('strict_rta_reset', 'carry_category_debt')),
+    surplus_policy    TEXT             CHECK (surplus_policy IS NULL OR surplus_policy IN ('keep_in_category', 'sweep_to_rta', 'cap_carry_at')),
+    surplus_cap_cents INTEGER,
+    archived_at       TEXT,
+    CHECK (
+        (surplus_policy = 'cap_carry_at' AND surplus_cap_cents IS NOT NULL AND surplus_cap_cents >= 0)
+        OR (COALESCE(surplus_policy, '') != 'cap_carry_at' AND surplus_cap_cents IS NULL)
+    )
 ) STRICT;
 
 CREATE INDEX idx_categories_group_sort ON categories (group_id, sort_order, id);
@@ -128,16 +129,15 @@ CREATE TABLE transactions (
     account_id             INTEGER NOT NULL REFERENCES accounts (id) ON DELETE RESTRICT,
     date                   TEXT    NOT NULL CHECK (length(date) = 10),
     payee                  TEXT    NOT NULL CHECK (length(payee) <= 160),
-    memo                   TEXT    NOT NULL DEFAULT '' CHECK (length(memo) <= 280),
     status                 TEXT    NOT NULL CHECK (status IN ('uncleared', 'cleared', 'reconciled')),
-    kind                   TEXT    NOT NULL CHECK (kind IN ('categorized', 'inflow', 'transfer', 'valuation')),
+    kind                   TEXT    NOT NULL CHECK (kind IN ('categorized', 'inflow', 'transfer')),
     amount                 INTEGER,
     transfer_id            INTEGER          REFERENCES transfers (id) ON DELETE CASCADE,
     counterpart_account_id INTEGER          REFERENCES accounts (id) ON DELETE RESTRICT,
     import_hash            TEXT,
     CHECK (
         (kind = 'categorized' AND amount IS NULL AND transfer_id IS NULL AND counterpart_account_id IS NULL)
-        OR (kind IN ('inflow', 'valuation') AND amount IS NOT NULL AND transfer_id IS NULL AND counterpart_account_id IS NULL)
+        OR (kind = 'inflow' AND amount IS NOT NULL AND transfer_id IS NULL AND counterpart_account_id IS NULL)
         OR (kind = 'transfer' AND amount IS NOT NULL AND amount != 0
             AND transfer_id IS NOT NULL AND counterpart_account_id IS NOT NULL
             AND counterpart_account_id != account_id)
@@ -155,13 +155,12 @@ CREATE TABLE transaction_lines (
     id             INTEGER PRIMARY KEY,
     transaction_id INTEGER NOT NULL REFERENCES transactions (id) ON DELETE CASCADE,
     category_id    INTEGER NOT NULL REFERENCES categories (id) ON DELETE RESTRICT,
-    amount         INTEGER NOT NULL,
-    memo           TEXT    NOT NULL DEFAULT '' CHECK (length(memo) <= 160)
+    amount         INTEGER NOT NULL
 ) STRICT;
 
 -- Covering index resolves batched `fetchLinesGrouped` purely from the index B-tree:
 CREATE INDEX idx_transaction_lines_tx_covering
-    ON transaction_lines (transaction_id, id, category_id, amount, memo);
+    ON transaction_lines (transaction_id, id, category_id, amount);
 CREATE INDEX idx_transaction_lines_category_id ON transaction_lines (category_id);
 
 -- -----------------------------------------------------------------------------
@@ -222,7 +221,7 @@ CREATE TABLE forecast_events (
     amount                 INTEGER NOT NULL CHECK (amount > 0),
     cadence                TEXT    NOT NULL CHECK (cadence IN ('once', 'monthly', 'quarterly', 'annual')),
     start_date             TEXT    NOT NULL CHECK (length(start_date) = 10),
-    end_date               TEXT             CHECK (end_date IS NULL OR length(end_date) = 10),
+    end_date               TEXT             CHECK (end_date IS NULL OR (length(end_date) = 10 AND end_date >= start_date)),
     expected_day           INTEGER NOT NULL CHECK (expected_day BETWEEN 1 AND 31),
     CHECK (
         (kind = 'inflow'   AND category_id IS NULL     AND counterpart_account_id IS NULL)
@@ -241,7 +240,11 @@ CREATE TABLE forecast_rule_overrides (
     recurring_rule_id INTEGER NOT NULL REFERENCES recurring_rules (id) ON DELETE CASCADE,
     is_paused         INTEGER NOT NULL DEFAULT 0 CHECK (is_paused IN (0, 1)),
     override_amount   INTEGER          CHECK (override_amount IS NULL OR override_amount > 0),
-    PRIMARY KEY (scenario_id, recurring_rule_id)
+    PRIMARY KEY (scenario_id, recurring_rule_id),
+    CHECK (
+        (is_paused = 1 AND override_amount IS NULL)
+        OR (is_paused = 0 AND override_amount IS NOT NULL AND override_amount > 0)
+    )
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX idx_forecast_overrides_rule_id ON forecast_rule_overrides (recurring_rule_id);
@@ -265,7 +268,6 @@ CREATE TABLE payee_rules (
     action_kind        TEXT    NOT NULL CHECK (action_kind IN ('category', 'inflow', 'transfer')),
     target_category_id INTEGER          REFERENCES categories (id) ON DELETE RESTRICT,
     target_account_id  INTEGER          REFERENCES accounts (id) ON DELETE RESTRICT,
-    rename_payee_to    TEXT             CHECK (rename_payee_to IS NULL OR length(rename_payee_to) <= 160),
     priority           INTEGER NOT NULL DEFAULT 100,
     archived_at        TEXT,
     CHECK (
@@ -278,30 +280,9 @@ CREATE TABLE payee_rules (
 CREATE INDEX idx_payee_rules_active_priority ON payee_rules (archived_at, priority, id);
 CREATE INDEX idx_payee_rules_category_id     ON payee_rules (target_category_id) WHERE target_category_id IS NOT NULL;
 CREATE INDEX idx_payee_rules_account_id      ON payee_rules (target_account_id)  WHERE target_account_id IS NOT NULL;
-
--- -----------------------------------------------------------------------------
--- 9. Plugin API Tokens & Outbound Webhooks (Plugin API Track)
--- -----------------------------------------------------------------------------
-CREATE TABLE api_tokens (
-    id           INTEGER PRIMARY KEY,
-    name         TEXT    NOT NULL CHECK (length(trim(name, char(9, 10, 13, 32))) > 0 AND length(name) <= 80),
-    token_sha256 TEXT    NOT NULL UNIQUE CHECK (length(token_sha256) = 64),
-    scopes       TEXT    NOT NULL, -- space-delimited subset of: read:ledger write:transactions write:import write:budget
-    created_at   TEXT    NOT NULL,
-    last_used_at TEXT,
-    revoked_at   TEXT
-) STRICT;
-
-CREATE TABLE webhooks (
-    id          INTEGER PRIMARY KEY,
-    name        TEXT    NOT NULL CHECK (length(trim(name, char(9, 10, 13, 32))) > 0 AND length(name) <= 80),
-    target_url  TEXT    NOT NULL CHECK (length(target_url) <= 500),
-    secret_hex  TEXT    NOT NULL CHECK (length(secret_hex) = 64),
-    event_types TEXT    NOT NULL,
-    is_enabled  INTEGER NOT NULL DEFAULT 1 CHECK (is_enabled IN (0, 1)),
-    created_at  TEXT    NOT NULL
-) STRICT;
 ```
+
+*(Note: `api_tokens` and `webhooks` are deliberately deferred to Track 9's `migrations/0002_api_tokens_and_webhooks.sql` so `0001_initial.sql` contains zero dead/unused tables.)*
 
 ---
 
@@ -314,7 +295,8 @@ CREATE TABLE webhooks (
        applied_at TEXT NOT NULL
    ) STRICT, WITHOUT ROWID;
    ```
-   Also add a startup guard: if `schema_migrations` contains legacy pre-squash filenames (`0002_import_index_and_constraints.sql`..`0006_*`), fail startup with an actionable message instructing the developer either to delete the scratch `.db` (`--reset-dev-db` in dev) or export/import via `--export-archive`!
+   Also add a startup guard: if `schema_migrations` contains legacy pre-squash filenames (`0002_import_index_and_constraints.sql`..`0012_credit_card_accounts.sql`), fail startup with an actionable message instructing the operator either to export/import via `--export-archive` / `--import-archive` or reset a scratch dev DB (`--reset-db --yes-i-am-sure`).
+   *(Keep `applyMigration`'s `REQUIRES-FOREIGN-KEYS-OFF` `finally` logic intact for future post-v1 table rebuild migrations, tested via a synthetic temp-dir migration in `test/Db/MigrationsSpec.hs`!)*
 2. **`src/Db/Assignment.hs` (`setAssignment` upsert conflict target):**
    Update `ON CONFLICT (category_id, year, month) DO UPDATE SET amount = excluded.amount` to match the clustered `WITHOUT ROWID` primary key order:
    ```sql
@@ -327,8 +309,11 @@ CREATE TABLE webhooks (
 4. **`src/Db/Pool.hs` (`openConfigured` & `closePool`):**
    - Add `execute_ conn "PRAGMA cache_size = -16000"` (`16 MiB` page cache per connection) inside `openConfigured`.
    - Add `execute_ conn "PRAGMA optimize"` before `PRAGMA wal_checkpoint(TRUNCATE)` in `closePool` so SQLite maintains accurate `sqlite_stat1` index selectivity histograms.
-5. **CLI Dev Convenience (`app/Main.hs`):**
+5. **CLI Dev Convenience (`src/Cli.hs`, `app/Main.hs`):**
    - Add explicit `bucktracker-exe --reset-db --yes-i-am-sure` (creates a verified backup in `backups/pre-reset-*.db` first if the file exists, removes `.db` / `.db-wal` / `.db-shm`, and runs `--init-db`).
+6. **Test Alignment Notes:**
+   - `test/Db/ForecastSpec.hs` (`corruptForecastRowSpec`, `AUDIT-36`): Because the squashed `forecast_rule_overrides` now enforces `(is_paused = 1 AND override_amount IS NULL) OR (is_paused = 0 AND override_amount IS NOT NULL AND override_amount > 0)` natively at the SQLite layer, test `CorruptForecastRow` via a throwaway un-`CHECK`-ed table (mirroring `Db.TransactionSpec.corruptRowSpec`), while adding a negative `INSERT` probe in `test/Db/MigrationsSpec.hs` proving SQLite now rejects `(is_paused = 0, override_amount = NULL)` directly!
+   - `test/Db/PoolSpec.hs` & `test/Db/MigrationsSpec.hs`: Where tests previously referenced `0002`..`0012` from `migrations/` to test pending upgrades or `REQUIRES-FOREIGN-KEYS-OFF`, use synthetic temp-directory migration fixtures (`withSystemTempDirectory`) so `migrations/` stays strictly `[0001_initial.sql]`.
 
 ---
 
