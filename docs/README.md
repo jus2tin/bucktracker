@@ -52,8 +52,7 @@ Bucktracker is built through a structured three-role collaboration loop:
 
 | Order | Spec | Scope Summary |
 |---:|---|---|
-| **8d (Next Up)** | [`phases/hardening-wave-4-audit-36-40-spec.md`](phases/hardening-wave-4-audit-36-40-spec.md) | **Hardening Wave 4 (`AUDIT-36`–`39` ✅, `AUDIT-40` final PR next):** named `*Fields` reconstruction, `Domain.Archive` split, zero-dep `Monoid (IdMap id v)`/`MonoidalMap`/`Validation`, and structured `AppError` in `ActionM` before Track 8. |
-| **9** | [`phases/schema-squash-v1-spec.md`](phases/schema-squash-v1-spec.md) | Canonical Squashed SQLite v1 Schema (`migrations/0001_initial.sql`: `STRICT`, `WITHOUT ROWID`, native `CHECK`s — executed right before importing real personal ledger). |
+| **9 (Next Up)** | [`phases/schema-squash-v1-spec.md`](phases/schema-squash-v1-spec.md) | Canonical Squashed SQLite v1 Schema (`migrations/0001_initial.sql`: `STRICT`, `WITHOUT ROWID`, native `CHECK`s — executed right before importing real personal ledger). |
 | **10** | [`phases/track-api-json-plugins-spec.md`](phases/track-api-json-plugins-spec.md) | Content-Negotiated `HTML`+`JSON` (`PageResponse a` + `422` `UVerb` over `AppError`), `/api/v1/*` + OpenAPI 3.1, scoped `bt_pat_` tokens, HMAC webhooks & `bucktracker-exe --mcp`. |
 | **11** | [`phases/storage-decoupling-level2-spec.md`](phases/storage-decoupling-level2-spec.md) | `Store.Ledger.LedgerStore` Handle pattern isolating SQLite cleanly ahead of PostgreSQL. |
 | **12** | [`phases/track-h-e2e-a11y-ops-spec.md`](phases/track-h-e2e-a11y-ops-spec.md) | Track H Playwright E2E, a11y/focus polish, zero-PII JSON `Logger`, `SIGTERM`/`/healthz` & Docker + Caddy Stage 1. |
@@ -74,6 +73,7 @@ Bucktracker is built through a structured three-role collaboration loop:
 - [`phases/track-g-daily-driver-polish-spec.md`](phases/track-g-daily-driver-polish-spec.md) — Track G Search, `payee_rules`, Quick-Budget & EU CSV/Export (`✅`)
 - [`phases/track-settings-and-budget-algebra-spec.md`](phases/track-settings-and-budget-algebra-spec.md) — Track 6 User Settings, Rollover Algebra, Goals & Credit-Card Envelopes (`✅`)
 - [`phases/gdpr-portable-bundle-spec.md`](phases/gdpr-portable-bundle-spec.md) — Track 7 Lossless Portable Ledger Archive, Web Portability & GDPR Erasure (`T7-1` + `T7-2` `✅`)
+- [`phases/hardening-wave-4-audit-36-40-spec.md`](phases/hardening-wave-4-audit-36-40-spec.md) — Hardening Wave 4 (`AUDIT-36`–`AUDIT-40` `✅`)
 
 ---
 
@@ -109,3 +109,4 @@ Bucktracker is built through a structured three-role collaboration loop:
 - [`handoffs/2026-12-09-audit-37-calendar-bounds-and-qc-laws.md`](handoffs/2026-12-09-audit-37-calendar-bounds-and-qc-laws.md) — Hardening Wave 4 `AUDIT-37` exit gate (`1,299` tests)
 - [`handoffs/2026-12-10-audit-38-codecs-pure-extractions-and-import-batch.md`](handoffs/2026-12-10-audit-38-codecs-pure-extractions-and-import-batch.md) — Hardening Wave 4 `AUDIT-38` exit gate (`1,350` tests)
 - [`handoffs/2026-12-10-audit-39-tx-unification-and-atomic-snapshots.md`](handoffs/2026-12-10-audit-39-tx-unification-and-atomic-snapshots.md) — Hardening Wave 4 `AUDIT-39` exit gate (`1,352` tests)
+- [`handoffs/2026-12-11-audit-40-and-wave4-complete.md`](handoffs/2026-12-11-audit-40-and-wave4-complete.md) — Hardening Wave 4 Complete (`AUDIT-36`–`40`, `1,371` tests)

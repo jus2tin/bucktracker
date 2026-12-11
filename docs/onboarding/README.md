@@ -1043,26 +1043,21 @@ you're most likely to bump into early. That's the whole goal.
   *"Fund Underfunded"* (`0011`, `GOAL-1`), `CreditCard` payment
   envelopes (`0012`) integrated directly inside `rolloverMonthsWith`,
   and Dutch *Spaarpotjes* parity (`1,175` passing tests).
-- **Track 7 (`T7-1` + `T7-2`) & `AUDIT-36` — Portable Archive, GDPR Erasure, Web Portability UI & `GHC2024`:**
-  pure `Domain.Archive` (`LedgerArchiveV1` smart-constructor codecs,
-  SHA-256 checksum, `validateAndVerifyArchive` with exact
-  `rolloverMonthsWithDeltas` conservation check), `Db.Archive`
-  (`exportLedgerArchive{,Conn}` / `restoreLedgerArchive{,Conn}`),
-  `Db.Maintenance` (`PRAGMA secure_delete = ON` + `VACUUM` +
-  `wal_checkpoint(TRUNCATE)`), CLI `--export-archive` / `--import-archive`
-  / `--erase-ledger`, web `/export/{archive.json,transactions.csv,budget.csv,snapshot.db}`,
-  `POST /export/restore-json` (`"RESTORE"`), `POST /settings/erase-ledger`
-  (`"ERASE"`), plus `AUDIT-36` (`MaintenanceMode` + `PRAGMA foreign_keys = ON`,
-  `GHC2024`, `RoleAnnotations`, dead-code/dep pruning; `1,228` passing tests).
+- **Track 7 (`T7-1` + `T7-2`) & Hardening Wave 4 (`AUDIT-36`–`AUDIT-40`):**
+  lossless `Domain.Archive.{Types,Codec,Verify}` (`LedgerArchiveV1`,
+  SHA-256 checksum, `validateAndVerifyArchive` over zero-dep `Validation`),
+  `Db.Archive`, `Db.Maintenance` (`PRAGMA secure_delete = ON` + `VACUUM`),
+  CLI & web `/export` portability + GDPR erase UI, `MaintenanceMode` +
+  `PRAGMA foreign_keys = ON`, `GHC2024` + `.hlint.yaml` sync, bounded
+  `YearMonth` shifts + `quickcheck-classes-base` law suite (`torsor`/
+  `envparse`/`transformers` pruned), `Domain.Codec` (`TextEnum` 0-arity CAF
+  + `AsPositiveId`), $O(N \log N)$ first-key-wins `resolveCommitBatch`,
+  `ReadTx`/`WriteTx` + 4-query bulk `Db.Forecast` + atomic `/budget` batches
+  + `HasAppEnv`, named `*Fields` reconstruction, pointwise `IdMap` /
+  `MonoidalMap`, and structured `AppError` in `ActionM` (`1,371` passing tests).
 
 **Planned next, in order:**
 
-- **Hardening Wave 4 (`AUDIT-37`–`AUDIT-40`):**
-  `AUDIT-37` (bounded `YearMonth` shifts + `quickcheck-classes-base` law suite) →
-  `AUDIT-38` (`Domain.Codec` `TextEnum` CAF + `AsPositiveId`, $O(N \log N)$ `resolveCommitBatch`, pure extractions) →
-  `AUDIT-39` (`ReadTx`/`WriteTx` + 1-snapshot unification + atomic `/budget` batches) →
-  `AUDIT-40` (named `*Fields` + `Domain.Archive` split + structured `AppError`). Spec:
-  [`hardening-wave-4-audit-36-40-spec.md`](../phases/hardening-wave-4-audit-36-40-spec.md).
 - **Track 8 — Canonical SQLite v1 Schema Squash (`0001_initial.sql`):**
   fold `0001..0012` into one `STRICT`, `WITHOUT ROWID`, native-`CHECK`
   schema ahead of real personal ledger import. Spec:
