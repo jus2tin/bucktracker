@@ -1056,12 +1056,21 @@ you're most likely to bump into early. That's the whole goal.
   + `HasAppEnv`, named `*Fields` reconstruction, pointwise `IdMap` /
   `MonoidalMap`, and structured `AppError` in `ActionM` (`1,371` passing tests).
 
+- **Track 8 — Canonical SQLite v1 Schema Squash (`migrations/0001_initial.sql`):**
+  folded `0001..0012` into one `STRICT` / `WITHOUT ROWID` / native-`CHECK`
+  baseline schema aligned 1:1 with `Domain.Codec.TextEnum`, added
+  `LegacyPreSquashDatabase` exact-filename guard (`T8-01`), `PRAGMA cache_size = -16000`
+  + `PRAGMA optimize`, `--reset-db --yes-i-am-sure`, and verified zero
+  `USE TEMP B-TREE` / covering-index plans (`1,407` passing tests; ready
+  for real personal ledger import).
+
 **Planned next, in order:**
 
-- **Track 8 — Canonical SQLite v1 Schema Squash (`0001_initial.sql`):**
-  fold `0001..0012` into one `STRICT`, `WITHOUT ROWID`, native-`CHECK`
-  schema ahead of real personal ledger import. Spec:
-  [`schema-squash-v1-spec.md`](../phases/schema-squash-v1-spec.md).
+- **Track 9 — Content-Negotiated JSON, `/api/v1` Plugin API & `--mcp`:**
+  `PageResponse a` (`HTML` + `JSON`, `422` `UVerb` over `AppError`),
+  scoped `bt_pat_` tokens, OpenAPI 3.1, HMAC webhooks, and
+  `bucktracker-exe --mcp`. Spec:
+  [`track-api-json-plugins-spec.md`](../phases/track-api-json-plugins-spec.md).
 - **Storage Decoupling Level 2 (`DECOUPLE-04`..`DECOUPLE-08` — Postgres
   & Multi-User Seam):** replace direct `Db.*` calls in `Api.*` with a
   request-scoped `Store.Ledger.LedgerStore` record-of-functions handle

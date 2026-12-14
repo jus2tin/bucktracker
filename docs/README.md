@@ -52,8 +52,7 @@ Bucktracker is built through a structured three-role collaboration loop:
 
 | Order | Spec | Scope Summary |
 |---:|---|---|
-| **9 (Next Up)** | [`phases/schema-squash-v1-spec.md`](phases/schema-squash-v1-spec.md) | Canonical Squashed SQLite v1 Schema (`migrations/0001_initial.sql`: `STRICT`, `WITHOUT ROWID`, native `CHECK`s — executed right before importing real personal ledger). |
-| **10** | [`phases/track-api-json-plugins-spec.md`](phases/track-api-json-plugins-spec.md) | Content-Negotiated `HTML`+`JSON` (`PageResponse a` + `422` `UVerb` over `AppError`), `/api/v1/*` + OpenAPI 3.1, scoped `bt_pat_` tokens, HMAC webhooks & `bucktracker-exe --mcp`. |
+| **10 (Next Up)** | [`phases/track-api-json-plugins-spec.md`](phases/track-api-json-plugins-spec.md) | Content-Negotiated `HTML`+`JSON` (`PageResponse a` + `422` `UVerb` over `AppError`), `/api/v1/*` + OpenAPI 3.1, scoped `bt_pat_` tokens, HMAC webhooks & `bucktracker-exe --mcp`. |
 | **11** | [`phases/storage-decoupling-level2-spec.md`](phases/storage-decoupling-level2-spec.md) | `Store.Ledger.LedgerStore` Handle pattern isolating SQLite cleanly ahead of PostgreSQL. |
 | **12** | [`phases/track-h-e2e-a11y-ops-spec.md`](phases/track-h-e2e-a11y-ops-spec.md) | Track H Playwright E2E, a11y/focus polish, zero-PII JSON `Logger`, `SIGTERM`/`/healthz` & Docker + Caddy Stage 1. |
 | **13** | [`phases/track-i-postgres-multiuser-saas-spec.md`](phases/track-i-postgres-multiuser-saas-spec.md) | Track I PostgreSQL (`hasql`), composite-FK tenant isolation, Google OIDC + Argon2id auth, quotas & Stage 3 SaaS Compose. |
@@ -74,6 +73,7 @@ Bucktracker is built through a structured three-role collaboration loop:
 - [`phases/track-settings-and-budget-algebra-spec.md`](phases/track-settings-and-budget-algebra-spec.md) — Track 6 User Settings, Rollover Algebra, Goals & Credit-Card Envelopes (`✅`)
 - [`phases/gdpr-portable-bundle-spec.md`](phases/gdpr-portable-bundle-spec.md) — Track 7 Lossless Portable Ledger Archive, Web Portability & GDPR Erasure (`T7-1` + `T7-2` `✅`)
 - [`phases/hardening-wave-4-audit-36-40-spec.md`](phases/hardening-wave-4-audit-36-40-spec.md) — Hardening Wave 4 (`AUDIT-36`–`AUDIT-40` `✅`)
+- [`phases/schema-squash-v1-spec.md`](phases/schema-squash-v1-spec.md) — Track 8 Canonical Squashed SQLite v1 Schema (`migrations/0001_initial.sql` `✅`)
 
 ---
 
@@ -90,6 +90,7 @@ Bucktracker is built through a structured three-role collaboration loop:
 - [`reviews/2026-12-08-track-7-step1-adversarial-review.md`](reviews/2026-12-08-track-7-step1-adversarial-review.md) — Track 7 Step `T7-1` adversarial review (`T71-01`..`03` ✅)
 - [`reviews/2026-12-09-whole-repo-architecture-and-algebra-audit.md`](reviews/2026-12-09-whole-repo-architecture-and-algebra-audit.md) — Whole-Repo Invariant, Algebra & Ecosystem Audit (`AUDIT-36`..`40`)
 - [`reviews/2026-12-09-track-7-step2-adversarial-review.md`](reviews/2026-12-09-track-7-step2-adversarial-review.md) — Track 7 Step `T7-2` adversarial review (`T72-01`..`02` ✅)
+- [`reviews/2026-12-11-track-8-schema-squash-adversarial-review.md`](reviews/2026-12-11-track-8-schema-squash-adversarial-review.md) — Track 8 schema squash adversarial review (`T8-01` ✅)
 
 ### Milestone Handoffs (`docs/handoffs/`, Template: [`TEMPLATE.md`](handoffs/TEMPLATE.md))
 - [`handoffs/2026-11-27-phase-02-track-a.md`](handoffs/2026-11-27-phase-02-track-a.md) — Track A exit gate
@@ -110,3 +111,4 @@ Bucktracker is built through a structured three-role collaboration loop:
 - [`handoffs/2026-12-10-audit-38-codecs-pure-extractions-and-import-batch.md`](handoffs/2026-12-10-audit-38-codecs-pure-extractions-and-import-batch.md) — Hardening Wave 4 `AUDIT-38` exit gate (`1,350` tests)
 - [`handoffs/2026-12-10-audit-39-tx-unification-and-atomic-snapshots.md`](handoffs/2026-12-10-audit-39-tx-unification-and-atomic-snapshots.md) — Hardening Wave 4 `AUDIT-39` exit gate (`1,352` tests)
 - [`handoffs/2026-12-11-audit-40-and-wave4-complete.md`](handoffs/2026-12-11-audit-40-and-wave4-complete.md) — Hardening Wave 4 Complete (`AUDIT-36`–`40`, `1,371` tests)
+- [`handoffs/2026-12-14-track-8-schema-squash-v1.md`](handoffs/2026-12-14-track-8-schema-squash-v1.md) — Track 8 Canonical SQLite v1 Schema Squash (`T8-01`, `1,407` tests)

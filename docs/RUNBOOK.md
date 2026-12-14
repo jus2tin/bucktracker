@@ -54,6 +54,17 @@ Uses SQLite's online backup API (`src/Db/Backup.hs`), staging in a UUID-named `<
 
   # Or write to a specific external/cloud-synced folder (e.g. OneDrive / USB)
   stack exec bucktracker-exe -- --backup "D:\Backups\bucktracker-2026-11-30.db"
+
+  # Lossless schema-independent JSON archive export & restore (Track 7)
+  stack exec bucktracker-exe -- --export-archive "D:\Backups\ledger.json"
+  stack exec bucktracker-exe -- --import-archive "D:\Backups\ledger.json" --into-empty
+  stack exec bucktracker-exe -- --import-archive "D:\Backups\ledger.json" --replace-with-backup
+
+  # Forensic GDPR erasure (PRAGMA secure_delete + VACUUM + WAL truncate)
+  stack exec bucktracker-exe -- --erase-ledger --confirm-erase
+
+  # Disposable dev DB reset (backs up to backups/pre-reset-*.db first if present)
+  stack exec bucktracker-exe -- --reset-db --yes-i-am-sure
   ```
 - **SQLite CLI alternative (on any SQLite ≥ 3.27):**
   ```powershell
