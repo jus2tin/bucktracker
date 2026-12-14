@@ -10,7 +10,11 @@ module Api.Settings
 import Control.Monad.Except (ExceptT, runExceptT)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans (lift)
+import Data.Maybe (mapMaybe)
+import Data.Set (Set)
+import qualified Data.Set as Set
 import Data.Text (Text)
+import qualified Data.Text as Text
 import GHC.Generics (Generic)
 import Lucid (Html, renderBS)
 import Network.HTTP.Types (hContentType)
@@ -20,15 +24,20 @@ import Web.FormUrlEncoded (FromForm)
 
 import Data.Bifunctor (first)
 
+import Api.Auth.Token (createApiToken)
 import Api.Error (appErrorText)
 import Api.Form (hoistEither, parseSurplusPolicyFields)
 import Api.Monad (AppError (..), AppM, ConnM, askAssetManifest, askCsrfToken, askDbConn, db, dbE, runConnMutation, withConnEnv)
 import Api.View.Common (pageOrFragmentWithStrip)
 import Api.View.Settings (settingsContent)
+import qualified Db.ApiToken as ApiToken
 import qualified Db.Maintenance as Maintenance
 import qualified Db.Settings as Db
 import qualified Db.Transaction as Db
+import Domain.ApiToken (TokenScope)
 import Domain.Account (buildAccountsStrip)
+import Domain.Codec (textEnumFromText)
+import Domain.Id (ApiTokenId)
 import Domain.Settings
   ( UserSettings (..)
   , accentPaletteFromText
@@ -43,6 +52,8 @@ type SettingsApi =
   "settings" :> Get '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "settings" :> ReqBody '[FormUrlEncoded] UpdateSettingsForm :> Post '[HTML] (Html ())
     :<|> "settings" :> "erase-ledger" :> ReqBody '[FormUrlEncoded] EraseLedgerForm :> Post '[HTML] (Html ())
+    :<|> "settings" :> "tokens" :> ReqBody '[FormUrlEncoded] CreateTokenForm :> Post '[HTML] (Html ())
+    :<|> "settings" :> "tokens" :> Capture "id" ApiTokenId :> "revoke" :> Post '[HTML] (Html ())
 
 -- | Field names must match 'Api.View.Settings.settingsContent''s own
 -- @name@ attributes. Every enum field stays plain 'Data.Text.Text'
@@ -75,15 +86,33 @@ newtype EraseLedgerForm = EraseLedgerForm
   deriving stock (Generic)
   deriving anyclass (FromForm)
 
+-- | @POST \/settings\/tokens@ (Track 9 Step API-2): @scopes@ collects
+-- every checked @\<input type="checkbox" name="scopes"\>@ value (an
+-- unchecked box simply submits nothing under that name) — plain
+-- 'Data.Text.Text' values, parsed by 'parseScopeSet' below, mirroring
+-- 'UpdateSettingsForm''s own "never a typed codec straight off
+-- 'Web.FormUrlEncoded.FromForm'" reasoning.
+data CreateTokenForm = CreateTokenForm
+  { tokenName :: Text
+  , scopes    :: [Text]
+  }
+  deriving stock (Generic)
+  deriving anyclass (FromForm)
+
 settingsServer :: ServerT SettingsApi AppM
-settingsServer = listSettingsHandler :<|> updateSettingsHandler :<|> eraseLedgerHandler
+settingsServer =
+  listSettingsHandler
+    :<|> updateSettingsHandler
+    :<|> eraseLedgerHandler
+    :<|> createTokenHandler
+    :<|> revokeTokenHandler
 
 -- | Exactly one pool checkout per request (Track B §1.4): 'renderFragment'
 -- folds its own two reads ('Db.Settings.getUserSettings',
 -- 'Db.Transaction.loadAccountsSnapshot') onto the single
 -- 'Db.Handle.DbConn' 'withConnEnv' borrows here.
 listSettingsHandler :: AppM (Html ())
-listSettingsHandler = withConnEnv (renderFragment Nothing Nothing Nothing)
+listSettingsHandler = withConnEnv (renderFragment Nothing Nothing Nothing Nothing)
 
 updateSettingsHandler :: Maybe Text -> UpdateSettingsForm -> AppM (Html ())
 updateSettingsHandler hx form = runConnMutation (renderOutcome hx) $ do
@@ -152,28 +181,74 @@ eraseLedgerHandler form = do
     eraseSteps :: ExceptT (Int, Html ()) AppM (Html ())
     eraseSteps
       | form.confirmPhrase /= "ERASE" = do
-          html <- lift (withConnEnv (renderFragment Nothing (Just "Type ERASE to confirm.") Nothing))
+          html <- lift (withConnEnv (renderFragment Nothing (Just "Type ERASE to confirm.") Nothing Nothing))
           throwError (400, html)
       | otherwise = lift $ withConnEnv $ do
           conn <- askDbConn
           liftIO (Maintenance.eraseAllLedgerDataConn conn)
-          renderFragment Nothing Nothing (Just "All ledger data has been erased.")
+          renderFragment Nothing Nothing (Just "All ledger data has been erased.") Nothing
+
+-- | Track 9 Step API-2's own @POST \/settings\/tokens@: creates a
+-- scoped token and shows its raw secret exactly once, directly in the
+-- re-rendered page (never via 'runConnMutation''s generic
+-- success\/error banner, which has no slot for a one-time secret).
+createTokenHandler :: CreateTokenForm -> AppM (Html ())
+createTokenHandler form = withConnEnv $ do
+  conn <- askDbConn
+  case validateTokenName form.tokenName of
+    Left err -> renderFragment Nothing (Just err) Nothing Nothing
+    Right name'
+      | Set.null scopeSet -> renderFragment Nothing (Just "Select at least one scope.") Nothing Nothing
+      | otherwise -> do
+          (raw, _tok) <- liftIO (createApiToken conn name' scopeSet)
+          renderFragment Nothing Nothing (Just "Token created.") (Just raw)
+      where
+        scopeSet = parseScopeSet form.scopes
+
+-- | Rejects a blank name or one over the @api_tokens.name@ column's
+-- own @CHECK (length(name) <= 80)@ (migration
+-- @0002_api_tokens_and_webhooks.sql@) — kept as plain 'Text' validation
+-- here (not a 'Domain.Error.DomainError') since a token's name is an
+-- Api-layer label with no further domain invariant of its own.
+validateTokenName :: Text -> Either Text Text
+validateTokenName raw
+  | Text.null stripped = Left "Token name is required."
+  | Text.length stripped > 80 = Left "Token name is too long (max 80 characters)."
+  | otherwise = Right stripped
+  where
+    stripped = Text.strip raw
+
+-- | Every checked scope checkbox that parses as a real
+-- 'Domain.ApiToken.TokenScope' — an unrecognized value (never possible
+-- from 'Api.View.Settings.tokensSection''s own fixed checkbox list,
+-- only from a hand-crafted request) is silently dropped rather than
+-- failing the whole submission, mirroring 'Domain.ApiToken.scopesFromText'.
+parseScopeSet :: [Text] -> Set TokenScope
+parseScopeSet = Set.fromList . mapMaybe textEnumFromText
+
+revokeTokenHandler :: ApiTokenId -> AppM (Html ())
+revokeTokenHandler tid = withConnEnv $ do
+  conn <- askDbConn
+  liftIO (ApiToken.revokeApiToken conn tid)
+  renderFragment Nothing Nothing (Just "Token revoked.") Nothing
 
 -- | Every mutating handler's single entry point (AUDIT-28) — same
 -- shape as 'Api.Accounts.renderOutcome'.
 renderOutcome :: Maybe Text -> Either AppError (Maybe Text) -> ConnM (Html ())
-renderOutcome hx (Left err) = renderFragment hx (Just (appErrorText err)) Nothing
-renderOutcome hx (Right successMsg) = renderFragment hx Nothing successMsg
+renderOutcome hx (Left err) = renderFragment hx (Just (appErrorText err)) Nothing Nothing
+renderOutcome hx (Right successMsg) = renderFragment hx Nothing successMsg Nothing
 
 -- | A plain (non-HTMX) request gets a full page back — the
 -- progressive-enhancement fallback for when HTMX didn't load — an
 -- HTMX request gets just the @#settings-content@ fragment it's about
 -- to swap in (hx-swap="morph:outerHTML"); see
--- 'Api.View.Common.pageOrFragmentWithStrip'.
-renderFragment :: Maybe Text -> Maybe Text -> Maybe Text -> ConnM (Html ())
-renderFragment hx err successMsg = do
+-- 'Api.View.Common.pageOrFragmentWithStrip'. @newRawToken@: see
+-- 'Api.View.Settings.settingsContent''s own Haddock.
+renderFragment :: Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> ConnM (Html ())
+renderFragment hx err successMsg newRawToken = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
   (settings, accounts, txs) <- db Db.loadAccountsSnapshot
+  tokens <- db ApiToken.listApiTokens
   let stripItems = buildAccountsStrip accounts txs
-  pure (pageOrFragmentWithStrip manifest csrf settings hx "Settings" stripItems (settingsContent csrf settings err successMsg))
+  pure (pageOrFragmentWithStrip manifest csrf settings hx "Settings" stripItems (settingsContent csrf settings err successMsg tokens newRawToken))

@@ -31,6 +31,8 @@ eraseAllLedgerData :: Connection -> IO ()
 eraseAllLedgerData conn = do
   execute_ conn "PRAGMA secure_delete = ON"
   withImmediateTransaction conn $ do
+    execute_ conn "DELETE FROM api_tokens" -- Track 9: a token is user data, same as every ledger row below
+    execute_ conn "DELETE FROM webhooks"
     execute_ conn "DELETE FROM forecast_account_rates"
     execute_ conn "DELETE FROM forecast_rule_overrides"
     execute_ conn "DELETE FROM forecast_events"

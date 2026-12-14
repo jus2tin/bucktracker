@@ -1,0 +1,384 @@
+-- | Track 9 Step API-2's @\/api\/v1\/*@ plugin surface
+-- (@docs\/phases\/track-api-json-plugins-spec.md@ §3): Bearer
+-- authentication (missing\/invalid\/revoked\/under-scoped), every
+-- curated endpoint's happy path, the @POST \/api\/v1\/transactions@
+-- idempotency-key replay, the @POST \/api\/v1\/import\/sync@
+-- dedup + payee-rule auto-categorization, and @\/api\/v1\/openapi.json@
+-- itself. Seeds its fixtures directly through "Db.*" (via
+-- 'Api.Setup.withRawTestAppAndPool''s own 'Db.Handle.DbPool') rather
+-- than through HTTP, since there is no @\/accounts@\/@\/categories@ HTML
+-- flow this module is responsible for exercising — only @\/api\/v1\/*@
+-- itself.
+module Api.V1Spec (spec) where
+
+import Api.Auth.Token (createApiToken)
+import Api.Setup (localToday, withRawTestAppAndPool)
+import Api.V1.Dto
+import Data.Aeson (Value, eitherDecode, encode)
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Lazy as LBS
+import Data.Int (Int64)
+import qualified Data.Set as Set
+import Data.Text (Text)
+import qualified Data.Text.Encoding as TextEncoding
+import Data.Time (Day)
+import Db.Account (insertAccount)
+import Db.ApiToken (revokeApiToken)
+import Db.Category (insertCategory, insertCategoryGroup)
+import Db.Handle (withDbConn)
+import Db.PayeeRule (insertPayeeRule)
+import Db.Setup (expectRight)
+import Domain.ApiToken (TokenScope (..))
+import Domain.Id (IdKey (idKeyInt64))
+import Domain.Import.Rules (PayeeMatchMode (MatchContains), PayeeRuleAction (ActionCategory), PayeeRuleDraft (..))
+import Domain.Types (AccountType (Checking), dayToYearMonth, yearMonthToText)
+import Network.HTTP.Types
+  ( Header
+  , hAuthorization
+  , hContentType
+  , hHost
+  , methodGet
+  , methodPost
+  , status200
+  , status401
+  , status403
+  , status422
+  )
+import Network.Wai (Application, Request, defaultRequest, requestHeaders, requestMethod, requestHeaderHost)
+import Network.Wai.Test (SRequest (SRequest), SResponse (simpleBody, simpleHeaders, simpleStatus), runSession, setPath, srequest)
+import Test.Hspec
+
+spec :: Spec
+spec = describe "Api.V1 (/api/v1/* plugin surface, Track 9 Step API-2)" $ do
+  describe "Bearer auth" $ do
+    it "rejects a request with no Authorization header at all with 401" $
+      withFixture $ \app _ _ _ _ -> do
+        resp <- get1 app "/api/v1/accounts" []
+        simpleStatus resp `shouldBe` status401
+
+    it "rejects a well-formed but unknown token with 401" $
+      withFixture $ \app _ _ _ _ -> do
+        resp <- get1 app "/api/v1/accounts" [bearer "bt_pat_0000000000000000000000000000000000000000000000000000000000000000"]
+        simpleStatus resp `shouldBe` status401
+
+    it "rejects a revoked token with 401, even though it authenticated fine right up until the revoke" $
+      withRawTestAppAndPool $ \(_csrf, app, pool) -> do
+        rawTok <- withDbConn pool $ \conn -> do
+          (rawTok, tok) <- createApiToken conn "Soon Revoked" (Set.singleton ScopeReadLedger)
+          revokeApiToken conn tok.id
+          pure rawTok
+        resp <- get1 app "/api/v1/accounts" [bearer rawTok]
+        simpleStatus resp `shouldBe` status401
+
+    it "rejects a read-scoped token on a write endpoint with 403 (never 401 — the token itself authenticates fine)" $
+      withFixture $ \app accId _catId readTok _writeTok -> do
+        today <- localToday
+        resp <- postJson app "/api/v1/transactions" [bearer readTok] (encode (inflowBody accId today "scope-check"))
+        simpleStatus resp `shouldBe` status403
+
+    it "accepts a correctly-scoped token with 200" $
+      withFixture $ \app _accId _catId readTok _writeTok -> do
+        resp <- get1 app "/api/v1/accounts" [bearer readTok]
+        simpleStatus resp `shouldBe` status200
+        AccountsResponseDto accounts <- expectRight (eitherDecode (simpleBody resp))
+        map (.name) accounts `shouldBe` ["Checking"]
+
+  describe "GET /api/v1/accounts" $
+    it "reports the seeded account's balance as 0 before any transaction" $
+      withFixture $ \app accId _catId _readTok writeTok -> do
+        resp <- get1 app "/api/v1/accounts" [bearer writeTok]
+        AccountsResponseDto [acc] <- expectRight (eitherDecode (simpleBody resp))
+        acc.id `shouldBe` accId
+        acc.balanceCents `shouldBe` 0
+        acc.archived `shouldBe` False
+
+  describe "GET /api/v1/budget/:month" $
+    it "lists the seeded category at 0 available before any assignment" $
+      withFixture $ \app _accId catId _readTok writeTok -> do
+        today <- localToday
+        resp <- get1 app ("/api/v1/budget/" <> monthPathOf today) [bearer writeTok]
+        simpleStatus resp `shouldBe` status200
+        MonthlyBudgetDto {categories = cats} <- expectRight (eitherDecode (simpleBody resp))
+        case filter ((== catId) . (.categoryId)) cats of
+          [cb] -> do
+            cb.availableCents `shouldBe` 0
+            cb.assignedCents `shouldBe` 0
+          other -> expectationFailure ("expected exactly one matching category, got " <> show (length other))
+
+  describe "POST /api/v1/transactions" $ do
+    it "creates an inflow and returns it" $
+      withFixture $ \app accId _catId _readTok writeTok -> do
+        today <- localToday
+        resp <- postJson app "/api/v1/transactions" [bearer writeTok] (encode (inflowBody accId today "inflow-1"))
+        simpleStatus resp `shouldBe` status200
+        tx <- expectRight (eitherDecode (simpleBody resp) :: Either String TransactionDto)
+        tx.kind `shouldBe` "inflow"
+        tx.amountCents `shouldBe` 100000
+
+    it "replays the same idempotencyKey as the exact same transaction instead of creating a second one" $
+      withFixture $ \app accId _catId _readTok writeTok -> do
+        today <- localToday
+        resp1 <- postJson app "/api/v1/transactions" [bearer writeTok] (encode (inflowBody accId today "replay-key"))
+        resp2 <- postJson app "/api/v1/transactions" [bearer writeTok] (encode (inflowBody accId today "replay-key"))
+        tx1 <- expectRight (eitherDecode (simpleBody resp1) :: Either String TransactionDto)
+        tx2 <- expectRight (eitherDecode (simpleBody resp2) :: Either String TransactionDto)
+        tx2.id `shouldBe` tx1.id
+        listResp <- get1 app "/api/v1/transactions" [bearer writeTok]
+        TransactionsPageDto {totalMatches = n} <- expectRight (eitherDecode (simpleBody listResp))
+        n `shouldBe` 1
+
+    it "creates a spending transaction with its one line" $
+      withFixture $ \app accId catId _readTok writeTok -> do
+        today <- localToday
+        resp <- postJson app "/api/v1/transactions" [bearer writeTok] (encode (spendingBody accId catId today))
+        simpleStatus resp `shouldBe` status200
+        tx <- expectRight (eitherDecode (simpleBody resp) :: Either String TransactionDto)
+        tx.kind `shouldBe` "spending"
+        tx.amountCents `shouldBe` (-2500)
+        map (.categoryId) tx.lines `shouldBe` [catId]
+
+    it "rejects an unknown kind with 422" $
+      withFixture $ \app accId _catId _readTok writeTok -> do
+        today <- localToday
+        resp <- postJson app "/api/v1/transactions" [bearer writeTok] (encode (bogusKindBody accId today))
+        simpleStatus resp `shouldBe` status422
+
+    it "rejects a spending request missing lines with 422" $
+      withFixture $ \app accId _catId _readTok writeTok -> do
+        today <- localToday
+        resp <- postJson app "/api/v1/transactions" [bearer writeTok] (encode (spendingBodyMissingLines accId today))
+        simpleStatus resp `shouldBe` status422
+
+  describe "POST /api/v1/import/sync" $ do
+    it "imports a new row, auto-categorizes it via a matching payee rule, and dedups a resubmit" $
+      withFixtureAndRule $ \app accId catId writeTok -> do
+        today <- localToday
+        let payload = encode [externalTx accId today]
+        resp1 <- postJson app "/api/v1/import/sync" [bearer writeTok] payload
+        simpleStatus resp1 `shouldBe` status200
+        r1 <- expectRight (eitherDecode (simpleBody resp1) :: Either String ImportSyncResponse)
+        r1.imported `shouldBe` 1
+        r1.skippedDuplicates `shouldBe` 0
+
+        resp2 <- postJson app "/api/v1/import/sync" [bearer writeTok] payload
+        r2 <- expectRight (eitherDecode (simpleBody resp2) :: Either String ImportSyncResponse)
+        r2.imported `shouldBe` 0
+        r2.skippedDuplicates `shouldBe` 1
+
+        listResp <- get1 app "/api/v1/transactions" [bearer writeTok]
+        page <- expectRight (eitherDecode (simpleBody listResp) :: Either String TransactionsPageDto)
+        case page.items of
+          [tx] -> do
+            tx.kind `shouldBe` "spending"
+            map (.categoryId) tx.lines `shouldBe` [catId]
+          other -> expectationFailure ("expected exactly one imported transaction, got " <> show (length other))
+
+    it "counts a row with no resolvable account or IBAN toward unmatchedForReview, not imported — even with a matching payee rule" $
+      withFixtureAndRule $ \app _accId _catId writeTok -> do
+        today <- localToday
+        let unresolvable =
+              ExternalBankTxDto
+                { iban = Nothing
+                , accountId = Nothing
+                , bookingDate = today
+                , amountCents = -1500
+                , payee = "Albert Heijn"
+                , remittance = Just "Weekly groceries"
+                , bankRef = Just "REF-1"
+                }
+        resp <- postJson app "/api/v1/import/sync" [bearer writeTok] (encode [unresolvable])
+        r <- expectRight (eitherDecode (simpleBody resp) :: Either String ImportSyncResponse)
+        r.imported `shouldBe` 0
+        r.unmatchedForReview `shouldBe` 1
+
+  describe "POST /api/v1/budget/:month/move" $ do
+    it "moves money from Ready to Assign into a category" $
+      withFixture $ \app accId catId _readTok writeTok -> do
+        today <- localToday
+        _ <- postJson app "/api/v1/transactions" [bearer writeTok] (encode (inflowBody accId today "fund-rta"))
+        moveResp <-
+          postJson
+            app
+            ("/api/v1/budget/" <> monthPathOf today <> "/move")
+            [bearer writeTok]
+            (encode (MoveMoneyRequest "rta" catId 5000))
+        simpleStatus moveResp `shouldBe` status200
+        AckDto ok <- expectRight (eitherDecode (simpleBody moveResp))
+        ok `shouldBe` True
+
+        budgetResp <- get1 app ("/api/v1/budget/" <> monthPathOf today) [bearer writeTok]
+        MonthlyBudgetDto {categories = cats} <- expectRight (eitherDecode (simpleBody budgetResp))
+        case filter ((== catId) . (.categoryId)) cats of
+          [cb] -> cb.assignedCents `shouldBe` 5000
+          other -> expectationFailure ("expected exactly one matching category, got " <> show (length other))
+
+    it "rejects a negative amountCents with 422" $
+      withFixture $ \app _accId catId _readTok writeTok -> do
+        today <- localToday
+        resp <- postJson app ("/api/v1/budget/" <> monthPathOf today <> "/move") [bearer writeTok] (encode (MoveMoneyRequest "rta" catId (-100)))
+        simpleStatus resp `shouldBe` status422
+
+  describe "GET /api/v1/reports/summary" $
+    it "returns a 12-point net worth series" $
+      withFixture $ \app _accId _catId _readTok writeTok -> do
+        resp <- get1 app "/api/v1/reports/summary" [bearer writeTok]
+        simpleStatus resp `shouldBe` status200
+        ReportsSummaryDto {netWorth = nw} <- expectRight (eitherDecode (simpleBody resp))
+        length nw `shouldBe` 12
+
+  describe "GET /api/v1/openapi.json" $
+    it "is public (no Bearer needed), valid JSON, and lists every curated /api/v1/* path" $
+      withFixture $ \app _accId _catId _readTok _writeTok -> do
+        resp <- get1 app "/api/v1/openapi.json" []
+        simpleStatus resp `shouldBe` status200
+        lookup hContentType (simpleHeaders resp) `shouldBe` Just "application/json;charset=utf-8"
+        doc <- expectRight (eitherDecode (simpleBody resp) :: Either String Value)
+        containsEveryPath doc
+
+containsEveryPath :: Value -> IO ()
+containsEveryPath v = mapM_ checkPath paths
+  where
+    paths =
+      [ "/api/v1/accounts"
+      , "/api/v1/budget/{month}"
+      , "/api/v1/transactions"
+      , "/api/v1/import/sync"
+      , "/api/v1/budget/{month}/move"
+      , "/api/v1/reports/summary"
+      ]
+    rendered = LBS.toStrict (encode v)
+    checkPath p
+      | TextEncoding.encodeUtf8 p `BS.isInfixOf` rendered = pure ()
+      | otherwise = expectationFailure ("openapi.json is missing path " <> show p)
+
+-- * Fixture
+
+-- | Every ordinary test: one on-budget account, one category, and two
+-- tokens (read-only, and every scope) — see the module header for why
+-- fixtures are seeded directly through "Db.*" rather than HTTP.
+withFixture :: (Application -> Int64 -> Int64 -> Text -> Text -> IO ()) -> IO ()
+withFixture action =
+  withRawTestAppAndPool $ \(_csrf, app, pool) ->
+    withDbConn pool $ \conn -> do
+      acc <- expectRight =<< insertAccount conn "Checking" Checking ""
+      grp <- expectRight =<< insertCategoryGroup conn "Everyday"
+      cat <- expectRight =<< insertCategory conn grp.id "Groceries"
+      (readTok, _) <- createApiToken conn "Read Token" (Set.singleton ScopeReadLedger)
+      (writeTok, _) <- createApiToken conn "Write Token" (Set.fromList [minBound .. maxBound])
+      action app (idKeyInt64 acc.id) (idKeyInt64 cat.id) readTok writeTok
+
+-- | Like 'withFixture', plus a payee rule matching @"Albert Heijn"@ to
+-- the seeded category — only the import\/sync auto-categorization test
+-- needs this extra row, so it isn't part of every fixture.
+withFixtureAndRule :: (Application -> Int64 -> Int64 -> Text -> IO ()) -> IO ()
+withFixtureAndRule action =
+  withRawTestAppAndPool $ \(_csrf, app, pool) ->
+    withDbConn pool $ \conn -> do
+      acc <- expectRight =<< insertAccount conn "Checking" Checking ""
+      grp <- expectRight =<< insertCategoryGroup conn "Everyday"
+      cat <- expectRight =<< insertCategory conn grp.id "Groceries"
+      _ <- expectRight =<< insertPayeeRule conn (PayeeRuleDraft "Albert Heijn" MatchContains (ActionCategory cat.id) 0)
+      (_readTok, _) <- createApiToken conn "Read Token" (Set.singleton ScopeReadLedger)
+      (writeTok, _) <- createApiToken conn "Write Token" (Set.fromList [minBound .. maxBound])
+      action app (idKeyInt64 acc.id) (idKeyInt64 cat.id) writeTok
+
+-- * Request bodies
+
+inflowBody :: Int64 -> Day -> Text -> CreateTransactionRequest
+inflowBody accId today key =
+  CreateTransactionRequest
+    { accountId = accId
+    , date = today
+    , payee = "Salary"
+    , kind = "inflow"
+    , status = Nothing
+    , amountCents = Just 100000
+    , lines = Nothing
+    , toAccountId = Nothing
+    , idempotencyKey = Just key
+    }
+
+spendingBody :: Int64 -> Int64 -> Day -> CreateTransactionRequest
+spendingBody accId catId today =
+  CreateTransactionRequest
+    { accountId = accId
+    , date = today
+    , payee = "Albert Heijn"
+    , kind = "spending"
+    , status = Nothing
+    , amountCents = Nothing
+    , lines = Just [NewTransactionLineDto catId (-2500)]
+    , toAccountId = Nothing
+    , idempotencyKey = Nothing
+    }
+
+bogusKindBody :: Int64 -> Day -> CreateTransactionRequest
+bogusKindBody accId today =
+  CreateTransactionRequest
+    { accountId = accId
+    , date = today
+    , payee = "Salary"
+    , kind = "bogus"
+    , status = Nothing
+    , amountCents = Just 100000
+    , lines = Nothing
+    , toAccountId = Nothing
+    , idempotencyKey = Nothing
+    }
+
+spendingBodyMissingLines :: Int64 -> Day -> CreateTransactionRequest
+spendingBodyMissingLines accId today =
+  CreateTransactionRequest
+    { accountId = accId
+    , date = today
+    , payee = "Albert Heijn"
+    , kind = "spending"
+    , status = Nothing
+    , amountCents = Nothing
+    , lines = Nothing
+    , toAccountId = Nothing
+    , idempotencyKey = Nothing
+    }
+
+externalTx :: Int64 -> Day -> ExternalBankTxDto
+externalTx accId today =
+  ExternalBankTxDto
+    { iban = Nothing
+    , accountId = Just accId
+    , bookingDate = today
+    , amountCents = -1500
+    , payee = "Albert Heijn"
+    , remittance = Just "Weekly groceries"
+    , bankRef = Just "REF-1"
+    }
+
+-- | The exact @{month}@ URL segment the server's own 'Domain.Types.YearMonth'
+-- 'Web.HttpApiData.FromHttpApiData' instance parses — reuses
+-- 'yearMonthToText' rather than hand-formatting the same "YYYY-MM"
+-- shape a second, parallel way (CLAUDE.md "never duplicate
+-- implementation logic into the assertion").
+monthPathOf :: Day -> BS.ByteString
+monthPathOf = TextEncoding.encodeUtf8 . yearMonthToText . dayToYearMonth
+
+-- * HTTP plumbing (mirrors "Api.SecuritySpec"'s own raw
+-- 'Network.Wai.Test' request-building, which needs the same level of
+-- control over headers that 'Api.Setup.withTestApp''s higher-level
+-- hspec-wai wrapper doesn't give).
+
+bearer :: Text -> Header
+bearer tok = (hAuthorization, TextEncoding.encodeUtf8 ("Bearer " <> tok))
+
+mkRequest :: BS.ByteString -> BS.ByteString -> [Header] -> Request
+mkRequest method path headers =
+  (setPath defaultRequest path)
+    { requestMethod = method
+    , requestHeaders = (hHost, "localhost:8080") : headers
+    , requestHeaderHost = Just "localhost:8080"
+    }
+
+get1 :: Application -> BS.ByteString -> [Header] -> IO SResponse
+get1 app path headers = runSession (srequest (SRequest (mkRequest methodGet path headers) "")) app
+
+postJson :: Application -> BS.ByteString -> [Header] -> LBS.ByteString -> IO SResponse
+postJson app path headers body =
+  runSession (srequest (SRequest (mkRequest methodPost path ((hContentType, "application/json") : headers)) body)) app

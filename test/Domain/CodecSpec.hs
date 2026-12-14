@@ -11,6 +11,7 @@ import Data.Proxy (Proxy (Proxy))
 import Test.Hspec (Spec)
 import Test.Laws (textEnumLaws)
 
+import Domain.ApiToken (TokenScope)
 import Domain.Goal (GoalKind)
 import Domain.Import.Rules (PayeeMatchMode)
 import Domain.Projection (ForecastCadence)
@@ -31,3 +32,4 @@ spec = do
   textEnumLaws (Proxy @GoalKind)
   textEnumLaws (Proxy @ForecastCadence)
   textEnumLaws (Proxy @PayeeMatchMode)
+  textEnumLaws (Proxy @TokenScope)

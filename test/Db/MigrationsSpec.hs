@@ -420,6 +420,51 @@ spec = do
         it "rejects an action_kind = category row with no target_category_id" $ \conn ->
           shouldThrowSqlError (execute_ conn "INSERT INTO payee_rules (pattern, match_mode, action_kind) VALUES ('Netflix', 'contains', 'category')")
 
+      -- | Track 9 Step API-2: migration 0002_api_tokens_and_webhooks.sql.
+      describe "api_tokens" $ do
+        it "rejects a blank name" $ \conn ->
+          shouldThrowSqlError
+            (execute_ conn "INSERT INTO api_tokens (name, token_sha256, scopes, created_at) VALUES ('  ', 'a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0', 'read:ledger', '2026-01-01T00:00:00Z')")
+
+        it "rejects a token_sha256 that isn't exactly 64 characters" $ \conn ->
+          shouldThrowSqlError
+            (execute_ conn "INSERT INTO api_tokens (name, token_sha256, scopes, created_at) VALUES ('Plugin', 'tooshort', 'read:ledger', '2026-01-01T00:00:00Z')")
+
+        it "rejects a blank scopes value" $ \conn ->
+          shouldThrowSqlError
+            (execute_ conn "INSERT INTO api_tokens (name, token_sha256, scopes, created_at) VALUES ('Plugin', 'a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0', '  ', '2026-01-01T00:00:00Z')")
+
+        it "rejects a duplicate token_sha256" $ \conn -> do
+          execute_ conn "INSERT INTO api_tokens (name, token_sha256, scopes, created_at) VALUES ('Plugin', 'a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0', 'read:ledger', '2026-01-01T00:00:00Z')"
+          shouldThrowSqlError
+            (execute_ conn "INSERT INTO api_tokens (name, token_sha256, scopes, created_at) VALUES ('Second', 'a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0', 'read:ledger', '2026-01-01T00:00:00Z')")
+
+        it "accepts a well-formed row" $ \conn ->
+          execute_
+            conn
+            "INSERT INTO api_tokens (name, token_sha256, scopes, created_at) VALUES ('Plugin', 'a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0', 'read:ledger', '2026-01-01T00:00:00Z')"
+            `shouldReturn` ()
+
+      describe "webhooks" $ do
+        it "rejects a blank target_url" $ \conn ->
+          shouldThrowSqlError
+            (execute_ conn "INSERT INTO webhooks (name, target_url, secret_hex, event_types, created_at) VALUES ('Hook', '  ', 'a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0', 'transaction.created', '2026-01-01T00:00:00Z')")
+
+        it "rejects a secret_hex that isn't exactly 64 characters" $ \conn ->
+          shouldThrowSqlError
+            (execute_ conn "INSERT INTO webhooks (name, target_url, secret_hex, event_types, created_at) VALUES ('Hook', 'https://example.com/hook', 'tooshort', 'transaction.created', '2026-01-01T00:00:00Z')")
+
+        it "rejects an is_enabled value outside 0/1" $ \conn ->
+          shouldThrowSqlError
+            (execute_ conn "INSERT INTO webhooks (name, target_url, secret_hex, event_types, is_enabled, created_at) VALUES ('Hook', 'https://example.com/hook', 'a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0', 'transaction.created', 2, '2026-01-01T00:00:00Z')")
+
+        it "accepts a well-formed row, defaulting is_enabled to 1" $ \conn -> do
+          execute_
+            conn
+            "INSERT INTO webhooks (name, target_url, secret_hex, event_types, created_at) VALUES ('Hook', 'https://example.com/hook', 'a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0', 'transaction.created', '2026-01-01T00:00:00Z')"
+          [Only isEnabled] <- query_ conn "SELECT is_enabled FROM webhooks WHERE id = 1" :: IO [Only Int]
+          isEnabled `shouldBe` 1
+
       describe "user_settings" $ do
         it "rejects an invalid theme_mode" $ \conn ->
           shouldThrowSqlError (execute_ conn "INSERT INTO user_settings (id, theme_mode) VALUES (1, 'bogus')")

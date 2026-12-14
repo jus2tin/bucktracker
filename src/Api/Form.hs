@@ -34,7 +34,7 @@ import Web.HttpApiData (FromHttpApiData (parseUrlPiece), ToHttpApiData (toUrlPie
 
 import Api.Error (domainErrorText)
 import Domain.Codec (AsPositiveId (..), AsTextEnum (..), TextEnum (textEnumToText), textEnumFromText)
-import Domain.Id (AccountId, CategoryGroupId, CategoryId, ForecastEventId, IdKey (idKeyInt64), PayeeRuleId, RecurringRuleId, ScenarioId, TransactionId, TransferId, mkPositiveId)
+import Domain.Id (AccountId, ApiTokenId, CategoryGroupId, CategoryId, ForecastEventId, IdKey (idKeyInt64), PayeeRuleId, RecurringRuleId, ScenarioId, TransactionId, TransferId, mkPositiveId)
 import Domain.Money (parseSignedEuros)
 import Domain.Parse (parseStrictInt64)
 import Domain.Settings
@@ -134,6 +134,9 @@ deriving via AsPositiveId ForecastEventId instance ToHttpApiData ForecastEventId
 
 deriving via AsPositiveId PayeeRuleId instance FromHttpApiData PayeeRuleId
 deriving via AsPositiveId PayeeRuleId instance ToHttpApiData PayeeRuleId
+
+deriving via AsPositiveId ApiTokenId instance FromHttpApiData ApiTokenId
+deriving via AsPositiveId ApiTokenId instance ToHttpApiData ApiTokenId
 
 -- | A generic 'FromHttpApiData'\/'ToHttpApiData' pair for
 -- @AsTextEnum a@ (AUDIT-38, mirroring "Db.Field"'s @ToField@\/

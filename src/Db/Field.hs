@@ -80,6 +80,9 @@ deriving via Int64 instance FromField ForecastEventId
 deriving via Int64 instance ToField PayeeRuleId
 deriving via Int64 instance FromField PayeeRuleId
 
+deriving via Int64 instance ToField ApiTokenId
+deriving via Int64 instance FromField ApiTokenId
+
 -- 'Cents' is the one simple-newtype exception left as a manual
 -- instance: its constructor is deliberately unexported
 -- (CLAUDE.md "Invariant Encapsulation"), and 'DerivingVia' needs the

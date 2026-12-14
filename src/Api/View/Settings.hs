@@ -1,15 +1,22 @@
 -- | Lucid rendering for @\/settings@ (AUDIT-28): the one form posting
 -- every presentation\/locale\/default-rollover-policy choice back to
--- @POST \/settings@ in a single submission.
+-- @POST \/settings@ in a single submission, plus (Track 9 Step API-2)
+-- the @\/settings\/tokens@ API-token management section.
 module Api.View.Settings
   ( settingsContent
   ) where
 
+import Data.List (sortOn)
+import Data.Ord (Down (Down))
 import Data.Text (Text)
+import qualified Data.Text as Text
+import Data.Time (UTCTime)
 import Lucid
 
 import Api.Html (csrfForm_, errorBanner, inputmode_, successBanner)
 import Api.Middleware (CsrfToken)
+import Domain.ApiToken (ApiToken, TokenScope (..), isRevoked, scopesToText)
+import Domain.Id (IdKey (idKeyInt64))
 import Domain.Money (centsToEuroText)
 import Domain.Settings
   ( SurplusPolicy (CapCarryAt)
@@ -24,8 +31,15 @@ import Domain.Settings
   )
 
 -- | The page\/fragment body for @\/settings@ — see 'Api.Settings.renderFragment'.
-settingsContent :: CsrfToken -> UserSettings -> Maybe Text -> Maybe Text -> Html ()
-settingsContent csrf settings err successMsg = div_ [id_ "settings-content"] $ do
+-- @tokens@\/@newRawToken@ are Track 9 Step API-2's own addition: every
+-- currently-issued 'Domain.ApiToken.ApiToken' (never the raw secret —
+-- that's never stored, see 'Domain.ApiToken.hashToken'), and, only on
+-- the response immediately after a successful @POST \/settings\/tokens@,
+-- the one raw @bt_pat_...@ secret this request's own token was just
+-- issued with (§3.1's "shown exactly once" rule — no page render ever
+-- shows a previously created token's secret again).
+settingsContent :: CsrfToken -> UserSettings -> Maybe Text -> Maybe Text -> [ApiToken] -> Maybe Text -> Html ()
+settingsContent csrf settings err successMsg tokens newRawToken = div_ [id_ "settings-content"] $ do
   errorBanner err
   successBanner successMsg
   h1_ "Settings"
@@ -56,7 +70,79 @@ settingsContent csrf settings err successMsg = div_ [id_ "settings-content"] $ d
         selectField "overspendPolicy" "When a category goes negative" overspendPolicyToText settings.defaultOverspendPolicy
         surplusPolicyFields settings.defaultSurplusPolicy
       button_ [type_ "submit"] "Save settings"
+  tokensSection csrf tokens newRawToken
   dangerZone csrf
+
+-- | Track 9 Step API-2's @\/settings\/tokens@ section (@docs\/phases\/track-api-json-plugins-spec.md@
+-- §3.1): the one place a @bt_pat_...@ personal access token for the
+-- @\/api\/v1\/*@ plugin surface is created, listed and revoked. The
+-- freshly-minted raw secret (@newRawToken@) renders above the create
+-- form, once, right after this very request's own @POST@ — reloading
+-- the page afterward never shows it again, since nothing but its hash
+-- was ever stored (see 'Domain.ApiToken.hashToken').
+tokensSection :: CsrfToken -> [ApiToken] -> Maybe Text -> Html ()
+tokensSection csrf tokens newRawToken =
+  section_ [id_ "api-tokens"] $ do
+    h2_ "API Tokens"
+    p_ "Personal access tokens for the plugin API (/api/v1/*) — each is scoped to only the operations it was issued for."
+    maybe mempty newTokenBanner newRawToken
+    if null tokens
+      then p_ "No tokens yet."
+      else table_ $ do
+        thead_ (tr_ (mapM_ th_cell ["Name", "Scopes", "Created", "Last used", "Status", ""]))
+        tbody_ (mapM_ tokenRow (sortOn (Down . idKeyInt64 . (.id)) tokens))
+    csrfForm_ csrf [method_ "post", action_ "/settings/tokens"] $ do
+      label_ $ do
+        "Name "
+        input_ [type_ "text", name_ "tokenName", autocomplete_ "off", required_ ""]
+      fieldset_ $ do
+        legend_ "Scopes"
+        mapM_ scopeCheckbox [minBound .. maxBound]
+      button_ [type_ "submit"] "Create token"
+  where
+    th_cell :: Text -> Html ()
+    th_cell lbl = th_ (toHtml lbl)
+
+    newTokenBanner :: Text -> Html ()
+    newTokenBanner raw =
+      p_ [class_ "banner success", role_ "status"] $ do
+        strong_ "Token created — copy it now, it will not be shown again: "
+        code_ (toHtml raw)
+
+    scopeCheckbox :: TokenScope -> Html ()
+    scopeCheckbox scope =
+      label_ $ do
+        input_ [type_ "checkbox", name_ "scopes", value_ (scopeLabel scope)]
+        toHtml (" " <> scopeLabel scope)
+
+    scopeLabel :: TokenScope -> Text
+    scopeLabel ScopeReadLedger = "read:ledger"
+    scopeLabel ScopeWriteTransactions = "write:transactions"
+    scopeLabel ScopeWriteImport = "write:import"
+    scopeLabel ScopeWriteBudget = "write:budget"
+
+    tokenRow :: ApiToken -> Html ()
+    tokenRow tok =
+      tr_ $ do
+        td_ (toHtml tok.name)
+        td_ (toHtml (scopesToText tok.scopes))
+        td_ (toHtml (formatTimestamp tok.createdAt))
+        td_ (toHtml (maybe "never" formatTimestamp tok.lastUsedAt))
+        td_ (if isRevoked tok then "revoked" else "active")
+        td_ $
+          if isRevoked tok
+            then mempty
+            else
+              csrfForm_
+                csrf
+                [method_ "post", action_ (tokenRevokeUrl tok), class_ "inline-form"]
+                (button_ [type_ "submit"] "Revoke")
+
+    tokenRevokeUrl :: ApiToken -> Text
+    tokenRevokeUrl tok = "/settings/tokens/" <> Text.pack (show (idKeyInt64 tok.id)) <> "/revoke"
+
+    formatTimestamp :: UTCTime -> Text
+    formatTimestamp = Text.pack . take 19 . show
 
 -- | Track 7 Step T7-2's GDPR hard erasure (@docs\/phases\/gdpr-portable-bundle-spec.md@
 -- §4): a clearly separated section, outside the appearance\/locale

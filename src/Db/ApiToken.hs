@@ -1,0 +1,135 @@
+-- | Personal-access-token repository (Track 9 Step API-2): insert,
+-- list, revoke, and the constant-time authentication lookup every
+-- @\/api\/v1\/*@ request carrying @Authorization: Bearer bt_pat_...@
+-- goes through.
+module Db.ApiToken
+  ( insertApiToken
+  , listApiTokens
+  , revokeApiToken
+  , authenticateToken
+  ) where
+
+import Data.Set (Set)
+import Data.Text (Text)
+import Data.Time (UTCTime, getCurrentTime)
+import Database.SQLite.Simple
+  ( FromRow (..)
+  , Only (Only)
+  , execute
+  , field
+  , lastInsertRowId
+  , query
+  , query_
+  )
+
+import Db.Field ()
+import Db.Handle (DbConn, unwrapDbConn)
+import Db.Sql (archiveById)
+import Domain.ApiToken
+  ( ApiToken
+  , ApiTokenFields (..)
+  , TokenScope
+  , hashToken
+  , scopesFromText
+  , scopesToText
+  , unsafeReconstructApiToken
+  )
+import Domain.Id (ApiTokenId (ApiTokenId))
+
+-- | The plain row shape of @api_tokens@, before 'assembleApiToken'
+-- seals @scopes@'s own comma-joined text back into a @Set TokenScope@
+-- — mirrors every other @Raw*Row@\/@assemble*@ pair in "Db.*".
+data RawApiTokenRow = RawApiTokenRow
+  { rawId         :: ApiTokenId
+  , rawName       :: Text
+  , rawScopes     :: Text
+  , rawCreatedAt  :: UTCTime
+  , rawLastUsedAt :: Maybe UTCTime
+  , rawRevokedAt  :: Maybe UTCTime
+  }
+
+instance FromRow RawApiTokenRow where
+  fromRow = RawApiTokenRow <$> field <*> field <*> field <*> field <*> field <*> field
+
+assembleApiToken :: RawApiTokenRow -> ApiToken
+assembleApiToken raw =
+  unsafeReconstructApiToken
+    ApiTokenFields
+      { id = raw.rawId
+      , name = raw.rawName
+      , scopes = scopesFromText raw.rawScopes
+      , createdAt = raw.rawCreatedAt
+      , lastUsedAt = raw.rawLastUsedAt
+      , revokedAt = raw.rawRevokedAt
+      }
+
+-- | Stores only @sha256(rawToken)@ (already computed by the caller via
+-- 'Domain.ApiToken.hashToken' — this module never sees the raw
+-- @bt_pat_...@ secret itself) — see
+-- @docs\/phases\/track-api-json-plugins-spec.md@ §3.1's "never stores
+-- plaintext" guarantee.
+insertApiToken :: DbConn -> Text -> Set TokenScope -> Text -> IO ApiToken
+insertApiToken dbConn name scopes tokenHash = do
+  let conn = unwrapDbConn dbConn
+  now <- getCurrentTime
+  execute
+    conn
+    "INSERT INTO api_tokens (name, token_sha256, scopes, created_at, last_used_at, revoked_at) \
+    \VALUES (?, ?, ?, ?, NULL, NULL)"
+    (name, tokenHash, scopesToText scopes, now)
+  rowId <- ApiTokenId <$> lastInsertRowId conn
+  pure
+    ( unsafeReconstructApiToken
+        ApiTokenFields
+          { id = rowId
+          , name = name
+          , scopes = scopes
+          , createdAt = now
+          , lastUsedAt = Nothing
+          , revokedAt = Nothing
+          }
+    )
+
+listApiTokens :: DbConn -> IO [ApiToken]
+listApiTokens dbConn = do
+  rows <-
+    query_
+      (unwrapDbConn dbConn)
+      "SELECT id, name, scopes, created_at, last_used_at, revoked_at FROM api_tokens ORDER BY id"
+  pure (map assembleApiToken rows)
+
+-- | Idempotent (@AND revoked_at IS NULL@) — see 'Db.Sql.archiveById'.
+revokeApiToken :: DbConn -> ApiTokenId -> IO ()
+revokeApiToken dbConn =
+  archiveById (unwrapDbConn dbConn) "UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL"
+
+-- | The one authentication check every @Authorization: Bearer
+-- bt_pat_...@ request on @\/api\/v1\/*@ goes through (§3.1): hashes
+-- @rawToken@ first and looks it up by that hash — never by comparing
+-- the raw secret byte-for-byte — so a lookup's own timing can leak at
+-- most "this 256-bit hash happened to collide with a stored one",
+-- never any partial-prefix information about the secret itself (unlike
+-- 'Api.Middleware''s @bt_csrf@ cookie check, which compares a raw
+-- secret and therefore needs its own explicit constant-time
+-- comparison). A 'Nothing' result covers both "no such hash" and "that
+-- hash belongs to an already-revoked token" — the caller never needs
+-- to tell the two apart, both are simply "not authenticated". On
+-- success, stamps @last_used_at@ before returning the sealed token (so
+-- the timestamp itself is also part of what's returned, not stale by
+-- one request).
+authenticateToken :: DbConn -> Text -> IO (Maybe ApiToken)
+authenticateToken dbConn rawToken = do
+  let conn = unwrapDbConn dbConn
+      tokenHash = hashToken rawToken
+  rows <-
+    query
+      conn
+      "SELECT id, name, scopes, created_at, last_used_at, revoked_at FROM api_tokens \
+      \WHERE token_sha256 = ? AND revoked_at IS NULL"
+      (Only tokenHash)
+  case rows of
+    (raw : _) -> do
+      now <- getCurrentTime
+      execute conn "UPDATE api_tokens SET last_used_at = ? WHERE id = ?" (now, raw.rawId)
+      pure (Just (assembleApiToken raw {rawLastUsedAt = Just now}))
+    [] -> pure Nothing

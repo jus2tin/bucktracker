@@ -8,6 +8,7 @@ module Db.Import
   , CommitAction (..)
   , CommitRowInput (..)
   , commitImportBatch
+  , commitImportBatchWithStatus
   , loadImportContext
   , loadImportPageSnapshot
   , preparePreview
@@ -147,15 +148,30 @@ preparePreview dbConn aid rows = withReadTx (unwrapDbConn dbConn) $ \tx -> do
 -- "Api.Import" surfaces the failure as a @400@, with nothing imported,
 -- rather than a cheerful "N row(s) imported" that quietly undercounts.
 -- Returns @(importedCount, skippedCount)@ on success.
+-- | The manual importer's own commit: every row lands as 'Cleared'
+-- (the user has a bank statement in hand confirming it already
+-- happened) — see 'commitImportBatchWithStatus' for the Track 9
+-- @POST \/api\/v1\/import\/sync@ auto-sync endpoint's own 'Uncleared'
+-- variant.
 commitImportBatch :: DbConn -> AccountId -> [CommitRowInput] -> IO (Either DomainError (Int, Int))
-commitImportBatch dbConn targetAccountId rows =
+commitImportBatch dbConn = commitImportBatchWithStatus dbConn Cleared
+
+-- | Like 'commitImportBatch', parameterized over the status every
+-- committed row gets (AUDIT T9-API2): a human-reviewed manual import
+-- commits as 'Cleared', while Track 9's unattended
+-- @POST \/api\/v1\/import\/sync@ commits as 'Domain.Types.Uncleared' —
+-- an API-sync row has had no human confirmation at all yet, so it must
+-- still surface in the register's own "N uncleared" triage pill for
+-- review, exactly like a manual quick-entry.
+commitImportBatchWithStatus :: DbConn -> TransactionStatus -> AccountId -> [CommitRowInput] -> IO (Either DomainError (Int, Int))
+commitImportBatchWithStatus dbConn status targetAccountId rows =
   withSpanIO "import:commit-batch" $
     withWriteTxE (unwrapDbConn dbConn) $ \tx -> do
       targetAcc <- Transaction.requireActiveAccountTx tx targetAccountId
       categories <- liftIO (listCategories (wrapDbConn (writeTxConn tx)))
       let activeCategoryIds = fromListIdSet [c.id | c <- categories, not (isArchivedCategory c)]
       existingHashes <- liftIO (fetchExistingHashes (writeTxConn tx) targetAccountId)
-      (imported, _) <- foldM (commitOneRow tx targetAcc activeCategoryIds) (0, existingHashes) rows
+      (imported, _) <- foldM (commitOneRow status tx targetAcc activeCategoryIds) (0, existingHashes) rows
       pure (imported, length rows - imported)
 
 fetchExistingHashes :: Connection -> AccountId -> IO (Set.Set ImportHash)
@@ -203,13 +219,14 @@ commitActionToRuleAction (CommitTransfer aid _) = ActionTransfer aid
 -- ever reaching the final @when@, and the duplicate guard never enters
 -- this @do@ block in the first place.
 commitOneRow
-  :: WriteTx
+  :: TransactionStatus
+  -> WriteTx
   -> Account
   -> IdSet CategoryId
   -> (Int, Set.Set ImportHash)
   -> CommitRowInput
   -> ExceptT DomainError IO (Int, Set.Set ImportHash)
-commitOneRow tx targetAcc activeCategoryIds (imported, hashes) row
+commitOneRow status tx targetAcc activeCategoryIds (imported, hashes) row
   | Set.member row.criHash hashes = pure (imported, hashes)
   | otherwise = do
       result <- case row.criAction of
@@ -217,7 +234,7 @@ commitOneRow tx targetAcc activeCategoryIds (imported, hashes) row
           _ <-
             liftIO
               ( Transaction.insertInflowRowsTx
-                  tx targetAcc.id row.criDay row.criPayee Cleared row.criAmount (Just row.criHash)
+                  tx targetAcc.id row.criDay row.criPayee status row.criAmount (Just row.criHash)
               )
           pure (imported + 1, Set.insert row.criHash hashes)
         CommitCategory cid -> do
@@ -226,7 +243,7 @@ commitOneRow tx targetAcc activeCategoryIds (imported, hashes) row
           _ <-
             liftIO
               ( Transaction.insertSpendingRowsTx
-                  tx targetAcc.id row.criDay row.criPayee Cleared (TransactionLine cid row.criAmount :| [])
+                  tx targetAcc.id row.criDay row.criPayee status (TransactionLine cid row.criAmount :| [])
                   (Just row.criHash)
               )
           pure (imported + 1, Set.insert row.criHash hashes)
@@ -255,7 +272,7 @@ commitOneRow tx targetAcc activeCategoryIds (imported, hashes) row
                _ <-
                  ExceptT
                    ( Transaction.insertTransferWithHashesInTx
-                       (wrapDbConn (writeTxConn tx)) (fromAccountId, toAccountId) row.criDay Cleared transferAmount legHashes
+                       (wrapDbConn (writeTxConn tx)) (fromAccountId, toAccountId) row.criDay status transferAmount legHashes
                    )
                pure (imported + 1, Set.insert row.criHash hashes)
       when row.criSaveRule (liftIO (PayeeRule.upsertPayeeRuleForPayeeTx (writeTxConn tx) row.criPayee (commitActionToRuleAction row.criAction)))
