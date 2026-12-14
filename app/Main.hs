@@ -96,14 +96,14 @@ runServer config = do
   -- is already in use), 'closePool' still runs and checkpoints the WAL
   -- back into the main database file (Track B §1.2) instead of leaving
   -- a @.db-wal@ for the next start to deal with.
-  bracket (createPool (configDbPath config) (configSqlTraceMs config)) closePool $ \pool -> do
-    let dbPool = wrapDbPool (configSqlTraceMs config) pool
+  bracket (createPool config.configDbPath config.configSqlTraceMs) closePool $ \pool -> do
+    let dbPool = wrapDbPool config.configSqlTraceMs pool
     -- Storage Decoupling Level 1 (DECOUPLE-02): the one, already-
     -- serialized backup action — see 'Api.Monad.appCreateBackup'.
-    createBackup <- mkSerializedBackupAction dbPool (configDbPath config)
-    let env = AppEnv dbPool staticDir (configDbPath config) (configPort config) csrfToken multipartVaultKey (Just createBackup) assetManifest
-    putStrLn ("bucktracker: database ready at " <> configDbPath config <> " (migrations applied).")
-    putStrLn ("bucktracker: listening on http://localhost:" <> show (configPort config))
+    createBackup <- mkSerializedBackupAction dbPool config.configDbPath
+    let env = AppEnv dbPool staticDir config.configDbPath config.configPort csrfToken multipartVaultKey (Just createBackup) assetManifest
+    putStrLn ("bucktracker: database ready at " <> config.configDbPath <> " (migrations applied).")
+    putStrLn ("bucktracker: listening on http://localhost:" <> show config.configPort)
     -- Warp's plain 'run' binds to every network interface (defaultSettings'
     -- host is "*4" = 0.0.0.0), not just loopback. That silently contradicts
     -- the no-auth assumption in CLAUDE.md/DECISIONS.md ("runs on localhost
@@ -125,7 +125,7 @@ runServer config = do
     runSettings
       ( setGracefulShutdownTimeout
           (Just 5)
-          (setOnExceptionResponse genericErrorResponse (setHost "127.0.0.1" (setPort (configPort config) defaultSettings)))
+          (setOnExceptionResponse genericErrorResponse (setHost "127.0.0.1" (setPort config.configPort defaultSettings)))
       )
       (application env)
 
@@ -143,7 +143,7 @@ genericErrorResponse _ =
 -- calls.
 runIntegrityCheck :: Config -> IO ()
 runIntegrityCheck config = do
-  outcome <- openExistingForMaintenance MaintenanceReadOnly (configDbPath config) checkIntegrity
+  outcome <- openExistingForMaintenance MaintenanceReadOnly config.configDbPath checkIntegrity
   case outcome of
     Left err -> reportMaintenanceOpenError err
     Right (Right ()) -> putStrLn "bucktracker: integrity_check OK" >> exitSuccess
@@ -167,8 +167,8 @@ runManualBackup config = do
   outcome <-
     openExistingForMaintenance
       MaintenanceReadWrite
-      (configDbPath config)
-      (\conn -> createTimestampedBackup conn offlineStepPages offlineYieldMicros (configDbPath config) "manual" 20)
+      config.configDbPath
+      (\conn -> createTimestampedBackup conn offlineStepPages offlineYieldMicros config.configDbPath "manual" 20)
   either reportMaintenanceOpenError reportBackupResult outcome
 
 -- | @--backup DEST@: a verified backup at an exact, caller-chosen path.
@@ -178,8 +178,8 @@ runBackupTo config dest = do
   outcome <-
     openExistingForMaintenance
       MaintenanceReadWrite
-      (configDbPath config)
-      (\conn -> backupTo conn offlineStepPages offlineYieldMicros (configDbPath config) dest)
+      config.configDbPath
+      (\conn -> backupTo conn offlineStepPages offlineYieldMicros config.configDbPath dest)
   either reportMaintenanceOpenError (reportBackupResult . fmap (const dest)) outcome
 
 -- | @--export-archive PATH@ (Track 7 Step T7-1): opens the configured
@@ -190,7 +190,7 @@ runBackupTo config dest = do
 -- as plain JSON.
 runExportArchive :: Config -> FilePath -> IO ()
 runExportArchive config outputPath = do
-  outcome <- openExistingForMaintenance MaintenanceReadOnly (configDbPath config) $ \conn -> do
+  outcome <- openExistingForMaintenance MaintenanceReadOnly config.configDbPath $ \conn -> do
     now <- getCurrentTime
     Archive.exportLedgerArchive conn now
   case outcome of
@@ -216,8 +216,8 @@ runImportArchive config inputPath mode = do
     Left err -> hPutStrLn stderr ("bucktracker: could not parse archive: " <> err) >> exitFailure
     Right envelope -> do
       outcome <-
-        openExistingForMaintenance MaintenanceReadWrite (configDbPath config) $ \conn ->
-          Archive.restoreLedgerArchive conn (configDbPath config) (toRestoreMode mode) envelope
+        openExistingForMaintenance MaintenanceReadWrite config.configDbPath $ \conn ->
+          Archive.restoreLedgerArchive conn config.configDbPath (toRestoreMode mode) envelope
       case outcome of
         Left err -> reportMaintenanceOpenError err
         Right (Left restoreErr) -> hPutStrLn stderr ("bucktracker: import failed: " <> show restoreErr) >> exitFailure
@@ -235,7 +235,7 @@ toRestoreMode ReplaceWithBackup = Archive.ReplaceWithBackup
 -- left to confirm by the time this runs.
 runEraseLedger :: Config -> IO ()
 runEraseLedger config = do
-  outcome <- openExistingForMaintenance MaintenanceReadWrite (configDbPath config) Maintenance.eraseAllLedgerData
+  outcome <- openExistingForMaintenance MaintenanceReadWrite config.configDbPath Maintenance.eraseAllLedgerData
   case outcome of
     Left err -> reportMaintenanceOpenError err
     Right () -> putStrLn "bucktracker: ledger data erased." >> exitSuccess
@@ -250,8 +250,8 @@ runEraseLedger config = do
 -- boot Warp.
 runInitDb :: Config -> IO ()
 runInitDb config = do
-  bracket (createPool (configDbPath config) (configSqlTraceMs config)) closePool (\_ -> pure ())
-  putStrLn ("bucktracker: database initialized at " <> configDbPath config <> " (migrations applied).")
+  bracket (createPool config.configDbPath config.configSqlTraceMs) closePool (\_ -> pure ())
+  putStrLn ("bucktracker: database initialized at " <> config.configDbPath <> " (migrations applied).")
   exitSuccess
 
 -- | @--reset-db --yes-i-am-sure@ (Track 8): the scratch-dev-database
@@ -267,7 +267,7 @@ runInitDb config = do
 -- a fresh, fully-migrated database.
 runResetDb :: Config -> IO ()
 runResetDb config = do
-  let dbPath = configDbPath config
+  let dbPath = config.configDbPath
   existed <- doesFileExist dbPath
   when existed $ do
     backupResult <-
@@ -280,7 +280,7 @@ runResetDb config = do
   removeIfExists dbPath
   removeIfExists (dbPath <> "-wal")
   removeIfExists (dbPath <> "-shm")
-  bracket (createPool dbPath (configSqlTraceMs config)) closePool (\_ -> pure ())
+  bracket (createPool dbPath config.configSqlTraceMs) closePool (\_ -> pure ())
   putStrLn ("bucktracker: database reset at " <> dbPath <> " (migrations applied).")
   exitSuccess
 

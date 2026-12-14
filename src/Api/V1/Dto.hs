@@ -1,6 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
-
 -- | Track 9 Step API-2: every @\/api\/v1\/*@ wire DTO, each with one
 -- 'Autodocodec.HasCodec' definition that simultaneously derives its
 -- 'Data.Aeson.ToJSON'\/'Data.Aeson.FromJSON' instances (via @deriving

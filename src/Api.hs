@@ -73,7 +73,7 @@ server env =
     :<|> exportServer
     :<|> settingsServer
     :<|> v1Server
-    :<|> fmap staticCacheMiddleware (serveDirectoryWith (defaultWebAppSettings (appStaticDir env)) {ssMaxAge = NoMaxAge})
+    :<|> fmap staticCacheMiddleware (serveDirectoryWith (defaultWebAppSettings env.appStaticDir) {ssMaxAge = NoMaxAge})
 
 -- | "/" redirects to the user's own chosen landing page (Track
 -- Settings SET-1, default @\/budget@ — see
@@ -101,9 +101,9 @@ application :: AppEnv -> Application
 application env =
   securityMiddleware
     SecurityConfig
-      { secPort = appPort env
-      , secCsrfToken = appCsrfToken env
-      , secMultipartVaultKey = appMultipartVaultKey env
+      { secPort = env.appPort
+      , secCsrfToken = env.appCsrfToken
+      , secMultipartVaultKey = env.appMultipartVaultKey
       }
     (gzip defaultGzipSettings (serveWithContext rootApi context (hoistServerWithContext rootApi contextProxy (runAppM env) (server env))))
   where
@@ -112,5 +112,5 @@ application env =
     -- 'Data.Vault.Lazy.Key' value is only known once, at boot, from
     -- 'Api.Monad.appMultipartVaultKey' — not something expressible at
     -- the type level.
-    context = MultipartVaultKey (appMultipartVaultKey env) :. EmptyContext
+    context = MultipartVaultKey env.appMultipartVaultKey :. EmptyContext
     contextProxy = Proxy :: Proxy '[MultipartVaultKey]

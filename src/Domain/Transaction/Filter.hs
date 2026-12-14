@@ -1,6 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
-
 -- | Pure transaction search, filtering and pagination (Track G Step
 -- G-1, @docs\/phases\/track-g-daily-driver-polish-spec.md@ §2) over an
 -- already-loaded transaction list — never a second database read of

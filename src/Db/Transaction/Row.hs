@@ -125,23 +125,23 @@ instance FromRow GroupedLineRow where
 -- relaxing that constraint must fail loudly here, not misread the row.
 assembleTransaction :: IO (NonEmpty TransactionLine) -> TransactionRow -> IO Transaction
 assembleTransaction fetchCategorizedLines row = do
-  categorization <- case trKind row of
-    "inflow" -> Inflow <$> requireField "transactions.amount (kind=inflow)" (trAmount row)
+  categorization <- case row.trKind of
+    "inflow" -> Inflow <$> requireField "transactions.amount (kind=inflow)" row.trAmount
     "transfer" ->
       TransferLeg
-        <$> requireField "transactions.transfer_id (kind=transfer)" (trTransferId row)
-        <*> requireField "transactions.counterpart_account_id (kind=transfer)" (trCounterpart row)
-        <*> requireField "transactions.amount (kind=transfer)" (trAmount row)
+        <$> requireField "transactions.transfer_id (kind=transfer)" row.trTransferId
+        <*> requireField "transactions.counterpart_account_id (kind=transfer)" row.trCounterpart
+        <*> requireField "transactions.amount (kind=transfer)" row.trAmount
     "categorized" -> Categorized <$> fetchCategorizedLines
     other -> throwIO (CorruptRow ("unknown transactions.kind: " <> other))
   pure $ unsafeReconstructTransaction TransactionFields
-    { id             = trId row
-    , accountId      = trAccount row
-    , date           = trDate row
-    , payee          = trPayee row
-    , status         = trStatus row
+    { id             = row.trId
+    , accountId      = row.trAccount
+    , date           = row.trDate
+    , payee          = row.trPayee
+    , status         = row.trStatus
     , categorization = categorization
-    , importHash     = trImportHash row
+    , importHash     = row.trImportHash
     }
 
 -- | One row at a time, each with its own @SELECT@ for its lines (if
@@ -150,7 +150,7 @@ assembleTransaction fetchCategorizedLines row = do
 -- single row or a one-element sibling list. See 'rowsToTransactions'
 -- for the batched equivalent used by every multi-row listing.
 rowToTransaction :: Connection -> TransactionRow -> IO Transaction
-rowToTransaction conn row = assembleTransaction (fetchLines conn (trId row)) row
+rowToTransaction conn row = assembleTransaction (fetchLines conn row.trId) row
 
 fetchLines :: Connection -> TransactionId -> IO (NonEmpty TransactionLine)
 fetchLines conn txId' = do
@@ -196,7 +196,7 @@ allRowsToTransactions conn rows = rowsToTransactionsWith rows (fetchAllLinesGrou
 rowsToTransactionsWith :: [TransactionRow] -> IO (IdMap TransactionId (NonEmpty TransactionLine)) -> IO [Transaction]
 rowsToTransactionsWith rows fetchGrouped = do
   linesMap <-
-    if any ((== "categorized") . trKind) rows
+    if any ((== "categorized") . (.trKind)) rows
       then fetchGrouped
       else pure emptyIdMap
   traverse (\row -> assembleTransaction (lookupLinesOrThrow linesMap row) row) rows
@@ -205,10 +205,10 @@ lookupLinesOrThrow :: IdMap TransactionId (NonEmpty TransactionLine) -> Transact
 lookupLinesOrThrow linesMap row =
   maybe
     ( throwIO
-        (CorruptRow ("transaction_lines has none for kind='categorized' transaction " <> Text.pack (show (trId row))))
+        (CorruptRow ("transaction_lines has none for kind='categorized' transaction " <> Text.pack (show row.trId)))
     )
     pure
-    (lookupId (trId row) linesMap)
+    (lookupId row.trId linesMap)
 
 -- | Every row of @transaction_lines@ belonging to a transaction
 -- matching @predicateClause@\/@predicateParams@, in one round trip,

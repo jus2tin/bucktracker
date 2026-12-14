@@ -4,8 +4,6 @@
 -- 'Api.View.Transactions.Forms' (it's reused by the edit column this
 -- module renders, but is large enough on its own to warrant its own
 -- module).
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
 
 module Api.View.Transactions
   ( transactionsContent

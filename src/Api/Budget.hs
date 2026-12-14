@@ -20,8 +20,6 @@
 -- name across every form via 'DuplicateRecordFields', not a
 -- per-form-prefixed synonym) so acting on a past\/future viewed month
 -- never silently jumps the page back to the current one.
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
 
 module Api.Budget
   ( BudgetApi

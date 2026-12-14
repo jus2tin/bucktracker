@@ -1,6 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
-
 -- | Track F scenario repository: the baseline seed, scenario
 -- create\/clone\/delete, event\/rule-override\/account-rate CRUD, and
 -- the one read-snapshot 'loadForecastSnapshot' needs.

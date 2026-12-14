@@ -107,7 +107,7 @@ data SecurityConfig = SecurityConfig
 securityMiddleware :: SecurityConfig -> Middleware
 securityMiddleware cfg =
   securityHeadersMiddleware
-    . hostAllowlistMiddleware (secPort cfg)
+    . hostAllowlistMiddleware cfg.secPort
     . csrfAndBodyLimitMiddleware cfg
 
 -- * Layer A — security response headers
@@ -187,7 +187,7 @@ csrfAndBodyLimitMiddleware cfg app req respond
     -- it back in O(1) instead of parsing the (up to 10 MiB) body a
     -- second time.
     cacheMultipart Nothing req' = req'
-    cacheMultipart (Just parsed) req' = req' {vault = Vault.insert (secMultipartVaultKey cfg) parsed (vault req')}
+    cacheMultipart (Just parsed) req' = req' {vault = Vault.insert cfg.secMultipartVaultKey parsed (vault req')}
 
 isSafeMethod :: BS.ByteString -> Bool
 isSafeMethod m = m == methodGet || m == methodHead
@@ -221,7 +221,7 @@ checkOrigin :: SecurityConfig -> Request -> Either BS.ByteString ()
 checkOrigin cfg req = case lookup hOrigin (requestHeaders req) of
   Nothing -> Right ()
   Just v
-    | lowerBS v `elem` allowedOrigins (secPort cfg) -> Right ()
+    | lowerBS v `elem` allowedOrigins cfg.secPort -> Right ()
     | otherwise -> Left "Forbidden: invalid Origin"
 
 allowedOrigins :: Int -> [BS.ByteString]
@@ -232,7 +232,7 @@ allowedOrigins port =
 
 checkCookie :: SecurityConfig -> Request -> Either BS.ByteString ()
 checkCookie cfg req
-  | any (\v -> constTimeEq v (tokenBytes (secCsrfToken cfg))) (lookupCookies "bt_csrf" (requestHeaders req)) =
+  | any (\v -> constTimeEq v (tokenBytes cfg.secCsrfToken)) (lookupCookies "bt_csrf" (requestHeaders req)) =
       Right ()
   | otherwise = Left "Forbidden: missing or invalid CSRF cookie"
 
@@ -306,7 +306,7 @@ checkFinalCsrf cfg req bodyBytes = case lookup "X-CSRF-Token" (requestHeaders re
     | otherwise -> pure (Left csrfError)
   Nothing -> formOrMultipartCsrfMatches
   where
-    expected = tokenBytes (secCsrfToken cfg)
+    expected = tokenBytes cfg.secCsrfToken
     csrfError = "Forbidden: missing or invalid CSRF token"
     contentType = lookup hContentType (requestHeaders req)
 
@@ -363,7 +363,7 @@ maybeSetCsrfCookie cfg req resp
   | hasValidCsrfCookie cfg req = resp
   | otherwise = mapResponseHeaders (("Set-Cookie", cookieValue) :) resp
   where
-    cookieValue = "bt_csrf=" <> tokenBytes (secCsrfToken cfg) <> "; Path=/; HttpOnly; SameSite=Strict"
+    cookieValue = "bt_csrf=" <> tokenBytes cfg.secCsrfToken <> "; Path=/; HttpOnly; SameSite=Strict"
 
 isStaticPath :: [Text] -> Bool
 isStaticPath ("static" : _) = True
@@ -371,12 +371,12 @@ isStaticPath _ = False
 
 hasValidCsrfCookie :: SecurityConfig -> Request -> Bool
 hasValidCsrfCookie cfg req =
-  any (\v -> constTimeEq v (tokenBytes (secCsrfToken cfg))) (lookupCookies "bt_csrf" (requestHeaders req))
+  any (\v -> constTimeEq v (tokenBytes cfg.secCsrfToken)) (lookupCookies "bt_csrf" (requestHeaders req))
 
 -- * Shared helpers
 
 tokenBytes :: CsrfToken -> BS.ByteString
-tokenBytes = TextEncoding.encodeUtf8 . unCsrfToken
+tokenBytes = TextEncoding.encodeUtf8 . (.unCsrfToken)
 
 lowerBS :: BS.ByteString -> BS.ByteString
 lowerBS = BS8.map toLower

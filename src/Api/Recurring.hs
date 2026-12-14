@@ -217,9 +217,9 @@ fundRecurringHandler :: FundRecurringForm -> AppM (Html ())
 fundRecurringHandler form = do
   outcome <- withConnEnv $ do
     ym0 <- resolveViewedMonth Nothing
-    case parseYearMonth (frfMonth form) of
+    case parseYearMonth form.frfMonth of
       Nothing -> Left . htmlError err400 <$> renderPage ym0 Nothing (Just "Invalid month.")
-      Just ym -> case parseFundMode (frfMode form) of
+      Just ym -> case parseFundMode form.frfMode of
         Nothing -> Left . htmlError err400 <$> renderPage ym Nothing (Just "Invalid funding mode.")
         Just mode -> do
           n <- db (\conn -> Db.applyFundingPlan conn ym mode)
@@ -243,28 +243,28 @@ parseFundMode _       = Nothing
 -- on those before ever writing.
 parseRecurringForm :: [Category] -> RecurringRuleForm -> Either Text RecurringRuleDraft
 parseRecurringForm categories form = do
-  cid <- maybe (Left "Unknown category.") Right (parsePositiveCategoryId (rfCategoryId form))
+  cid <- maybe (Left "Unknown category.") Right (parsePositiveCategoryId form.rfCategoryId)
   cat <- maybe (Left "Unknown category.") Right (find ((== cid) . (.id)) categories)
   when (isArchivedCategory cat) (Left "Cannot target an archived category.")
-  amt <- maybe (Left "Invalid amount.") Right (parsePositiveEuros (rfAmount form))
+  amt <- maybe (Left "Invalid amount.") Right (parsePositiveEuros form.rfAmount)
   posAmt <- first domainErrorText (mkPositiveCents amt)
-  cadence <- maybe (Left "Invalid cadence.") Right (cadenceFromText (rfCadence form))
-  day <- maybe (Left "Invalid expected day.") Right (parseDayText (rfExpectedDay form))
+  cadence <- maybe (Left "Invalid cadence.") Right (cadenceFromText form.rfCadence)
+  day <- maybe (Left "Invalid expected day.") Right (parseDayText form.rfExpectedDay)
   dom <- first domainErrorText (mkDayOfMonth day)
   mAnchor <- case cadence of
     CadenceMonthly -> Right Nothing
-    _ -> case rfAnchorMonth form >>= nonBlank >>= parseMonthText of
+    _ -> case form.rfAnchorMonth >>= nonBlank >>= parseMonthText of
       Just m  -> Right (Just m)
       Nothing -> Left "Anchor month must be between 1 and 12 for a quarterly or annual rule."
   schedule <-
     first
       (const "Anchor month must be between 1 and 12 for a quarterly or annual rule.")
       (mkRecurringSchedule cadence mAnchor)
-  let payee = fromMaybe (name form) (nonBlank =<< rfPayeeMatch form)
-      isFixed = isJust (rfIsFixed form)
+  let payee = fromMaybe form.name (nonBlank =<< form.rfPayeeMatch)
+      isFixed = isJust form.rfIsFixed
   pure
     RecurringRuleDraft
-      { name = name form
+      { name = form.name
       , payeeMatch = payee
       , categoryId = cid
       , amount = posAmt

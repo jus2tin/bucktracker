@@ -305,7 +305,7 @@ csrfSpec =
                 , requestHeaderHost = Just "localhost:8080"
                 , requestHeaders =
                     [ ("Host", "localhost:8080")
-                    , (hCookie, "bt_csrf=" <> TextEncoding.encodeUtf8 (unCsrfToken csrf))
+                    , (hCookie, "bt_csrf=" <> TextEncoding.encodeUtf8 csrf.unCsrfToken)
                     , ("Content-Type", "application/x-www-form-urlencoded")
                     ]
                 }

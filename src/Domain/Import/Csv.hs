@@ -232,9 +232,9 @@ buildRows hashFn accountRef raws = map snd (sortOn fst indexedPairs)
     indexed = zip [0 :: Int ..] raws
     groups = groupBy sameTuple (sortOn tupleKey indexed)
     sameTuple a b = tupleKey a == tupleKey b
-    tupleKey (_, r) = (rcBookingDate r, rcAmount r, canonicalWhitespace (rcPayee r), canonicalWhitespace (rcRemittance r))
+    tupleKey (_, r) = (r.rcBookingDate, r.rcAmount, canonicalWhitespace r.rcPayee, canonicalWhitespace r.rcRemittance)
     indexedPairs =
-      [ (idx, toImportedRow r (hashFn accountRef (rcBookingDate r) (rcAmount r) (rcPayee r) (rcRemittance r) ord))
+      [ (idx, toImportedRow r (hashFn accountRef r.rcBookingDate r.rcAmount r.rcPayee r.rcRemittance ord))
       | grp <- groups
       , (ord, (idx, r)) <- zip [0 :: Int ..] grp
       ]
@@ -242,18 +242,18 @@ buildRows hashFn accountRef raws = map snd (sortOn fst indexedPairs)
 toImportedRow :: RawCsvRow -> ImportHash -> ImportedRow
 toImportedRow r h =
   ImportedRow
-    { bookingDate = rcBookingDate r
-    , valueDate = rcBookingDate r
-    , amount = rcAmount r
-    , suggestedPayee = rcPayee r
-    , counterpartyIban = rcCounterpartyIban r
-    , remittance = rcRemittance r
-    , bankTxCode = rcBankTxCode r
+    { bookingDate = r.rcBookingDate
+    , valueDate = r.rcBookingDate
+    , amount = r.rcAmount
+    , suggestedPayee = r.rcPayee
+    , counterpartyIban = r.rcCounterpartyIban
+    , remittance = r.rcRemittance
+    , bankTxCode = r.rcBankTxCode
     , importHash = h
     }
 
 resolveOwnAccountRef :: [RawCsvRow] -> Text
-resolveOwnAccountRef raws = fromMaybe "" (listToMaybe [a | r <- raws, Just a <- [rcOwnAccount r], not (Text.null (Text.strip a))])
+resolveOwnAccountRef raws = fromMaybe "" (listToMaybe [a | r <- raws, Just a <- [r.rcOwnAccount], not (Text.null (Text.strip a))])
 
 -- * Generic CSV preset
 
@@ -318,20 +318,20 @@ parseGenericCsv bytes = do
 
 genericRowFrom :: GenericColumns -> Int -> [Text] -> Either ImportParseError RawCsvRow
 genericRowFrom cols lineNum row = do
-  dateText <- requireField (gcDate cols)
+  dateText <- requireField cols.gcDate
   day <- maybe (Left (InvalidCsvRow lineNum ("unparseable date: " <> dateText))) Right (parseCsvDate dateText)
-  payeeText <- requireField (gcPayee cols)
+  payeeText <- requireField cols.gcPayee
   amt <- resolveAmount
-  let counterparty = optField (gcCounterparty cols) >>= (fmap ibanToText . mkIban)
+  let counterparty = optField cols.gcCounterparty >>= (fmap ibanToText . mkIban)
   Right
     RawCsvRow
       { rcBookingDate = day
       , rcAmount = amt
       , rcPayee = Text.strip payeeText
       , rcCounterpartyIban = counterparty
-      , rcRemittance = fromMaybe "" (optField (gcRemittance cols))
-      , rcBankTxCode = optField (gcCode cols)
-      , rcOwnAccount = optField (gcOwnAccount cols)
+      , rcRemittance = fromMaybe "" (optField cols.gcRemittance)
+      , rcBankTxCode = optField cols.gcCode
+      , rcOwnAccount = optField cols.gcOwnAccount
       }
   where
     requireField idx = maybe (Left (InvalidCsvRow lineNum "missing required column value")) Right (rowField idx row)
@@ -340,20 +340,20 @@ genericRowFrom cols lineNum row = do
       Just idx -> rowField idx row
 
     resolveAmount
-      | Just ai <- gcAmount cols = do
+      | Just ai <- cols.gcAmount = do
           magText <- requireField ai
           signedAmt <-
             maybe
               (Left (InvalidCsvRow lineNum ("unparseable amount: " <> magText)))
               Right
               (parseSignedEuros (stripEuroSign magText))
-          case gcDirection cols of
+          case cols.gcDirection of
             -- No direction column at all: the Amount column is already
             -- signed (TG4-01) -- taking its magnitude here silently
             -- turned every negative expense into a positive inflow.
             Nothing -> Right signedAmt
             Just di -> requireField di >>= applyDirection lineNum (centsAbs signedAmt)
-      | Just ci <- gcCredit cols, Just di <- gcDebit cols = do
+      | Just ci <- cols.gcCredit, Just di <- cols.gcDebit = do
           creditAmt <- parseMagnitudeOrZero lineNum (fromMaybe "" (rowField ci row))
           debitAmt <- parseMagnitudeOrZero lineNum (fromMaybe "" (rowField di row))
           Right (creditAmt <> negateCents debitAmt)
@@ -416,12 +416,12 @@ parseYnabCsv bytes = do
 
 ynabRowFrom :: YnabColumns -> Int -> [Text] -> Either ImportParseError RawCsvRow
 ynabRowFrom cols lineNum row = do
-  acct <- requireField (ycAccount cols)
-  dateText <- requireField (ycDate cols)
+  acct <- requireField cols.ycAccount
+  dateText <- requireField cols.ycDate
   day <- maybe (Left (InvalidCsvRow lineNum ("unparseable date: " <> dateText))) Right (parseCsvDate dateText)
-  payeeText <- requireField (ycPayee cols)
-  outflowText <- requireFromEnd (ycOutflow cols)
-  inflowText <- requireFromEnd (ycInflow cols)
+  payeeText <- requireField cols.ycPayee
+  outflowText <- requireFromEnd cols.ycOutflow
+  inflowText <- requireFromEnd cols.ycInflow
   outflow <- parseMagnitudeOrZero lineNum (stripEuroSign outflowText)
   inflow <- parseMagnitudeOrZero lineNum (stripEuroSign inflowText)
   Right
@@ -430,7 +430,7 @@ ynabRowFrom cols lineNum row = do
       , rcAmount = inflow <> negateCents outflow
       , rcPayee = Text.strip payeeText
       , rcCounterpartyIban = Nothing
-      , rcRemittance = fromMaybe "" (ycMemo cols >>= \o -> rowFieldFromEnd o row)
+      , rcRemittance = fromMaybe "" (cols.ycMemo >>= \o -> rowFieldFromEnd o row)
       , rcBankTxCode = Nothing
       , rcOwnAccount = Just acct
       }

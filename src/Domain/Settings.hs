@@ -1,6 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
-
 -- | Track Settings, Step SET-1: user-controlled presentation/locale
 -- settings for @\/settings@ (pure types and smart constructors only —
 -- no 'IO', no @Db@, CLAUDE.md "Architecture").

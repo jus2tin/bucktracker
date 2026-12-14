@@ -494,10 +494,10 @@ wrongToken :: CsrfToken -> BS.ByteString
 wrongToken csrf = BS8.map (const '0') (tokenBytes csrf)
 
 tokenBytes :: CsrfToken -> BS.ByteString
-tokenBytes = TextEncoding.encodeUtf8 . unCsrfToken
+tokenBytes = TextEncoding.encodeUtf8 . (.unCsrfToken)
 
 tokenString :: CsrfToken -> String
-tokenString = Text.unpack . unCsrfToken
+tokenString = Text.unpack . (.unCsrfToken)
 
 setCookieOf :: SResponse -> Maybe BS.ByteString
 setCookieOf = lookup "Set-Cookie" . simpleHeaders

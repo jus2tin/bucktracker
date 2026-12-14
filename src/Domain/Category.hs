@@ -1,6 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
-
 -- | The 'CategoryGroup' and 'Category' domain types and their smart
 -- constructors, mirroring 'Domain.Account' (DECISIONS.md §8, M-10).
 module Domain.Category

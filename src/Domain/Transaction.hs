@@ -1,6 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
-
 -- | The 'Transaction' domain type. Every transaction is exactly one of
 -- 'Categorized', 'Inflow', or a 'TransferLeg' ('Categorization') — a
 -- type-level guarantee of invariant 5, not something validated after

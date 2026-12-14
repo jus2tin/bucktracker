@@ -136,7 +136,7 @@ defaultLocalBrowserHeaders csrf app req = app (addDefaults req)
         , requestHeaders = foldr addIfAbsent (requestHeaders r) extraHeaders
         }
     hostValue = "localhost:" <> BS8.pack (show testPort)
-    tokenBytes = TextEncoding.encodeUtf8 (unCsrfToken csrf)
+    tokenBytes = TextEncoding.encodeUtf8 csrf.unCsrfToken
     extraHeaders = [(hCookie, "bt_csrf=" <> tokenBytes), ("X-CSRF-Token", tokenBytes)]
     addIfAbsent (k, v) hdrs
       | any ((== k) . fst) hdrs = hdrs

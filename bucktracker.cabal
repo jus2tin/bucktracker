@@ -156,6 +156,8 @@ library
       ViewPatterns
       PatternSynonyms
       RecordWildCards
+      DuplicateRecordFields
+      NoFieldSelectors
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -Wincomplete-record-selectors -Wambiguous-fields -Woperator-whitespace -Wredundant-bang-patterns
   build-depends:
       aeson
@@ -214,6 +216,8 @@ executable bucktracker-exe
       ViewPatterns
       PatternSynonyms
       RecordWildCards
+      DuplicateRecordFields
+      NoFieldSelectors
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -Wincomplete-record-selectors -Wambiguous-fields -Woperator-whitespace -Wredundant-bang-patterns -threaded -rtsopts "-with-rtsopts=-N4 -T -A16m -n2m -qn4"
   build-depends:
       aeson
@@ -315,6 +319,8 @@ test-suite bucktracker-test
       ViewPatterns
       PatternSynonyms
       RecordWildCards
+      DuplicateRecordFields
+      NoFieldSelectors
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -Wincomplete-record-selectors -Wambiguous-fields -Woperator-whitespace -Wredundant-bang-patterns -threaded -rtsopts -with-rtsopts=-N
   build-tool-depends:
       hspec-discover:hspec-discover
@@ -366,6 +372,8 @@ benchmark bucktracker-bench
       ViewPatterns
       PatternSynonyms
       RecordWildCards
+      DuplicateRecordFields
+      NoFieldSelectors
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -Wincomplete-record-selectors -Wambiguous-fields -Woperator-whitespace -Wredundant-bang-patterns -threaded -rtsopts "-with-rtsopts=-N -T -A32m -qn4" -O2
   build-depends:
       base >=4.7 && <5

@@ -34,7 +34,7 @@ testGroup = unsafeReconstructCategoryGroup CategoryGroupFields {id = CategoryGro
 -- mirrors 'Domain.Gen.genTransferTxs'.
 genTransferCase :: World -> (Account, Account) -> Gen (Transaction, Transaction)
 genTransferCase w (a, b) = do
-  day <- genDayIn (wMonth w)
+  day <- genDayIn w.wMonth
   status <- arbitrary
   amt <- cents <$> choose (1, 100000000)
   case mkTransferPair (TransferId 999999) (TransactionId 999998, a.id) (TransactionId 999999, b.id) day status amt of
@@ -65,22 +65,22 @@ spec = do
   describe "buildNetWorthSeries" $ do
     it "R-1: net worth at every month equals the sum of every account's balance through that month" $
       forAll genMultiMonthWorld $ \w ->
-        let points = buildNetWorthSeries (mmwAccounts w) (mmwMonths w) (mmwTransactions w)
+        let points = buildNetWorthSeries w.mmwAccounts w.mmwMonths w.mmwTransactions
             balanceThrough aid month =
-              mconcat [ transactionAmount tx | tx <- mmwTransactions w, tx.accountId == aid, dayToYearMonth tx.date <= month ]
+              mconcat [ transactionAmount tx | tx <- w.mmwTransactions, tx.accountId == aid, dayToYearMonth tx.date <= month ]
         in conjoin
-             [ pt.netWorth === mconcat [ balanceThrough a.id pt.month | a <- mmwAccounts w ]
+             [ pt.netWorth === mconcat [ balanceThrough a.id pt.month | a <- w.mmwAccounts ]
              | pt <- points
              ]
 
     it "R-1: on-budget cash + tracking assets + tracking liabilities equals net worth" $
       forAll genMultiMonthWorld $ \w ->
-        let points = buildNetWorthSeries (mmwAccounts w) (mmwMonths w) (mmwTransactions w)
+        let points = buildNetWorthSeries w.mmwAccounts w.mmwMonths w.mmwTransactions
         in conjoin [ pt.onBudgetCash <> pt.trackingAssets <> pt.trackingLiabilities === pt.netWorth | pt <- points ]
 
     it "R-2: total assets are never negative, total debts never positive, and they sum to net worth" $
       forAll genMultiMonthWorld $ \w ->
-        let points = buildNetWorthSeries (mmwAccounts w) (mmwMonths w) (mmwTransactions w)
+        let points = buildNetWorthSeries w.mmwAccounts w.mmwMonths w.mmwTransactions
         in conjoin
              [ (pt.totalAssets >= zeroCents)
                  .&&. (pt.totalDebts <= zeroCents)
@@ -90,7 +90,7 @@ spec = do
 
     it "the first point in the window has no monthly change; a later point has netWorth - prev" $
       forAll genMultiMonthWorld $ \w ->
-        let points = buildNetWorthSeries (mmwAccounts w) (mmwMonths w) (mmwTransactions w)
+        let points = buildNetWorthSeries w.mmwAccounts w.mmwMonths w.mmwTransactions
         in case points of
              []         -> counterexample "mmwMonths is never empty (genMultiMonthWorld generates >= 2)" False
              (p0 : rest) ->
@@ -177,14 +177,14 @@ spec = do
 
     it "R-4 (integration): category shares sum to exactly 10000 bp whenever total net spending is positive" $
       forAll genWorld $ \w ->
-        let breakdown = buildSpendingBreakdown (wAccounts w) (wCategories w) [testGroup] (wMonth w) (wTransactions w)
+        let breakdown = buildSpendingBreakdown w.wAccounts w.wCategories [testGroup] w.wMonth w.wTransactions
             allCats = concatMap (.categories) breakdown
             totalNet = mconcat [cs.netSpent | cs <- allCats, cs.netSpent > zeroCents]
         in totalNet > zeroCents ==> sum (map (basisPointsValue . (.shareBp)) allCats) === 10000
 
     it "R-4 (integration): group shares sum to exactly 10000 bp whenever total net spending is positive" $
       forAll genWorld $ \w ->
-        let breakdown = buildSpendingBreakdown (wAccounts w) (wCategories w) [testGroup] (wMonth w) (wTransactions w)
+        let breakdown = buildSpendingBreakdown w.wAccounts w.wCategories [testGroup] w.wMonth w.wTransactions
             totalNet = mconcat [g.netSpent | g <- breakdown, g.netSpent > zeroCents]
         in totalNet > zeroCents ==> sum (map (basisPointsValue . (.shareBp)) breakdown) === 10000
 
@@ -223,8 +223,8 @@ spec = do
 
     it "R-5: month-over-month change in on-budget cash equals that month's net cash flow" $
       forAll genMultiMonthWorld $ \w ->
-        let nwPoints = buildNetWorthSeries (mmwAccounts w) (mmwMonths w) (mmwTransactions w)
-            cfPoints = buildCashFlowSeries IncludeOpeningBalances (mmwAccounts w) (mmwMonths w) (mmwTransactions w)
+        let nwPoints = buildNetWorthSeries w.mmwAccounts w.mmwMonths w.mmwTransactions
+            cfPoints = buildCashFlowSeries IncludeOpeningBalances w.mmwAccounts w.mmwMonths w.mmwTransactions
             cashSeries = map (.onBudgetCash) nwPoints
             deltas = zipWith (\prev cur -> cur <> negateCents prev) cashSeries (drop 1 cashSeries)
             cashFlows = map (.netCashFlow) (drop 1 cfPoints)
@@ -234,22 +234,22 @@ spec = do
     it "adding a valid same-status transfer leaves net worth, cash flow, and category spending unchanged" $
       forAll genWorld $ \w ->
         let sameStatusPairs =
-              [ (a, b) | a <- wAccounts w, b <- wAccounts w, a.id /= b.id, isOnBudget a == isOnBudget b ]
+              [ (a, b) | a <- w.wAccounts, b <- w.wAccounts, a.id /= b.id, isOnBudget a == isOnBudget b ]
         in not (null sameStatusPairs) ==>
              forAll (elements sameStatusPairs) $ \pair ->
                forAll (genTransferCase w pair) $ \(legA, legB) ->
-                 let txsBefore = wTransactions w
+                 let txsBefore = w.wTransactions
                      txsAfter = legA : legB : txsBefore
-                     months = [wMonth w]
+                     months = [w.wMonth]
                      netWorthEq =
-                       map (.netWorth) (buildNetWorthSeries (wAccounts w) months txsBefore)
-                         === map (.netWorth) (buildNetWorthSeries (wAccounts w) months txsAfter)
-                     cfBefore = buildCashFlowSeries IncludeOpeningBalances (wAccounts w) months txsBefore
-                     cfAfter = buildCashFlowSeries IncludeOpeningBalances (wAccounts w) months txsAfter
+                       map (.netWorth) (buildNetWorthSeries w.wAccounts months txsBefore)
+                         === map (.netWorth) (buildNetWorthSeries w.wAccounts months txsAfter)
+                     cfBefore = buildCashFlowSeries IncludeOpeningBalances w.wAccounts months txsBefore
+                     cfAfter = buildCashFlowSeries IncludeOpeningBalances w.wAccounts months txsAfter
                      cashFlowEq =
                        (map (.inflows) cfBefore === map (.inflows) cfAfter)
                          .&&. (map (.netCategorized) cfBefore === map (.netCategorized) cfAfter)
                      spendingEq =
-                       buildSpendingBreakdown (wAccounts w) (wCategories w) [testGroup] (wMonth w) txsBefore
-                         === buildSpendingBreakdown (wAccounts w) (wCategories w) [testGroup] (wMonth w) txsAfter
+                       buildSpendingBreakdown w.wAccounts w.wCategories [testGroup] w.wMonth txsBefore
+                         === buildSpendingBreakdown w.wAccounts w.wCategories [testGroup] w.wMonth txsAfter
                  in netWorthEq .&&. cashFlowEq .&&. spendingEq

@@ -1,4 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE OverloadedLists #-}
 
 -- | Track 9 Step API-2's curated @\/api\/v1\/*@ plugin surface

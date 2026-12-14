@@ -481,7 +481,7 @@ hostHeader :: Header
 hostHeader = (hHost, "localhost:8080")
 
 cookieHeader :: CsrfToken -> Header
-cookieHeader csrf = (hCookie, "bt_csrf=" <> TextEncoding.encodeUtf8 (unCsrfToken csrf))
+cookieHeader csrf = (hCookie, "bt_csrf=" <> TextEncoding.encodeUtf8 csrf.unCsrfToken)
 
 mkRequest :: BS.ByteString -> BS.ByteString -> [Header] -> Request
 mkRequest method path headers =

@@ -200,8 +200,8 @@ genLedger = do
   settings <- genUserSettings
   baseGroup <- genGroup 1
   includeCard <- arbitrary
-  let baseAccounts = mmwAccounts mmw
-      baseCategories = mmwCategories mmw
+  let baseAccounts = mmw.mmwAccounts
+      baseCategories = mmw.mmwCategories
       nextAccId = length baseAccounts + 1
       nextCatId = length baseCategories + 1
 
@@ -254,8 +254,8 @@ genLedger = do
       , categoryGroups = groups
       , categories = categories
       , categoryGoals = goals
-      , assignments = mmwAssignments mmw
-      , transactions = renumberTransfers (mmwTransactions mmw)
+      , assignments = mmw.mmwAssignments
+      , transactions = renumberTransfers mmw.mmwTransactions
       , recurringRules = rules
       , payeeRules = payeeRules
       , forecastScenarios = scenarios

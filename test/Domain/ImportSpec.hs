@@ -437,7 +437,7 @@ spec = do
           Left err -> counterexample ("expected a successful parse of a synthetic statement, got " <> show err) False
           Right stmt ->
             conjoin
-              [ (row.bookingDate, row.amount) === (stBookDay synth, stAmt synth)
+              [ (row.bookingDate, row.amount) === (synth.stBookDay, synth.stAmt)
               | (synth, row) <- zip synthRows stmt.rows
               ]
               .&&. length stmt.rows === length synthRows
@@ -557,14 +557,14 @@ encodeSynthRow :: SynthTabRow -> Text
 encodeSynthRow row =
   Text.intercalate
     "\t"
-    [ stAcct row
+    [ row.stAcct
     , "EUR"
-    , formatYyyymmdd (stBookDay row)
-    , centsToEuroText (stStart row)
-    , centsToEuroText (stStart row <> stAmt row)
-    , formatYyyymmdd (stValDay row)
-    , centsToEuroText (stAmt row)
-    , stDesc row
+    , formatYyyymmdd row.stBookDay
+    , centsToEuroText row.stStart
+    , centsToEuroText (row.stStart <> row.stAmt)
+    , formatYyyymmdd row.stValDay
+    , centsToEuroText row.stAmt
+    , row.stDesc
     ]
 
 encodeSynthRows :: [SynthTabRow] -> LBS.ByteString
