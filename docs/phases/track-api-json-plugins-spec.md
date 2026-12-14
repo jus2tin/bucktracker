@@ -1,11 +1,9 @@
 # Engineering Specification — Content-Negotiated API (`HTML` + `JSON`), Safe `/api/v1` Plugin REST Surface, Webhooks & `--mcp` Server
 
-- **Date:** 2026-12-02
+- **Date:** 2026-12-02 (Updated 2026-12-14: Track 8 complete; `Step API-2` executes first with `migrations/0002_api_tokens_and_webhooks.sql` + `autodocodec`/`autodocodec-openapi3`/`openapi3`)
 - **Author:** Carbon / Gemini (Architect), for Justin (Product Owner) & Claude (Developer)
-- **Prerequisites:** [`codebase-modernization-spec.md`](codebase-modernization-spec.md) (`NamedRoutes`, `*PageView` DTOs) and [`schema-squash-v1-spec.md`](schema-squash-v1-spec.md) (`api_tokens`, `webhooks`).
-- **Parent Audit:** [`../reviews/2026-12-02-deep-maintenance-and-vision-audit.md`](../reviews/2026-12-02-deep-maintenance-and-vision-audit.md) §10
-
-> **Note for Claude:** Do NOT execute this spec while finishing Track UX on `feat/track-ux-step4`.
+- **Prerequisites:** Track 8 (`schema-squash-v1-spec.md`, merged at `b72c6c7`) and Wave 4 (`AUDIT-36`–`40`: `Domain.Codec.TextEnum`/`AsPositiveId`, `AppError` in `ActionM`).
+- **Execution Order (PO Approved 2026-12-14):** `Step API-2` (`/api/v1/*` + `0002_api_tokens_and_webhooks.sql` + `/settings/tokens` + `/api/v1/openapi.json`) → `Step API-1` (`PageResponse a` + `422` `UVerb`) → `Step API-3` (Webhooks) → `Step API-4` (`--mcp`).
 
 ---
 
@@ -93,7 +91,31 @@ class RenderHtmlPage a where
 
 ---
 
-## 3. Step `API-2` — Safe RESTful Plugin API (`/api/v1/*`) & Scoped Bearer Auth
+## 3. Step `API-2` — Safe RESTful Plugin API (`/api/v1/*`), `0002_api_tokens_and_webhooks.sql` & Scoped Bearer Auth
+
+### 3.0 Migration `migrations/0002_api_tokens_and_webhooks.sql`
+Create `migrations/0002_api_tokens_and_webhooks.sql` (`STRICT`, zero `AUTOINCREMENT`, 2-arg `trim(..., char(9, 10, 13, 32))`, matching Track 8's canonical v1 style — `Db.Migrations.legacyPreSquashFilenames` already permits `"0002_api_tokens_and_webhooks.sql"`):
+```sql
+CREATE TABLE api_tokens (
+    id           INTEGER PRIMARY KEY,
+    name         TEXT    NOT NULL CHECK (length(trim(name, char(9, 10, 13, 32))) > 0 AND length(name) <= 80),
+    token_sha256 TEXT    NOT NULL UNIQUE CHECK (length(token_sha256) = 64),
+    scopes       TEXT    NOT NULL CHECK (length(trim(scopes, char(9, 10, 13, 32))) > 0),
+    created_at   TEXT    NOT NULL,
+    last_used_at TEXT,
+    revoked_at   TEXT
+) STRICT;
+
+CREATE TABLE webhooks (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT    NOT NULL CHECK (length(trim(name, char(9, 10, 13, 32))) > 0 AND length(name) <= 80),
+    target_url  TEXT    NOT NULL CHECK (length(trim(target_url, char(9, 10, 13, 32))) > 0 AND length(target_url) <= 500),
+    secret_hex  TEXT    NOT NULL CHECK (length(secret_hex) = 64),
+    event_types TEXT    NOT NULL CHECK (length(trim(event_types, char(9, 10, 13, 32))) > 0),
+    is_enabled  INTEGER NOT NULL DEFAULT 1 CHECK (is_enabled IN (0, 1)),
+    created_at  TEXT    NOT NULL
+) STRICT;
+```
 
 ### 3.1 Scoped Personal Access Tokens (`src/Api/Auth/Token.hs`, `Api.Middleware`)
 - Generated on `/settings/tokens` with prefix `bt_pat_` + 256 bits of CSPRNG hex (`generateApiToken`). The raw token is displayed **once** on creation; only `SHA256(rawToken)` is stored in `api_tokens.token_sha256`.
@@ -114,7 +136,7 @@ class RenderHtmlPage a where
 | `GET /api/v1/accounts` | `read:ledger` | Account balances (`balanceCents`, `clearedCents`, `unclearedCount`, `lastReconciledAt`). |
 | `GET /api/v1/budget/:month` | `read:ledger` | Full `MonthlyBudget` (`readyToAssignCents`, `categories` with `carriedIn`, `assigned`, `activity`, `available`, goal progress) — powers custom dashboards & Google Sheets (`IMPORTDATA`/Apps Script). |
 | `GET /api/v1/transactions` | `read:ledger` | Paginated filterable register (`?month=&account=&category=&status=&q=&limit=`). |
-| `POST /api/v1/transactions` | `write:transactions` | Quick-entry JSON (`accountId`, `date`, `payee`, `memo`, `kind`: `inflow \| spending \| transfer`, `amountCents` / `lines`, optional `idempotencyKey` mapped to `import_hash = "api:v1:<sha256>"` so mobile retries never duplicate!). |
+| `POST /api/v1/transactions` | `write:transactions` | Quick-entry JSON (`accountId`, `date`, `payee`, `kind`: `inflow \| spending \| transfer`, optional `status` defaulting to `uncleared`, `amountCents` / `lines` / `toAccountId`, optional `idempotencyKey` mapped to `import_hash = "api:v1:<sha256>"` so mobile retries return `200` with the existing transaction instead of inserting a duplicate!). |
 | `POST /api/v1/import/sync` | `write:import` | **Bank Auto-Sync Endpoint** (GoCardless / PSD2 / FinTS): accepts `[ExternalBankTx]` (`iban` or `accountId`, `bookingDate`, `amountCents`, `payee`, `remittance`, `bankRef`), computes deterministic `ImportHash`, skips `ExactDuplicate`s idempotently, applies active `payee_rules` (`Step G-2`), commits matched rows as `Uncleared`, and returns `{ imported, skippedDuplicates, unmatchedForReview }`! |
 | `POST /api/v1/budget/:month/move` | `write:budget` | Atomic `planMoveMoney` (`from`: `"rta"` or `categoryId`, `toCategoryId`, `amountCents`). |
 | `GET /api/v1/reports/summary` | `read:ledger` | Net-worth series, monthly spending breakdown (in cents & basis points), and cash-flow series. |
