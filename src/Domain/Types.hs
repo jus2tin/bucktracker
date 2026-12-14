@@ -1,6 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
-
 -- | Fundamental domain types: money, months, IDs and simple enums.
 --
 -- Everything here is total: @error@, @head@ and @fromJust@ are never

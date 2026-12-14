@@ -5,8 +5,6 @@
 -- ('manageCategoriesDrawer', 'groupRowActions'\/'categoryRowActions')
 -- and the payday allocation loop's sticky @.rta-bar@ ('rtaBar'),
 -- replacing the old, static @.rta-banner@.
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
 
 module Api.View.Budget
   ( BudgetPageView (..)

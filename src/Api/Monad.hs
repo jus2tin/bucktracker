@@ -112,7 +112,7 @@ runAppM env (AppM action) = runReaderT action env
 -- want a bare connection.
 withConn :: (DbConn -> IO a) -> AppM a
 withConn action = do
-  pool <- asks appPool
+  pool <- asks (.appPool)
   liftIO (withDbConn pool action)
 
 -- | The one capability every environment below has: a way back to the
@@ -139,7 +139,7 @@ data ConnEnv = ConnEnv
   }
 
 instance HasAppEnv ConnEnv where
-  getAppEnv = connApp
+  getAppEnv = (.connApp)
 
 -- | The request-scoped monad every mutation\/read handler below runs
 -- in once it has checked out its one 'DbConn' via 'withConnEnv'.
@@ -165,27 +165,27 @@ data AppError
 
 -- | The current boot's CSRF secret — see 'appCsrfToken'.
 askCsrfToken :: (MonadReader env m, HasAppEnv env) => m CsrfToken
-askCsrfToken = asks (appCsrfToken . getAppEnv)
+askCsrfToken = asks ((.appCsrfToken) . getAppEnv)
 
 -- | The one backup action, if this backend has one — see
 -- 'appCreateBackup'.
 askCreateBackup :: (MonadReader env m, HasAppEnv env) => m (Maybe (IO (Either Text FilePath)))
-askCreateBackup = asks (appCreateBackup . getAppEnv)
+askCreateBackup = asks ((.appCreateBackup) . getAppEnv)
 
 -- | The configured SQLite file's own on-disk path — see 'appDbPath'.
 askDbPath :: (MonadReader env m, HasAppEnv env) => m FilePath
-askDbPath = asks (appDbPath . getAppEnv)
+askDbPath = asks ((.appDbPath) . getAppEnv)
 
 -- | The boot-time @\/static\/*@ content hash map — see 'appAssetManifest'.
 askAssetManifest :: (MonadReader env m, HasAppEnv env) => m AssetManifest
-askAssetManifest = asks (appAssetManifest . getAppEnv)
+askAssetManifest = asks ((.appAssetManifest) . getAppEnv)
 
 -- | The connection checked out for this request — see 'connDb'. Stays
 -- concrete to 'ConnEnv' (AUDIT-39), the one environment that actually
 -- holds a checked-out 'DbConn' — unlike the capabilities above, no
 -- 'Api.*' module ever needs this one from plain 'AppM'.
 askDbConn :: MonadReader ConnEnv m => m DbConn
-askDbConn = asks connDb
+askDbConn = asks (.connDb)
 
 -- | Run a plain @Db.*@ query or action against the checked-out 'DbConn'
 -- without repeating @askDbConn@ + @liftIO@ at every handler call site.
@@ -214,7 +214,7 @@ dbE f = do
 withConnEnv :: ConnM a -> AppM a
 withConnEnv action = do
   env <- ask
-  liftIO $ withDbConn (appPool env) $ \conn ->
+  liftIO $ withDbConn env.appPool $ \conn ->
     runReaderT action (ConnEnv conn env)
 
 -- | Shared entry point for HTMX/HTML mutations running inside one

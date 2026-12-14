@@ -1,6 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
-
 -- | Track 9 Step API-2: scoped personal access tokens for the
 -- @\/api\/v1\/*@ plugin surface (@docs\/phases\/track-api-json-plugins-spec.md@
 -- §3.1) — pure vocabulary only (no 'IO', no @Db@, no @Api@ — CLAUDE.md

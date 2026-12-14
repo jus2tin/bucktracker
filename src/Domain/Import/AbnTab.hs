@@ -56,9 +56,9 @@ parseAbnTab lbs
           Right
             ParsedStatement
               { format = FormatAbnAmroTab
-              , accountRef = normalizeAccountDigits (trAcctRaw firstRow)
-              , openingBalance = Just (trStartBal firstRow)
-              , closingBalance = Just (trEndBal finalRow)
+              , accountRef = normalizeAccountDigits firstRow.trAcctRaw
+              , openingBalance = Just firstRow.trStartBal
+              , closingBalance = Just finalRow.trEndBal
               , rows = map toImportedRow rows
               }
         _ -> Left EmptyStatement -- unreachable: nonEmptyLines is non-null here, and traverse preserves length
@@ -107,18 +107,18 @@ dateFromDigitParts yText mText dText = do
 toImportedRow :: TabRow -> ImportedRow
 toImportedRow row =
   ImportedRow
-    { bookingDate = trBookDay row
-    , valueDate = trValDay row
-    , amount = trAmount row
+    { bookingDate = row.trBookDay
+    , valueDate = row.trValDay
+    , amount = row.trAmount
     , suggestedPayee = payee
     , counterpartyIban = iban >>= normalizeIban
     , remittance = remittance
     , bankTxCode = Nothing
     , importHash =
-        abnTabHash (trAcctRaw row) (trBookDay row) (trValDay row) (trAmount row) (trStartBal row) (trEndBal row) (trDesc row)
+        abnTabHash row.trAcctRaw row.trBookDay row.trValDay row.trAmount row.trStartBal row.trEndBal row.trDesc
     }
   where
-    (payee, iban, remittance) = parseAbnDescription (trDesc row)
+    (payee, iban, remittance) = parseAbnDescription row.trDesc
 
 -- | Extracts @(suggestedPayee, maybeCounterpartyIban, cleanRemittance)@
 -- from ABN AMRO's free-text description column — shared by both

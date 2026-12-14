@@ -20,8 +20,6 @@
 -- one @\<form\>@ would that matter). 'NewTransferForm''s own two
 -- account fields keep their @from@\/@to@ prefixes since *that* is a
 -- real same-record collision, not a cosmetic one.
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
 
 module Api.Transactions.Form
   ( NewInflowForm (..)

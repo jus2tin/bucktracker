@@ -1,6 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
-
 -- | Shared types for Track C's bank-statement importer: the pure,
 -- @ByteString -> Either ImportParseError ParsedStatement@ parsing
 -- pipeline's common vocabulary (no 'Domain.Import.Camt053'-\/

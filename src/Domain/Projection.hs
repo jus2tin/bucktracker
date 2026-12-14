@@ -1,6 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
-
 -- | Track F: a pure, in-memory "what if" simulation layered on top of
 -- the real ledger (DECISIONS.md §10) — never a ledger write, and never
 -- imports "Db.*"\/"Api.*" (CLAUDE.md "Architecture"). Reuses Track E's

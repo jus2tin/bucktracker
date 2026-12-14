@@ -1,6 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
-
 -- | The 'Account' domain type and its smart constructors: 'mkAccount'
 -- validates a new account, 'unsafeReconstructAccount' rebuilds one
 -- already-valid from storage (DECISIONS.md §8, M-10).

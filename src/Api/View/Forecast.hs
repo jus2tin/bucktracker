@@ -9,8 +9,6 @@
 -- @returnMonth@ uses) so a mutation's own re-render lands back on
 -- whatever the toolbar had selected, never silently resetting to the
 -- baseline scenario or the default horizon.
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
 
 module Api.View.Forecast
   ( ForecastPageView (..)

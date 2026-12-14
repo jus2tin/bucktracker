@@ -1,6 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
-
 -- | Track G Step G-2's payee auto-categorization rules: a pure
 -- @payee pattern -> category\/inflow\/transfer@ matching engine (no
 -- 'IO', no @Db@ — CLAUDE.md "Architecture"), sealed behind smart

@@ -1,6 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
-
 -- | Recurring obligations & sinking funds: pure math only (no 'IO', no
 -- @Db@, no @Api@ — CLAUDE.md "Architecture"). Deliberately orthogonal
 -- to the real ledger (DECISIONS.md §10, Track E §1): a 'RecurringRule'

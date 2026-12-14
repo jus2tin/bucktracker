@@ -1,6 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
-
 -- | Track G Step G-4's Ledger Export Center: the CSV formula-injection
 -- defense and flattened-row shape 'GET \/export\/ledger.csv' renders,
 -- and the plain, 'Generic'-derived JSON DTOs 'GET \/export\/ledger.json'

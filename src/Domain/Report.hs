@@ -1,6 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
-
 -- | Pure aggregation for the @\/reports@ page: net worth over time,
 -- monthly spending by category/group, and monthly cash flow. Reads only
 -- from the already-loaded ledger (accounts + transactions); never

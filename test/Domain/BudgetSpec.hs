@@ -150,11 +150,11 @@ spec = do
     it "on-budget account balances == category balances + Ready to Assign" $
       forAll genWorld $ \w ->
         let categoryMonths =
-              [ buildCategoryMonth (wAccounts w) c.id (wMonth w) zeroCents (wAssignments w) (wTransactions w)
-              | c <- wCategories w
+              [ buildCategoryMonth w.wAccounts c.id w.wMonth zeroCents w.wAssignments w.wTransactions
+              | c <- w.wCategories
               ]
-            rta = readyToAssign zeroCents (wAccounts w) (wMonth w) (wAssignments w) (wTransactions w)
-        in budgetBalancesAccounts (wAccounts w) categoryMonths rta (wTransactions w)
+            rta = readyToAssign zeroCents w.wAccounts w.wMonth w.wAssignments w.wTransactions
+        in budgetBalancesAccounts w.wAccounts categoryMonths rta w.wTransactions
 
   describe "categoryActivity (explicit cross-month boundary and sign-mixing cases)" $ do
     it "counts a transaction on the last day of a month in that month, and one on the 1st in the next, never both" $
@@ -211,27 +211,27 @@ spec = do
   describe "rolloverMonths (multi-month regression for invariant 1, DECISIONS.md §8 H-5)" $
     it "balances at every month in the sequence, not just the first" $
       forAll genMultiMonthWorld $ \w ->
-        let categoryIds = map (.id) (mmwCategories w)
+        let categoryIds = map (.id) w.mmwCategories
             monthlyBudgets =
-              rolloverMonths (mmwAccounts w) categoryIds (mmwMonths w) (mmwAssignments w) (mmwTransactions w)
+              rolloverMonths w.mmwAccounts categoryIds w.mmwMonths w.mmwAssignments w.mmwTransactions
             balancesAt mb =
-              let txsUpTo = filter ((<= mb.month) . dayToYearMonth . (.date)) (mmwTransactions w)
-              in onBudgetBalanceTotal (mmwAccounts w) txsUpTo
+              let txsUpTo = filter ((<= mb.month) . dayToYearMonth . (.date)) w.mmwTransactions
+              in onBudgetBalanceTotal w.mmwAccounts txsUpTo
                    == mconcat (map available mb.categoryMonths) <> mb.readyToAssign
         in conjoin (map balancesAt monthlyBudgets)
 
   describe "rolloverMonthsWith (Step SET-2 ALG-1: multi-month regression under mixed per-category overrides)" $
     it "keeps invariant 1 at every month, even with every category on its own arbitrary (OverspendPolicy, SurplusPolicy)" $
       forAll genMultiMonthWorld $ \w ->
-        let categoryIds = map (.id) (mmwCategories w)
+        let categoryIds = map (.id) w.mmwCategories
         in forAll (vectorOf (length categoryIds) arbitrary) $ \policies ->
              let policyMap = Map.fromList (zip categoryIds policies)
                  policyFor cid = Map.findWithDefault defaultCategoryRolloverPolicy cid policyMap
                  monthlyBudgets =
-                   rolloverMonthsWith policyFor (mmwAccounts w) categoryIds (mmwMonths w) (mmwAssignments w) (mmwTransactions w)
+                   rolloverMonthsWith policyFor w.mmwAccounts categoryIds w.mmwMonths w.mmwAssignments w.mmwTransactions
                  balancesAt mb =
-                   let txsUpTo = filter ((<= mb.month) . dayToYearMonth . (.date)) (mmwTransactions w)
-                   in onBudgetBalanceTotal (mmwAccounts w) txsUpTo
+                   let txsUpTo = filter ((<= mb.month) . dayToYearMonth . (.date)) w.mmwTransactions
+                   in onBudgetBalanceTotal w.mmwAccounts txsUpTo
                         == mconcat (map available mb.categoryMonths) <> mb.readyToAssign
              in conjoin (map balancesAt monthlyBudgets)
 
@@ -252,9 +252,9 @@ spec = do
         let copied = copyAssignmentsFromPreviousMonth FillEmptyOnly w.wMonth w.wCategories w.wAssignments
             merged = w.wAssignments ++ [Assignment cid w.wMonth amt | (cid, amt) <- Map.toList copied]
             categoryMonths =
-              [buildCategoryMonth (wAccounts w) c.id (wMonth w) zeroCents merged (wTransactions w) | c <- wCategories w]
-            rta = readyToAssign zeroCents (wAccounts w) (wMonth w) merged (wTransactions w)
-        in budgetBalancesAccounts (wAccounts w) categoryMonths rta (wTransactions w)
+              [buildCategoryMonth w.wAccounts c.id w.wMonth zeroCents merged w.wTransactions | c <- w.wCategories]
+            rta = readyToAssign zeroCents w.wAccounts w.wMonth merged w.wTransactions
+        in budgetBalancesAccounts w.wAccounts categoryMonths rta w.wTransactions
 
     it "never suggests an archived category, even with a strictly positive previous-month assignment" $
       case mkYearMonth 2026 2 of

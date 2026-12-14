@@ -17,8 +17,6 @@
 -- page already avoids by succeeding at @200@ with the banner inside
 -- @#forecast-content@ — on an invalid amount, rate, event, or a
 -- baseline-scenario deletion (Track F §1).
-{-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
 
 module Api.Forecast
   ( ForecastApi

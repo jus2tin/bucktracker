@@ -84,7 +84,7 @@ categoryErrorText err = appErrorText err
 
 createCategoryGroupHandler :: Maybe Text -> NewCategoryGroupForm -> AppM (Html ())
 createCategoryGroupHandler hx form = runConnMutation (renderOutcome hx) $
-  void (dbE (\conn -> Db.insertCategoryGroup conn (name form)))
+  void (dbE (\conn -> Db.insertCategoryGroup conn form.name))
 
 -- | Blocks archiving a group that still has active (non-archived)
 -- categories in it (DECISIONS.md §11): otherwise those categories would
@@ -102,8 +102,8 @@ unarchiveCategoryGroupHandler hx gid = runConnMutation (renderOutcome hx) $
 
 createCategoryHandler :: Maybe Text -> NewCategoryForm -> AppM (Html ())
 createCategoryHandler hx form = runConnMutation (renderOutcome hx) $ do
-  gid <- hoistMaybe (ErrForm "Unknown category group.") (parsePositiveCategoryGroupId (groupId form))
-  void (dbE (\conn -> Db.insertCategory conn gid (categoryName form)))
+  gid <- hoistMaybe (ErrForm "Unknown category group.") (parsePositiveCategoryGroupId form.groupId)
+  void (dbE (\conn -> Db.insertCategory conn gid form.categoryName))
 
 -- | Blocks archiving a category that still carries a non-zero balance
 -- in today's local month *or any later one already on the books*

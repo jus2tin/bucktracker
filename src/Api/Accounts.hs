@@ -134,8 +134,8 @@ accountErrorText err = appErrorText err
 
 createAccountHandler :: Maybe Text -> NewAccountForm -> AppM (Html ())
 createAccountHandler hx form = runConnMutation (renderOutcome hx) $ do
-  ty <- hoistMaybe (ErrForm "Unknown account type.") (accountTypeFromText (accountType form))
-  _ <- dbE (\conn -> Db.insertAccount conn (name form) ty (fromMaybe "" (accountIban form)))
+  ty <- hoistMaybe (ErrForm "Unknown account type.") (accountTypeFromText form.accountType)
+  _ <- dbE (\conn -> Db.insertAccount conn form.name ty (fromMaybe "" form.accountIban))
   pure Nothing
 
 -- | Blocks archiving an account that still has a non-zero balance, or
@@ -167,7 +167,7 @@ unarchiveAccountHandler hx aid = runConnMutation (renderOutcome hx) $ do
 -- connection (AUDIT-05).
 reconcileAccountHandler :: Maybe Text -> AccountId -> ReconcileForm -> AppM (Html ())
 reconcileAccountHandler hx aid form = runConnMutation (renderReconcileOutcome hx form.returnTo) $ do
-  stmt <- hoistMaybe (ErrForm "Invalid statement balance.") (parseSignedEuros (statementBalance form))
+  stmt <- hoistMaybe (ErrForm "Invalid statement balance.") (parseSignedEuros form.statementBalance)
   result <- dbE (\conn -> Db.reconcileAccountIfMatches conn aid stmt)
   case result of
     Right () -> pure (Just "Account reconciled.")
@@ -187,7 +187,7 @@ reconcileAccountHandler hx aid form = runConnMutation (renderReconcileOutcome hx
 -- consistent with every other per-account handler here.
 setAccountIbanHandler :: Maybe Text -> AccountId -> SetAccountIbanForm -> AppM (Html ())
 setAccountIbanHandler hx aid form = runConnMutation (renderOutcome hx) $ do
-  db (\conn -> Db.setAccountIban conn aid (mkIban (iban form)))
+  db (\conn -> Db.setAccountIban conn aid (mkIban form.iban))
   pure Nothing
 
 -- | Manual, user-triggered backup from the Accounts page (Track B

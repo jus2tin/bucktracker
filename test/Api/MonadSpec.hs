@@ -21,7 +21,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import Api.Assets (emptyAssetManifest)
-import Api.Middleware (generateCsrfToken, unCsrfToken)
+import Api.Middleware (generateCsrfToken, CsrfToken (unCsrfToken))
 import Api.Monad
   ( ActionM
   , AppEnv (AppEnv, appCsrfToken, appPool)
@@ -45,7 +45,7 @@ spec = do
     around withTestConnEnv $ do
       it "askCsrfToken reads the embedded AppEnv's CsrfToken" $ \env -> do
         result <- runReaderT askCsrfToken env
-        unCsrfToken result `shouldBe` unCsrfToken env.connApp.appCsrfToken
+        result.unCsrfToken `shouldBe` env.connApp.appCsrfToken.unCsrfToken
 
       it "askCreateBackup reads the embedded AppEnv's backup capability" $ \env -> do
         result <- runReaderT askCreateBackup env
@@ -129,4 +129,4 @@ withTestAppEnv action =
 withTestConnEnv :: (ConnEnv -> IO ()) -> IO ()
 withTestConnEnv action =
   withTestAppEnv $ \env ->
-    withDbConn (appPool env) (\conn -> action (ConnEnv conn env))
+    withDbConn env.appPool (\conn -> action (ConnEnv conn env))

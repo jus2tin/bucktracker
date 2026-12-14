@@ -49,6 +49,8 @@ default-extensions:
 - ViewPatterns
 - PatternSynonyms
 - RecordWildCards
+- DuplicateRecordFields
+- NoFieldSelectors
 
 ghc-options:
 - -Wall

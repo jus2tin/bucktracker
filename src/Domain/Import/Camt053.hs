@@ -297,7 +297,7 @@ attrByLocalName name cur = listToMaybe (laxAttribute name cur)
 data ClassifiedRow = PrimaryRow RawRow Text | FallbackRow RawRow
 
 classifyRow :: RawRow -> ClassifiedRow
-classifyRow r = case rrAcctSvcrRef r of
+classifyRow r = case r.rrAcctSvcrRef of
   Just ref | not (Text.null ref) && ref /= "NOTPROVIDED" -> PrimaryRow r ref
   _ -> FallbackRow r
 
@@ -311,35 +311,35 @@ finalize stmtIban raws = map snd (sortOn fst (primaryPairs ++ fallbackPairs))
     (primaryRaws, fallbackRaws) = partitionEithers (map (toPrimaryOrFallback . classifyRow) raws)
 
     primaryPairs =
-      [ (rrIndex r, rowFrom r (camt053Hash stmtIban ref (rrBatchIdx r) (rrBookingDate r) (rrAmount r)))
+      [ (r.rrIndex, rowFrom r (camt053Hash stmtIban ref r.rrBatchIdx r.rrBookingDate r.rrAmount))
       | (r, ref) <- primaryRaws
       ]
 
-    fallbackPairs = concatMap ordinalsForDay (groupBy sameDay (sortOn rrBookingDate fallbackRaws))
-    sameDay a b = rrBookingDate a == rrBookingDate b
+    fallbackPairs = concatMap ordinalsForDay (groupBy sameDay (sortOn (.rrBookingDate) fallbackRaws))
+    sameDay a b = a.rrBookingDate == b.rrBookingDate
 
     ordinalsForDay dayRows = concatMap ordinalsForTuple (groupBy sameTuple (sortOn tupleKey dayRows))
       where
-        tupleKey r = (rrAmount r, rrCounterpartyIban r, rrPayee r, rrRemittance r)
+        tupleKey r = (r.rrAmount, r.rrCounterpartyIban, r.rrPayee, r.rrRemittance)
         sameTuple a b = tupleKey a == tupleKey b
 
     ordinalsForTuple tupleRows =
-      [ ( rrIndex r
+      [ ( r.rrIndex
         , rowFrom
             r
-            (camt053FallbackHash stmtIban (rrBookingDate r) (rrValueDate r) (rrAmount r) (rrCounterpartyIban r) (rrPayee r) (rrRemittance r) ord)
+            (camt053FallbackHash stmtIban r.rrBookingDate r.rrValueDate r.rrAmount r.rrCounterpartyIban r.rrPayee r.rrRemittance ord)
         )
       | (ord, r) <- zip [0 :: Int ..] tupleRows
       ]
 
     rowFrom r h =
       ImportedRow
-        { bookingDate = rrBookingDate r
-        , valueDate = rrValueDate r
-        , amount = rrAmount r
-        , suggestedPayee = rrPayee r
-        , counterpartyIban = ibanToText <$> mkIban (rrCounterpartyIban r)
-        , remittance = rrRemittance r
-        , bankTxCode = rrBankTxCode r
+        { bookingDate = r.rrBookingDate
+        , valueDate = r.rrValueDate
+        , amount = r.rrAmount
+        , suggestedPayee = r.rrPayee
+        , counterpartyIban = ibanToText <$> mkIban r.rrCounterpartyIban
+        , remittance = r.rrRemittance
+        , bankTxCode = r.rrBankTxCode
         , importHash = h
         }
