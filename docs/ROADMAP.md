@@ -86,7 +86,7 @@ flowchart TD
 
 ## Deferred Post-Track-9 Ergonomics & Type-Level Backlog
 
-- **Promote `DuplicateRecordFields` + `NoFieldSelectors` to `package.yaml` `default-extensions` (and `.hlint.yaml`):** Convert the remaining ~6 old record-selector call sites (`asks appPool` → `asks (.appPool)`, `configDbPath config` → `config.configDbPath`, etc.) and delete ~30 repetitive module-local `{-# LANGUAGE DuplicateRecordFields, NoFieldSelectors #-}` pragmas across `src/`.
+- ~~**Promote `DuplicateRecordFields` + `NoFieldSelectors` to `package.yaml` `default-extensions` (and `.hlint.yaml`)**~~ ✅ *(Completed `a5acd2f`: 24 module-local pragma headers deleted, mirrored in `.hlint.yaml`.)*
 - **Rent-Tested `TypeFamilies` Design Pass (Post-Track 9):**
   1. **Higher-Kinded Data (HKD) `type family Field phase a`:** Evaluate collapsing parallel `*Form` / `*Draft` / `*Fields` / `/api/v1` DTO records into a single phase-parameterized record where it measurably deletes glue.
   2. **Account-Kind Indexing (`'OnBudget` / `'CreditCard` / `'Tracking`) + `PaymentCat k`:** Evaluate making `CreditCard` `paymentCategoryId` coupling and on-budget transaction rules compile-time proofs (weighed against `SomeAccount` existential wrapping cost at the SQLite boundary).

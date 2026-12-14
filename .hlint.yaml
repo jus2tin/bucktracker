@@ -21,6 +21,8 @@
     - -XViewPatterns
     - -XPatternSynonyms
     - -XRecordWildCards
+    - -XDuplicateRecordFields
+    - -XNoFieldSelectors
 
 # Disallow TemplateHaskell repo-wide (GEMINI.md / CLAUDE.md policy).
 - extensions:
