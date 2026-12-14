@@ -45,6 +45,7 @@ data CmdAction
   | ExportArchive FilePath
   | ImportArchive FilePath ImportMode
   | EraseLedger
+  | ResetDb
   deriving stock (Eq, Show)
 
 -- | The whole parsed command line: one 'CmdAction', plus the two
@@ -93,6 +94,7 @@ actionParser =
     <|> exportArchiveFlag
     <|> importArchiveCommand
     <|> eraseLedgerCommand
+    <|> resetDbCommand
     <|> pure Serve
   where
     serveCommand = argument serveReader (metavar "serve" <> help "Start the Warp server (the default when no command is given)")
@@ -133,6 +135,14 @@ actionParser =
               <> help "Permanently erase every ledger table (GDPR right to erasure) -- requires --confirm-erase too, then exits"
           )
         <*> flag' () (long "confirm-erase" <> help "Confirms --erase-ledger, guarding against an accidental invocation")
+    resetDbCommand =
+      (\() () -> ResetDb)
+        <$> flag'
+          ()
+          ( long "reset-db"
+              <> help "Back up (if the file exists), then delete and recreate the database from scratch -- requires --yes-i-am-sure too, then exits"
+          )
+        <*> flag' () (long "yes-i-am-sure" <> help "Confirms --reset-db, guarding against an accidental invocation")
 
 -- | Shares 'Config.parsePort' with @BUCKTRACKER_PORT@ itself
 -- (MOD2-02): a bad @--port@ used to pass @optparse-applicative@'s bare

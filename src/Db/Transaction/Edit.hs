@@ -162,12 +162,14 @@ pureCheck f tx siblings = liftEither (f tx siblings)
 -- | Deletes whatever row(s) back a transaction, without the
 -- 'Reconciled' guard or any surrounding transaction — a raw helper
 -- shared by 'deleteTransaction' and every @update*@ (via
--- 'withReplaceable').
+-- 'withReplaceable'). A transfer leg deletes via its shared
+-- @transfers@ row alone (Track 8): @transactions.transfer_id@ now
+-- carries @ON DELETE CASCADE@ in the squashed schema, so removing that
+-- one row already takes both legs with it — no separate
+-- @DELETE FROM transactions WHERE transfer_id = ?@ needed first.
 deleteRowsFor :: Connection -> Transaction -> IO ()
 deleteRowsFor conn tx = case tx.categorization of
-  TransferLeg transferId _ _ -> do
-    execute conn "DELETE FROM transactions WHERE transfer_id = ?" (Only transferId)
-    execute conn "DELETE FROM transfers WHERE id = ?" (Only transferId)
+  TransferLeg transferId _ _ -> execute conn "DELETE FROM transfers WHERE id = ?" (Only transferId)
   _ -> execute conn "DELETE FROM transactions WHERE id = ?" (Only tx.id)
 
 -- | Blocks on an already-'Reconciled' transaction, or one whose

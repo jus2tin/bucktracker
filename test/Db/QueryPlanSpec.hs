@@ -17,14 +17,15 @@ import Test.Hspec
 spec :: Spec
 spec = around withTestDb $
   describe "Db query plans (profiling-and-benchmarks spec §3)" $ do
-    it "Db.Transaction.Query.listTransactionsForAccount uses idx_transactions_account_id, not a table scan" $ \conn -> do
+    it "Db.Transaction.Query.listTransactionsForAccount uses the composite idx_transactions_account_date, not a table scan or a temp B-tree sort" $ \conn -> do
       details <-
         explainPlan
           conn
           "SELECT id FROM transactions WHERE account_id = ? ORDER BY date, id"
           (Only (1 :: Int))
-      details `shouldSatisfy` any (Text.isInfixOf "USING INDEX idx_transactions_account_id")
+      details `shouldSatisfy` any (Text.isInfixOf "USING COVERING INDEX idx_transactions_account_date")
       details `shouldNotSatisfy` any (Text.isInfixOf "SCAN transactions")
+      details `shouldNotSatisfy` any (Text.isInfixOf "USE TEMP B-TREE")
 
     it "Db.Transaction.Query.listTransactionsInMonth uses idx_transactions_date, not a table scan" $ \conn -> do
       details <-
@@ -34,8 +35,9 @@ spec = around withTestDb $
           ("2020-01-01" :: Text, "2020-02-01" :: Text)
       details `shouldSatisfy` any (Text.isInfixOf "USING COVERING INDEX idx_transactions_date")
       details `shouldNotSatisfy` any (Text.isInfixOf "SCAN transactions")
+      details `shouldNotSatisfy` any (Text.isInfixOf "USE TEMP B-TREE")
 
-    it "Db.Transaction.Row.fetchLinesGrouped (account-scoped) uses idx_transaction_lines_transaction_id and idx_transactions_account_id, not a table scan" $ \conn -> do
+    it "Db.Transaction.Row.fetchLinesGrouped (account-scoped) uses idx_transaction_lines_tx_covering and idx_transactions_account_date, not a table scan" $ \conn -> do
       details <-
         explainPlan
           conn
@@ -44,8 +46,8 @@ spec = around withTestDb $
               <> " ORDER BY transaction_id, id"
           )
           (Only (1 :: Int))
-      details `shouldSatisfy` any (Text.isInfixOf "USING INDEX idx_transaction_lines_transaction_id")
-      details `shouldSatisfy` any (Text.isInfixOf "USING COVERING INDEX idx_transactions_account_id")
+      details `shouldSatisfy` any (Text.isInfixOf "USING COVERING INDEX idx_transaction_lines_tx_covering")
+      details `shouldSatisfy` any (Text.isInfixOf "USING COVERING INDEX idx_transactions_account_date")
       details `shouldNotSatisfy` any (Text.isInfixOf "SCAN transaction_lines")
       details `shouldNotSatisfy` any (Text.isInfixOf "SCAN transactions")
 
@@ -58,22 +60,22 @@ spec = around withTestDb $
       details `shouldSatisfy` any (Text.isInfixOf "USING COVERING INDEX idx_transactions_account_import_hash")
       details `shouldNotSatisfy` any (Text.isInfixOf "SCAN transactions")
 
-    it "Db.Category.hasActiveRecurringRules uses idx_recurring_rules_active_cat, not a table scan" $ \conn -> do
+    it "Db.Category.hasActiveRecurringRules uses idx_recurring_rules_cat_active, not a table scan" $ \conn -> do
       details <-
         explainPlan
           conn
           "SELECT 1 FROM recurring_rules WHERE target_category_id = ? AND archived_at IS NULL LIMIT 1"
           (Only (1 :: Int))
-      details `shouldSatisfy` any (Text.isInfixOf "USING COVERING INDEX idx_recurring_rules_active_cat")
+      details `shouldSatisfy` any (Text.isInfixOf "USING COVERING INDEX idx_recurring_rules_cat_active")
       details `shouldNotSatisfy` any (Text.isInfixOf "SCAN recurring_rules")
 
-    it "Db.Assignment.listAssignmentsForMonth uses idx_assignments_year_month, not a table scan" $ \conn -> do
+    it "Db.Assignment.listAssignmentsForMonth resolves straight from the clustered WITHOUT ROWID primary key, not a table scan" $ \conn -> do
       details <-
         explainPlan
           conn
           "SELECT category_id, year, month, amount FROM assignments WHERE year = ? AND month = ?"
           (2020 :: Int, 1 :: Int)
-      details `shouldSatisfy` any (Text.isInfixOf "USING INDEX idx_assignments_year_month")
+      details `shouldSatisfy` any (Text.isInfixOf "USING PRIMARY KEY")
       details `shouldNotSatisfy` any (Text.isInfixOf "SCAN assignments")
 
     it "Db.Forecast.listForecastEventsForScenarioTx uses idx_forecast_events_scenario_id, not a table scan" $ \conn -> do

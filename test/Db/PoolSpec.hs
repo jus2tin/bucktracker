@@ -9,13 +9,11 @@ import Database.SQLite.Simple (Only (Only), SQLError, close, execute_, open, que
 import Db.Account (insertAccount, listAccounts)
 import Db.Backup (checkIntegrity, createTimestampedBackup, offlineStepPages, offlineYieldMicros)
 import Db.Handle (wrapDbConn)
-import Db.Migrations (applyMigration)
 import Db.Pool (MaintenanceMode (MaintenanceReadOnly, MaintenanceReadWrite), MaintenanceOpenError (MissingDatabaseFile), closePool, createPool, openExistingForMaintenance, withConnection)
 import Db.Setup (expectRight)
 import Domain.Types (AccountType (Checking))
-import Paths_bucktracker (getDataDir)
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
-import System.FilePath (takeExtension, (</>))
+import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
@@ -30,10 +28,10 @@ spec =
           accounts <- withConnection pool (listAccounts . wrapDbConn)
           accounts `shouldBe` []
 
-    -- | Track B §1.2: every pooled connection gets the same four
-    -- pragmas, and the database file itself is switched into WAL mode
-    -- once at pool creation.
-    it "configures busy_timeout, foreign_keys, synchronous, temp_store and WAL on every pooled connection" $
+    -- | Track B §1.2 \/ Track 8: every pooled connection gets the same
+    -- five pragmas, and the database file itself is switched into WAL
+    -- mode once at pool creation.
+    it "configures busy_timeout, foreign_keys, synchronous, temp_store, cache_size and WAL on every pooled connection" $
       withSystemTempDirectory "bucktracker-pool-test" $ \tmpDir -> do
         let dbPath = tmpDir </> "bucktracker-pool-pragma-test.db"
 
@@ -43,11 +41,13 @@ spec =
             [Only foreignKeys] <- query_ conn "PRAGMA foreign_keys" :: IO [Only Int]
             [Only synchronous] <- query_ conn "PRAGMA synchronous" :: IO [Only Int]
             [Only tempStore] <- query_ conn "PRAGMA temp_store" :: IO [Only Int]
+            [Only cacheSize] <- query_ conn "PRAGMA cache_size" :: IO [Only Int]
             [Only journalMode] <- query_ conn "PRAGMA journal_mode" :: IO [Only Text]
             busyTimeout `shouldBe` 5000
             foreignKeys `shouldBe` 1
             synchronous `shouldBe` 1 -- NORMAL
             tempStore `shouldBe` 2 -- MEMORY
+            cacheSize `shouldBe` (-16000) -- 16 MiB
             Text.toLower journalMode `shouldBe` "wal"
 
     -- | Track B §3.2: a brand-new database (no @schema_migrations@ rows
@@ -68,32 +68,33 @@ spec =
           files <- listDirectory backupsDir
           filter ("pre-migration-" `isPrefixOf`) files `shouldBe` []
 
-    -- | Track B §3.2: opening 'createPool' on a database that only has
-    -- @0001_initial.sql@ applied (simulating an existing v0.1
-    -- installation being upgraded) must snapshot it with a verified
+    -- | Track B §3.2 (adapted for Track 8's single-file squash): opening
+    -- 'createPool' on a database that has some *other*, already-applied
+    -- migration on record but not yet @0001_initial.sql@ itself
+    -- (simulating a genuine future upgrade, once a Track 9
+    -- @0002_*.sql@ exists again) must snapshot it with a verified
     -- @backups\/pre-migration-*.db@ *before* 'Db.Migrations.runMigrations'
-    -- applies @0002_import_index_and_constraints.sql@.
+    -- applies the still-pending file. A real pre-squash install instead
+    -- hits 'Db.Migrations.LegacyPreSquashDatabase' (see
+    -- "Db.MigrationsSpec"), never this backup-then-migrate path.
     it "backs up a database with a pending migration before applying it" $
       withSystemTempDirectory "bucktracker-pool-test" $ \tmpDir -> do
         let dbPath = tmpDir </> "bucktracker-pool-upgrade-test.db"
             backupsDir = tmpDir </> "backups"
 
-        migrationsDir <- (</> "migrations") <$> getDataDir
         bracket (open dbPath) close $ \conn -> do
           execute_
             conn
             "CREATE TABLE IF NOT EXISTS schema_migrations (filename TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
-          applyMigration conn migrationsDir "0001_initial.sql"
+          execute_
+            conn
+            "INSERT INTO schema_migrations (filename, applied_at) VALUES ('0000_placeholder.sql', datetime('now'))"
 
-        totalMigrationFiles <- length . filter (\f -> takeExtension f == ".sql") <$> listDirectory migrationsDir
         bracket (createPool dbPath Nothing) closePool $ \pool -> do
           rows <- withConnection pool (`query_` "SELECT filename FROM schema_migrations") :: IO [Only String]
-          -- 0001 (already applied above) + every other migration file
-          -- that createPool's runMigrations just applied -- a literal
-          -- count here goes stale every time a migration file is added
-          -- (AUDIT-32 bumped the real count from 4 to 5; this reads the
-          -- real count dynamically so it never goes stale again).
-          length rows `shouldBe` totalMigrationFiles
+          -- The placeholder (already there) plus the one real
+          -- migration file createPool's runMigrations just applied.
+          length rows `shouldBe` 2
 
         backupFiles <- listDirectory backupsDir
         filter ("pre-migration-" `isPrefixOf`) backupFiles `shouldSatisfy` (not . null)
@@ -196,14 +197,20 @@ spec =
       it "does not apply a pending migration to the source DB (MaintenanceReadWrite, matching --backup)" $
         withSystemTempDirectory "bucktracker-pool-test" $ \tmpDir -> do
           let dbPath = tmpDir </> "bucktracker-maintenance-pending-migration-test.db"
-          migrationsDir <- (</> "migrations") <$> getDataDir
+          -- A placeholder "already applied" row, deliberately leaving
+          -- the one real migration file (post-squash, just
+          -- "0001_initial.sql") unrecorded -- i.e. genuinely pending,
+          -- the same convention 'Db.MigrationsSpec''s own
+          -- "hasPendingUpgrade" tests use.
           bracket (open dbPath) close $ \conn -> do
             execute_
               conn
               "CREATE TABLE IF NOT EXISTS schema_migrations (filename TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
-            applyMigration conn migrationsDir "0001_initial.sql"
+            execute_
+              conn
+              "INSERT INTO schema_migrations (filename, applied_at) VALUES ('0000_placeholder.sql', datetime('now'))"
 
           result <- openExistingForMaintenance MaintenanceReadWrite dbPath (\conn -> query_ conn "SELECT filename FROM schema_migrations" :: IO [Only String])
           case result of
-            Right rows -> length rows `shouldBe` 1 -- still only 0001 — 0002/0003/0004/0005 were never applied
+            Right rows -> length rows `shouldBe` 1 -- still only the placeholder — the real migration was never applied
             Left err -> expectationFailure ("expected Right, got " <> show err)

@@ -37,8 +37,10 @@ import Network.Wai.Handler.Warp
   , setOnExceptionResponse
   , setPort
   )
+import Control.Monad (when)
 import Options.Applicative (execParser)
 import Paths_bucktracker (getDataDir)
+import System.Directory (doesFileExist, removeFile)
 import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, hSetEncoding, stderr, stdout, utf8)
@@ -66,6 +68,7 @@ main = do
     ExportArchive outputPath -> runExportArchive config outputPath
     ImportArchive inputPath mode -> runImportArchive config inputPath mode
     EraseLedger -> runEraseLedger config
+    ResetDb -> runResetDb config
 
 -- | @--port@\/@--db-path@ take precedence over whatever
 -- 'Config.loadConfig' already read from the environment.
@@ -250,6 +253,41 @@ runInitDb config = do
   bracket (createPool (configDbPath config) (configSqlTraceMs config)) closePool (\_ -> pure ())
   putStrLn ("bucktracker: database initialized at " <> configDbPath config <> " (migrations applied).")
   exitSuccess
+
+-- | @--reset-db --yes-i-am-sure@ (Track 8): the scratch-dev-database
+-- escape hatch for 'Db.Migrations.LegacyPreSquashDatabase' and for
+-- starting over after corrupting a throwaway local database -- never
+-- intended as the recovery path for a database anyone actually cares
+-- about (that path is @--export-archive@\/@--import-archive@, which
+-- round-trips the ledger itself rather than discarding it). Takes a
+-- verified @backups\/pre-reset-*.db@ snapshot first if @configDbPath@
+-- already exists (so even a reset run by mistake is recoverable), then
+-- deletes the @.db@\/@.db-wal@\/@.db-shm@ triple and runs the same
+-- create-then-close 'createPool' flow 'runInitDb' does to leave behind
+-- a fresh, fully-migrated database.
+runResetDb :: Config -> IO ()
+runResetDb config = do
+  let dbPath = configDbPath config
+  existed <- doesFileExist dbPath
+  when existed $ do
+    backupResult <-
+      openExistingForMaintenance MaintenanceReadWrite dbPath $ \conn ->
+        createTimestampedBackup conn offlineStepPages offlineYieldMicros dbPath "pre-reset" 20
+    case backupResult of
+      Left err -> reportMaintenanceOpenError err
+      Right (Left err) -> hPutStrLn stderr ("bucktracker: pre-reset backup failed: " <> show err) >> exitFailure
+      Right (Right backupPath) -> putStrLn ("bucktracker: backed up existing database to " <> backupPath)
+  removeIfExists dbPath
+  removeIfExists (dbPath <> "-wal")
+  removeIfExists (dbPath <> "-shm")
+  bracket (createPool dbPath (configSqlTraceMs config)) closePool (\_ -> pure ())
+  putStrLn ("bucktracker: database reset at " <> dbPath <> " (migrations applied).")
+  exitSuccess
+
+removeIfExists :: FilePath -> IO ()
+removeIfExists path = do
+  exists <- doesFileExist path
+  when exists (removeFile path)
 
 reportMaintenanceOpenError :: MaintenanceOpenError -> IO ()
 reportMaintenanceOpenError (MissingDatabaseFile path) =

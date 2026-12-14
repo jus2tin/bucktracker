@@ -107,6 +107,11 @@ openConfigured dbPath = bracketOnError (open dbPath) close $ \conn -> do
   execute_ conn "PRAGMA foreign_keys = ON"
   execute_ conn "PRAGMA synchronous = NORMAL"
   execute_ conn "PRAGMA temp_store = MEMORY"
+  -- 16 MiB page cache per connection (Track 8): the squashed schema's
+  -- covering indexes (e.g. 'idx_transaction_lines_tx_covering') only
+  -- pay off if their pages tend to stay resident between requests,
+  -- rather than getting evicted under SQLite's small ~2 MiB default.
+  execute_ conn "PRAGMA cache_size = -16000"
   pure conn
 
 withConnection :: Pool Connection -> (Connection -> IO a) -> IO a
@@ -125,6 +130,13 @@ withConnection = withResource
 -- otherwise that blocks on Windows on a still-open handle.
 closePool :: Pool Connection -> IO ()
 closePool pool = do
+  -- 'PRAGMA optimize' first (Track 8): refreshes 'sqlite_stat1' index
+  -- selectivity histograms from whatever the session actually queried,
+  -- so the *next* process to open this database starts with an
+  -- accurate query planner instead of none at all (SQLite never runs
+  -- `ANALYZE` on its own). Best-effort, same as the checkpoint below —
+  -- a failure here must never block shutdown.
+  _ <- tryAny (withResource pool (`execute_` "PRAGMA optimize"))
   _ <- tryAny (withResource pool (`execute_` "PRAGMA wal_checkpoint(TRUNCATE)"))
   destroyAllResources pool
 

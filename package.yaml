@@ -134,6 +134,7 @@ executables:
     - aeson
     - bucktracker
     - bytestring
+    - directory
     - filepath
     - http-types
     - optparse-applicative
