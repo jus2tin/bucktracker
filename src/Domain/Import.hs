@@ -24,6 +24,7 @@ module Domain.Import
   , abnTabHash
   , csvRowHash
   , ynabRowHash
+  , apiSyncHash
 
     -- * Pure duplicate classification (AUDIT-38, moved out of Db.Import)
   , classifyImportedRows
@@ -212,6 +213,25 @@ abnTabHash col0Account bookingDate valueDate amountCents startBalanceCents endBa
     , showCents startBalanceCents
     , showCents endBalanceCents
     , canonicalWhitespace col7Description
+    ]
+
+-- | Track 9 Step API-2's own @POST \/api\/v1\/import\/sync@ rule
+-- (@apisync:v1:...@): an external bank-sync caller supplies no stable
+-- per-row bank reference of its own either (same reasoning as
+-- 'csvRowHash'), only @bookingDate@\/@amountCents@\/@payee@\/
+-- @remittance@\/@bankRef@ — deduplication against the target account's
+-- existing rows is scoped by the storage layer's own @UNIQUE
+-- (account_id, import_hash)@ index (migration @0001_initial.sql@), so
+-- this formula itself never needs the account in its own hash input.
+apiSyncHash :: Day -> Cents -> Text -> Text -> Maybe Text -> ImportHash
+apiSyncHash bookingDate amountCents payee remittance bankRef =
+  hashFields
+    "apisync:v1:"
+    [ isoDate bookingDate
+    , showCents amountCents
+    , canonicalWhitespace payee
+    , canonicalWhitespace remittance
+    , canonicalWhitespace (fromMaybe "" bankRef)
     ]
 
 isoDate :: Day -> Text

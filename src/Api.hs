@@ -23,6 +23,7 @@ import Api.Recurring (RecurringApi, recurringServer)
 import Api.Reports (ReportsApi, reportsServer)
 import Api.Settings (SettingsApi, settingsServer)
 import Api.Transactions (TransactionsApi, transactionsServer)
+import Api.V1 (V1Api, v1Server)
 import qualified Db.Settings as Db
 import Domain.Settings (UserSettings (..), defaultLandingToText)
 
@@ -38,6 +39,7 @@ type RootApi =
     :<|> ImportApi
     :<|> ExportApi
     :<|> SettingsApi
+    :<|> V1Api
     :<|> "static" :> Raw
 
 rootApi :: Proxy RootApi
@@ -70,6 +72,7 @@ server env =
     :<|> importServer
     :<|> exportServer
     :<|> settingsServer
+    :<|> v1Server
     :<|> fmap staticCacheMiddleware (serveDirectoryWith (defaultWebAppSettings (appStaticDir env)) {ssMaxAge = NoMaxAge})
 
 -- | "/" redirects to the user's own chosen landing page (Track

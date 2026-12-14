@@ -30,6 +30,7 @@ import qualified Data.UUID as UUID
 import Data.UUID.V4 (nextRandom)
 import Network.HTTP.Types
   ( Header
+  , hAuthorization
   , hContentType
   , hCookie
   , hOrigin
@@ -150,20 +151,35 @@ allowedHosts port =
 csrfAndBodyLimitMiddleware :: SecurityConfig -> Middleware
 csrfAndBodyLimitMiddleware cfg app req respond
   | isSafeMethod (requestMethod req) = app req (respond . maybeSetCsrfCookie cfg req)
+  -- Track 9 Step API-2 (§3.1): a @\/api\/v1\/*@ request carrying its own
+  -- @Authorization: Bearer ...@ header skips this module's CSRF checks
+  -- entirely (it has no database access to verify the token itself —
+  -- that happens downstream in 'Api.Auth.Token.requireScope') but still
+  -- goes through the exact same body-size cap and one-shot replay as
+  -- every other mutation below, via 'readBodyThen'. A bearer-less
+  -- @\/api\/v1\/*@ request is deliberately NOT covered here: it falls
+  -- through to the ordinary CSRF gate below, which it has no cookie to
+  -- pass, and 'Api.Auth.Token.requireScope' itself now also rejects a
+  -- missing bearer outright (@401@) — so a bearer-less @\/api\/v1\/*@
+  -- mutation is refused twice over, never silently treated as an
+  -- authenticated same-origin request.
+  | isApiV1BearerRequest req = readBodyThen (\_bodyBytes -> pure (Right Nothing))
   | otherwise = case checkPreBodyCsrf cfg req of
       Left msg -> respond (forbiddenResponse msg)
-      Right () -> do
-        bodyResult <- readBodyUpTo (maxBodyBytesForPath (pathInfo req)) req
-        case bodyResult of
-          Left () -> respond tooLargeResponse
-          Right bodyBytes -> do
-            csrfResult <- checkFinalCsrf cfg req bodyBytes
-            case csrfResult of
-              Left msg -> respond (forbiddenResponse msg)
-              Right maybeMultipart -> do
-                req' <- replayBody bodyBytes req
-                app (cacheMultipart maybeMultipart req') respond
+      Right () -> readBodyThen (checkFinalCsrf cfg req)
   where
+    readBodyThen csrfCheck = do
+      bodyResult <- readBodyUpTo (maxBodyBytesForPath (pathInfo req)) req
+      case bodyResult of
+        Left () -> respond tooLargeResponse
+        Right bodyBytes -> do
+          csrfResult <- csrfCheck bodyBytes
+          case csrfResult of
+            Left msg -> respond (forbiddenResponse msg)
+            Right maybeMultipart -> do
+              req' <- replayBody bodyBytes req
+              app (cacheMultipart maybeMultipart req') respond
+
     -- | AUDIT-24: when 'checkFinalCsrf' already had to parse this
     -- request's multipart body in full (the non-JS, no-@X-CSRF-Token@
     -- path) just to find its @_csrf@ field, stashes that same parse
@@ -175,6 +191,20 @@ csrfAndBodyLimitMiddleware cfg app req respond
 
 isSafeMethod :: BS.ByteString -> Bool
 isSafeMethod m = m == methodGet || m == methodHead
+
+-- | Whether @req@ is a @\/api\/v1\/*@ request carrying a well-formed
+-- @Authorization: Bearer ...@ header — see 'csrfAndBodyLimitMiddleware'.
+isApiV1BearerRequest :: Request -> Bool
+isApiV1BearerRequest req = isApiV1Path (pathInfo req) && hasBearerAuthHeader req
+
+isApiV1Path :: [Text] -> Bool
+isApiV1Path ("api" : "v1" : _) = True
+isApiV1Path _ = False
+
+hasBearerAuthHeader :: Request -> Bool
+hasBearerAuthHeader req = case lookup hAuthorization (requestHeaders req) of
+  Just v -> "Bearer " `BS.isPrefixOf` v
+  Nothing -> False
 
 -- | Layer C1: verified before a single body byte is read.
 checkPreBodyCsrf :: SecurityConfig -> Request -> Either BS.ByteString ()
@@ -227,6 +257,7 @@ maxBodyBytesForPath :: [Text] -> Int
 maxBodyBytesForPath ["import", "preview"] = 10 * 1024 * 1024
 maxBodyBytesForPath ["import", "commit"] = 2 * 1024 * 1024
 maxBodyBytesForPath ["export", "restore-json"] = 10 * 1024 * 1024
+maxBodyBytesForPath ["api", "v1", "import", "sync"] = 2 * 1024 * 1024
 maxBodyBytesForPath _ = 65536
 
 -- | Replays the already-fully-read @bodyBytes@ downstream exactly
@@ -328,7 +359,7 @@ csrfMultipartParseOptions = setMaxRequestNumFiles 1 (setMaxRequestFileSize (10 *
 -- cookie on the next page load instead of locking the user out.
 maybeSetCsrfCookie :: SecurityConfig -> Request -> Response -> Response
 maybeSetCsrfCookie cfg req resp
-  | isStaticPath (pathInfo req) = resp
+  | isStaticPath (pathInfo req) || isApiV1Path (pathInfo req) = resp
   | hasValidCsrfCookie cfg req = resp
   | otherwise = mapResponseHeaders (("Set-Cookie", cookieValue) :) resp
   where

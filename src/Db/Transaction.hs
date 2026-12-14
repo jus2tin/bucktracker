@@ -27,6 +27,7 @@ module Db.Transaction
   , insertTransferWithHashesInTx
   , attachImportHash
   , getTransaction
+  , getTransactionByImportHash
   , listTransactionsForAccount
   , listTransactionsForAccountTx
   , listTransactionsInMonth
@@ -82,6 +83,9 @@ import Domain.Types
 
 getTransaction :: DbConn -> TransactionId -> IO (Maybe Transaction)
 getTransaction conn = Query.getTransaction (unwrapDbConn conn)
+
+getTransactionByImportHash :: DbConn -> AccountId -> ImportHash -> IO (Maybe Transaction)
+getTransactionByImportHash conn = Query.getTransactionByImportHash (unwrapDbConn conn)
 
 -- | A plain @COUNT(*)@ over every row in @transactions@ — used by
 -- @bucktracker-bench@ as a sanity check that a synthetic seed actually

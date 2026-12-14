@@ -4,6 +4,7 @@
 -- repeating its 10-column list.
 module Db.Transaction.Query
   ( getTransaction
+  , getTransactionByImportHash
   , listTransactionsForAccount
   , listTransactionsInMonth
   , listAllTransactions
@@ -15,7 +16,7 @@ import Database.SQLite.Simple (Connection, Only (Only), query, query_)
 import Db.Field ()
 import Db.Transaction.Row (allRowsToTransactions, rowToTransaction, rowsToTransactions, transactionColumnsSelect)
 import Domain.Transaction (Categorization (TransferLeg), Transaction)
-import Domain.Types (AccountId, TransactionId, YearMonth, nextYearMonth)
+import Domain.Types (AccountId, ImportHash, TransactionId, YearMonth, nextYearMonth)
 
 getTransaction :: Connection -> TransactionId -> IO (Maybe Transaction)
 getTransaction conn txId' = do
@@ -24,6 +25,22 @@ getTransaction conn txId' = do
       conn
       ("SELECT " <> transactionColumnsSelect <> " FROM transactions WHERE id = ?")
       (Only txId')
+  case rows of
+    [row] -> Just <$> rowToTransaction conn row
+    _ -> pure Nothing
+
+-- | Track 9 Step API-2: the one lookup @POST \/api\/v1\/transactions@'s
+-- own @idempotencyKey@ replay needs — the @UNIQUE (account_id,
+-- import_hash)@ index (migration @0001_initial.sql@) scopes a hash to
+-- one account, so this takes @accId@ too rather than searching every
+-- account's rows for it.
+getTransactionByImportHash :: Connection -> AccountId -> ImportHash -> IO (Maybe Transaction)
+getTransactionByImportHash conn accId importHash = do
+  rows <-
+    query
+      conn
+      ("SELECT " <> transactionColumnsSelect <> " FROM transactions WHERE account_id = ? AND import_hash = ?")
+      (accId, importHash)
   case rows of
     [row] -> Just <$> rowToTransaction conn row
     _ -> pure Nothing

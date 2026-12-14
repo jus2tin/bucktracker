@@ -22,6 +22,7 @@ extra-source-files:
     CHANGELOG.md
 data-files:
     migrations/0001_initial.sql
+    migrations/0002_api_tokens_and_webhooks.sql
     static/app.min.css
     static/pico.min.css
     static/alpine-csp.min.js
@@ -44,6 +45,7 @@ library
       Api
       Api.Accounts
       Api.Assets
+      Api.Auth.Token
       Api.Budget
       Api.Categories
       Api.Error
@@ -62,6 +64,8 @@ library
       Api.Svg
       Api.Transactions
       Api.Transactions.Form
+      Api.V1
+      Api.V1.Dto
       Api.View.Accounts
       Api.View.Budget
       Api.View.Categories
@@ -78,6 +82,7 @@ library
       Cli
       Config
       Db.Account
+      Db.ApiToken
       Db.Archive
       Db.Assignment
       Db.Backup
@@ -105,6 +110,7 @@ library
       Domain
       Domain.Account
       Domain.Algebra
+      Domain.ApiToken
       Domain.Archive
       Domain.Archive.Codec
       Domain.Archive.Types
@@ -153,6 +159,8 @@ library
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -Wincomplete-record-selectors -Wambiguous-fields -Woperator-whitespace -Wredundant-bang-patterns
   build-depends:
       aeson
+    , autodocodec
+    , autodocodec-openapi3
     , base >=4.7 && <5
     , base16-bytestring
     , bytestring
@@ -168,6 +176,7 @@ library
     , http-types
     , lucid
     , mtl
+    , openapi3
     , optparse-applicative
     , resource-pool
     , safe-exceptions
@@ -245,6 +254,7 @@ test-suite bucktracker-test
       Api.Setup
       Api.StaticSpec
       Api.TransactionsSpec
+      Api.V1Spec
       CliSpec
       ConfigSpec
       Db.AccountSpec

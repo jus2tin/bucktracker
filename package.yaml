@@ -79,6 +79,8 @@ library:
   source-dirs: src
   dependencies:
   - aeson             # Domain.Export/Api.Export: GET /export/ledger.json's Generic-derived ToJSON instances (Track G Step G-4)
+  - autodocodec       # Api.V1.Dto: one HasCodec per DTO drives both its ToJSON/FromJSON (via Autodocodec) and its openapi.json schema (Track 9 Step API-2)
+  - autodocodec-openapi3 # Api.V1: declareNamedSchemaViaCodec turns each HasCodec above into a GET /api/v1/openapi.json schema
   - base16-bytestring # Domain.Import.sha256Hex: hex-encode the SHA-256 digest without a hand-rolled loop
   - bytestring
   - containers
@@ -93,6 +95,7 @@ library:
   - http-types        # Api.Middleware: Host/Origin/Cookie header handling
   - lucid
   - mtl
+  - openapi3          # Api.V1: the OpenApi/Operation/Response document types GET /api/v1/openapi.json assembles
   - optparse-applicative # Cli: the --init-db/--integrity-check/--backup/--port/--db-path CLI, parsed before Config.loadConfig
   - resource-pool
   - safe-exceptions   # Db.Tx/Db.Pool/Db.Backup/Api.Middleware: tryAny never catches SomeAsyncException

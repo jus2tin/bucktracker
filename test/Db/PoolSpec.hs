@@ -68,13 +68,14 @@ spec =
           files <- listDirectory backupsDir
           filter ("pre-migration-" `isPrefixOf`) files `shouldBe` []
 
-    -- | Track B §3.2 (adapted for Track 8's single-file squash): opening
+    -- | Track B §3.2 (adapted for Track 8's single-file squash, then
+    -- Track 9's own @0002_api_tokens_and_webhooks.sql@): opening
     -- 'createPool' on a database that has some *other*, already-applied
-    -- migration on record but not yet @0001_initial.sql@ itself
-    -- (simulating a genuine future upgrade, once a Track 9
-    -- @0002_*.sql@ exists again) must snapshot it with a verified
+    -- migration on record but neither @0001_initial.sql@ nor
+    -- @0002_api_tokens_and_webhooks.sql@ yet (simulating a genuine
+    -- upgrade) must snapshot it with a verified
     -- @backups\/pre-migration-*.db@ *before* 'Db.Migrations.runMigrations'
-    -- applies the still-pending file. A real pre-squash install instead
+    -- applies both still-pending files. A real pre-squash install instead
     -- hits 'Db.Migrations.LegacyPreSquashDatabase' (see
     -- "Db.MigrationsSpec"), never this backup-then-migrate path.
     it "backs up a database with a pending migration before applying it" $
@@ -92,9 +93,11 @@ spec =
 
         bracket (createPool dbPath Nothing) closePool $ \pool -> do
           rows <- withConnection pool (`query_` "SELECT filename FROM schema_migrations") :: IO [Only String]
-          -- The placeholder (already there) plus the one real
-          -- migration file createPool's runMigrations just applied.
-          length rows `shouldBe` 2
+          -- The placeholder (already there) plus the two real
+          -- migration files (0001_initial.sql, and now Track 9's own
+          -- 0002_api_tokens_and_webhooks.sql) createPool's runMigrations
+          -- just applied.
+          length rows `shouldBe` 3
 
         backupFiles <- listDirectory backupsDir
         filter ("pre-migration-" `isPrefixOf`) backupFiles `shouldSatisfy` (not . null)

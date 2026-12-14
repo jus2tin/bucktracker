@@ -34,6 +34,7 @@
 module Api.Setup
   ( withTestApp
   , withRawTestApp
+  , withRawTestAppAndPool
   , postHtmlFormHx
   , bodyContains
   , bodyContainsCI
@@ -58,7 +59,7 @@ import qualified Data.Text.Encoding.Error as TextEncodingError
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
 import Db.Backup (mkSerializedBackupAction)
-import Db.Handle (wrapDbPool)
+import Db.Handle (DbPool, wrapDbPool)
 import Db.Pool (closePool, createPool)
 import Domain.Types (YearMonth, dayToYearMonth)
 import Network.HTTP.Types (hContentType, hCookie, methodPost)
@@ -96,7 +97,15 @@ testPort = 8080
 -- | See the module header. Each call gets its own temp directory and
 -- pool, both released before returning — even if @action@ throws.
 withRawTestApp :: ((CsrfToken, Application) -> IO ()) -> IO ()
-withRawTestApp action =
+withRawTestApp action = withRawTestAppAndPool $ \(csrf, app, _dbPool) -> action (csrf, app)
+
+-- | Like 'withRawTestApp', but also hands back the 'DbPool' backing the
+-- app — for a spec ("Api.V1Spec") that needs to seed a row no HTTP
+-- request can produce on its own, e.g. a known API token's raw secret
+-- (only ever visible once, at creation, and "Api.V1Spec" needs a fixed
+-- one to send as a @Bearer@ header up front).
+withRawTestAppAndPool :: ((CsrfToken, Application, DbPool) -> IO ()) -> IO ()
+withRawTestAppAndPool action =
   withSystemTempDirectory "bucktracker-api-test" $ \dir ->
     bracket (createPool (dir </> "test.db") Nothing) closePool $ \pool -> do
       staticDir <- (</> "static") <$> getDataDir
@@ -105,7 +114,7 @@ withRawTestApp action =
       let dbPool = wrapDbPool Nothing pool
       createBackup <- mkSerializedBackupAction dbPool (dir </> "test.db")
       let env = AppEnv dbPool staticDir (dir </> "test.db") testPort csrfToken multipartVaultKey (Just createBackup) emptyAssetManifest
-      action (csrfToken, application env)
+      action (csrfToken, application env, dbPool)
 
 -- | See the module header.
 withTestApp :: SpecWith ((), Application) -> Spec

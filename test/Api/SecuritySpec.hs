@@ -342,6 +342,49 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
         accountsPage <- get1 app "/accounts" [hostHeader "localhost:8080"]
         bodyContains "Checking" accountsPage `shouldBe` True
 
+  describe "CSRF enforcement on POST /settings/tokens (Track 9 Step API-2)" $
+    it "rejects a POST with no CSRF cookie/token at all, without creating any token" $
+      withRawTestApp $ \(_, app) -> do
+        let sreq =
+              SRequest
+                (mkRequest methodPost "/settings/tokens" [hostHeader "localhost:8080", (hContentType, "application/x-www-form-urlencoded")])
+                (LBS.fromStrict (renderSimpleQuery False [("tokenName", "Attacker Token"), ("scopes", "read:ledger")]))
+        resp <- srequest' app sreq
+        simpleStatus resp `shouldBe` status403
+        settingsPage <- get1 app "/settings" [hostHeader "localhost:8080"]
+        bodyContains "Attacker Token" settingsPage `shouldBe` False
+
+  describe "CSRF enforcement on POST /settings/tokens/:id/revoke (Track 9 Step API-2)" $
+    it "rejects a POST with no CSRF cookie/token at all, without revoking the token" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- srequest' app (postForm csrf "/settings/tokens" [("tokenName", "Still Active"), ("scopes", "read:ledger")])
+        let sreq =
+              SRequest
+                (mkRequest methodPost "/settings/tokens/1/revoke" [hostHeader "localhost:8080", (hContentType, "application/x-www-form-urlencoded")])
+                ""
+        resp <- srequest' app sreq
+        simpleStatus resp `shouldBe` status403
+        settingsPage <- get1 app "/settings" [hostHeader "localhost:8080"]
+        bodyContains "active" settingsPage `shouldBe` True
+
+  describe "POST /settings/tokens (Track 9 Step API-2): create, display-once, revoke" $
+    it "shows the raw token exactly once, never again on a later page load, and revoke flips it to \"revoked\"" $
+      withRawTestApp $ \(csrf, app) -> do
+        createResp <- srequest' app (postForm csrf "/settings/tokens" [("tokenName", "Display Once Token"), ("scopes", "read:ledger")])
+        simpleStatus createResp `shouldBe` status200
+        bodyContains "bt_pat_" createResp `shouldBe` True
+
+        afterReload <- get1 app "/settings" [hostHeader "localhost:8080"]
+        bodyContains "bt_pat_" afterReload `shouldBe` False
+        bodyContains "Display Once Token" afterReload `shouldBe` True
+        bodyContains "Revoke" afterReload `shouldBe` True
+
+        revokeResp <- srequest' app (postForm csrf "/settings/tokens/1/revoke" [])
+        simpleStatus revokeResp `shouldBe` status200
+
+        afterRevoke <- get1 app "/settings" [hostHeader "localhost:8080"]
+        bodyContains "revoked" afterRevoke `shouldBe` True
+
   describe "CSRF enforcement on POST /export/restore-json (Track 7 Step T7-2)" $
     it "rejects a multipart POST with no CSRF cookie/token at all, without restoring anything" $
       withRawTestApp $ \(_, app) -> do
