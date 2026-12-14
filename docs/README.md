@@ -52,7 +52,7 @@ Bucktracker is built through a structured three-role collaboration loop:
 
 | Order | Spec | Scope Summary |
 |---:|---|---|
-| **10 (Next Up)** | [`phases/track-api-json-plugins-spec.md`](phases/track-api-json-plugins-spec.md) | Content-Negotiated `HTML`+`JSON` (`PageResponse a` + `422` `UVerb` over `AppError`), `/api/v1/*` + OpenAPI 3.1, scoped `bt_pat_` tokens, HMAC webhooks & `bucktracker-exe --mcp`. |
+| **10 (In-Flight)** | [`phases/track-api-json-plugins-spec.md`](phases/track-api-json-plugins-spec.md) | **Step `API-2` complete** (`1,440` tests: `/api/v1/*`, OpenAPI 3.1, scoped `bt_pat_` tokens, `/settings/tokens`); `API-1` (`PageResponse a` + `422` `UVerb`), `API-3` (webhooks), `API-4` (`--mcp`) next. |
 | **11** | [`phases/storage-decoupling-level2-spec.md`](phases/storage-decoupling-level2-spec.md) | `Store.Ledger.LedgerStore` Handle pattern isolating SQLite cleanly ahead of PostgreSQL. |
 | **12** | [`phases/track-h-e2e-a11y-ops-spec.md`](phases/track-h-e2e-a11y-ops-spec.md) | Track H Playwright E2E, a11y/focus polish, zero-PII JSON `Logger`, `SIGTERM`/`/healthz` & Docker + Caddy Stage 1. |
 | **13** | [`phases/track-i-postgres-multiuser-saas-spec.md`](phases/track-i-postgres-multiuser-saas-spec.md) | Track I PostgreSQL (`hasql`), composite-FK tenant isolation, Google OIDC + Argon2id auth, quotas & Stage 3 SaaS Compose. |
@@ -112,3 +112,4 @@ Bucktracker is built through a structured three-role collaboration loop:
 - [`handoffs/2026-12-10-audit-39-tx-unification-and-atomic-snapshots.md`](handoffs/2026-12-10-audit-39-tx-unification-and-atomic-snapshots.md) — Hardening Wave 4 `AUDIT-39` exit gate (`1,352` tests)
 - [`handoffs/2026-12-11-audit-40-and-wave4-complete.md`](handoffs/2026-12-11-audit-40-and-wave4-complete.md) — Hardening Wave 4 Complete (`AUDIT-36`–`40`, `1,371` tests)
 - [`handoffs/2026-12-14-track-8-schema-squash-v1.md`](handoffs/2026-12-14-track-8-schema-squash-v1.md) — Track 8 Canonical SQLite v1 Schema Squash (`T8-01`, `1,407` tests)
+- [`handoffs/2026-12-14-track-9-step2-plugin-api-v1.md`](handoffs/2026-12-14-track-9-step2-plugin-api-v1.md) — Track 9 Step `API-2` `/api/v1/*` Plugin REST Surface (`1,440` tests)
