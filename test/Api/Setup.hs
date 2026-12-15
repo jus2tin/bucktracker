@@ -36,6 +36,9 @@ module Api.Setup
   , withRawTestApp
   , withRawTestAppAndPool
   , postHtmlFormHx
+  , getAcceptJson
+  , postHtmlFormAcceptJson
+  , expectJsonEnvelope
   , bodyContains
   , bodyContainsCI
   , localToday
@@ -49,8 +52,11 @@ import Api.Middleware (CsrfToken (unCsrfToken), generateCsrfToken)
 import Api.Monad (AppEnv (AppEnv))
 import Control.Applicative ((<|>))
 import Control.Exception (bracket)
+import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.Vault.Lazy as Vault
 import Data.Bifunctor (bimap)
+import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as LBS
 import Data.Time (Day)
@@ -62,14 +68,14 @@ import Db.Backup (mkSerializedBackupAction)
 import Db.Handle (DbPool, wrapDbPool)
 import Db.Pool (closePool, createPool)
 import Domain.Types (YearMonth, dayToYearMonth)
-import Network.HTTP.Types (hContentType, hCookie, methodPost)
+import Network.HTTP.Types (Status, hAccept, hContentType, hCookie, methodGet, methodPost)
 import Network.HTTP.Types.URI (renderSimpleQuery)
 import Network.Wai (Application, Middleware, requestHeaderHost, requestHeaders)
-import Network.Wai.Test (SResponse (simpleBody))
+import Network.Wai.Test (SResponse (simpleBody, simpleHeaders, simpleStatus))
 import Paths_bucktracker (getDataDir)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
-import Test.Hspec (Spec, SpecWith, around)
+import Test.Hspec (Spec, SpecWith, around, expectationFailure, shouldBe)
 import Test.Hspec.Wai (WaiSession, request)
 
 -- | The app's own "today" ('Api.Monad.localToday' — local time, not
@@ -154,6 +160,51 @@ postHtmlFormHx path formParams =
   request methodPost path [(hContentType, "application/x-www-form-urlencoded"), ("HX-Request", "true")] body
   where
     body = LBS.fromStrict (renderSimpleQuery False (map (bimap BS8.pack BS8.pack) formParams))
+
+-- | A plain @GET@ with @Accept: application/json@ (Track 9 Step
+-- API-1) — exercises 'Servant.servedMimeRenders''s own content
+-- negotiation on a @PageResponse a@ route the exact same way a plugin
+-- client would, as opposed to every other GET helper here (a bare
+-- browser tab, implicitly negotiating HTML).
+getAcceptJson :: BS8.ByteString -> WaiSession st SResponse
+getAcceptJson path = request methodGet path [(hAccept, "application/json")] ""
+
+-- | Like 'postHtmlFormHx', but negotiating JSON instead of HTML (Track
+-- 9 Step API-1) — asserts a mutating @UVerb@ route's @200@\/@422@
+-- 'Api.Response.PageResponse' still serializes correctly when a
+-- plugin, not a browser, is the one submitting the form.
+postHtmlFormAcceptJson :: BS8.ByteString -> [(String, String)] -> WaiSession st SResponse
+postHtmlFormAcceptJson path formParams =
+  request methodPost path [(hContentType, "application/x-www-form-urlencoded"), (hAccept, "application/json")] body
+  where
+    body = LBS.fromStrict (renderSimpleQuery False (map (bimap BS8.pack BS8.pack) formParams))
+
+-- | Asserts a 'Api.Response.PageResponse' JSON response's full envelope
+-- shape (Track 9 Step API-1, `API1-02`) — every @Accept:
+-- application/json@ test on a converted page uses this instead of a
+-- loose negative substring check, which would pass just as happily on
+-- an empty body or a plain-text @500@: @expectedStatus@ matches
+-- exactly, the @Content-Type@ starts with @"application/json"@, the
+-- body decodes as a genuine JSON object carrying @"data"@\/
+-- @"accountsStrip"@\/@"flash"@, and @"csrf"@\/@"renderMode"@ are absent
+-- both as object keys and anywhere in the raw body (so a stray
+-- @"csrf"@ nested inside @"data"@ or @"accountsStrip"@ would still be
+-- caught). Returns the decoded object so a caller can inspect
+-- @"data"@'s own page-specific shape further.
+expectJsonEnvelope :: Status -> SResponse -> IO Aeson.Object
+expectJsonEnvelope expectedStatus response = do
+  simpleStatus response `shouldBe` expectedStatus
+  case lookup hContentType (simpleHeaders response) of
+    Just ct | "application/json" `BS.isPrefixOf` ct -> pure ()
+    other -> expectationFailure ("expected a Content-Type starting with \"application/json\", got " <> show other)
+  obj <- case Aeson.eitherDecode (simpleBody response) of
+    Right (Aeson.Object obj) -> pure obj
+    Right other -> expectationFailure ("expected a JSON object, got " <> show other) >> pure KeyMap.empty
+    Left err -> expectationFailure ("failed to decode JSON body: " <> err) >> pure KeyMap.empty
+  mapM_ (\k -> KeyMap.member k obj `shouldBe` True) ["data", "accountsStrip", "flash"]
+  mapM_ (\k -> KeyMap.member k obj `shouldBe` False) ["csrf", "renderMode"]
+  ("csrf" `BS.isInfixOf` LBS.toStrict (simpleBody response)) `shouldBe` False
+  pure obj
 
 -- | Whether a response body contains @needle@ — decoded as UTF-8
 -- ('Data.Text.Lazy.Encoding.decodeUtf8With' 'TextEncodingError.lenientDecode'),

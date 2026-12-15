@@ -1,6 +1,6 @@
 module Api.TransactionsSpec (spec) where
 
-import Api.Setup (bodyContains, bodyContainsCI, localToday, postHtmlFormHx, withTestApp)
+import Api.Setup (bodyContains, bodyContainsCI, expectJsonEnvelope, getAcceptJson, localToday, postHtmlFormAcceptJson, postHtmlFormHx, withTestApp)
 import Data.Bifunctor (bimap)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
@@ -9,7 +9,7 @@ import qualified Data.Text.Encoding.Error as TextEncodingError
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
 import Data.Time (showGregorian)
-import Network.HTTP.Types (hContentType, methodPost, status200, status303)
+import Network.HTTP.Types (hContentType, methodPost, status200, status303, status422)
 import Network.HTTP.Types.URI (renderSimpleQuery)
 import Network.Wai.Test (SResponse (simpleBody, simpleStatus))
 import Test.Hspec
@@ -56,6 +56,22 @@ spec = withTestApp $ do
       liftIO (bodyContains "<details class=\"strip-reconcile-drawer\"" response `shouldBe` False)
       liftIO (bodyContains "<details class=\"cover-drawer\"" response `shouldBe` False)
       liftIO (bodyContains "<details class=\"rename-toggle\"" response `shouldBe` False)
+
+  describe "content negotiation (Track 9 Step API-1)" $ do
+    it "GET /transactions with Accept: application/json returns the PageResponse envelope" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      response <- getAcceptJson "/transactions"
+      _ <- liftIO (expectJsonEnvelope status200 response)
+      pure ()
+
+    it "a failed POST /transactions/inflow with Accept: application/json still returns the 422 envelope" $ do
+      day <- liftIO today
+      response <-
+        postHtmlFormAcceptJson
+          "/transactions/inflow"
+          [("accountId", "999"), ("date", day), ("payee", "Salary"), ("amount", "1")]
+      _ <- liftIO (expectJsonEnvelope status422 response)
+      liftIO (bodyContains "Unknown account" response `shouldBe` True)
 
   describe "month navigation" $ do
     it "shows the viewed month and links to the previous/next ones" $ do
@@ -204,6 +220,14 @@ spec = withTestApp $ do
           "/transactions/inflow"
           [("accountId", "999"), ("date", day), ("payee", "Salary"), ("amount", "1")]
       liftIO (bodyContains "Unknown account" response `shouldBe` True)
+
+    it "rejects an unknown account with a 422, not a 200 (Track 9 Step API-1: an honest validation-error status)" $ do
+      day <- liftIO today
+      response <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("accountId", "999"), ("date", day), ("payee", "Salary"), ("amount", "1")]
+      liftIO (simpleStatus response `shouldBe` status422)
 
     it "rejects an invalid amount with an error message, without adding a row" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]

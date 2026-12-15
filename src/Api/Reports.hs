@@ -10,37 +10,59 @@ module Api.Reports
   , reportsServer
   ) where
 
+import Data.Aeson (object, (.=))
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Monad (AppM, askAssetManifest, askCsrfToken, db, resolveViewedMonth, withConnEnv)
-import Api.View.Common (pageWithStrip)
+import Api.Response (PageResponse (..), RenderHtmlPage (..), RenderMode (FullPage))
+import Api.V1.Dto (toCashFlowMonthDto, toCategorySpendingDto, toNetWorthPointDto)
 import Api.View.Reports (ReportsPageView (..), reportsContent)
 import qualified Db.Budget as Db
 import qualified Db.Settings as Db
 import Domain.Account (buildAccountsStrip)
 import Domain.Parse (parseStrictInt)
 import Domain.Report
-  ( OpeningBalancePolicy (..)
+  ( GroupSpending (..)
+  , OpeningBalancePolicy (..)
   , buildAccountSnapshots
   , buildCashFlowSeries
   , buildNetWorthSeries
   , buildSpendingBreakdown
   )
 import Domain.Types (YearMonth, prevYearMonth)
-import Lucid (Html)
 
 type ReportsApi =
   "reports"
     :> QueryParam "month" Text
     :> QueryParam "range" Text
     :> QueryParam "excludeOpening" Text
-    :> Get '[HTML] (Html ())
+    :> Get '[HTML, JSON] (PageResponse ReportsPageDto)
 
 reportsServer :: ServerT ReportsApi AppM
 reportsServer = reportsHandler
+
+-- | A thin wrapper around 'ReportsPageView' (which already carries no
+-- 'Api.Middleware.CsrfToken'\/flash fields of its own, unlike every
+-- other page here — @\/reports@ never mutates anything): 'RenderHtmlPage'
+-- lives in 'Api.Response', 'ReportsPageView' in 'Api.View.Reports', so
+-- an instance directly on 'ReportsPageView' here would be an orphan
+-- (@-Worphans@\/@-Werror@) — this newtype gives the instance a home.
+newtype ReportsPageDto = ReportsPageDto ReportsPageView
+
+-- | @\/reports@ never mutates anything, so (unlike @\/budget@) there's
+-- no HTMX fragment branch at all — 'Api.Response.FullPage' always.
+instance RenderHtmlPage ReportsPageDto where
+  pageTitle _ = "Reports"
+  renderMainHtml _ _ _ (ReportsPageDto view) = reportsContent view
+  pageJson (ReportsPageDto view) =
+    object
+      [ "netWorth" .= map toNetWorthPointDto view.netWorth
+      , "cashFlow" .= map toCashFlowMonthDto view.cashFlow
+      , "spendingByCategory" .= concatMap (\g -> map toCategorySpendingDto g.categories) view.spending
+      ]
 
 -- | Exactly one pool checkout per request (Track B §1.4), folding every
 -- read into one 'Db.Budget.loadReportsSnapshot' on the single
@@ -49,7 +71,7 @@ reportsServer = reportsHandler
 -- never mutates anything, so (unlike @\/budget@) there's no HTMX
 -- fragment branch at all: every link here is a plain @\<a href=...\>@,
 -- a full page load either way.
-reportsHandler :: Maybe Text -> Maybe Text -> Maybe Text -> AppM (Html ())
+reportsHandler :: Maybe Text -> Maybe Text -> Maybe Text -> AppM (PageResponse ReportsPageDto)
 reportsHandler monthParam rangeParam excludeOpeningParam = withConnEnv $ do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
@@ -65,8 +87,15 @@ reportsHandler monthParam rangeParam excludeOpeningParam = withConnEnv $ do
       spending = buildSpendingBreakdown accounts categories groups ym txs
       cashFlow = buildCashFlowSeries (if excludeOpening then ExcludeOpeningBalances else IncludeOpeningBalances) accounts months txs
   pure
-    ( pageWithStrip manifest csrf settings "Reports" stripItems
-        ( reportsContent
+    PageResponse
+      { csrf
+      , renderMode = FullPage
+      , strip = stripItems
+      , flash = Nothing
+      , settings
+      , manifest
+      , payload =
+          ReportsPageDto
             ReportsPageView
               { ym
               , range
@@ -79,8 +108,7 @@ reportsHandler monthParam rangeParam excludeOpeningParam = withConnEnv $ do
               , spending
               , cashFlow
               }
-        )
-    )
+      }
 
 -- | @?range=@: any whole number of months, defaulting (and falling
 -- back on anything unparseable) to @12@, capped at @60@ server-side —

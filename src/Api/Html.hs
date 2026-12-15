@@ -82,7 +82,18 @@ pageShell manifest (CsrfToken tok) settings title stripHtml content = doctype_ <
     -- (AUDIT-07): a strict `style-src 'self'` CSP (Track B) would
     -- otherwise block it. The indicator styles it would have added live
     -- in /static/app.min.css instead.
-    meta_ [name_ "htmx-config", content_ "{\"includeIndicatorStyles\":false}"]
+    --
+    -- responseHandling (Track 9 Step API-1): HTMX's own default table
+    -- treats any non-2xx/3xx response as an error and refuses to swap
+    -- it in — a 422 from 'Api.Response.PageResponse''s own UVerb
+    -- mutation routes carries the exact same already-rendered
+    -- fragment/banner a 200 would, so it must still swap, the same way
+    -- a 200 or a 3xx does.
+    meta_
+      [ name_ "htmx-config"
+      , content_
+          "{\"includeIndicatorStyles\":false,\"responseHandling\":[{\"code\":\"204\",\"swap\":false},{\"code\":\"[23]..\",\"swap\":true},{\"code\":\"422\",\"swap\":true},{\"code\":\"[45]..\",\"swap\":false,\"error\":true}]}"
+      ]
     -- Read by frontend/ts/main.ts's htmx:configRequest listener and
     -- sent back as the X-CSRF-Token header on every HTMX request
     -- (Track B §2.4).

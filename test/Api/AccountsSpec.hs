@@ -1,12 +1,12 @@
 module Api.AccountsSpec (spec) where
 
-import Api.Setup (bodyContains, bodyContainsCI, localToday, postHtmlFormHx, withTestApp)
+import Api.Setup (bodyContains, bodyContainsCI, expectJsonEnvelope, getAcceptJson, localToday, postHtmlFormAcceptJson, postHtmlFormHx, withTestApp)
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
 import qualified Data.Text.Encoding.Error as TextEncodingError
 import Data.Time (showGregorian)
-import Network.HTTP.Types (hLocation)
-import Network.Wai.Test (SResponse (simpleBody), simpleHeaders)
+import Network.HTTP.Types (hLocation, status200, status422)
+import Network.Wai.Test (SResponse (simpleBody, simpleStatus), simpleHeaders)
 import Test.Hspec
 import Test.Hspec.Wai
 
@@ -26,6 +26,18 @@ spec = withTestApp $ do
       liftIO (bodyContains "/static/pico.min.css" response `shouldBe` True)
       liftIO (bodyContains "/static/htmx.min.js" response `shouldBe` True)
       liftIO (bodyContainsCI "<!doctype html" response `shouldBe` True)
+
+  describe "content negotiation (Track 9 Step API-1)" $ do
+    it "GET /accounts with Accept: application/json returns the PageResponse envelope" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking Account"), ("accountType", "checking")]
+      response <- getAcceptJson "/accounts"
+      _ <- liftIO (expectJsonEnvelope status200 response)
+      liftIO (bodyContains "Checking Account" response `shouldBe` True)
+
+    it "a failed POST /accounts with Accept: application/json still returns the 422 envelope, not a redirect/HTML error page" $ do
+      response <- postHtmlFormAcceptJson "/accounts" [("name", ""), ("accountType", "checking")]
+      _ <- liftIO (expectJsonEnvelope status422 response)
+      liftIO (bodyContains "Name must not be empty" response `shouldBe` True)
 
   describe "fragment vs. full page (S-1 fix)" $ do
     it "a plain (non-HTMX) POST gets a full page back, not a bare fragment" $ do
@@ -55,6 +67,10 @@ spec = withTestApp $ do
       response <- postHtmlForm "/accounts" [("name", ""), ("accountType", "checking")]
       liftIO (bodyContains "Name must not be empty" response `shouldBe` True)
 
+    it "rejects an empty name with a 422, not a 200 (Track 9 Step API-1: an honest validation-error status)" $ do
+      response <- postHtmlForm "/accounts" [("name", ""), ("accountType", "checking")]
+      liftIO (simpleStatus response `shouldBe` status422)
+
   describe "POST /accounts/:id/archive" $ do
     it "archives the account: the button disappears, the status changes" $ do
       _ <- postHtmlForm "/accounts" [("name", "Old Account"), ("accountType", "cash")]
@@ -73,6 +89,7 @@ spec = withTestApp $ do
       response <- postHtmlForm "/accounts/1/archive" []
       liftIO (bodyContains "non-zero balance" response `shouldBe` True)
       liftIO (bodyContains "Archived" response `shouldBe` False)
+      liftIO (simpleStatus response `shouldBe` status422)
 
     it "rejects archiving a zero-balance account that still has unreconciled rows (AUDIT-04)" $ do
       -- Offsetting +100/-100 nets to a zero balance, but neither row

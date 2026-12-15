@@ -8,11 +8,11 @@ module Api.Accounts
   ) where
 
 import Control.Monad.IO.Class (liftIO)
+import Data.Aeson (toJSON)
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import GHC.Generics (Generic)
-import Lucid (Html)
 import Servant
 import Servant.HTML.Lucid (HTML)
 
@@ -30,25 +30,50 @@ import Api.Monad
   , runConnMutation
   , withConnEnv
   )
+import Api.Response
+  ( FlashBanner (FlashError, FlashSuccess)
+  , PageOutcome
+  , PageResponse (..)
+  , RenderHtmlPage (..)
+  , RenderMode (FullPage, HxFragment, HxStripOnly)
+  , flashErrorText
+  , flashOkText
+  , respondOutcome
+  )
+import Api.V1.Dto (AccountsResponseDto (AccountsResponseDto), toAccountDto)
 import Domain.Money (centsToEuroText, parseSignedEuros)
 import Api.View.Accounts (accountsContent)
-import Api.View.Common (accountsStripAsideWithBanner, pageOrFragmentWithStrip)
 import qualified Db.Account as Db
 import qualified Db.Transaction as Db
-import Domain.Account (buildAccountsStrip)
+import Domain.Account (Account, buildAccountsStrip)
 import Domain.Error (DomainError (EmptyName))
+import Domain.Transaction (Transaction)
 import Domain.Types (AccountId, accountTypeFromText, mkIban)
 import System.FilePath (takeFileName)
 import Web.FormUrlEncoded (FromForm)
 
 type AccountsApi =
-  "accounts" :> Get '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "accounts" :> ReqBody '[FormUrlEncoded] NewAccountForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "accounts" :> Capture "id" AccountId :> "archive" :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "accounts" :> Capture "id" AccountId :> "unarchive" :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "accounts" :> Capture "id" AccountId :> "reconcile" :> ReqBody '[FormUrlEncoded] ReconcileForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "accounts" :> Capture "id" AccountId :> "iban" :> ReqBody '[FormUrlEncoded] SetAccountIbanForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "accounts" :> "backup" :> Post '[HTML] (Html ())
+  "accounts" :> Get '[HTML, JSON] (PageResponse AccountsPageDto)
+    :<|> Header "HX-Request" Text :> "accounts" :> ReqBody '[FormUrlEncoded] NewAccountForm :> UVerb 'POST '[HTML, JSON] '[WithStatus 200 (PageResponse AccountsPageDto), WithStatus 422 (PageResponse AccountsPageDto)]
+    :<|> Header "HX-Request" Text :> "accounts" :> Capture "id" AccountId :> "archive" :> UVerb 'POST '[HTML, JSON] '[WithStatus 200 (PageResponse AccountsPageDto), WithStatus 422 (PageResponse AccountsPageDto)]
+    :<|> Header "HX-Request" Text :> "accounts" :> Capture "id" AccountId :> "unarchive" :> UVerb 'POST '[HTML, JSON] '[WithStatus 200 (PageResponse AccountsPageDto), WithStatus 422 (PageResponse AccountsPageDto)]
+    :<|> Header "HX-Request" Text :> "accounts" :> Capture "id" AccountId :> "reconcile" :> ReqBody '[FormUrlEncoded] ReconcileForm :> UVerb 'POST '[HTML, JSON] '[WithStatus 200 (PageResponse AccountsPageDto), WithStatus 422 (PageResponse AccountsPageDto)]
+    :<|> Header "HX-Request" Text :> "accounts" :> Capture "id" AccountId :> "iban" :> ReqBody '[FormUrlEncoded] SetAccountIbanForm :> UVerb 'POST '[HTML, JSON] '[WithStatus 200 (PageResponse AccountsPageDto), WithStatus 422 (PageResponse AccountsPageDto)]
+    :<|> Header "HX-Request" Text :> "accounts" :> "backup" :> UVerb 'POST '[HTML, JSON] '[WithStatus 200 (PageResponse AccountsPageDto), WithStatus 422 (PageResponse AccountsPageDto)]
+
+-- | @GET \/accounts@'s own rich payload (Track 9 Step API-1) — every
+-- mutation on this page re-renders the exact same shape (envelope-level
+-- 'Api.Response.flash' now carries what @err@\/@successMsg@ used to).
+data AccountsPageDto = AccountsPageDto
+  { canBackUp :: Bool
+  , accounts :: [Account]
+  , txs :: [Transaction]
+  }
+
+instance RenderHtmlPage AccountsPageDto where
+  pageTitle _ = "Accounts"
+  renderMainHtml _ csrf flash dto = accountsContent csrf (flashErrorText flash) (flashOkText flash) dto.canBackUp dto.accounts dto.txs
+  pageJson dto = toJSON (AccountsResponseDto (map toAccountDto (buildAccountsStrip dto.accounts dto.txs)))
 
 -- | Field names must match the @name@ attributes of 'newAccountForm'
 -- below — 'FromForm' parses by field name. @accountIban@ is optional
@@ -101,26 +126,28 @@ accountsServer =
 -- folds its own several reads into one read snapshot
 -- ('Db.Transaction.loadAccountsSnapshot') on the single 'Db.Handle.DbConn'
 -- 'withConnEnv' borrows here.
-listAccountsHandler :: AppM (Html ())
-listAccountsHandler = withConnEnv (renderFragment Nothing Nothing Nothing Nothing)
+listAccountsHandler :: AppM (PageResponse AccountsPageDto)
+listAccountsHandler = withConnEnv (renderFragment Nothing Nothing Nothing)
 
--- | Every mutating handler's single entry point (AUDIT-28): routes the
--- mutation's 'Left'\/'Right' outcome into 'renderFragment''s error\/
--- success message slot within one 'withConnEnv' checkout — same shape
--- as 'Api.Transactions.renderOutcome'. Always renders back to
+-- | Every mutating handler's single entry point (AUDIT-28, Track 9 Step
+-- API-1): routes the mutation's 'Left'\/'Right' outcome into an honest
+-- @422@\/@200@ 'PageOutcome' via 'respondOutcome' — same shape as
+-- 'Api.Transactions.renderOutcome'. Always renders back to
 -- @#accounts-content@ (@returnTo = Nothing@) — every non-reconcile
 -- mutation here (archive\/unarchive\/IBAN\/new account\/backup) only
 -- ever happens from the Accounts page itself, never from the strip.
-renderOutcome :: Maybe Text -> Either AppError (Maybe Text) -> ConnM (Html ())
-renderOutcome hx (Left err) = renderFragment hx Nothing (Just (accountErrorText err)) Nothing
-renderOutcome hx (Right successMsg) = renderFragment hx Nothing Nothing successMsg
+renderOutcome :: Maybe Text -> Either AppError (Maybe Text) -> ConnM (PageOutcome AccountsPageDto)
+renderOutcome hx (Left err) = respondOutcome . Left =<< renderFragment hx Nothing (Just (FlashError (accountErrorText err)))
+renderOutcome hx (Right successMsg) = respondOutcome . Right =<< renderFragment hx Nothing (FlashSuccess <$> successMsg)
 
 -- | Like 'renderOutcome', but threading 'ReconcileForm''s own
 -- @returnTo@ through — the one mutation here the persistent strip's
 -- own inline reconcile drawer can also trigger (Track UX Step UX-2).
-renderReconcileOutcome :: Maybe Text -> Maybe Text -> Either AppError (Maybe Text) -> ConnM (Html ())
-renderReconcileOutcome hx returnToSel (Left err) = renderFragment hx returnToSel (Just (accountErrorText err)) Nothing
-renderReconcileOutcome hx returnToSel (Right successMsg) = renderFragment hx returnToSel Nothing successMsg
+renderReconcileOutcome :: Maybe Text -> Maybe Text -> Either AppError (Maybe Text) -> ConnM (PageOutcome AccountsPageDto)
+renderReconcileOutcome hx returnToSel (Left err) =
+  respondOutcome . Left =<< renderFragment hx returnToSel (Just (FlashError (accountErrorText err)))
+renderReconcileOutcome hx returnToSel (Right successMsg) =
+  respondOutcome . Right =<< renderFragment hx returnToSel (FlashSuccess <$> successMsg)
 
 -- | "Name must not be empty." — this page's own, non-generic wording
 -- for 'Domain.Error.EmptyName' (every constructor's @kind@ argument,
@@ -132,7 +159,7 @@ accountErrorText :: AppError -> Text
 accountErrorText (ErrDomain (EmptyName _)) = "Name must not be empty."
 accountErrorText err = appErrorText err
 
-createAccountHandler :: Maybe Text -> NewAccountForm -> AppM (Html ())
+createAccountHandler :: Maybe Text -> NewAccountForm -> AppM (PageOutcome AccountsPageDto)
 createAccountHandler hx form = runConnMutation (renderOutcome hx) $ do
   ty <- hoistMaybe (ErrForm "Unknown account type.") (accountTypeFromText form.accountType)
   _ <- dbE (\conn -> Db.insertAccount conn form.name ty (fromMaybe "" form.accountIban))
@@ -144,12 +171,12 @@ createAccountHandler hx form = runConnMutation (renderOutcome hx) $ do
 -- "new entry" picker and permanently hides 'Api.View.Accounts.reconcileCell',
 -- so an account with offsetting Uncleared rows (e.g. +€100/-€100) would
 -- otherwise lose its only path to ever reconciling those rows.
-archiveAccountHandler :: Maybe Text -> AccountId -> AppM (Html ())
+archiveAccountHandler :: Maybe Text -> AccountId -> AppM (PageOutcome AccountsPageDto)
 archiveAccountHandler hx aid = runConnMutation (renderOutcome hx) $ do
   _ <- dbE (`Db.archiveAccountIfClean` aid)
   pure Nothing
 
-unarchiveAccountHandler :: Maybe Text -> AccountId -> AppM (Html ())
+unarchiveAccountHandler :: Maybe Text -> AccountId -> AppM (PageOutcome AccountsPageDto)
 unarchiveAccountHandler hx aid = runConnMutation (renderOutcome hx) $ do
   db (`Db.unarchiveAccount` aid)
   pure Nothing
@@ -165,7 +192,7 @@ unarchiveAccountHandler hx aid = runConnMutation (renderOutcome hx) $ do
 -- DECISIONS.md §3). The comparison and the write both happen inside
 -- 'Db.reconcileAccountIfMatches', in one SQL transaction on one
 -- connection (AUDIT-05).
-reconcileAccountHandler :: Maybe Text -> AccountId -> ReconcileForm -> AppM (Html ())
+reconcileAccountHandler :: Maybe Text -> AccountId -> ReconcileForm -> AppM (PageOutcome AccountsPageDto)
 reconcileAccountHandler hx aid form = runConnMutation (renderReconcileOutcome hx form.returnTo) $ do
   stmt <- hoistMaybe (ErrForm "Invalid statement balance.") (parseSignedEuros form.statementBalance)
   result <- dbE (\conn -> Db.reconcileAccountIfMatches conn aid stmt)
@@ -185,7 +212,7 @@ reconcileAccountHandler hx aid form = runConnMutation (renderReconcileOutcome hx
 -- | Links (or, on a blank submission, unlinks) an account's IBAN
 -- after the fact (Track C §4.1) — a no-op write on an unknown id,
 -- consistent with every other per-account handler here.
-setAccountIbanHandler :: Maybe Text -> AccountId -> SetAccountIbanForm -> AppM (Html ())
+setAccountIbanHandler :: Maybe Text -> AccountId -> SetAccountIbanForm -> AppM (PageOutcome AccountsPageDto)
 setAccountIbanHandler hx aid form = runConnMutation (renderOutcome hx) $ do
   db (\conn -> Db.setAccountIban conn aid (mkIban form.iban))
   pure Nothing
@@ -203,15 +230,15 @@ setAccountIbanHandler hx aid form = runConnMutation (renderOutcome hx) $ do
 -- own — Carbon's Level 1 audit flagged the previous ordering, which
 -- held two pool connections at once and could starve the 4-connection
 -- pool under concurrent requests.
-createBackupHandler :: Maybe Text -> AppM (Html ())
+createBackupHandler :: Maybe Text -> AppM (PageOutcome AccountsPageDto)
 createBackupHandler hx = do
   maybeCreateBackup <- askCreateBackup
   result <- liftIO (sequence maybeCreateBackup)
   withConnEnv $ case result of
-    Nothing -> renderFragment hx Nothing Nothing Nothing
-    Just (Left _) -> renderFragment hx Nothing (Just "Could not create backup.") Nothing
+    Nothing -> respondOutcome . Right =<< renderFragment hx Nothing Nothing
+    Just (Left _) -> respondOutcome . Left =<< renderFragment hx Nothing (Just (FlashError "Could not create backup."))
     Just (Right path) ->
-      renderFragment hx Nothing Nothing (Just ("Backup created and verified: " <> Text.pack (takeFileName path)))
+      respondOutcome . Right =<< renderFragment hx Nothing (Just (FlashSuccess ("Backup created and verified: " <> Text.pack (takeFileName path))))
 
 -- | Every handler renders back through this, on the one checked-out
 -- 'Db.Handle.DbConn'. A plain (non-HTMX) request gets a full page
@@ -233,14 +260,24 @@ createBackupHandler hx = do
 -- same @(accounts, txs)@ via 'Domain.Account.buildAccountsStrip'
 -- instead of a second, redundant 'Db.Transaction.loadAccountsStripSnapshot'
 -- read against the same connection.
-renderFragment :: Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> ConnM (Html ())
-renderFragment hx returnToSel err successMsg = do
+renderFragment :: Maybe Text -> Maybe Text -> Maybe FlashBanner -> ConnM (PageResponse AccountsPageDto)
+renderFragment hx returnToSel flash = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
   canBackUp <- isJust <$> askCreateBackup
   (settings, accounts, txs) <- db Db.loadAccountsSnapshot
   let stripItems = buildAccountsStrip accounts txs
-  pure $ case (hx, returnToSel) of
-    (Just "true", Just "accounts-strip") ->
-      accountsStripAsideWithBanner False csrf err successMsg stripItems
-    _ -> pageOrFragmentWithStrip manifest csrf settings hx "Accounts" stripItems (accountsContent csrf err successMsg canBackUp accounts txs)
+      mode
+        | hx == Just "true" && returnToSel == Just "accounts-strip" = HxStripOnly
+        | hx == Just "true" = HxFragment
+        | otherwise = FullPage
+  pure
+    PageResponse
+      { csrf
+      , renderMode = mode
+      , strip = stripItems
+      , flash
+      , settings
+      , manifest
+      , payload = AccountsPageDto {canBackUp, accounts, txs}
+      }

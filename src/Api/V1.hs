@@ -19,7 +19,6 @@ import Autodocodec.OpenAPI (declareNamedSchemaViaCodec)
 import Control.Monad.Except (throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.List (find)
-import qualified Data.List.NonEmpty as NonEmpty
 import Data.List.NonEmpty (nonEmpty)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, mapMaybe)
@@ -38,6 +37,7 @@ import Data.OpenApi
 import Data.OpenApi.Declare (runDeclare)
 import Data.Proxy (Proxy (Proxy))
 import Data.Text (Text)
+import qualified Data.Text as Text
 import Data.Text.Encoding (encodeUtf8)
 import Network.HTTP.Media ((//))
 import Servant (Capture, Get, Header, JSON, Post, QueryParam, ReqBody, ServerT, err422, (:<|>) (..), (:>))
@@ -52,42 +52,32 @@ import qualified Db.Category as Db
 import qualified Db.Import as Db
 import qualified Db.PayeeRule as Db
 import qualified Db.Transaction as Db
-import Domain.Account (Account, AccountStripItem (..), buildAccountsStrip, isArchived, normalizeIban)
+import Domain.Account (Account, buildAccountsStrip, isArchived, normalizeIban)
 import Domain.ApiToken (TokenScope (..))
-import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), MoveSource (MoveFromCategory, MoveFromReadyToAssign), available, budgetFor)
+import Domain.Budget (MoveSource (MoveFromCategory, MoveFromReadyToAssign), budgetFor)
 import Domain.Category (isArchivedCategory)
-import Domain.Goal (CategoryGoal, goalKind, goalKindToText, goalTarget, goalTargetMonth, goalUnderfunded)
-import Domain.Id (AccountId, CategoryId, IdKey (idKeyInt64), fromListId, fromListIdSet, lookupId, mkPositiveId)
+import Domain.Id (AccountId, CategoryId, fromListId, fromListIdSet, mkPositiveId)
 import Domain.Import (CommitAction (CommitCategory, CommitInflow, CommitTransfer), CommitRowInput (..), apiSyncHash, sha256Hex)
 import Domain.Import.Rules (PayeeRuleAction (ActionCategory, ActionInflow, ActionTransfer), findMatchingRule)
 import Domain.Parse (parseStrictInt64)
-import Domain.Percentage (basisPointsValue)
 import Domain.Report
-  ( CashFlowMonth (..)
-  , CategorySpending (..)
-  , GroupSpending (..)
-  , NetWorthPoint (..)
+  ( GroupSpending (..)
   , OpeningBalancePolicy (IncludeOpeningBalances)
   , buildCashFlowSeries
   , buildNetWorthSeries
   , buildSpendingBreakdown
   )
-import Domain.Transaction (Categorization (Categorized, Inflow, TransferLeg), Transaction, TransactionLine (..), transactionAmount)
+import Domain.Transaction (TransactionLine (..))
 import Domain.Transaction.Filter (FilteredPage (..), StatusFilter (AnyStatus), TransactionFilter (..), defaultTransactionFilter, matchesFilter, paginateMatches, statusFilterFromText)
 import Domain.Types
   ( ImportHash (ImportHash)
   , TransactionStatus (Cleared, Uncleared)
   , YearMonth
-  , accountTypeToText
   , cents
-  , centsValue
   , dayToYearMonth
   , ibanToText
   , mkPositiveCents
-  , positiveCentsToCents
   , prevYearMonth
-  , transactionStatusToText
-  , yearMonthToText
   )
 
 -- * Routes
@@ -168,19 +158,6 @@ accountsHandler authHeader = runV1 $ do
   -- same rule.
   pure (AccountsResponseDto (map toAccountDto (buildAccountsStrip accounts txs)))
 
-toAccountDto :: AccountStripItem -> AccountDto
-toAccountDto item =
-  AccountDto
-    { id = idKeyInt64 item.account.id
-    , name = item.account.name
-    , accountType = accountTypeToText item.account.accountType
-    , balanceCents = centsValue item.balance
-    , clearedCents = centsValue item.clearedBalance
-    , unclearedCount = fromIntegral item.unclearedCount
-    , lastReconciledAt = item.account.lastReconciledAt
-    , archived = isArchived item.account
-    }
-
 -- * Budget
 
 budgetHandler :: YearMonth -> Maybe Text -> AppM MonthlyBudgetDto
@@ -190,36 +167,7 @@ budgetHandler ym authHeader = runV1 $ do
   let history = snapshot.history
       mb = budgetFor ym history.budgets
       catIndex = fromListId [(c.id, c) | c <- history.categories]
-      toCatDto cm = do
-        cat <- lookupId cm.categoryId catIndex
-        pure
-          CategoryBudgetDto
-            { categoryId = idKeyInt64 cm.categoryId
-            , categoryName = cat.name
-            , groupId = idKeyInt64 cat.groupId
-            , carriedInCents = centsValue cm.carriedIn
-            , assignedCents = centsValue cm.assigned
-            , activityCents = centsValue cm.activity
-            , availableCents = centsValue (available cm)
-            , goal = toGoalDto ym snapshot.goals cm
-            }
-  pure
-    MonthlyBudgetDto
-      { month = yearMonthToText ym
-      , readyToAssignCents = centsValue mb.readyToAssign
-      , categories = mapMaybe toCatDto mb.categoryMonths
-      }
-
-toGoalDto :: YearMonth -> Map.Map CategoryId CategoryGoal -> CategoryMonth -> Maybe GoalDto
-toGoalDto ym goals cm = do
-  goal <- Map.lookup cm.categoryId goals
-  pure
-    GoalDto
-      { kind = goalKindToText (goalKind goal)
-      , targetCents = centsValue (positiveCentsToCents (goalTarget goal))
-      , targetMonth = yearMonthToText <$> goalTargetMonth goal
-      , underfundedCents = centsValue (goalUnderfunded ym cm goal)
-      }
+  pure (toMonthlyBudgetDto ym snapshot.goals catIndex mb)
 
 -- * Transactions
 
@@ -255,31 +203,17 @@ listTransactionsHandler authHeader monthParam accountParam categoryParam statusP
       , totalPages = fromIntegral paged.totalPages
       }
 
-toTransactionDto :: Transaction -> TransactionDto
-toTransactionDto tx =
-  TransactionDto
-    { id = idKeyInt64 tx.id
-    , accountId = idKeyInt64 tx.accountId
-    , date = tx.date
-    , payee = tx.payee
-    , status = transactionStatusToText tx.status
-    , kind = kindText
-    , amountCents = centsValue (transactionAmount tx)
-    , lines = linesDto
-    , transferAccountId = transferAcc
-    }
-  where
-    (kindText, linesDto, transferAcc) = case tx.categorization of
-      Categorized ls -> ("spending", [TransactionLineDto (idKeyInt64 l.categoryId) (centsValue l.amount) | l <- NonEmpty.toList ls], Nothing)
-      Inflow _ -> ("inflow", [], Nothing)
-      TransferLeg _ otherAcc _ -> ("transfer", [], Just (idKeyInt64 otherAcc))
-
 createTransactionHandler :: Maybe Text -> CreateTransactionRequest -> AppM TransactionDto
 createTransactionHandler authHeader req = runV1 $ do
   _ <- requireScope authHeader ScopeWriteTransactions
   accId <- requireField (mkPositiveId req.accountId) "Invalid accountId."
   status <- resolveStatus req.status
-  let importHash = ImportHash . ("api:v1:" <>) . sha256Hex . encodeUtf8 <$> req.idempotencyKey
+  -- Track 9 Step API-2: a blank or whitespace-only key is the same as
+  -- no key at all — a plugin that always sends `idempotencyKey: ""`
+  -- shouldn't have every one of its requests collide on the same
+  -- `ImportHash`.
+  let normalizedIdempotencyKey = req.idempotencyKey >>= (\k -> if Text.null (Text.strip k) then Nothing else Just k)
+      importHash = ImportHash . ("api:v1:" <>) . sha256Hex . encodeUtf8 <$> normalizedIdempotencyKey
   conn <- askDbConn
   existing <- case importHash of
     Nothing -> pure Nothing
@@ -328,8 +262,9 @@ importSyncHandler authHeader rows = runV1 $ do
   rules <- db Db.listPayeeRules
   let activeCats = fromListIdSet [c.id | c <- categories, not (isArchivedCategory c)]
       activeAccts = fromListIdSet [a.id | a <- accounts, not (isArchived a)]
+      activeAccounts = filter (not . isArchived) accounts
       resolveOne dto = do
-        accId <- resolveAccount accounts dto
+        accId <- resolveAccount activeAccounts dto
         rule <- findMatchingRule activeCats activeAccts dto.payee rules
         pure (accId, toRowInput dto rule)
       matched = mapMaybe resolveOne rows
@@ -365,6 +300,10 @@ importSyncHandler authHeader rows = runV1 $ do
 -- 'Nothing' either way counts the row toward @unmatchedForReview@
 -- rather than erroring the whole batch — one bank payload can cover
 -- several accounts, and one unresolvable row shouldn't block the rest.
+-- Track 9 Step API-2: @accounts@ is always the caller's already-filtered
+-- active-only list (see 'importSyncHandler'\'s own @activeAccounts@) —
+-- a row naming an archived account's id\/IBAN counts as unmatched
+-- rather than silently posting into an account the UI no longer shows.
 resolveAccount :: [Account] -> ExternalBankTxDto -> Maybe AccountId
 resolveAccount accounts dto = case dto.accountId of
   Just raw -> do
@@ -416,33 +355,6 @@ reportsSummaryHandler authHeader = runV1 $ do
       , cashFlow = map toCashFlowMonthDto cashFlow
       , spendingByCategory = concatMap (map toCategorySpendingDto . (.categories)) spendingGroups
       }
-
-toNetWorthPointDto :: NetWorthPoint -> NetWorthPointDto
-toNetWorthPointDto p =
-  NetWorthPointDto
-    { month = yearMonthToText p.month
-    , netWorthCents = centsValue p.netWorth
-    , totalAssetsCents = centsValue p.totalAssets
-    , totalDebtsCents = centsValue p.totalDebts
-    }
-
-toCashFlowMonthDto :: CashFlowMonth -> CashFlowMonthDto
-toCashFlowMonthDto m =
-  CashFlowMonthDto
-    { month = yearMonthToText m.month
-    , inflowsCents = centsValue m.inflows
-    , netCategorizedCents = centsValue m.netCategorized
-    , netCashFlowCents = centsValue m.netCashFlow
-    , savingsRateBp = basisPointsValue <$> m.savingsRateBp
-    }
-
-toCategorySpendingDto :: CategorySpending -> CategorySpendingDto
-toCategorySpendingDto c =
-  CategorySpendingDto
-    { categoryId = idKeyInt64 c.categoryId
-    , netSpentCents = centsValue c.netSpent
-    , shareBp = basisPointsValue c.shareBp
-    }
 
 -- * OpenAPI document
 

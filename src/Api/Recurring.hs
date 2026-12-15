@@ -20,6 +20,7 @@ module Api.Recurring
   ) where
 
 import Control.Monad (when)
+import Data.Aeson (object, (.=))
 import Data.Bifunctor (first)
 import Data.List (find)
 import Data.Maybe (fromMaybe, isJust)
@@ -34,6 +35,7 @@ import Servant.HTML.Lucid (HTML)
 import Api.Error (domainErrorText)
 import Api.Form (parsePositiveCategoryId)
 import Api.Monad (AppM, ConnM, askAssetManifest, askCsrfToken, db, resolveViewedMonth, withConnEnv)
+import Api.Response (PageResponse (..), RenderHtmlPage (..), RenderMode (FullPage), flashErrorText)
 import Domain.Money (parsePositiveEuros)
 import Api.View.Common (pageWithStrip)
 import Api.View.Recurring (recurringContent)
@@ -43,9 +45,13 @@ import qualified Db.Recurring as Db
 import Domain.Account (buildAccountsStrip)
 import Domain.Budget (budgetFor)
 import Domain.Category (Category, isArchivedCategory)
+import Domain.Id (IdKey (idKeyInt64))
 import Domain.Recurring
   ( FundMode (FundAll, FundFixedOnly)
+  , RecurringMonthSummary (..)
+  , RecurringRule
   , RecurringRuleDraft (..)
+  , RecurringRuleView (..)
   , evaluateRecurringMonth
   , isArchivedRecurringRule
   , mkRecurringSchedule
@@ -56,6 +62,7 @@ import Domain.Types
   , RecurringRuleId
   , YearMonth
   , cadenceFromText
+  , centsValue
   , mkDayOfMonth
   , mkPositiveCents
   , parseYearMonth
@@ -67,12 +74,52 @@ type RecurringApi =
   "recurring"
     :> QueryParam "month" Text
     :> QueryParam "funded" Int
-    :> Get '[HTML] (Html ())
+    :> Get '[HTML, JSON] (PageResponse RecurringPageDto)
     :<|> "recurring" :> ReqBody '[FormUrlEncoded] RecurringRuleForm :> Post '[HTML] (Html ())
     :<|> "recurring" :> Capture "id" RecurringRuleId :> "edit" :> ReqBody '[FormUrlEncoded] RecurringRuleForm :> Post '[HTML] (Html ())
     :<|> "recurring" :> Capture "id" RecurringRuleId :> "archive" :> Post '[HTML] (Html ())
     :<|> "recurring" :> Capture "id" RecurringRuleId :> "unarchive" :> Post '[HTML] (Html ())
     :<|> "recurring" :> "fund" :> ReqBody '[FormUrlEncoded] FundRecurringForm :> Post '[HTML] (Html ())
+
+-- | @GET \/recurring@'s own content-negotiated payload (Track 9 Step
+-- API-1) — every mutation on this page stays exactly as it was (a real
+-- Post\/Redirect\/Get flow, see the module header), so only the plain
+-- 'listRecurringHandler' read needs this; 'renderPage' (shared by every
+-- mutation's own error re-render) is untouched.
+data RecurringPageDto = RecurringPageDto
+  { ym :: YearMonth
+  , fundedParam :: Maybe Int
+  , categories :: [Category]
+  , rms :: RecurringMonthSummary
+  , archivedRules :: [RecurringRule]
+  }
+
+instance RenderHtmlPage RecurringPageDto where
+  pageTitle _ = "Recurring"
+  renderMainHtml _ csrf flash dto =
+    recurringContent csrf dto.ym dto.fundedParam (flashErrorText flash) dto.categories dto.rms dto.archivedRules
+  pageJson dto =
+    object
+      [ "month" .= yearMonthToText dto.ym
+      , "fixedBaselineCents" .= centsValue dto.rms.fixedBaseline
+      , "discretionaryBaselineCents" .= centsValue dto.rms.discretionaryBaseline
+      , "combinedBaselineCents" .= centsValue dto.rms.combinedBaseline
+      , "totalAccrualThisMonthCents" .= centsValue dto.rms.totalAccrualThisMonth
+      , "remainingUnfundedCents" .= centsValue dto.rms.remainingUnfunded
+      , "fixedRules" .= map ruleViewJson dto.rms.fixedRules
+      , "discretionaryRules" .= map ruleViewJson dto.rms.discretionaryRules
+      , "archivedRules" .= map ruleJson dto.archivedRules
+      ]
+    where
+      ruleViewJson v =
+        object
+          [ "id" .= idKeyInt64 v.rule.id
+          , "name" .= v.rule.name
+          , "monthlyAccrualCents" .= centsValue v.monthlyAccrual
+          , "dueDate" .= v.dueDate
+          , "status" .= Text.pack (show v.status)
+          ]
+      ruleJson r = object ["id" .= idKeyInt64 r.id, "name" .= r.name]
 
 -- | Field names must match the @name@ attributes of
 -- 'Api.View.Recurring.newRuleForm'\/'Api.View.Recurring.editRuleForm'.
@@ -114,13 +161,38 @@ recurringServer =
     :<|> unarchiveRecurringHandler
     :<|> fundRecurringHandler
 
--- | Exactly one pool checkout per request (Track B §1.4): 'renderPage'
--- folds its own several reads into one 'Db.Recurring.loadRecurringSnapshot'
--- on the single 'Db.Handle.DbConn' 'withConnEnv' borrows here.
-listRecurringHandler :: Maybe Text -> Maybe Int -> AppM (Html ())
+-- | Exactly one pool checkout per request (Track B §1.4): folds every
+-- read into one 'Db.Budget.loadBudgetPageSnapshot' on the single
+-- 'Db.Handle.DbConn' 'withConnEnv' borrows here — same data 'renderPage'
+-- loads for a mutation's own error re-render, just assembled into a
+-- content-negotiated 'PageResponse' instead of a bare 'Html' (), since
+-- @GET \/recurring@ never mutates and so has no @422@ case to report.
+listRecurringHandler :: Maybe Text -> Maybe Int -> AppM (PageResponse RecurringPageDto)
 listRecurringHandler monthParam fundedParam = withConnEnv $ do
   ym <- resolveViewedMonth monthParam
-  renderPage ym fundedParam Nothing
+  csrf <- askCsrfToken
+  manifest <- askAssetManifest
+  snap <- db (`Db.loadBudgetPageSnapshot` ym)
+  let settings = snap.history.settings
+      accounts = snap.history.accounts
+      categories = snap.history.categories
+      budgets = snap.history.budgets
+      txs = snap.history.transactions
+      rules = snap.recurringRules
+      stripItems = buildAccountsStrip accounts txs
+      mb = budgetFor ym budgets
+      rms = evaluateRecurringMonth ym rules categories mb txs
+      archivedRules = filter isArchivedRecurringRule rules
+  pure
+    PageResponse
+      { csrf
+      , renderMode = FullPage
+      , strip = stripItems
+      , flash = Nothing
+      , settings
+      , manifest
+      , payload = RecurringPageDto {ym, fundedParam, categories, rms, archivedRules}
+      }
 
 -- | Every GET (and every error re-render) goes through this, on the one
 -- checked-out 'Db.Handle.DbConn' — same shape as
