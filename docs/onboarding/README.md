@@ -1064,14 +1064,17 @@ you're most likely to bump into early. That's the whole goal.
   `USE TEMP B-TREE` / covering-index plans (`1,407` passing tests; ready
   for real personal ledger import).
 
+- **Track 9 — Content-Negotiated JSON, `/api/v1` Plugin API, Signed Webhooks & `--mcp`:**
+  shipped `PageResponse a` (`ToHtml` + `ToJSON` omitting `csrf`, `422` `UVerb`
+  over `AppError`), scoped `bt_pat_` Bearer PATs, OpenAPI 3.1, `/api/v1/*`,
+  `/settings/tokens`, `bucktracker-exe --mcp` (stdio JSON-RPC with
+  `--allow-writes` gate), and outgoing HMAC-SHA256 signed webhooks
+  (`Domain.Webhook`, `Db.Webhook`, `Infra.Webhook` bounded `TBQueue` +
+  `withAsync` worker with `redirectCount = 0` SSRF protection, and
+  `/settings/webhooks`, `1,528` passing tests).
+
 **Planned next, in order:**
 
-- **Track 9 — Content-Negotiated JSON, `/api/v1` Plugin API & `--mcp` (In-Flight — `API-2`, `API-1` & `API-4` Complete, `1,478` tests):**
-  `PageResponse a` (`ToHtml` + `ToJSON` omitting `csrf`, `422` `UVerb` over `AppError`),
-  scoped `bt_pat_` tokens, OpenAPI 3.1, `/api/v1/*`, `/settings/tokens`, and
-  `bucktracker-exe --mcp` (stdio JSON-RPC with `--allow-writes` gate) are live on `main`;
-  outgoing HMAC webhooks (`API-3`) are the final remaining Track 9 step. Spec:
-  [`track-api-json-plugins-spec.md`](../phases/track-api-json-plugins-spec.md).
 - **Storage Decoupling Level 2 (`DECOUPLE-04`..`DECOUPLE-08` — Postgres
   & Multi-User Seam):** replace direct `Db.*` calls in `Api.*` with a
   request-scoped `Store.Ledger.LedgerStore` record-of-functions handle
