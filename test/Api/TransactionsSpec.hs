@@ -1,6 +1,6 @@
 module Api.TransactionsSpec (spec) where
 
-import Api.Setup (bodyContains, bodyContainsCI, getAcceptJson, localToday, postHtmlFormAcceptJson, postHtmlFormHx, withTestApp)
+import Api.Setup (bodyContains, bodyContainsCI, expectJsonEnvelope, getAcceptJson, localToday, postHtmlFormAcceptJson, postHtmlFormHx, withTestApp)
 import Data.Bifunctor (bimap)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
@@ -58,21 +58,20 @@ spec = withTestApp $ do
       liftIO (bodyContains "<details class=\"rename-toggle\"" response `shouldBe` False)
 
   describe "content negotiation (Track 9 Step API-1)" $ do
-    it "GET /transactions with Accept: application/json returns JSON, never the csrf token" $ do
+    it "GET /transactions with Accept: application/json returns the PageResponse envelope" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
       response <- getAcceptJson "/transactions"
-      liftIO (bodyContains "\"csrf\"" response `shouldBe` False)
-      liftIO (bodyContains "<!doctype" response `shouldBe` False)
+      _ <- liftIO (expectJsonEnvelope status200 response)
+      pure ()
 
-    it "a failed POST /transactions/inflow with Accept: application/json still returns 422 JSON" $ do
+    it "a failed POST /transactions/inflow with Accept: application/json still returns the 422 envelope" $ do
       day <- liftIO today
       response <-
         postHtmlFormAcceptJson
           "/transactions/inflow"
           [("accountId", "999"), ("date", day), ("payee", "Salary"), ("amount", "1")]
-      liftIO (simpleStatus response `shouldBe` status422)
+      _ <- liftIO (expectJsonEnvelope status422 response)
       liftIO (bodyContains "Unknown account" response `shouldBe` True)
-      liftIO (bodyContains "<!doctype" response `shouldBe` False)
 
   describe "month navigation" $ do
     it "shows the viewed month and links to the previous/next ones" $ do

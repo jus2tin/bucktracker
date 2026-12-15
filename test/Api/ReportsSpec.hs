@@ -1,8 +1,9 @@
 module Api.ReportsSpec (spec) where
 
-import Api.Setup (bodyContains, bodyContainsCI, getAcceptJson, withTestApp)
+import Api.Setup (bodyContains, bodyContainsCI, expectJsonEnvelope, getAcceptJson, withTestApp)
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
+import Network.HTTP.Types (status200)
 import Network.Wai.Test (SResponse (simpleBody))
 import Test.Hspec
 import Test.Hspec.Wai
@@ -29,10 +30,9 @@ spec = withTestApp $ do
       response <- get "/accounts"
       liftIO (bodyContains "href=\"/reports\"" response `shouldBe` True)
 
-    it "with Accept: application/json returns JSON, never the csrf token (Track 9 Step API-1)" $ do
+    it "with Accept: application/json returns the PageResponse envelope (Track 9 Step API-1)" $ do
       response <- getAcceptJson "/reports"
-      liftIO (bodyContains "\"csrf\"" response `shouldBe` False)
-      liftIO (bodyContains "<!doctype" response `shouldBe` False)
+      _ <- liftIO (expectJsonEnvelope status200 response)
       liftIO (bodyContains "\"netWorth\"" response `shouldBe` True)
 
   describe "net worth KPIs (On-Budget + Tracking math)" $

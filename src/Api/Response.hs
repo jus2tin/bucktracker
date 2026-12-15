@@ -51,11 +51,10 @@ module Api.Response
 
 import Data.Aeson (ToJSON (..), Value, object, (.=))
 import Data.Text (Text)
-import Lucid (Html, renderBS)
-import Servant (MimeRender (..))
+import Lucid (Html, ToHtml (..))
+import Lucid.Base (relaxHtmlT)
 import Servant.API.UVerb (Union, WithStatus (..))
 import Servant.Server.UVerb (respond)
-import Servant.HTML.Lucid (HTML)
 
 import Api.Assets (AssetManifest)
 import Api.Middleware (CsrfToken)
@@ -131,19 +130,29 @@ data PageResponse a = PageResponse
   , manifest :: AssetManifest
   }
 
--- | Overlaps 'servant-lucid''s blanket @'Lucid.ToHtml' a => 'MimeRender'
--- 'HTML' a@ instance on purpose (Track 9 Step API-1): 'PageResponse'
--- itself never gets a 'Lucid.ToHtml' instance, so in practice nothing
--- else could ever match here — this pragma only tells GHC to prefer
--- the more specific instance instead of refusing to pick between two
--- that are merely *potentially* overlapping.
-instance {-# OVERLAPPING #-} RenderHtmlPage a => MimeRender HTML (PageResponse a) where
-  mimeRender _ pr = renderBS $ case pr.renderMode of
+-- | Goes through 'servant-lucid''s own extension point ('Lucid.ToHtml')
+-- instead of writing a second, directly-competing @'MimeRender' 'HTML'
+-- a@ instance (Track 9 Step API-1, `API1-01`): servant-lucid's blanket
+-- @'Lucid.ToHtml' a => 'MimeRender' 'HTML' a@ then picks this instance
+-- up on its own — the exact same pattern 'Data.Aeson.ToJSON' below
+-- already uses for servant-server's blanket @'ToJSON' a => 'MimeRender'
+-- 'JSON' a@ — with no instance-priority pragma of any kind needed.
+-- @toHtmlRaw = toHtml@ is sound here because 'pageWithStrip',
+-- 'accountsStripAsideWithBanner'\/'accountsStripAside', and every
+-- page's own 'renderMainHtml' already return escaped 'Html' (), never a
+-- raw, unescaped user string. 'relaxHtmlT' is the standard way to lift
+-- that already-concrete @'Html' ()@ (@'Lucid.HtmlT' 'Data.Functor.Identity.Identity'
+-- ()@) into 'toHtml''s own @'Monad' m => 'Lucid.HtmlT' m ()@ — nothing
+-- here ever runs an effect in @m@ itself.
+instance RenderHtmlPage a => ToHtml (PageResponse a) where
+  toHtml pr = relaxHtmlT $ case pr.renderMode of
     FullPage -> pageWithStrip pr.manifest pr.csrf pr.settings (pageTitle pr.payload) pr.strip mainHtml
     HxStripOnly -> accountsStripAsideWithBanner False pr.csrf (flashErrorText pr.flash) (flashOkText pr.flash) pr.strip
-    _ -> mainHtml <> accountsStripAside True pr.csrf pr.strip
+    HxFragment -> mainHtml <> accountsStripAside True pr.csrf pr.strip
+    HxQuickAdd -> mainHtml <> accountsStripAside True pr.csrf pr.strip
     where
       mainHtml = renderMainHtml pr.renderMode pr.csrf pr.flash pr.payload
+  toHtmlRaw = toHtml
 
 -- | @{ "flash": ..., "accountsStrip": [...], "data": ... }@ — strictly
 -- never 'csrf' or 'renderMode' (§2.1): a JSON caller gets the same

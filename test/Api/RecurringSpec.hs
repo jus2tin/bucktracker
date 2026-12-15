@@ -1,13 +1,14 @@
 module Api.RecurringSpec (spec) where
 
 import Api.Middleware (CsrfToken (unCsrfToken))
-import Api.Setup (bodyContains, bodyContainsCI, getAcceptJson, withRawTestApp, withTestApp)
+import Api.Setup (bodyContains, bodyContainsCI, expectJsonEnvelope, getAcceptJson, withRawTestApp, withTestApp)
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.Text.Encoding as TextEncoding
 import Network.HTTP.Types
   ( hCookie
   , hLocation
   , methodPost
+  , status200
   , status303
   , status400
   , status403
@@ -32,10 +33,9 @@ mainSpec = do
       liftIO (bodyContains "Fixed Obligations / mo" response `shouldBe` True)
       liftIO (bodyContains "None yet." response `shouldBe` True)
 
-    it "with Accept: application/json returns JSON, never the csrf token (Track 9 Step API-1) -- mutations here are unchanged, HTML-only" $ do
+    it "with Accept: application/json returns the PageResponse envelope (Track 9 Step API-1) -- mutations here are unchanged, HTML-only" $ do
       response <- getAcceptJson "/recurring"
-      liftIO (bodyContains "\"csrf\"" response `shouldBe` False)
-      liftIO (bodyContains "<!doctype" response `shouldBe` False)
+      _ <- liftIO (expectJsonEnvelope status200 response)
       liftIO (bodyContains "\"fixedBaselineCents\"" response `shouldBe` True)
 
     it "is a full page linking the vendored static assets, and the site nav links to it" $ do

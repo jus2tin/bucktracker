@@ -1,11 +1,11 @@
 module Api.AccountsSpec (spec) where
 
-import Api.Setup (bodyContains, bodyContainsCI, getAcceptJson, localToday, postHtmlFormAcceptJson, postHtmlFormHx, withTestApp)
+import Api.Setup (bodyContains, bodyContainsCI, expectJsonEnvelope, getAcceptJson, localToday, postHtmlFormAcceptJson, postHtmlFormHx, withTestApp)
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
 import qualified Data.Text.Encoding.Error as TextEncodingError
 import Data.Time (showGregorian)
-import Network.HTTP.Types (hLocation, status422)
+import Network.HTTP.Types (hLocation, status200, status422)
 import Network.Wai.Test (SResponse (simpleBody, simpleStatus), simpleHeaders)
 import Test.Hspec
 import Test.Hspec.Wai
@@ -28,18 +28,16 @@ spec = withTestApp $ do
       liftIO (bodyContainsCI "<!doctype html" response `shouldBe` True)
 
   describe "content negotiation (Track 9 Step API-1)" $ do
-    it "GET /accounts with Accept: application/json returns JSON, never the csrf token" $ do
+    it "GET /accounts with Accept: application/json returns the PageResponse envelope" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking Account"), ("accountType", "checking")]
       response <- getAcceptJson "/accounts"
+      _ <- liftIO (expectJsonEnvelope status200 response)
       liftIO (bodyContains "Checking Account" response `shouldBe` True)
-      liftIO (bodyContains "\"csrf\"" response `shouldBe` False)
-      liftIO (bodyContains "<!doctype" response `shouldBe` False)
 
-    it "a failed POST /accounts with Accept: application/json still returns 422 JSON, not a redirect/HTML error page" $ do
+    it "a failed POST /accounts with Accept: application/json still returns the 422 envelope, not a redirect/HTML error page" $ do
       response <- postHtmlFormAcceptJson "/accounts" [("name", ""), ("accountType", "checking")]
-      liftIO (simpleStatus response `shouldBe` status422)
+      _ <- liftIO (expectJsonEnvelope status422 response)
       liftIO (bodyContains "Name must not be empty" response `shouldBe` True)
-      liftIO (bodyContains "<!doctype" response `shouldBe` False)
 
   describe "fragment vs. full page (S-1 fix)" $ do
     it "a plain (non-HTMX) POST gets a full page back, not a bare fragment" $ do

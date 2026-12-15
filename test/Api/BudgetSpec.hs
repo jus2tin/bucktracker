@@ -1,6 +1,6 @@
 module Api.BudgetSpec (spec) where
 
-import Api.Setup (bodyContains, bodyContainsCI, getAcceptJson, localThisMonth, postHtmlFormAcceptJson, postHtmlFormHx, withTestApp)
+import Api.Setup (bodyContains, bodyContainsCI, expectJsonEnvelope, getAcceptJson, localThisMonth, postHtmlFormAcceptJson, postHtmlFormHx, withTestApp)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding.Error as TextEncodingError
 import qualified Data.Text.Lazy as TL
@@ -86,21 +86,6 @@ spec = withTestApp $ do
         postHtmlForm "/budget/assign" [("assignCategoryId", "1"), ("assignAmount", "not a number"), ("assignMonth", month)]
       liftIO (bodyContains "Invalid amount" response `shouldBe` True)
 
-  describe "content negotiation (Track 9 Step API-1)" $ do
-    it "GET /budget with Accept: application/json returns JSON, never the csrf token" $ do
-      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
-      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
-      response <- getAcceptJson "/budget"
-      liftIO (bodyContains "\"csrf\"" response `shouldBe` False)
-      liftIO (bodyContains "<!doctype" response `shouldBe` False)
-
-    it "a failed POST /budget/assign with Accept: application/json still returns 422 JSON" $ do
-      month <- liftIO thisMonth
-      response <- postHtmlFormAcceptJson "/budget/assign" [("assignCategoryId", "999"), ("assignAmount", "50.00"), ("assignMonth", month)]
-      liftIO (simpleStatus response `shouldBe` status422)
-      liftIO (bodyContains "Unknown category" response `shouldBe` True)
-      liftIO (bodyContains "<!doctype" response `shouldBe` False)
-
     it "accepts a negative assignment, moving money back toward Ready to Assign (S-2 fix)" $ do
       -- Previously impossible: the unsigned-only parser rejected "-",
       -- so money that had rolled into a category could never move
@@ -120,6 +105,20 @@ spec = withTestApp $ do
       liftIO (bodyContains "50.00" response `shouldBe` True)
       afterward <- get "/budget"
       liftIO (bodyContains "50.00" afterward `shouldBe` True)
+
+  describe "content negotiation (Track 9 Step API-1)" $ do
+    it "GET /budget with Accept: application/json returns the PageResponse envelope" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      response <- getAcceptJson "/budget"
+      _ <- liftIO (expectJsonEnvelope status200 response)
+      pure ()
+
+    it "a failed POST /budget/assign with Accept: application/json still returns the 422 envelope" $ do
+      month <- liftIO thisMonth
+      response <- postHtmlFormAcceptJson "/budget/assign" [("assignCategoryId", "999"), ("assignAmount", "50.00"), ("assignMonth", month)]
+      _ <- liftIO (expectJsonEnvelope status422 response)
+      liftIO (bodyContains "Unknown category" response `shouldBe` True)
 
   describe "Carried In column" $
     it "shows a Carried In figure alongside Assigned/Activity/Available" $ do
