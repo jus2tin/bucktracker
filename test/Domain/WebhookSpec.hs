@@ -72,6 +72,15 @@ spec = do
     it "rejects a URL containing a control character in the middle (Text.strip only trims the ends)" $
       validateWebhookUrl "https://example.com/\x01/webhook" `shouldBe` Left InvalidWebhookUrl
 
+    it "rejects an empty https:// host (API3-03)" $
+      validateWebhookUrl "https:///etc/passwd" `shouldBe` Left InvalidWebhookUrl
+
+    it "rejects embedded whitespace inside an otherwise valid URL (API3-03)" $
+      validateWebhookUrl "https://example.com/has space" `shouldBe` Left InvalidWebhookUrl
+
+    it "rejects userinfo ('@') credentials in the authority (API3-03)" $
+      validateWebhookUrl "https://user:pass@example.com/hook" `shouldBe` Left InvalidWebhookUrl
+
     it "rejects a URL over 500 characters" $
       validateWebhookUrl ("https://example.com/" <> Text.replicate 500 "a") `shouldBe` Left InvalidWebhookUrl
 

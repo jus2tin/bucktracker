@@ -19,6 +19,7 @@ module Infra.Webhook
 
     -- * Delivery, parameterized for tests
   , WebhookSender
+  , configureWebhookRequest
   , productionBackoffDelaysMicros
   , deliverToWebhook
 
@@ -31,7 +32,7 @@ import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (atomically)
 import Control.Concurrent.STM.TBQueue (TBQueue, isFullTBQueue, newTBQueueIO, readTBQueue, writeTBQueue)
 import Control.Exception.Safe (tryAny)
-import Control.Monad (forever, void)
+import Control.Monad (forever, void, when)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy as LBS
 import Data.Text (Text)
@@ -45,7 +46,7 @@ import Domain.Codec (TextEnum (textEnumToText))
 import Domain.Webhook (Webhook, WebhookEvent, signWebhookPayload, webhookEventPayload, webhookEventType)
 import Network.HTTP.Client
   ( Manager
-  , Request (method, requestBody, requestHeaders, responseTimeout)
+  , Request (method, redirectCount, requestBody, requestHeaders, responseTimeout)
   , RequestBody (RequestBodyLBS)
   , httpLbs
   , parseRequest
@@ -101,28 +102,42 @@ mkWebhookDispatcher queue = WebhookDispatcher $ \evt -> atomically $ do
 -- itself for that.
 type WebhookSender = Text -> [Header] -> LBS.ByteString -> IO (Either Text Int)
 
--- | §4's HTTPS delivery: a plain signed @POST@ with a 5s timeout.
+-- | `API3-01`: a signed @POST@, a 5s timeout, and — critically —
+-- @redirectCount = 0@. 'Domain.Webhook.validateWebhookUrl' only ever
+-- validates the URL a webhook was registered with; without this, a
+-- registered @https:\/\/...@ target could @302@ to an unvalidated
+-- internal @http:\/\/169.254.169.254\/...@ host and 'httpLbs' would
+-- follow it automatically, leaking the signed payload past the SSRF
+-- gate entirely. Pure and directly unit-testable ("Infra.WebhookSpec")
+-- without any network I/O.
+configureWebhookRequest :: [Header] -> LBS.ByteString -> Request -> Request
+configureWebhookRequest headers body req =
+  req
+    { method = "POST"
+    , requestHeaders = headers
+    , requestBody = RequestBodyLBS body
+    , responseTimeout = responseTimeoutMicro 5_000_000
+    , redirectCount = 0
+    }
+
+-- | §4's HTTPS delivery: a plain signed @POST@ with a 5s timeout and
+-- no automatic redirect-following (see 'configureWebhookRequest').
 productionWebhookSender :: Manager -> WebhookSender
 productionWebhookSender manager url headers body = do
   req0 <- parseRequest (Text.unpack url)
-  let req =
-        req0
-          { method = "POST"
-          , requestHeaders = headers
-          , requestBody = RequestBodyLBS body
-          , responseTimeout = responseTimeoutMicro 5_000_000
-          }
-  resp <- httpLbs req manager
+  resp <- httpLbs (configureWebhookRequest headers body req0) manager
   pure (Right (statusCode (responseStatus resp)))
 
--- | §4's 3-attempt schedule: one delay (possibly zero, in tests)
--- consumed before each attempt — @[1_000_000, 5_000_000, 30_000_000]@
--- in production (1s before the first attempt, 5s before a retry, 30s
--- before the last), @[0, 0, 0]@ in "Infra.WebhookSpec" so its own
--- retry tests run instantly. The list's length *is* the attempt
--- budget: exhausting it without a 2xx response gives up silently.
+-- | §4's schedule: one delay (possibly zero) consumed before each
+-- attempt — @[0, 1_000_000, 5_000_000, 30_000_000]@ in production (an
+-- immediate first attempt, then retries at 1s, 5s, and 30s), @[0, 0,
+-- 0, 0]@ in "Infra.WebhookSpec" so its own retry tests run instantly.
+-- The list's length *is* the attempt budget (1 initial + 3 retries):
+-- exhausting it without a 2xx response gives up silently. A @0@ delay
+-- skips 'threadDelay' entirely rather than calling it with @0@ (see
+-- 'deliverToWebhook'), so a healthy first delivery is never held up.
 productionBackoffDelaysMicros :: [Int]
-productionBackoffDelaysMicros = [1_000_000, 5_000_000, 30_000_000]
+productionBackoffDelaysMicros = [0, 1_000_000, 5_000_000, 30_000_000]
 
 -- | Signs @event@'s payload once and attempts delivery to @webhook@
 -- up to @length backoffDelaysMicros@ times, via @sender@, waiting the
@@ -146,7 +161,7 @@ deliverToWebhook sender backoffDelaysMicros webhook event = do
         ]
       attempt [] = pure ()
       attempt (delayMicros : rest) = do
-        threadDelay delayMicros
+        when (delayMicros > 0) (threadDelay delayMicros)
         outcome <- tryAny (sender webhook.targetUrl headers body)
         case outcome of
           Right (Right status) | status >= 200 && status < 300 -> pure ()

@@ -352,6 +352,7 @@ test-suite bucktracker-test
     , hspec
     , hspec-wai
     , http-api-data
+    , http-client
     , http-types
     , mtl
     , optparse-applicative

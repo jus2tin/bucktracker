@@ -16,6 +16,7 @@ import qualified Data.Set as Set
 import qualified Data.Text.Encoding as TextEncoding
 import Data.Time (UTCTime (UTCTime), fromGregorian)
 import qualified Data.UUID as UUID
+import Network.HTTP.Client (Request (method, redirectCount, responseTimeout), parseRequest, responseTimeoutMicro)
 import Network.HTTP.Types (hContentType)
 import Test.Hspec
 
@@ -32,9 +33,11 @@ import Domain.Webhook
   )
 import Infra.Webhook
   ( WebhookDispatcher (dispatchWebhookEvent)
+  , configureWebhookRequest
   , deliverToWebhook
   , mkWebhookDispatcher
   , newWebhookEventQueue
+  , productionBackoffDelaysMicros
   , webhookQueueCapacity
   )
 
@@ -62,6 +65,18 @@ testEvent = CategoryOverspentEvent january2026 (CategoryId 1) "Groceries" (cents
 
 spec :: Spec
 spec = do
+  describe "configureWebhookRequest (API3-01: closes the 302 SSRF redirect bypass)" $
+    it "sets method=POST, a 5s timeout, and redirectCount=0 on the underlying http-client Request" $ do
+      req0 <- parseRequest "https://example.com/hook"
+      let req = configureWebhookRequest [] "" req0
+      method req `shouldBe` "POST"
+      responseTimeout req `shouldBe` responseTimeoutMicro 5_000_000
+      redirectCount req `shouldBe` 0
+
+  describe "productionBackoffDelaysMicros (API3-02: immediate first attempt, then 1s/5s/30s retries)" $
+    it "is exactly [0, 1s, 5s, 30s] in microseconds" $
+      productionBackoffDelaysMicros `shouldBe` [0, 1_000_000, 5_000_000, 30_000_000]
+
   describe "deliverToWebhook headers" $
     it "sends the exact X-Bucktracker-Event/-Delivery/-Signature/Content-Type headers" $ do
       callsRef <- newIORef []

@@ -189,6 +189,7 @@ tests:
     - quickcheck-classes-base # AUDIT-37: automated Semigroup/Monoid/Eq/Ord law suite (Test.Laws)
     - stm        # Infra.WebhookSpec: driving Infra.Webhook's TBQueue directly (Track 9 Step API-3)
     - uuid       # Infra.WebhookSpec: validating the X-Bucktracker-Delivery header is a well-formed UUID
+    - http-client # Infra.WebhookSpec (API3-01): asserting configureWebhookRequest's Request fields directly
 
 benchmarks:
   bucktracker-bench:

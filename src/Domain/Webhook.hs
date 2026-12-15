@@ -33,7 +33,7 @@ import qualified Crypto.Hash.SHA256 as SHA256
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Base16 as Base16
-import Data.Char (isControl, isDigit, isHexDigit)
+import Data.Char (isControl, isDigit, isHexDigit, isSpace)
 import Data.Maybe (listToMaybe, mapMaybe)
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -145,19 +145,28 @@ data WebhookFields = WebhookFields
 unsafeReconstructWebhook :: WebhookFields -> Webhook
 unsafeReconstructWebhook f = Webhook f.id f.name f.targetUrl f.secretHex f.eventTypes f.isEnabled f.createdAt
 
--- | §4's SSRF gate: only @https://<something>@, or a loopback
+-- | §4's SSRF gate: only @https://<authority>@, or a loopback
 -- @http://127.0.0.1@\/@http://localhost@ target (optionally with an
 -- explicit @:<port>@), each followed by a @\/@ path — is ever a
 -- legitimate webhook target. Rejects a blank or over-500-character URL
 -- (matching migration @0002_api_tokens_and_webhooks.sql@'s own
--- @CHECK (length(target_url) <= 500)@), any control character, every
--- other @http://@ host (e.g. the cloud-metadata address
--- @http://169.254.169.254/...@, or a plain @http://example.com/...@),
--- and every non-@http(s)@ scheme (@file://@, @javascript:@, ...).
+-- @CHECK (length(target_url) <= 500)@), any control character or
+-- embedded whitespace (@API3-03@: e.g. @"https://example.com/has
+-- space"@), every other @http://@ host (e.g. the cloud-metadata
+-- address @http://169.254.169.254/...@, or a plain
+-- @http://example.com/...@), and every non-@http(s)@ scheme
+-- (@file://@, @javascript:@, ...). The @https://@ authority itself
+-- (everything before the first @\/@) must be non-empty (@API3-03@:
+-- rejects @"https:///etc/passwd"@), free of @\'\@\'@ userinfo
+-- (@API3-03@: rejects @"https://user:pass\@example.com/hook"@ — a
+-- classic URL-parser confusion vector, since a naive parser might
+-- treat @user:pass@ as the host), and must not start with @\'.\'@ or
+-- @\':\'@.
 validateWebhookUrl :: Text -> Either DomainError Text
 validateWebhookUrl raw
   | Text.null stripped = Left InvalidWebhookUrl
   | Text.any isControl stripped = Left InvalidWebhookUrl
+  | Text.any isSpace stripped = Left InvalidWebhookUrl
   | Text.length stripped > 500 = Left InvalidWebhookUrl
   | isHttps = Right stripped
   | isLoopbackHttp = Right stripped
@@ -165,10 +174,20 @@ validateWebhookUrl raw
   where
     stripped = Text.strip raw
     isHttps = case Text.stripPrefix "https://" stripped of
-      Just rest -> not (Text.null rest)
+      Just rest -> isValidHttpsAuthority (Text.takeWhile (/= '/') rest)
       Nothing -> False
     isLoopbackHttp =
       maybe False hasValidLoopbackPathSuffix (stripPrefixAny ["http://127.0.0.1", "http://localhost"] stripped)
+
+-- | See 'validateWebhookUrl''s Haddock: the non-empty\/no-userinfo\/
+-- no-leading-@\'.\'@-or-@\':\'@ rules applied to an @https://@ URL's
+-- authority.
+isValidHttpsAuthority :: Text -> Bool
+isValidHttpsAuthority authority =
+  not (Text.null authority)
+    && not ("@" `Text.isInfixOf` authority)
+    && not ("." `Text.isPrefixOf` authority)
+    && not (":" `Text.isPrefixOf` authority)
 
 -- | The remainder right after @http://127.0.0.1@\/@http://localhost@
 -- must either start a path immediately (@\/...@) or carry an explicit
