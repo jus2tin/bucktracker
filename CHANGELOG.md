@@ -8,6 +8,12 @@ and this project adheres to the
 
 ## [Unreleased]
 
+### Fixed
+- **Hardening Wave 5 — `AUDIT-41` (`PR 1`: `/forecast` Rollover-Policy Parity & Archive Verification Gate — `Domain.{Projection,Archive.Verify}`, `Db.Archive`, `Api.{Forecast,Mcp}`, `test/{Domain/ProjectionSpec,Domain/ArchiveSpec,Db/ArchiveSpec}.hs`, 1,547 tests):**
+  - Parameterized `Domain.Projection.projectScenario` by `policyFor :: CategoryId -> CategoryRolloverPolicy` and switched its budget fold from `rolloverMonths` to `rolloverMonthsWith`, wiring `effectivePolicy snap.settings` in `Api.Forecast` and `Api.Mcp` (and removing `Api.Forecast.renderPage`'s redundant `Db.getUserSettings` query).
+  - Closed all 7 `Domain.Archive.Verify` holes (`ForecastEvent` `endDate < startDate`, self/cross-status `PlannedTransfer`, `PlannedExpense` on tracking accounts, non-positive `TransferId`, `[1900, 2200]` `Day` bounds, duplicate normalized IBAN, duplicate scenario name) and upgraded `Domain.ArchiveSpec.genForecastEvent` to build events via `mkForecastEvent`.
+  - Added an `ARCH-1` SQLite QuickCheck `ioProperty` (`test/Db/ArchiveSpec.hs`, `maxSuccess = 30`) restoring `genLedger` into a migrated SQLite DB, which caught and fixed non-deterministic `transactions` and `forecastScenarios` export ordering in `Db.Archive.exportLedgerArchive` (`sortOn (.id)`, `1,547` passing tests, `0` HLint hints).
+
 ### Changed
 - **Post-Track 9 `AccountKind` Plain-ADT Refactor (`Domain.{Account,Archive.Codec,Archive.Verify,Budget}`, `Db.Account`, 1,535 tests):**
   - Replaced `Account`'s correlated `(AccountType, Maybe CategoryId)` fields with a single `AccountKind` ADT (`CheckingAccount | SavingsAccount | CashAccount | TrackingAccount | CreditCardAccount CategoryId`) + `mkAccountKind` smart constructor (keeping `accountType`/`paymentCategoryId` as computed read-only `HasField` views with zero `TypeFamilies` and zero `SomeAccount` existential tax), validated at both `Db.Account.fromRow` (`fieldWith accountKindField`) and `Domain.Archive.Codec.accountFromJSON`, deleting the two now-unrepresentable branches in `Domain.Archive.Verify.checkCreditCardCoupling` and simplifying `Domain.Budget.creditCardPaymentCategories` (`1,535` passing tests, `0` HLint hints).

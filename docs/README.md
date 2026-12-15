@@ -93,6 +93,7 @@ Bucktracker is built through a structured three-role collaboration loop:
 - [`reviews/2026-12-09-track-7-step2-adversarial-review.md`](reviews/2026-12-09-track-7-step2-adversarial-review.md) — Track 7 Step `T7-2` adversarial review (`T72-01`..`02` ✅)
 - [`reviews/2026-12-11-track-8-schema-squash-adversarial-review.md`](reviews/2026-12-11-track-8-schema-squash-adversarial-review.md) — Track 8 schema squash adversarial review (`T8-01` ✅)
 - [`audits/post-track-9-architectural-review.md`](audits/post-track-9-architectural-review.md) — Post-Track-9 Principal-Level Architectural Hardening Review (`AUDIT-41`–`AUDIT-48`)
+- [`reviews/2026-12-15-audit-41-adversarial-review.md`](reviews/2026-12-15-audit-41-adversarial-review.md) — Hardening Wave 5 `AUDIT-41` adversarial review (`✅ PASS`)
 
 ### Milestone Handoffs (`docs/handoffs/`, Template: [`TEMPLATE.md`](handoffs/TEMPLATE.md))
 - [`handoffs/2026-11-27-phase-02-track-a.md`](handoffs/2026-11-27-phase-02-track-a.md) — Track A exit gate
@@ -115,3 +116,4 @@ Bucktracker is built through a structured three-role collaboration loop:
 - [`handoffs/2026-12-11-audit-40-and-wave4-complete.md`](handoffs/2026-12-11-audit-40-and-wave4-complete.md) — Hardening Wave 4 Complete (`AUDIT-36`–`40`, `1,371` tests)
 - [`handoffs/2026-12-14-track-8-schema-squash-v1.md`](handoffs/2026-12-14-track-8-schema-squash-v1.md) — Track 8 Canonical SQLite v1 Schema Squash (`T8-01`, `1,407` tests)
 - [`handoffs/2026-12-14-track-9-step2-plugin-api-v1.md`](handoffs/2026-12-14-track-9-step2-plugin-api-v1.md) — Track 9 Step `API-2` `/api/v1/*` Plugin REST Surface (`1,440` tests)
+- [`handoffs/2026-12-15-audit-41-forecast-policy-and-archive-verify.md`](handoffs/2026-12-15-audit-41-forecast-policy-and-archive-verify.md) — Hardening Wave 5 `AUDIT-41` exit gate (`1,547` tests)
