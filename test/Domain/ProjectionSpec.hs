@@ -5,13 +5,14 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isNothing, listToMaybe)
 import Data.Time (Day, fromGregorian, gregorianMonthLength, toGregorian)
 import Domain.Account (Account, AccountKind (CheckingAccount, SavingsAccount, TrackingAccount), isOnBudget, mkAccount)
-import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), budgetFor, monthsThrough, rolloverMonths)
-import Domain.Category (Category, mkCategory)
+import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..), budgetFor, defaultCategoryRolloverPolicy, effectivePolicy, monthsThrough, rolloverMonthsWith)
+import Domain.Category (Category, CategoryFields (..), mkCategory, unsafeReconstructCategory)
 import Domain.Error (DomainError (..))
 import Domain.Gen (World (..), genAccount, genDayIn, genWorld, genYearMonth)
 import Domain.Percentage (BasisPoints, mkRawBasisPoints, zeroBp)
 import Domain.Projection
 import Domain.Recurring (RecurringRuleDraft (..), RecurringSchedule (ScheduleMonthly), clampDayInMonth, mkRecurringRule)
+import Domain.Settings (OverspendPolicy (..), SurplusPolicy (KeepInCategory, SweepToRta), UserSettings (..), defaultUserSettings, mkSurplusPolicy)
 import Domain.Transaction (Transaction, TransactionLine (..), mkInflowTransaction, mkSpendingTransaction)
 import Domain.Types
 import Test.Hspec
@@ -76,6 +77,11 @@ activityFor cid mb = case [cm.activity | cm <- mb.categoryMonths, cm.categoryId 
   (a : _) -> a
   []      -> zeroCents
 
+carriedInFor :: CategoryId -> MonthlyBudget -> Cents
+carriedInFor cid mb = case [cm.carriedIn | cm <- mb.categoryMonths, cm.categoryId == cid] of
+  (c : _) -> c
+  []      -> zeroCents
+
 spec :: Spec
 spec = do
   pureMathSpec
@@ -83,7 +89,59 @@ spec = do
   inFlightCutoffSpec
   earlyPaidRuleSpec
   dayLevelBoundarySpec
+  rolloverPolicyDriftSpec
   invariantSpec
+
+-- * AUDIT-41: /forecast rollover-policy drift (§1.1, §4.2)
+
+-- | Before the fix, 'projectScenario' always folded its budget through
+-- 'Domain.Budget.rolloverMonths' (hardcoded
+-- 'Domain.Budget.defaultCategoryRolloverPolicy' for every category),
+-- silently ignoring any per-category override — exactly like
+-- @\/budget@'s own history view and 'Domain.Export.buildBudgetCsvRows'
+-- never do (both already resolve through 'Domain.Budget.effectivePolicy').
+rolloverPolicyDriftSpec :: Spec
+rolloverPolicyDriftSpec = describe "AUDIT-41: projectScenario resolves each category's own rollover-policy override, not always the default" $
+  it "a CarryCategoryDebt-overridden category's January overspend carries into February as debt, and a SweepToRta-overridden category's January surplus sweeps to RTA instead of staying in the category" $
+    case ( mkAccount (AccountId 1) "Checking" CheckingAccount ""
+         , mkCategory (CategoryId 1) (CategoryGroupId 1) "Rent"
+         , mkCategory (CategoryId 2) (CategoryGroupId 1) "Dining"
+         ) of
+      (Right acc, Right debtCatBase, Right sweepCatBase) -> do
+        let debtCat =
+              unsafeReconstructCategory
+                CategoryFields
+                  { id = debtCatBase.id
+                  , groupId = debtCatBase.groupId
+                  , name = debtCatBase.name
+                  , archivedAt = Nothing
+                  , sortOrder = 0
+                  , overspendOverride = Just CarryCategoryDebt
+                  , surplusOverride = Nothing
+                  }
+            sweepCat =
+              unsafeReconstructCategory
+                CategoryFields
+                  { id = sweepCatBase.id
+                  , groupId = sweepCatBase.groupId
+                  , name = sweepCatBase.name
+                  , archivedAt = Nothing
+                  , sortOrder = 1
+                  , overspendOverride = Nothing
+                  , surplusOverride = Just SweepToRta
+                  }
+            today = fromGregorian 2026 1 1
+            overspendTx =
+              mkSpendingTransaction (TransactionId 1) acc.id today "Landlord" Cleared
+                (TransactionLine debtCat.id (cents (-5000)) :| []) Nothing
+            assignments = [Assignment sweepCat.id (dayToYearMonth today) (cents 8000)]
+            categoriesById = Map.fromList [(c.id, c) | c <- [debtCat, sweepCat]]
+            policyFor cid = maybe defaultCategoryRolloverPolicy (effectivePolicy defaultUserSettings) (Map.lookup cid categoriesById)
+            world = projectScenario policyFor today (MonthlyRunway 2) [acc] [debtCat, sweepCat] assignments [overspendTx] [] (blankScenario [])
+            febBudget = budgetAtMonth (dayToYearMonth (fromGregorian 2026 2 1)) world
+        carriedInFor debtCat.id febBudget `shouldBe` cents (-5000)
+        carriedInFor sweepCat.id febBudget `shouldBe` zeroCents
+      _ -> expectationFailure "mkAccount/mkCategory should succeed for valid fixture input"
 
 -- * Pure math (§6.1.1 concrete examples)
 
@@ -176,8 +234,8 @@ inFlightCutoffSpec = describe "in-flight month cut-off (§3.3.4, §6.1.1 concret
                      (ForecastEventDraft "Payday" PlannedInflow (cents 100000) ForecastMonthly (fromGregorian 2026 1 1) Nothing dom) of
                 Right ev -> [ev]
                 Left _   -> []
-            worldEarly = projectScenario today (MonthlyRunway 1) [acc] [] [] [] [] (blankScenario (eventOn domEarly))
-            worldLate  = projectScenario today (MonthlyRunway 1) [acc] [] [] [] [] (blankScenario (eventOn domLate))
+            worldEarly = projectScenario (const defaultCategoryRolloverPolicy) today (MonthlyRunway 1) [acc] [] [] [] [] (blankScenario (eventOn domEarly))
+            worldLate  = projectScenario (const defaultCategoryRolloverPolicy) today (MonthlyRunway 1) [acc] [] [] [] [] (blankScenario (eventOn domLate))
             balanceIn w = case w.months of
               (pm : _) -> Map.findWithDefault zeroCents acc.id pm.accountBalances
               []       -> zeroCents
@@ -212,7 +270,7 @@ earlyPaidRuleSpec = describe "TF1-01: an early-paid current-month rule is not do
                 paidTx =
                   mkSpendingTransaction (TransactionId 1) acc.id (fromGregorian 2026 12 8) "Landlord Payment" Cleared
                     (TransactionLine cat.id (cents (-100000)) :| []) Nothing
-                world = projectScenario today (MonthlyRunway 2) [acc] [cat] [] [paidTx] [rule] (blankScenario [])
+                world = projectScenario (const defaultCategoryRolloverPolicy) today (MonthlyRunway 2) [acc] [cat] [] [paidTx] [rule] (blankScenario [])
                 decBudget = budgetAtMonth (dayToYearMonth today) world
                 janBudget = budgetAtMonth (dayToYearMonth (fromGregorian 2027 1 1)) world
             activityFor cat.id decBudget `shouldBe` cents (-100000)
@@ -231,7 +289,7 @@ dayLevelBoundarySpec = describe "TF1-04: eventOccursInMonth enforces day-level [
             draft = ForecastEventDraft "Payday" PlannedInflow (cents 1000) ForecastMonthly (fromGregorian 2026 1 20) Nothing domEarly
         case mkForecastEvent (ForecastEventId 1) (ScenarioId 1) acc Nothing draft of
           Right ev -> do
-            let world = projectScenario today (MonthlyRunway 3) [acc] [] [] [] [] (blankScenario [ev])
+            let world = projectScenario (const defaultCategoryRolloverPolicy) today (MonthlyRunway 3) [acc] [] [] [] [] (blankScenario [ev])
             balanceAtMonth acc.id (dayToYearMonth (fromGregorian 2026 1 1)) world `shouldBe` zeroCents
             balanceAtMonth acc.id (dayToYearMonth (fromGregorian 2026 2 1)) world `shouldBe` cents 1000
           Left e -> expectationFailure ("expected a valid event, got " ++ show e)
@@ -244,7 +302,7 @@ dayLevelBoundarySpec = describe "TF1-04: eventOccursInMonth enforces day-level [
             draft = ForecastEventDraft "Payday" PlannedInflow (cents 1000) ForecastMonthly (fromGregorian 2026 1 1) (Just (fromGregorian 2026 6 10)) domMid
         case mkForecastEvent (ForecastEventId 1) (ScenarioId 1) acc Nothing draft of
           Right ev -> do
-            let world = projectScenario today (MonthlyRunway 8) [acc] [] [] [] [] (blankScenario [ev])
+            let world = projectScenario (const defaultCategoryRolloverPolicy) today (MonthlyRunway 8) [acc] [] [] [] [] (blankScenario [ev])
             -- Jan, Feb, Mar, Apr, May each fire once (1000 apiece); June's own
             -- occurrence (day 15) falls after endDate (day 10) and must not.
             balanceAtMonth acc.id (dayToYearMonth (fromGregorian 2026 5 1)) world `shouldBe` cents 5000
@@ -259,7 +317,7 @@ invariantSpec = describe "QuickCheck invariants (track-f-projections-spec.md §6
   it "F-1: at 0bp (no account rates) netWorth == sum(accountBalances) and interestEarned == zeroCents, for every projected month" $
     property f1Prop
 
-  it "F-2: with zero RecurringRules and zero ForecastEvents, the projected budget is byte-identical to rolloverMonths over the same range" $
+  it "F-2: with zero RecurringRules and zero ForecastEvents, the projected budget is byte-identical to rolloverMonthsWith over the same range, for arbitrary UserSettings and per-category overrides" $
     property f2Prop
 
   it "F-3: adding any valid PlannedTransfer event preserves netWorth in every projected month" $
@@ -281,21 +339,78 @@ f1Prop =
       forAll (listOf (genSimpleForecastEvent (ScenarioId 1) w.wAccounts w.wCategories)) $ \events ->
         let today = fromGregorian (fromIntegral w.wMonth.year) w.wMonth.month 1
             scenario = blankScenario events
-            world = projectScenario today (MonthlyRunway h) w.wAccounts w.wCategories w.wAssignments w.wTransactions [] scenario
+            world = projectScenario (const defaultCategoryRolloverPolicy) today (MonthlyRunway h) w.wAccounts w.wCategories w.wAssignments w.wTransactions [] scenario
         in all (\pm -> pm.netWorth == mconcat (Map.elems pm.accountBalances) && pm.interestEarned == zeroCents) world.months
 
+-- | An arbitrary per-category rollover-policy override: 'Nothing' means
+-- "fall back to 'UserSettings'", mirroring how a real 'Domain.Category.Category'
+-- usually has no override at all.
+genOverspendOverride :: Gen (Maybe OverspendPolicy)
+genOverspendOverride = oneof [pure Nothing, Just <$> elements [minBound .. maxBound]]
+
+genSurplusOverride :: Gen (Maybe SurplusPolicy)
+genSurplusOverride = oneof [pure Nothing, Just <$> genSurplusPolicy]
+
+genSurplusPolicy :: Gen SurplusPolicy
+genSurplusPolicy = do
+  cap <- choose (0, 10000000)
+  oneof
+    [ pure KeepInCategory
+    , pure SweepToRta
+    , case mkSurplusPolicy "cap_carry_at" (Just (cents cap)) of
+        Right p -> pure p
+        Left _  -> pure KeepInCategory -- unreachable: cap is always >= 0
+    ]
+
+genUserSettings :: Gen UserSettings
+genUserSettings = do
+  overspend <- elements [minBound .. maxBound]
+  surplus <- genSurplusPolicy
+  pure defaultUserSettings { defaultOverspendPolicy = overspend, defaultSurplusPolicy = surplus }
+
+-- | Re-applies an arbitrary override pair onto @cat@ via
+-- 'unsafeReconstructCategory' — 'Domain.Gen.genCategory' never sets
+-- one (every generated category starts override-free), so this is the
+-- only way an F-2 case exercises a category whose own policy actually
+-- differs from its 'UserSettings' default.
+withOverrides :: (Maybe OverspendPolicy, Maybe SurplusPolicy) -> Category -> Category
+withOverrides (overspendOverride, surplusOverride) cat =
+  unsafeReconstructCategory
+    CategoryFields
+      { id = cat.id
+      , groupId = cat.groupId
+      , name = cat.name
+      , archivedAt = cat.archivedAt
+      , sortOrder = cat.sortOrder
+      , overspendOverride = overspendOverride
+      , surplusOverride = surplusOverride
+      }
+
+-- | F-2 (post-AUDIT-41): resolving 'projectScenario''s @policyFor@ the
+-- exact same way a real caller must (@\\cid -> maybe
+-- defaultCategoryRolloverPolicy (effectivePolicy settings) ...@, see
+-- 'Api.Forecast.renderPage'\/'Api.Mcp.toolSimulateForecast') must stay
+-- byte-identical to feeding that very same @policyFor@ straight into
+-- 'Domain.Budget.rolloverMonthsWith' — for arbitrary 'UserSettings' and
+-- arbitrary per-category overrides, not just the all-default case the
+-- pre-fix property only ever exercised.
 f2Prop :: Property
 f2Prop =
   forAll genWorld $ \w ->
     forAll (choose (1, 6)) $ \h ->
-      let today = fromGregorian (fromIntegral w.wMonth.year) w.wMonth.month 1
+    forAll genUserSettings $ \settings ->
+    forAll (vectorOf (length w.wCategories) ((,) <$> genOverspendOverride <*> genSurplusOverride)) $ \overridePairs ->
+      let categories' = zipWith withOverrides overridePairs w.wCategories
+          categoriesById = Map.fromList [(c.id, c) | c <- categories']
+          policyFor cid = maybe defaultCategoryRolloverPolicy (effectivePolicy settings) (Map.lookup cid categoriesById)
+          today = fromGregorian (fromIntegral w.wMonth.year) w.wMonth.month 1
           scenario = blankScenario []
-          world = projectScenario today (MonthlyRunway h) w.wAccounts w.wCategories w.wAssignments w.wTransactions [] scenario
-          categoryIds = map (.id) w.wCategories
+          world = projectScenario policyFor today (MonthlyRunway h) w.wAccounts categories' w.wAssignments w.wTransactions [] scenario
+          categoryIds = map (.id) categories'
           projMonths = map (.month) world.months
           lastProjMonth = fromMaybe (dayToYearMonth today) (listToMaybe (reverse projMonths))
           budgetRange = monthsThrough lastProjMonth w.wAssignments w.wTransactions
-          expectedBudgets = rolloverMonths w.wAccounts categoryIds budgetRange w.wAssignments w.wTransactions
+          expectedBudgets = rolloverMonthsWith policyFor w.wAccounts categoryIds budgetRange w.wAssignments w.wTransactions
       in all (\pm -> pm.budget == budgetFor pm.month expectedBudgets) world.months
 
 genF3Case :: Gen (Day, ForecastHorizon, [Account], ForecastScenario, ForecastEvent)
@@ -317,9 +432,9 @@ genF3Case = do
 f3Prop :: Property
 f3Prop =
   forAll genF3Case $ \(today, horizon, accounts, scenario, event) ->
-    let world0 = projectScenario today horizon accounts [] [] [] [] scenario
+    let world0 = projectScenario (const defaultCategoryRolloverPolicy) today horizon accounts [] [] [] [] scenario
         scenario' = scenario { events = event : scenario.events }
-        world1 = projectScenario today horizon accounts [] [] [] [] scenario'
+        world1 = projectScenario (const defaultCategoryRolloverPolicy) today horizon accounts [] [] [] [] scenario'
     in map (.netWorth) world0.months == map (.netWorth) world1.months
 
 f4Prop :: Property
@@ -345,6 +460,6 @@ f5Prop :: Property
 f5Prop =
   forAll genF5Case $ \(today, acc, tx, rate) ->
     let scenario = (blankScenario []) { accountRates = Map.fromList [(acc.id, rate)] }
-        world = projectScenario today (MultiYearNetWorth 20) [acc] [] [] [tx] [] scenario
+        world = projectScenario (const defaultCategoryRolloverPolicy) today (MultiYearNetWorth 20) [acc] [] [] [tx] [] scenario
         netWorths = map (.netWorth) world.months
     in and (zipWith (<=) netWorths (drop 1 netWorths))

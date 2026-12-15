@@ -59,7 +59,7 @@ import qualified Db.PayeeRule as Db
 import qualified Db.Transaction as Db
 import Db.Handle (DbPool, withDbConn)
 import Domain.Account (Account, isArchived, isOnBudget)
-import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), MoveSource (..), available, budgetFor)
+import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), MoveSource (..), available, budgetFor, defaultCategoryRolloverPolicy, effectivePolicy)
 import Domain.Goal (goalUnderfunded)
 import Domain.Id (IdKey (idKeyInt64), fromListId, lookupId, mkPositiveId)
 import Domain.Import.Rules
@@ -459,7 +459,9 @@ toolSimulateForecast args pool = do
   case buildAdHocScenario today extraCents snap.accounts of
     Left msg -> pure (ToolDomainError msg)
     Right scenario -> do
-      let world = projectScenario today horizon snap.accounts snap.categories snap.assignments snap.transactions snap.rules scenario
+      let categoriesById = Map.fromList [(c.id, c) | c <- snap.categories]
+          policyFor cid = maybe defaultCategoryRolloverPolicy (effectivePolicy snap.settings) (Map.lookup cid categoriesById)
+          world = projectScenario policyFor today horizon snap.accounts snap.categories snap.assignments snap.transactions snap.rules scenario
       pure (ToolOk (projectedWorldJson world))
 
 -- | A scenario that exists only for this one call -- 'ScenarioId' @0@

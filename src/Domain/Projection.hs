@@ -12,7 +12,7 @@
 -- never broken out per account). A rule's due amount therefore only
 -- ever affects 'pm.budget' (the projected envelope view, via a
 -- synthetic 'Domain.Transaction.Categorized' line folded through the
--- same 'Domain.Budget.rolloverMonths' the real ledger uses) and the
+-- same 'Domain.Budget.rolloverMonthsWith' the real ledger uses) and the
 -- emergency-runway baseline — never 'pm.accountBalances'\/'pm.netWorth'
 -- directly, which only ever move because of an explicit
 -- 'ForecastEvent' (which does carry an 'Domain.Id.AccountId') or
@@ -63,13 +63,14 @@ import Data.Text (Text)
 import Data.Time (Day, UTCTime)
 import Data.Traversable (mapAccumL)
 import Domain.Account (Account, isArchived, isOnBudget, sameBudgetStatus)
-import Domain.Budget (Assignment, CategoryMonth (..), MonthlyBudget (..), available, budgetFor, monthsThrough, rolloverMonths)
+import Domain.Budget (Assignment, CategoryMonth (..), MonthlyBudget (..), available, budgetFor, monthsThrough, rolloverMonthsWith)
 import Domain.Category (Category)
 import Domain.Codec (TextEnum (..), textEnumFromText)
 import Domain.Error (DomainError (..))
 import Domain.Id (AccountId, CategoryId, ForecastEventId, RecurringRuleId, ScenarioId)
 import Domain.Percentage (BasisPoints, basisPointsValue, zeroBp)
 import Domain.Recurring (RecurringRule, baselineMonthlyAmountWith, clampDayInMonth, isArchivedRecurringRule, isDueInMonth, isPaidInMonth)
+import Domain.Settings (CategoryRolloverPolicy)
 import Domain.Transaction (Transaction, TransactionLine (..), mkInflowTransaction, mkSpendingTransaction)
 import Domain.Types
   ( Cents
@@ -490,13 +491,13 @@ eventOccursInMonth ev m
 -- | A flat, deterministic list of synthetic 'Transaction's standing in
 -- for every recurring-rule due charge and category-affecting
 -- 'ForecastEvent' occurrence across @months@ — fed into
--- 'Domain.Budget.rolloverMonths' alongside the real ledger so the
+-- 'Domain.Budget.rolloverMonthsWith' alongside the real ledger so the
 -- projected 'MonthlyBudget' carries forward exactly the way the real one
 -- does (invariant F-2: with none of either, this list is empty, and the
 -- projected budget is byte-identical to the un-augmented rollover).
 -- 'PlannedTransfer' events are deliberately excluded here — transfers
 -- never touch a category (invariant F-3), the same way
--- 'Domain.Budget.rolloverMonths' already skips every real
+-- 'Domain.Budget.rolloverMonthsWith' already skips every real
 -- 'Domain.Transaction.TransferLeg'. Negative, strictly descending
 -- synthetic 'TransactionId's (never persisted — these values exist only
 -- for this one in-memory fold) keep every synthetic row distinct from
@@ -598,9 +599,19 @@ accountBalanceOf aid txs = mconcat [tx.amount | tx <- txs, tx.accountId == aid]
 -- | The whole pure Track F pipeline (§3): projects @scenario@
 -- @horizonMonths horizon@ months forward from @today@, against the real
 -- ledger (@accounts@\/@categories@\/@assignments@\/@txs@) and Track E's
--- @rules@.
+-- @rules@. @policyFor@ resolves each category's own rollover-policy
+-- override (typically @\\cid -> maybe defaultCategoryRolloverPolicy
+-- (effectivePolicy settings) (Map.lookup cid categoriesById)@, mirroring
+-- 'Domain.Export.buildBudgetCsvRows') — passing
+-- @const defaultCategoryRolloverPolicy@ reproduces this function's old,
+-- override-blind behavior, but every real caller must resolve it
+-- against the category's own override and 'UserSettings' (AUDIT-41:
+-- @\/forecast@ and MCP @simulate_forecast@ used to always apply
+-- 'Domain.Budget.defaultCategoryRolloverPolicy' regardless of any
+-- per-category override, drifting from what @\/budget@ itself shows).
 projectScenario
-  :: Day
+  :: (CategoryId -> CategoryRolloverPolicy)
+  -> Day
   -> ForecastHorizon
   -> [Account]
   -> [Category]
@@ -609,7 +620,7 @@ projectScenario
   -> [RecurringRule]
   -> ForecastScenario
   -> ProjectedWorld
-projectScenario today horizon accounts categories assignments txs rules scenario =
+projectScenario policyFor today horizon accounts categories assignments txs rules scenario =
   ProjectedWorld
     { startMonth = startMonth'
     , months = projectedMonths
@@ -638,7 +649,7 @@ projectScenario today horizon accounts categories assignments txs rules scenario
     syntheticTxs = syntheticBudgetTxs today projMonths dummyAcc txs effectiveRules scenario.events
     categoryIds = map (.id) categories
     budgetRange = monthsThrough lastProjMonth assignments (txs ++ syntheticTxs)
-    allBudgets = rolloverMonths accounts categoryIds budgetRange assignments (txs ++ syntheticTxs)
+    allBudgets = rolloverMonthsWith policyFor accounts categoryIds budgetRange assignments (txs ++ syntheticTxs)
 
     accountProjRows = projectAccountBalances today projMonths accounts txs scenario.events scenario.accountRates
 
