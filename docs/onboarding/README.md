@@ -1066,10 +1066,10 @@ you're most likely to bump into early. That's the whole goal.
 
 **Planned next, in order:**
 
-- **Track 9 — Content-Negotiated JSON, `/api/v1` Plugin API & `--mcp`:**
-  `PageResponse a` (`HTML` + `JSON`, `422` `UVerb` over `AppError`),
-  scoped `bt_pat_` tokens, OpenAPI 3.1, HMAC webhooks, and
-  `bucktracker-exe --mcp`. Spec:
+- **Track 9 — Content-Negotiated JSON, `/api/v1` Plugin API & `--mcp` (In-Flight — `API-2` & `API-1` Complete, `1,453` tests):**
+  `PageResponse a` (`ToHtml` + `ToJSON` omitting `csrf`, `422` `UVerb` over `AppError`),
+  scoped `bt_pat_` tokens, OpenAPI 3.1, `/api/v1/*`, and `/settings/tokens` are live on `main`;
+  HMAC webhooks (`API-3`) and `bucktracker-exe --mcp` (`API-4`) are next. Spec:
   [`track-api-json-plugins-spec.md`](../phases/track-api-json-plugins-spec.md).
 - **Storage Decoupling Level 2 (`DECOUPLE-04`..`DECOUPLE-08` — Postgres
   & Multi-User Seam):** replace direct `Db.*` calls in `Api.*` with a
