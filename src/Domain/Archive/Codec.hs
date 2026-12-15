@@ -38,7 +38,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (UTCTime)
 
-import Domain.Account (Account, AccountFields (..), unsafeReconstructAccount)
+import Domain.Account (Account, AccountFields (..), mkAccountKind, unsafeReconstructAccount)
 import Domain.Archive.Types
   ( ArchiveEnvelope (..)
   , LedgerArchiveV1 (..)
@@ -269,14 +269,18 @@ accountFromJSON = withObject "Account" $ \o -> do
     Just t -> case mkIban t of
       Just i  -> pure (Just i)
       Nothing -> fail ("invalid IBAN: " <> Text.unpack t)
+  kind <-
+    maybe
+      (fail ("archived account " <> show (idKeyInt aid) <> " has an invalid accountType/paymentCategoryId pairing"))
+      pure
+      (mkAccountKind ty paymentCategoryId)
   pure $ unsafeReconstructAccount AccountFields
     { id = aid
     , name = name
-    , accountType = ty
+    , kind = kind
     , archivedAt = archivedAt
     , iban = iban
     , lastReconciledAt = lastReconciledAt
-    , paymentCategoryId = paymentCategoryId
     }
 
 -- ** CategoryGroup

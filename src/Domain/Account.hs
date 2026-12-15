@@ -11,6 +11,12 @@ module Domain.Account
   , sameBudgetStatus
   , normalizeIban
 
+    -- * AccountKind (Post-Track 9 AccountKind refactor)
+  , AccountKind (..)
+  , mkAccountKind
+  , accountKindType
+  , accountKindPaymentCategoryId
+
     -- * Accounts Strip (MOD-1)
   , AccountStripItem (..)
   , buildAccountsStrip
@@ -27,6 +33,58 @@ import Domain.Transaction (Transaction, transactionAmount)
 import Domain.Types (AccountType (..), Cents, Iban, TransactionStatus (Uncleared), isOnBudgetType, mkIban, normalizeIbanText, zeroCents)
 import Domain.Validation (nonEmptyName)
 import GHC.Records (HasField (getField))
+
+-- | An account's own type, sealed (Post-Track 9 AccountKind refactor)
+-- so a 'CreditCardAccount' always carries its dedicated payment
+-- category and no other kind ever can — closing the hole where
+-- 'mkAccount' used to accept a bare 'AccountType' and a disconnected
+-- @Maybe CategoryId@ that could silently disagree with each other
+-- (e.g. a @CreditCard@ with 'Nothing'). A plain 'Eq'\/'Show' ADT, not
+-- itself invariant-guarded beyond the pairing 'mkAccountKind' checks —
+-- every constructor is freely exported.
+data AccountKind
+  = CheckingAccount
+  | SavingsAccount
+  | CashAccount
+  | TrackingAccount
+  | CreditCardAccount CategoryId
+  deriving stock (Eq, Show)
+
+-- | The one place an @(AccountType, Maybe CategoryId)@ pair (as read
+-- back from a database row, or decoded from a portable archive) is
+-- turned into an 'AccountKind' — 'Just' iff the pair matches
+-- @migrations\/0012_credit_card_accounts.sql@'s own coupled @CHECK@:
+-- 'Domain.Types.CreditCard' paired with 'Just' a 'CategoryId', or any
+-- other 'AccountType' paired with 'Nothing'. Every other combination
+-- (a @CreditCard@ with no payment category, or a non-@CreditCard@
+-- carrying one) is 'Nothing' — unrepresentable as an 'AccountKind' at
+-- all, rather than a value callers have to keep re-checking.
+mkAccountKind :: AccountType -> Maybe CategoryId -> Maybe AccountKind
+mkAccountKind CreditCard (Just cid) = Just (CreditCardAccount cid)
+mkAccountKind CreditCard Nothing    = Nothing
+mkAccountKind Checking   Nothing    = Just CheckingAccount
+mkAccountKind Savings    Nothing    = Just SavingsAccount
+mkAccountKind Cash       Nothing    = Just CashAccount
+mkAccountKind Tracking   Nothing    = Just TrackingAccount
+mkAccountKind _          (Just _)   = Nothing
+
+-- | The 'AccountType' an 'AccountKind' corresponds to — the read-only
+-- half of 'mkAccountKind''s own pairing, kept as a plain total function
+-- (never the other way around) since every 'AccountKind' always names
+-- exactly one 'AccountType'.
+accountKindType :: AccountKind -> AccountType
+accountKindType CheckingAccount       = Checking
+accountKindType SavingsAccount        = Savings
+accountKindType CashAccount           = Cash
+accountKindType TrackingAccount       = Tracking
+accountKindType (CreditCardAccount _) = CreditCard
+
+-- | An 'AccountKind''s own payment category, if it has one — 'Just'
+-- for 'CreditCardAccount' and 'Nothing' for every other kind, by
+-- construction (never a separate check against the kind's own tag).
+accountKindPaymentCategoryId :: AccountKind -> Maybe CategoryId
+accountKindPaymentCategoryId (CreditCardAccount cid) = Just cid
+accountKindPaymentCategoryId _                       = Nothing
 
 -- | An account. The opening balance is deliberately not stored as a
 -- field, but as a plain 'Domain.Transaction.Inflow' transaction on this
@@ -49,13 +107,12 @@ import GHC.Records (HasField (getField))
 -- (@acc.name@); the only ways to *build* one are 'mkAccount' and
 -- 'unsafeReconstructAccount'.
 data Account = Account
-  { _accId                :: AccountId
-  , _accName              :: Text
-  , _accType              :: AccountType
-  , _accArchivedAt        :: Maybe UTCTime
-  , _accIban              :: Maybe Iban
-  , _accLastReconciledAt  :: Maybe UTCTime
-  , _accPaymentCategoryId :: Maybe CategoryId
+  { _accId               :: AccountId
+  , _accName             :: Text
+  , _accKind             :: AccountKind
+  , _accArchivedAt       :: Maybe UTCTime
+  , _accIban             :: Maybe Iban
+  , _accLastReconciledAt :: Maybe UTCTime
   } deriving stock (Eq, Show)
 
 instance HasField "id" Account AccountId where
@@ -66,9 +123,16 @@ instance HasField "name" Account Text where
   {-# INLINE getField #-}
   getField Account {_accName = x} = x
 
+-- | This account's own 'AccountKind' — the one field 'Account' is now
+-- sealed on (Post-Track 9 AccountKind refactor): 'accountType' and
+-- 'paymentCategoryId' below are both just read-only views onto it.
+instance HasField "kind" Account AccountKind where
+  {-# INLINE getField #-}
+  getField Account {_accKind = x} = x
+
 instance HasField "accountType" Account AccountType where
   {-# INLINE getField #-}
-  getField Account {_accType = x} = x
+  getField Account {_accKind = x} = accountKindType x
 
 instance HasField "archivedAt" Account (Maybe UTCTime) where
   {-# INLINE getField #-}
@@ -90,12 +154,12 @@ instance HasField "lastReconciledAt" Account (Maybe UTCTime) where
 -- account by 'Db.Account.insertAccount' — 'Domain.Budget.applyCreditCardReservations'
 -- reserves cash into it as the card is spent, so its own available
 -- balance always reflects how much of the card's current balance is
--- already cash-backed. 'Nothing' for every other account type (enforced
--- at the schema level by @migrations\/0012_credit_card_accounts.sql@'s
--- coupled @CHECK@, not re-validated here).
+-- already cash-backed. 'Nothing' for every other account type —
+-- unrepresentable otherwise now that 'AccountKind' carries the pairing
+-- itself, rather than re-validated here.
 instance HasField "paymentCategoryId" Account (Maybe CategoryId) where
   {-# INLINE getField #-}
-  getField Account {_accPaymentCategoryId = x} = x
+  getField Account {_accKind = x} = accountKindPaymentCategoryId x
 
 -- | A newly created account is, by definition, not archived yet. The
 -- IBAN is taken raw (as it arrived from an HTML form field, "" when
@@ -103,9 +167,9 @@ instance HasField "paymentCategoryId" Account (Maybe CategoryId) where
 -- requiring the caller to do that first; an invalid\/overlong IBAN
 -- quietly becomes 'Nothing' here (AUDIT-29), same as a blank one — the
 -- account is still created, just without a linked IBAN.
-mkAccount :: AccountId -> Text -> AccountType -> Text -> Either DomainError Account
-mkAccount aid name ty rawIban =
-  (\n -> Account aid n ty Nothing (mkIban rawIban) Nothing Nothing) <$> nonEmptyName "account" name
+mkAccount :: AccountId -> Text -> AccountKind -> Text -> Either DomainError Account
+mkAccount aid name kind rawIban =
+  (\n -> Account aid n kind Nothing (mkIban rawIban) Nothing) <$> nonEmptyName "account" name
 
 -- | Rebuilds an 'Account' from data that's already valid — a row read
 -- back from storage, which only exists because 'mkAccount'/'nonEmptyName'
@@ -119,18 +183,17 @@ mkAccount aid name ty rawIban =
 -- 'Maybe' 'UTCTime' fields ('archivedAt' and 'lastReconciledAt') that a
 -- positional call could silently transpose.
 data AccountFields = AccountFields
-  { id                :: AccountId
-  , name              :: Text
-  , accountType       :: AccountType
-  , archivedAt        :: Maybe UTCTime
-  , iban              :: Maybe Iban
-  , lastReconciledAt  :: Maybe UTCTime
-  , paymentCategoryId :: Maybe CategoryId
+  { id               :: AccountId
+  , name             :: Text
+  , kind             :: AccountKind
+  , archivedAt       :: Maybe UTCTime
+  , iban             :: Maybe Iban
+  , lastReconciledAt :: Maybe UTCTime
   } deriving stock (Eq, Show)
 
 unsafeReconstructAccount :: AccountFields -> Account
 unsafeReconstructAccount f =
-  Account f.id f.name f.accountType f.archivedAt f.iban f.lastReconciledAt f.paymentCategoryId
+  Account f.id f.name f.kind f.archivedAt f.iban f.lastReconciledAt
 
 -- | Uppercase, alphanumeric-only, every whitespace character stripped
 -- (so "NL91 ABNA 0417 164300", copy-pasted with its usual grouping

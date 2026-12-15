@@ -5,7 +5,7 @@ import Data.List (find)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as Map
 import Data.Time (UTCTime (UTCTime), fromGregorian)
-import Domain.Account (Account, AccountFields (..), mkAccount, unsafeReconstructAccount)
+import Domain.Account (Account, AccountFields (..), AccountKind (CheckingAccount, CreditCardAccount, SavingsAccount), mkAccount, unsafeReconstructAccount)
 import Domain.Budget
 import Domain.Category (Category, CategoryFields (..), mkCategory, unsafeReconstructCategory)
 import Domain.Error (DomainError (MoveRequiresDistinctCategories))
@@ -158,7 +158,7 @@ spec = do
 
   describe "categoryActivity (explicit cross-month boundary and sign-mixing cases)" $ do
     it "counts a transaction on the last day of a month in that month, and one on the 1st in the next, never both" $
-      case (mkAccount (AccountId 1) "Checking" Checking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries") of
+      case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries") of
         (Right acc, Right cat) ->
           case (mkYearMonth 2026 11, mkYearMonth 2026 12) of
             (Right november, Right december) ->
@@ -175,7 +175,7 @@ spec = do
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "nets a negative expense line against a positive refund line in the same category and month" $
-      case (mkAccount (AccountId 1) "Checking" Checking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries") of
+      case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries") of
         (Right acc, Right cat) ->
           case mkYearMonth 2026 11 of
             Right november ->
@@ -439,9 +439,9 @@ spec = do
         Nothing -> expectationFailure "creditCardFixture should succeed for valid fixture input"
 
     it "carries the reservation forward across a month rollover, and settles it to zero once the card is paid off" $
-      case (mkAccount (AccountId 1) "Checking" Checking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment") of
+      case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment") of
         (Right checking, Right groceries, Right payment) ->
-          let card = unsafeReconstructAccount AccountFields {id = AccountId 2, name = "ICS Visa", accountType = CreditCard, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing, paymentCategoryId = Just payment.id}
+          let card = unsafeReconstructAccount AccountFields {id = AccountId 2, name = "ICS Visa", kind = CreditCardAccount payment.id, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
               accounts' = [checking, card]
               month1 = fromRight month1 (mkYearMonth 2026 6)
               month2 = nextYearMonth month1
@@ -463,14 +463,14 @@ spec = do
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "caps combined reservations across two CreditCard accounts sharing one spending category" $
-      case ( mkAccount (AccountId 1) "Checking" Checking ""
+      case ( mkAccount (AccountId 1) "Checking" CheckingAccount ""
            , mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries"
            , mkCategory (CategoryId 2) (CategoryGroupId 1) "Card A Payment"
            , mkCategory (CategoryId 3) (CategoryGroupId 1) "Card B Payment"
            ) of
         (Right checking, Right groceries, Right paymentA, Right paymentB) ->
-          let cardA = unsafeReconstructAccount AccountFields {id = AccountId 2, name = "Card A", accountType = CreditCard, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing, paymentCategoryId = Just paymentA.id}
-              cardB = unsafeReconstructAccount AccountFields {id = AccountId 3, name = "Card B", accountType = CreditCard, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing, paymentCategoryId = Just paymentB.id}
+          let cardA = unsafeReconstructAccount AccountFields {id = AccountId 2, name = "Card A", kind = CreditCardAccount paymentA.id, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
+              cardB = unsafeReconstructAccount AccountFields {id = AccountId 3, name = "Card B", kind = CreditCardAccount paymentB.id, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
               accounts' = [checking, cardA, cardB]
               month' = fromRight month' (mkYearMonth 2026 6)
               lineA = TransactionLine groceries.id (negateCents (cents 7000)) :| []
@@ -485,9 +485,9 @@ spec = do
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "reserves nothing for a same-month purchase fully offset by a refund on the same card and category" $
-      case (mkAccount (AccountId 1) "Checking" Checking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment") of
+      case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment") of
         (Right checking, Right groceries, Right payment) ->
-          let card = unsafeReconstructAccount AccountFields {id = AccountId 2, name = "ICS Visa", accountType = CreditCard, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing, paymentCategoryId = Just payment.id}
+          let card = unsafeReconstructAccount AccountFields {id = AccountId 2, name = "ICS Visa", kind = CreditCardAccount payment.id, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
               accounts' = [checking, card]
               month' = fromRight month' (mkYearMonth 2026 6)
               purchaseLine = TransactionLine groceries.id (negateCents (cents 3000)) :| []
@@ -525,7 +525,7 @@ spec = do
 
   describe "savingsGroupParity (Step SET-4 §5.2: Dutch Spaarpotjes parity)" $ do
     it "reports an exact match when savings account balances equal the savings category group's available total" $
-      case (mkAccount (AccountId 1) "Spaarrekening" Savings "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Vakantie") of
+      case (mkAccount (AccountId 1) "Spaarrekening" SavingsAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Vakantie") of
         (Right acc, Right cat) ->
           let txs = [mkInflowTransaction (TransactionId 1) acc.id (fromGregorian 2026 1 1) "Opening" Cleared (cents 50000) Nothing]
               cm = CategoryMonth cat.id january2026 (cents 50000) zeroCents zeroCents -- available = 50000
@@ -534,7 +534,7 @@ spec = do
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "reports the exact mismatch when the accounts and the envelopes disagree" $
-      case (mkAccount (AccountId 1) "Spaarrekening" Savings "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Vakantie") of
+      case (mkAccount (AccountId 1) "Spaarrekening" SavingsAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Vakantie") of
         (Right acc, Right cat) ->
           let txs = [mkInflowTransaction (TransactionId 1) acc.id (fromGregorian 2026 1 1) "Opening" Cleared (cents 80000) Nothing]
               cm = CategoryMonth cat.id january2026 (cents 50000) zeroCents zeroCents -- available = 50000, but the account holds 80000
@@ -543,8 +543,8 @@ spec = do
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "ignores a non-Savings account and a category outside the given group" $
-      case ( mkAccount (AccountId 1) "Checking" Checking ""
-           , mkAccount (AccountId 2) "Spaarrekening" Savings ""
+      case ( mkAccount (AccountId 1) "Checking" CheckingAccount ""
+           , mkAccount (AccountId 2) "Spaarrekening" SavingsAccount ""
            , mkCategory (CategoryId 1) (CategoryGroupId 1) "Vakantie"
            , mkCategory (CategoryId 2) (CategoryGroupId 2) "Groceries"
            ) of
@@ -560,9 +560,9 @@ spec = do
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "ignores an archived category within the group, and an archived Savings account (AUDIT SET4-03)" $
-      case (mkAccount (AccountId 1) "Spaarrekening" Savings "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Vakantie", mkCategory (CategoryId 2) (CategoryGroupId 1) "Oude Auto") of
+      case (mkAccount (AccountId 1) "Spaarrekening" SavingsAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Vakantie", mkCategory (CategoryId 2) (CategoryGroupId 1) "Oude Auto") of
         (Right acc, Right vakantie, Right oldCat) ->
-          let archivedAcc = unsafeReconstructAccount AccountFields {id = acc.id, name = acc.name, accountType = Savings, archivedAt = Just (UTCTime (fromGregorian 2026 1 1) 0), iban = Nothing, lastReconciledAt = Nothing, paymentCategoryId = Nothing}
+          let archivedAcc = unsafeReconstructAccount AccountFields {id = acc.id, name = acc.name, kind = SavingsAccount, archivedAt = Just (UTCTime (fromGregorian 2026 1 1) 0), iban = Nothing, lastReconciledAt = Nothing}
               archivedCat = unsafeReconstructCategory CategoryFields {id = oldCat.id, groupId = oldCat.groupId, name = oldCat.name, archivedAt = Just (UTCTime (fromGregorian 2026 1 1) 0), sortOrder = 0, overspendOverride = Nothing, surplusOverride = Nothing}
               txs = [mkInflowTransaction (TransactionId 1) acc.id (fromGregorian 2026 1 1) "Opening" Cleared (cents 50000) Nothing]
               cmVakantie = CategoryMonth vakantie.id january2026 (cents 50000) zeroCents zeroCents
@@ -598,9 +598,9 @@ data CreditCardScenario = CreditCardScenario
 -- failure branch (every name here is a fixed, valid literal).
 creditCardFixture :: Cents -> Cents -> Maybe (CreditCardScenario, MonthlyBudget)
 creditCardFixture assignedAmt purchaseAmt =
-  case (mkAccount (AccountId 1) "Checking" Checking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment") of
+  case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment") of
     (Right checking, Right groceries, Right payment) ->
-      let card = unsafeReconstructAccount AccountFields {id = AccountId 2, name = "ICS Visa", accountType = CreditCard, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing, paymentCategoryId = Just payment.id}
+      let card = unsafeReconstructAccount AccountFields {id = AccountId 2, name = "ICS Visa", kind = CreditCardAccount payment.id, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
           accounts' = [checking, card]
           line = TransactionLine groceries.id (negateCents purchaseAmt) :| []
           tx = mkSpendingTransaction (TransactionId 1) card.id (fromGregorian 2026 6 15) "Bol.com" Cleared line Nothing
@@ -656,9 +656,9 @@ data MultiMonthCardScenario = MultiMonthCardScenario
 -- @payoffAmt@ into two already-distinct accounts).
 multiMonthCardFixture :: Cents -> Cents -> Cents -> Maybe MultiMonthCardScenario
 multiMonthCardFixture assignedAmt purchaseAmt payoffAmt =
-  case (mkAccount (AccountId 1) "Checking" Checking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment") of
+  case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment") of
     (Right checking, Right groceries, Right payment) ->
-      let card = unsafeReconstructAccount AccountFields {id = AccountId 2, name = "ICS Visa", accountType = CreditCard, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing, paymentCategoryId = Just payment.id}
+      let card = unsafeReconstructAccount AccountFields {id = AccountId 2, name = "ICS Visa", kind = CreditCardAccount payment.id, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
           accounts' = [checking, card]
           month1' = fromRight month1' (mkYearMonth 2026 6)
           month2' = nextYearMonth month1'

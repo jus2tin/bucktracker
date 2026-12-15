@@ -19,7 +19,7 @@ import qualified Data.List.NonEmpty as NE
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
-import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 
 import Domain.Account (Account, isOnBudget)
@@ -302,29 +302,24 @@ checkTransfers accountsById txs = concatMap checkGroup (Map.toList grouped)
         (Just aAcc, Just bAcc) -> isOnBudget aAcc == isOnBudget bAcc
         _ -> True -- an unknown account is already reported separately via checkFks
 
--- | A 'Domain.Types.CreditCard' account must carry its own payment
--- category; every other account type must not. A payment category
--- belongs to at most one card (mirrors @migrations\/0012_credit_card_accounts.sql@'s
--- own unique index).
+-- | A payment category belongs to at most one card (mirrors
+-- @migrations\/0012_credit_card_accounts.sql@'s own unique index) —
+-- the only cross-entity check left here (Post-Track 9 AccountKind
+-- refactor): a 'Domain.Types.CreditCard' account missing its payment
+-- category, or a non-@CreditCard@ account carrying one, is now
+-- unrepresentable by construction ('Domain.Account.mkAccountKind'
+-- already rejected it at decode time, in "Domain.Archive.Codec"'s own
+-- @accountFromJSON@), and @paymentCategoryId@ actually resolving to a
+-- real category is already checked separately, in @checkFks@.
 checkCreditCardCoupling :: [Account] -> [CategoryId] -> [ArchiveError]
 checkCreditCardCoupling accounts validCategoryIds =
-  [ ArchiveCreditCardCouplingInvalid a.id "CreditCard account is missing its payment category"
+  [ ArchiveCreditCardCouplingInvalid a.id "payment category is not shared by distinct cards"
   | a <- accounts
   , a.accountType == CreditCard
-  , isNothing a.paymentCategoryId
+  , Just pcid <- [a.paymentCategoryId]
+  , pcid `elem` validCategoryIds
+  , (Map.findWithDefault 0 pcid paymentCategoryCounts :: Int) > 1
   ]
-    ++ [ ArchiveCreditCardCouplingInvalid a.id "non-CreditCard account must not carry a payment category"
-       | a <- accounts
-       , a.accountType /= CreditCard
-       , isJust a.paymentCategoryId
-       ]
-    ++ [ ArchiveCreditCardCouplingInvalid a.id "payment category is not shared by distinct cards"
-       | a <- accounts
-       , a.accountType == CreditCard
-       , Just pcid <- [a.paymentCategoryId]
-       , pcid `elem` validCategoryIds
-       , (Map.findWithDefault 0 pcid paymentCategoryCounts :: Int) > 1
-       ]
   where
     paymentCategoryCounts = Map.fromListWith (+) [(pcid, 1 :: Int) | a <- accounts, Just pcid <- [a.paymentCategoryId]]
 

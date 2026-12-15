@@ -13,23 +13,46 @@ import Test.Laws (testLaws)
 
 spec :: Spec
 spec = do
+  describe "mkAccountKind" $ do
+    it "accepts a CreditCard type paired with Just a payment category" $
+      property $ \cid -> mkAccountKind CreditCard (Just cid) == Just (CreditCardAccount cid)
+
+    it "accepts every non-CreditCard type paired with Nothing" $ do
+      mkAccountKind Checking Nothing `shouldBe` Just CheckingAccount
+      mkAccountKind Savings Nothing `shouldBe` Just SavingsAccount
+      mkAccountKind Cash Nothing `shouldBe` Just CashAccount
+      mkAccountKind Tracking Nothing `shouldBe` Just TrackingAccount
+
+    it "rejects a CreditCard type paired with Nothing (the AUDIT-hole mkAccount used to silently allow)" $
+      mkAccountKind CreditCard Nothing `shouldBe` Nothing
+
+    it "rejects a non-CreditCard type paired with Just a payment category" $
+      property $ \cid -> do
+        mkAccountKind Checking (Just cid) `shouldBe` Nothing
+        mkAccountKind Savings (Just cid) `shouldBe` Nothing
+        mkAccountKind Cash (Just cid) `shouldBe` Nothing
+        mkAccountKind Tracking (Just cid) `shouldBe` Nothing
+
+    it "accountKindType . accountKindPaymentCategoryId round-trips every AccountKind back through mkAccountKind" $
+      property $ \kind -> mkAccountKind (accountKindType kind) (accountKindPaymentCategoryId kind) == Just kind
+
   describe "mkAccount" $ do
     it "rejects an empty (or whitespace-only) name" $
-      mkAccount (AccountId 1) "   " Checking "" `shouldBe` Left (EmptyName "account")
+      mkAccount (AccountId 1) "   " CheckingAccount "" `shouldBe` Left (EmptyName "account")
 
     it "accepts every non-empty name" $
-      property $ \ty ->
-        case mkAccount (AccountId 1) "Checking Account" ty "" of
-          Right acc -> acc.name == "Checking Account" && acc.accountType == ty
+      property $ \kind ->
+        case mkAccount (AccountId 1) "Checking Account" kind "" of
+          Right acc -> acc.name == "Checking Account" && acc.kind == kind
           Left _    -> False
 
     it "leaves the IBAN Nothing when given a blank IBAN" $
-      case mkAccount (AccountId 1) "Checking" Checking "" of
+      case mkAccount (AccountId 1) "Checking" CheckingAccount "" of
         Right acc -> acc.iban `shouldBe` Nothing
         Left _    -> expectationFailure "mkAccount with a valid name should succeed"
 
     it "normalizes a human-typed IBAN (spaces, lowercase) the same as the bank's compact form" $
-      case mkAccount (AccountId 1) "Checking" Checking "nl91 abna 0417 164300" of
+      case mkAccount (AccountId 1) "Checking" CheckingAccount "nl91 abna 0417 164300" of
         Right acc -> fmap ibanToText acc.iban `shouldBe` Just "NL91ABNA0417164300"
         Left _    -> expectationFailure "mkAccount with a valid name should succeed"
 
@@ -39,8 +62,8 @@ spec = do
 
   describe "sameBudgetStatus" $
     it "matches isOnBudget on both accounts" $
-      property $ \ta tb ->
-        case (mkAccount (AccountId 1) "A" ta "", mkAccount (AccountId 2) "B" tb "") of
+      property $ \ka kb ->
+        case (mkAccount (AccountId 1) "A" ka "", mkAccount (AccountId 2) "B" kb "") of
           (Right a, Right b) -> sameBudgetStatus a b == (isOnBudget a == isOnBudget b)
           _                  -> False
 
