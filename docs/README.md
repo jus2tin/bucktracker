@@ -52,10 +52,10 @@ Bucktracker is built through a structured three-role collaboration loop:
 
 | Order | Spec | Scope Summary |
 |---:|---|---|
-| **10 (In-Flight)** | [`phases/track-api-json-plugins-spec.md`](phases/track-api-json-plugins-spec.md) | **Step `API-2` complete** (`1,440` tests: `/api/v1/*`, OpenAPI 3.1, scoped `bt_pat_` tokens, `/settings/tokens`); `API-1` (`PageResponse a` + `422` `UVerb`), `API-3` (webhooks), `API-4` (`--mcp`) next. |
-| **11** | [`phases/storage-decoupling-level2-spec.md`](phases/storage-decoupling-level2-spec.md) | `Store.Ledger.LedgerStore` Handle pattern isolating SQLite cleanly ahead of PostgreSQL. |
-| **12** | [`phases/track-h-e2e-a11y-ops-spec.md`](phases/track-h-e2e-a11y-ops-spec.md) | Track H Playwright E2E, a11y/focus polish, zero-PII JSON `Logger`, `SIGTERM`/`/healthz` & Docker + Caddy Stage 1. |
-| **13** | [`phases/track-i-postgres-multiuser-saas-spec.md`](phases/track-i-postgres-multiuser-saas-spec.md) | Track I PostgreSQL (`hasql`), composite-FK tenant isolation, Google OIDC + Argon2id auth, quotas & Stage 3 SaaS Compose. |
+| **11 (Next Up)** | [`phases/hardening-wave-5-audit-41-48-spec.md`](phases/hardening-wave-5-audit-41-48-spec.md) | **Hardening Wave 5 (`AUDIT-41`–`AUDIT-48`)** — Post-Track-9 architectural hardening: `/forecast` rollover-policy parity, archive verifier closure, crash-proof `--mcp`/`/api/v1`, QuickCheck law closure, `App.LedgerService` unification, `CorruptDatabaseRow`, view poka-yoke, `ReadTx`/`WriteTx` lockdown, sealed IDs/`PayeeText`/`BoundedDay`, and stateful SQLite fuzzing. |
+| **12** | [`phases/storage-decoupling-level2-spec.md`](phases/storage-decoupling-level2-spec.md) | `Store.Ledger.LedgerStore` Handle pattern isolating SQLite cleanly ahead of PostgreSQL. |
+| **13** | [`phases/track-h-e2e-a11y-ops-spec.md`](phases/track-h-e2e-a11y-ops-spec.md) | Track H Playwright E2E, a11y/focus polish, zero-PII JSON `Logger`, `SIGTERM`/`/healthz` & Docker + Caddy Stage 1. |
+| **14** | [`phases/track-i-postgres-multiuser-saas-spec.md`](phases/track-i-postgres-multiuser-saas-spec.md) | Track I PostgreSQL (`hasql`), composite-FK tenant isolation, Google OIDC + Argon2id auth, quotas & Stage 3 SaaS Compose. |
 
 ### Completed Historical Specs (`docs/phases/`, Retained for Link Integrity)
 - [`phases/track-b-spec.md`](phases/track-b-spec.md) — Track B Security middleware, SQLite WAL concurrency, online backups & CI (`v0.1.0` ✅)
@@ -74,6 +74,7 @@ Bucktracker is built through a structured three-role collaboration loop:
 - [`phases/gdpr-portable-bundle-spec.md`](phases/gdpr-portable-bundle-spec.md) — Track 7 Lossless Portable Ledger Archive, Web Portability & GDPR Erasure (`T7-1` + `T7-2` `✅`)
 - [`phases/hardening-wave-4-audit-36-40-spec.md`](phases/hardening-wave-4-audit-36-40-spec.md) — Hardening Wave 4 (`AUDIT-36`–`AUDIT-40` `✅`)
 - [`phases/schema-squash-v1-spec.md`](phases/schema-squash-v1-spec.md) — Track 8 Canonical Squashed SQLite v1 Schema (`migrations/0001_initial.sql` `✅`)
+- [`phases/track-api-json-plugins-spec.md`](phases/track-api-json-plugins-spec.md) — Track 9 JSON Content-Negotiation, `/api/v1/*`, Signed Webhooks & `--mcp` (`API-1`..`API-4` `✅`)
 
 ---
 
@@ -91,6 +92,7 @@ Bucktracker is built through a structured three-role collaboration loop:
 - [`reviews/2026-12-09-whole-repo-architecture-and-algebra-audit.md`](reviews/2026-12-09-whole-repo-architecture-and-algebra-audit.md) — Whole-Repo Invariant, Algebra & Ecosystem Audit (`AUDIT-36`..`40`)
 - [`reviews/2026-12-09-track-7-step2-adversarial-review.md`](reviews/2026-12-09-track-7-step2-adversarial-review.md) — Track 7 Step `T7-2` adversarial review (`T72-01`..`02` ✅)
 - [`reviews/2026-12-11-track-8-schema-squash-adversarial-review.md`](reviews/2026-12-11-track-8-schema-squash-adversarial-review.md) — Track 8 schema squash adversarial review (`T8-01` ✅)
+- [`audits/post-track-9-architectural-review.md`](audits/post-track-9-architectural-review.md) — Post-Track-9 Principal-Level Architectural Hardening Review (`AUDIT-41`–`AUDIT-48`)
 
 ### Milestone Handoffs (`docs/handoffs/`, Template: [`TEMPLATE.md`](handoffs/TEMPLATE.md))
 - [`handoffs/2026-11-27-phase-02-track-a.md`](handoffs/2026-11-27-phase-02-track-a.md) — Track A exit gate
