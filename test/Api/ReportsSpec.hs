@@ -1,6 +1,6 @@
 module Api.ReportsSpec (spec) where
 
-import Api.Setup (bodyContains, bodyContainsCI, withTestApp)
+import Api.Setup (bodyContains, bodyContainsCI, getAcceptJson, withTestApp)
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
 import Network.Wai.Test (SResponse (simpleBody))
@@ -28,6 +28,12 @@ spec = withTestApp $ do
     it "is linked from the site nav" $ do
       response <- get "/accounts"
       liftIO (bodyContains "href=\"/reports\"" response `shouldBe` True)
+
+    it "with Accept: application/json returns JSON, never the csrf token (Track 9 Step API-1)" $ do
+      response <- getAcceptJson "/reports"
+      liftIO (bodyContains "\"csrf\"" response `shouldBe` False)
+      liftIO (bodyContains "<!doctype" response `shouldBe` False)
+      liftIO (bodyContains "\"netWorth\"" response `shouldBe` True)
 
   describe "net worth KPIs (On-Budget + Tracking math)" $
     it "sums on-budget cash and tracking assets into one net worth figure" $ do

@@ -22,7 +22,7 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text.Encoding as TextEncoding
 import Data.Time (Day)
-import Db.Account (insertAccount)
+import Db.Account (archiveAccount, insertAccount)
 import Db.ApiToken (revokeApiToken)
 import Db.Category (insertCategory, insertCategoryGroup)
 import Db.Handle (withDbConn)
@@ -127,6 +127,18 @@ spec = describe "Api.V1 (/api/v1/* plugin surface, Track 9 Step API-2)" $ do
         TransactionsPageDto {totalMatches = n} <- expectRight (eitherDecode (simpleBody listResp))
         n `shouldBe` 1
 
+    it "treats a blank/whitespace-only idempotencyKey as absent, never deduping two otherwise-identical posts against each other (Track 9 Step API-2)" $
+      withFixture $ \app accId _catId _readTok writeTok -> do
+        today <- localToday
+        resp1 <- postJson app "/api/v1/transactions" [bearer writeTok] (encode (inflowBody accId today "   "))
+        resp2 <- postJson app "/api/v1/transactions" [bearer writeTok] (encode (inflowBody accId today ""))
+        tx1 <- expectRight (eitherDecode (simpleBody resp1) :: Either String TransactionDto)
+        tx2 <- expectRight (eitherDecode (simpleBody resp2) :: Either String TransactionDto)
+        tx2.id `shouldNotBe` tx1.id
+        listResp <- get1 app "/api/v1/transactions" [bearer writeTok]
+        TransactionsPageDto {totalMatches = n} <- expectRight (eitherDecode (simpleBody listResp))
+        n `shouldBe` 2
+
     it "creates a spending transaction with its one line" $
       withFixture $ \app accId catId _readTok writeTok -> do
         today <- localToday
@@ -187,6 +199,24 @@ spec = describe "Api.V1 (/api/v1/* plugin surface, Track 9 Step API-2)" $ do
                 , bankRef = Just "REF-1"
                 }
         resp <- postJson app "/api/v1/import/sync" [bearer writeTok] (encode [unresolvable])
+        r <- expectRight (eitherDecode (simpleBody resp) :: Either String ImportSyncResponse)
+        r.imported `shouldBe` 0
+        r.unmatchedForReview `shouldBe` 1
+
+    it "counts a row naming an archived account's id toward unmatchedForReview, never posting into it (Track 9 Step API-2)" $
+      withFixtureAndArchivedAccount $ \app archivedAccId writeTok -> do
+        today <- localToday
+        let row =
+              ExternalBankTxDto
+                { iban = Nothing
+                , accountId = Just archivedAccId
+                , bookingDate = today
+                , amountCents = -1500
+                , payee = "Albert Heijn"
+                , remittance = Just "Weekly groceries"
+                , bankRef = Just "REF-1"
+                }
+        resp <- postJson app "/api/v1/import/sync" [bearer writeTok] (encode [row])
         r <- expectRight (eitherDecode (simpleBody resp) :: Either String ImportSyncResponse)
         r.imported `shouldBe` 0
         r.unmatchedForReview `shouldBe` 1
@@ -281,6 +311,18 @@ withFixtureAndRule action =
       (_readTok, _) <- createApiToken conn "Read Token" (Set.singleton ScopeReadLedger)
       (writeTok, _) <- createApiToken conn "Write Token" (Set.fromList [minBound .. maxBound])
       action app (idKeyInt64 acc.id) (idKeyInt64 cat.id) writeTok
+
+-- | Like 'withFixtureAndRule', but for the Track 9 Step API-2 "archived
+-- accounts don't count as a resolvable @importSyncHandler@ target"
+-- regression: one archived account, no categories\/rules needed.
+withFixtureAndArchivedAccount :: (Application -> Int64 -> Text -> IO ()) -> IO ()
+withFixtureAndArchivedAccount action =
+  withRawTestAppAndPool $ \(_csrf, app, pool) ->
+    withDbConn pool $ \conn -> do
+      acc <- expectRight =<< insertAccount conn "Old Checking" Checking ""
+      archiveAccount conn acc.id
+      (writeTok, _) <- createApiToken conn "Write Token" (Set.fromList [minBound .. maxBound])
+      action app (idKeyInt64 acc.id) writeTok
 
 -- * Request bodies
 

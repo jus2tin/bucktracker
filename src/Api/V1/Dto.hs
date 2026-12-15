@@ -45,6 +45,20 @@ module Api.V1.Dto
   , CashFlowMonthDto (..)
   , CategorySpendingDto (..)
   , ReportsSummaryDto (..)
+
+    -- * Pure Domain -> DTO conversions (Track 9 Step API-1: shared by
+    -- "Api.V1" and every content-negotiated @PageResponse a@ payload
+    -- under "Api.Budget"\/"Api.Transactions"\/"Api.Reports"\/"Api.Accounts",
+    -- so the @\/api\/v1\/*@ JSON shape and a page's own JSON shape for
+    -- the exact same data can never drift apart.
+  , toAccountDto
+  , toTransactionDto
+  , toCategoryBudgetDto
+  , toGoalDto
+  , toMonthlyBudgetDto
+  , toNetWorthPointDto
+  , toCashFlowMonthDto
+  , toCategorySpendingDto
   ) where
 
 import Autodocodec
@@ -57,8 +71,28 @@ import Autodocodec
   )
 import Data.Aeson (FromJSON, ToJSON)
 import Data.Int (Int64)
+import qualified Data.List.NonEmpty as NonEmpty
+import qualified Data.Map.Strict as Map
+import Data.Maybe (mapMaybe)
 import Data.Text (Text)
 import Data.Time (Day, UTCTime)
+
+import Domain.Account (AccountStripItem (..), isArchived)
+import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available)
+import Domain.Category (Category)
+import Domain.Goal (CategoryGoal, goalKind, goalKindToText, goalTarget, goalTargetMonth, goalUnderfunded)
+import Domain.Id (CategoryId, IdKey (idKeyInt64), IdMap, lookupId)
+import Domain.Percentage (basisPointsValue)
+import Domain.Report (CashFlowMonth (..), CategorySpending (..), NetWorthPoint (..))
+import Domain.Transaction (Categorization (Categorized, Inflow, TransferLeg), Transaction, TransactionLine (..), transactionAmount)
+import Domain.Types
+  ( YearMonth
+  , accountTypeToText
+  , centsValue
+  , positiveCentsToCents
+  , transactionStatusToText
+  , yearMonthToText
+  )
 
 -- * Accounts (@GET \/api\/v1\/accounts@)
 
@@ -409,3 +443,106 @@ instance HasCodec ReportsSummaryDto where
         <$> requiredField' "netWorth" .= (.netWorth)
         <*> requiredField' "cashFlow" .= (.cashFlow)
         <*> requiredField' "spendingByCategory" .= (.spendingByCategory)
+
+-- * Pure Domain -> DTO conversions
+
+-- | Reuses the exact same 'Domain.Account.buildAccountsStrip' fold the
+-- accounts-strip UI and @GET \/api\/v1\/accounts@ both already read
+-- off of, so an archived account sitting at a zero balance is omitted
+-- the same way everywhere this is called from.
+toAccountDto :: AccountStripItem -> AccountDto
+toAccountDto item =
+  AccountDto
+    { id = idKeyInt64 item.account.id
+    , name = item.account.name
+    , accountType = accountTypeToText item.account.accountType
+    , balanceCents = centsValue item.balance
+    , clearedCents = centsValue item.clearedBalance
+    , unclearedCount = fromIntegral item.unclearedCount
+    , lastReconciledAt = item.account.lastReconciledAt
+    , archived = isArchived item.account
+    }
+
+toTransactionDto :: Transaction -> TransactionDto
+toTransactionDto tx =
+  TransactionDto
+    { id = idKeyInt64 tx.id
+    , accountId = idKeyInt64 tx.accountId
+    , date = tx.date
+    , payee = tx.payee
+    , status = transactionStatusToText tx.status
+    , kind = kindText
+    , amountCents = centsValue (transactionAmount tx)
+    , lines = linesDto
+    , transferAccountId = transferAcc
+    }
+  where
+    (kindText, linesDto, transferAcc) = case tx.categorization of
+      Categorized ls -> ("spending", [TransactionLineDto (idKeyInt64 l.categoryId) (centsValue l.amount) | l <- NonEmpty.toList ls], Nothing)
+      Inflow _ -> ("inflow", [], Nothing)
+      TransferLeg _ otherAcc _ -> ("transfer", [], Just (idKeyInt64 otherAcc))
+
+-- | 'Nothing' for a 'CategoryMonth' whose own category id no longer
+-- resolves in @catIndex@ (a category deleted from under historical
+-- activity) — the same silent-drop 'Data.Maybe.mapMaybe' 'toMonthlyBudgetDto'
+-- applies, rather than a lookup crash.
+toCategoryBudgetDto :: YearMonth -> Map.Map CategoryId CategoryGoal -> IdMap CategoryId Category -> CategoryMonth -> Maybe CategoryBudgetDto
+toCategoryBudgetDto ym goals catIndex cm = do
+  cat <- lookupId cm.categoryId catIndex
+  pure
+    CategoryBudgetDto
+      { categoryId = idKeyInt64 cm.categoryId
+      , categoryName = cat.name
+      , groupId = idKeyInt64 cat.groupId
+      , carriedInCents = centsValue cm.carriedIn
+      , assignedCents = centsValue cm.assigned
+      , activityCents = centsValue cm.activity
+      , availableCents = centsValue (available cm)
+      , goal = toGoalDto ym goals cm
+      }
+
+toGoalDto :: YearMonth -> Map.Map CategoryId CategoryGoal -> CategoryMonth -> Maybe GoalDto
+toGoalDto ym goals cm = do
+  goal <- Map.lookup cm.categoryId goals
+  pure
+    GoalDto
+      { kind = goalKindToText (goalKind goal)
+      , targetCents = centsValue (positiveCentsToCents (goalTarget goal))
+      , targetMonth = yearMonthToText <$> goalTargetMonth goal
+      , underfundedCents = centsValue (goalUnderfunded ym cm goal)
+      }
+
+toMonthlyBudgetDto :: YearMonth -> Map.Map CategoryId CategoryGoal -> IdMap CategoryId Category -> MonthlyBudget -> MonthlyBudgetDto
+toMonthlyBudgetDto ym goals catIndex mb =
+  MonthlyBudgetDto
+    { month = yearMonthToText ym
+    , readyToAssignCents = centsValue mb.readyToAssign
+    , categories = mapMaybe (toCategoryBudgetDto ym goals catIndex) mb.categoryMonths
+    }
+
+toNetWorthPointDto :: NetWorthPoint -> NetWorthPointDto
+toNetWorthPointDto p =
+  NetWorthPointDto
+    { month = yearMonthToText p.month
+    , netWorthCents = centsValue p.netWorth
+    , totalAssetsCents = centsValue p.totalAssets
+    , totalDebtsCents = centsValue p.totalDebts
+    }
+
+toCashFlowMonthDto :: CashFlowMonth -> CashFlowMonthDto
+toCashFlowMonthDto m =
+  CashFlowMonthDto
+    { month = yearMonthToText m.month
+    , inflowsCents = centsValue m.inflows
+    , netCategorizedCents = centsValue m.netCategorized
+    , netCashFlowCents = centsValue m.netCashFlow
+    , savingsRateBp = basisPointsValue <$> m.savingsRateBp
+    }
+
+toCategorySpendingDto :: CategorySpending -> CategorySpendingDto
+toCategorySpendingDto c =
+  CategorySpendingDto
+    { categoryId = idKeyInt64 c.categoryId
+    , netSpentCents = centsValue c.netSpent
+    , shareBp = basisPointsValue c.shareBp
+    }

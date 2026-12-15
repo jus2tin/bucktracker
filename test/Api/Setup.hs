@@ -36,6 +36,8 @@ module Api.Setup
   , withRawTestApp
   , withRawTestAppAndPool
   , postHtmlFormHx
+  , getAcceptJson
+  , postHtmlFormAcceptJson
   , bodyContains
   , bodyContainsCI
   , localToday
@@ -62,7 +64,7 @@ import Db.Backup (mkSerializedBackupAction)
 import Db.Handle (DbPool, wrapDbPool)
 import Db.Pool (closePool, createPool)
 import Domain.Types (YearMonth, dayToYearMonth)
-import Network.HTTP.Types (hContentType, hCookie, methodPost)
+import Network.HTTP.Types (hAccept, hContentType, hCookie, methodGet, methodPost)
 import Network.HTTP.Types.URI (renderSimpleQuery)
 import Network.Wai (Application, Middleware, requestHeaderHost, requestHeaders)
 import Network.Wai.Test (SResponse (simpleBody))
@@ -152,6 +154,24 @@ defaultLocalBrowserHeaders csrf app req = app (addDefaults req)
 postHtmlFormHx :: BS8.ByteString -> [(String, String)] -> WaiSession st SResponse
 postHtmlFormHx path formParams =
   request methodPost path [(hContentType, "application/x-www-form-urlencoded"), ("HX-Request", "true")] body
+  where
+    body = LBS.fromStrict (renderSimpleQuery False (map (bimap BS8.pack BS8.pack) formParams))
+
+-- | A plain @GET@ with @Accept: application/json@ (Track 9 Step
+-- API-1) — exercises 'Servant.servedMimeRenders''s own content
+-- negotiation on a @PageResponse a@ route the exact same way a plugin
+-- client would, as opposed to every other GET helper here (a bare
+-- browser tab, implicitly negotiating HTML).
+getAcceptJson :: BS8.ByteString -> WaiSession st SResponse
+getAcceptJson path = request methodGet path [(hAccept, "application/json")] ""
+
+-- | Like 'postHtmlFormHx', but negotiating JSON instead of HTML (Track
+-- 9 Step API-1) — asserts a mutating @UVerb@ route's @200@\/@422@
+-- 'Api.Response.PageResponse' still serializes correctly when a
+-- plugin, not a browser, is the one submitting the form.
+postHtmlFormAcceptJson :: BS8.ByteString -> [(String, String)] -> WaiSession st SResponse
+postHtmlFormAcceptJson path formParams =
+  request methodPost path [(hContentType, "application/x-www-form-urlencoded"), (hAccept, "application/json")] body
   where
     body = LBS.fromStrict (renderSimpleQuery False (map (bimap BS8.pack BS8.pack) formParams))
 

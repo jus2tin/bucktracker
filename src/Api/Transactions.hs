@@ -34,6 +34,7 @@ module Api.Transactions
 
 import Control.Monad (join, void)
 import Control.Monad.IO.Class (MonadIO)
+import Data.Aeson (object, toJSON, (.=))
 import qualified Data.ByteString as BS
 import Data.List.NonEmpty (NonEmpty ((:|)), toList)
 import Domain.Id (IdMap, fromListId, lookupId)
@@ -55,6 +56,17 @@ import Api.Error (appErrorText)
 import Api.Form (ensure, hoistEither, hoistMaybe, parsePositiveAccountId, parsePositiveCategoryId)
 import Api.Middleware (CsrfToken)
 import Api.Monad (ActionM, AppError (..), AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
+import Api.Response
+  ( FlashBanner (FlashError, FlashSuccess)
+  , PageOutcome
+  , PageResponse (..)
+  , RenderHtmlPage (..)
+  , RenderMode (FullPage, HxFragment, HxQuickAdd)
+  , flashErrorText
+  , flashOkText
+  , respondOutcome
+  )
+import Api.V1.Dto (TransactionsPageDto (..), toTransactionDto)
 import Domain.Money (parseNonZeroSignedEuros, parsePositiveEuros, parseSignedEuros)
 import qualified Db.Account as Db
 import qualified Db.Budget as Db
@@ -62,10 +74,9 @@ import qualified Db.Category as Db
 import qualified Db.Transaction as Db
 import Api.Nudge (overspendingBannerFor)
 import Api.Transactions.Form (NewInflowForm (..), NewSpendingForm (..), NewTransferForm (..))
-import Api.View.Common (accountsStripAside, pageOrFragmentWithStrip)
 import Api.View.Nudge (paydayCtaIfPositive)
 import Api.View.Transactions (TransactionsPageView (..), quickAddPanel, transactionsContent, triageBar)
-import Domain.Account (buildAccountsStrip)
+import Domain.Account (Account, buildAccountsStrip)
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (..))
@@ -75,7 +86,8 @@ import Domain.Transaction
   , TransactionLine (..)
   )
 import Domain.Transaction.Filter
-  ( StatusFilter (AnyStatus)
+  ( FilteredPage (..)
+  , StatusFilter (AnyStatus)
   , TransactionFilter (..)
   , defaultTransactionFilter
   , hasCrossMonthFacet
@@ -117,20 +129,141 @@ data TransactionsRoutes mode = TransactionsRoutes
           :> QueryParam "min" Text
           :> QueryParam "max" Text
           :> QueryParam "page" Text
-          :> Get '[HTML] (Html ())
+          :> Get '[HTML, JSON] (PageResponse TransactionsPagePayload)
   , quickAdd :: mode :- "quick-add" :> Get '[HTML] (Html ())
-  , createInflow :: mode :- Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "inflow" :> ReqBody '[FormUrlEncoded] NewInflowForm :> Post '[HTML] (Html ())
-  , createSpending :: mode :- Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "spending" :> ReqBody '[FormUrlEncoded] NewSpendingForm :> Post '[HTML] (Html ())
-  , createTransfer :: mode :- Header "HX-Request" Text :> Header "HX-Current-URL" Text :> "transfer" :> ReqBody '[FormUrlEncoded] NewTransferForm :> Post '[HTML] (Html ())
-  , toggleCleared :: mode :- Header "HX-Request" Text :> Header "HX-Current-URL" Text :> Capture "id" TransactionId :> "clear" :> Post '[HTML] (Html ())
-  , deleteTransaction :: mode :- Header "HX-Request" Text :> Header "HX-Current-URL" Text :> Capture "id" TransactionId :> "delete" :> Post '[HTML] (Html ())
-  , editInflow :: mode :- Header "HX-Request" Text :> Header "HX-Current-URL" Text :> Capture "id" TransactionId :> "edit-inflow" :> ReqBody '[FormUrlEncoded] NewInflowForm :> Post '[HTML] (Html ())
-  , editSpending :: mode :- Header "HX-Request" Text :> Header "HX-Current-URL" Text :> Capture "id" TransactionId :> "edit-spending" :> ReqBody '[FormUrlEncoded] NewSpendingForm :> Post '[HTML] (Html ())
-  , editTransfer :: mode :- Header "HX-Request" Text :> Header "HX-Current-URL" Text :> Capture "id" TransactionId :> "edit-transfer" :> ReqBody '[FormUrlEncoded] NewTransferForm :> Post '[HTML] (Html ())
+  , createInflow
+      :: mode
+        :- Header "HX-Request" Text
+          :> Header "HX-Current-URL" Text
+          :> "inflow"
+          :> ReqBody '[FormUrlEncoded] NewInflowForm
+          :> UVerb 'POST '[HTML, JSON] '[WithStatus 200 (PageResponse TransactionsPagePayload), WithStatus 422 (PageResponse TransactionsPagePayload)]
+  , createSpending
+      :: mode
+        :- Header "HX-Request" Text
+          :> Header "HX-Current-URL" Text
+          :> "spending"
+          :> ReqBody '[FormUrlEncoded] NewSpendingForm
+          :> UVerb 'POST '[HTML, JSON] '[WithStatus 200 (PageResponse TransactionsPagePayload), WithStatus 422 (PageResponse TransactionsPagePayload)]
+  , createTransfer
+      :: mode
+        :- Header "HX-Request" Text
+          :> Header "HX-Current-URL" Text
+          :> "transfer"
+          :> ReqBody '[FormUrlEncoded] NewTransferForm
+          :> UVerb 'POST '[HTML, JSON] '[WithStatus 200 (PageResponse TransactionsPagePayload), WithStatus 422 (PageResponse TransactionsPagePayload)]
+  , toggleCleared
+      :: mode
+        :- Header "HX-Request" Text
+          :> Header "HX-Current-URL" Text
+          :> Capture "id" TransactionId
+          :> "clear"
+          :> UVerb 'POST '[HTML, JSON] '[WithStatus 200 (PageResponse TransactionsPagePayload), WithStatus 422 (PageResponse TransactionsPagePayload)]
+  , deleteTransaction
+      :: mode
+        :- Header "HX-Request" Text
+          :> Header "HX-Current-URL" Text
+          :> Capture "id" TransactionId
+          :> "delete"
+          :> UVerb 'POST '[HTML, JSON] '[WithStatus 200 (PageResponse TransactionsPagePayload), WithStatus 422 (PageResponse TransactionsPagePayload)]
+  , editInflow
+      :: mode
+        :- Header "HX-Request" Text
+          :> Header "HX-Current-URL" Text
+          :> Capture "id" TransactionId
+          :> "edit-inflow"
+          :> ReqBody '[FormUrlEncoded] NewInflowForm
+          :> UVerb 'POST '[HTML, JSON] '[WithStatus 200 (PageResponse TransactionsPagePayload), WithStatus 422 (PageResponse TransactionsPagePayload)]
+  , editSpending
+      :: mode
+        :- Header "HX-Request" Text
+          :> Header "HX-Current-URL" Text
+          :> Capture "id" TransactionId
+          :> "edit-spending"
+          :> ReqBody '[FormUrlEncoded] NewSpendingForm
+          :> UVerb 'POST '[HTML, JSON] '[WithStatus 200 (PageResponse TransactionsPagePayload), WithStatus 422 (PageResponse TransactionsPagePayload)]
+  , editTransfer
+      :: mode
+        :- Header "HX-Request" Text
+          :> Header "HX-Current-URL" Text
+          :> Capture "id" TransactionId
+          :> "edit-transfer"
+          :> ReqBody '[FormUrlEncoded] NewTransferForm
+          :> UVerb 'POST '[HTML, JSON] '[WithStatus 200 (PageResponse TransactionsPagePayload), WithStatus 422 (PageResponse TransactionsPagePayload)]
   }
   deriving stock (Generic)
 
 type TransactionsApi = "transactions" :> NamedRoutes TransactionsRoutes
+
+-- | @GET \/transactions@'s own content-negotiated payload (Track 9 Step
+-- API-1) — a sum type rather than one record, because the one quick-add
+-- dialog path ('Api.Transactions.renderQuickAddPanelWithCta') renders
+-- completely different Lucid content ('Api.View.Transactions.quickAddPanel',
+-- never 'Api.View.Transactions.transactionsContent') off a different,
+-- smaller data load (no filter\/pagination context at all) than every
+-- other route on this page — seeing which constructor a given
+-- 'PageResponse'\'s own payload carries, not only its 'Api.Response.RenderMode',
+-- is what 'RenderHtmlPage'\'s instance below branches on.
+data TransactionsPagePayload
+  = RegisterView RegisterPayload
+  | QuickAddView QuickAddPayload
+
+-- | The ordinary register — every route except the quick-add dialog
+-- path.
+data RegisterPayload = RegisterPayload
+  { cta :: Html ()
+  , today :: Day
+  , ym :: YearMonth
+  , filters :: TransactionFilter
+  , accounts :: [Account]
+  , categories :: [Category]
+  , allTxsInMonth :: [Transaction]
+  , resultPage :: FilteredPage Transaction
+  }
+
+-- | The global @+Transaction@ quick-add dialog's own panel.
+data QuickAddPayload = QuickAddPayload
+  { cta :: Html ()
+  , today :: Day
+  , accounts :: [Account]
+  , categories :: [Category]
+  }
+
+instance RenderHtmlPage TransactionsPagePayload where
+  pageTitle _ = "Transactions"
+
+  renderMainHtml _ csrf flash (RegisterView dto) =
+    transactionsContent
+      TransactionsPageView
+        { csrf
+        , err = flashErrorText flash
+        , cta = dto.cta
+        , today = dto.today
+        , ym = dto.ym
+        , filters = dto.filters
+        , accounts = dto.accounts
+        , categories = dto.categories
+        , allTxsInMonth = dto.allTxsInMonth
+        , resultPage = dto.resultPage
+        }
+  renderMainHtml _ csrf flash (QuickAddView dto) =
+    quickAddPanel csrf (flashErrorText flash) (flashOkText flash) dto.cta dto.today dto.accounts dto.categories
+
+  -- | A JSON caller never sets the quick-add dialog's own
+  -- @quickAddSource@ form field (that's an HTML-form-only concept), so
+  -- 'QuickAddView' is never actually reachable with @Accept:
+  -- application/json@ in practice — this exists purely so the type
+  -- checker accepts one shared 'TransactionsPagePayload' across every
+  -- route on this page.
+  pageJson (RegisterView dto) =
+    toJSON
+      TransactionsPageDto
+        { items = map toTransactionDto dto.resultPage.items
+        , totalMatches = fromIntegral dto.resultPage.totalMatches
+        , page = fromIntegral dto.resultPage.currentPage
+        , totalPages = fromIntegral dto.resultPage.totalPages
+        }
+  pageJson (QuickAddView _) = object ["ok" .= True]
 
 -- | See 'Api.Budget.budgetServer''s own Haddock: a plain record value,
 -- no 'Servant.API.Generic.toServant' needed.
@@ -166,7 +299,7 @@ listTransactionsHandler
   -> Maybe Text
   -> Maybe Text
   -> Maybe Text
-  -> AppM (Html ())
+  -> AppM (PageResponse TransactionsPagePayload)
 listTransactionsHandler monthParam accountParam categoryParam statusParam qParam fromParam toParam minParam maxParam pageParam = do
   ym <- resolveViewedMonth monthParam
   let filters =
@@ -294,9 +427,9 @@ resolveMonthScope monthParam ym flt
 -- actually showing (see 'viewedContextFromCurrentUrl'), so re-rendering
 -- after the mutation lands back on that same view instead of always
 -- snapping to today's unfiltered month.
-renderOutcome :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either AppError () -> ConnM (Html ())
-renderOutcome hx viewedCtx qas (Left err) = withError hx viewedCtx qas (appErrorText err)
-renderOutcome hx viewedCtx qas (Right ()) = renderDefault hx viewedCtx qas
+renderOutcome :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either AppError () -> ConnM (PageOutcome TransactionsPagePayload)
+renderOutcome hx viewedCtx qas (Left err) = respondOutcome . Left =<< withError hx viewedCtx qas (appErrorText err)
+renderOutcome hx viewedCtx qas (Right ()) = respondOutcome . Right =<< renderDefault hx viewedCtx qas
 
 -- | Like 'renderOutcome', but overriding 'Domain.Error.CannotModifyReconciledTransaction'\'s
 -- wording with @verb@ (AUDIT-40, preserving the exact per-call-site
@@ -304,9 +437,9 @@ renderOutcome hx viewedCtx qas (Right ()) = renderDefault hx viewedCtx qas
 -- carry) — see 'reconciledErrorText'. Shared by every edit\/delete
 -- handler below, each of which always passes @qas = Nothing@ (none of
 -- them are reachable from the quick-add dialog).
-renderReconciledOutcome :: Text -> Maybe Text -> (YearMonth, TransactionFilter) -> Either AppError () -> ConnM (Html ())
-renderReconciledOutcome verb hx viewedCtx (Left err) = withError hx viewedCtx Nothing (reconciledErrorText verb err)
-renderReconciledOutcome _ hx viewedCtx (Right ()) = renderDefault hx viewedCtx Nothing
+renderReconciledOutcome :: Text -> Maybe Text -> (YearMonth, TransactionFilter) -> Either AppError () -> ConnM (PageOutcome TransactionsPagePayload)
+renderReconciledOutcome verb hx viewedCtx (Left err) = respondOutcome . Left =<< withError hx viewedCtx Nothing (reconciledErrorText verb err)
+renderReconciledOutcome _ hx viewedCtx (Right ()) = respondOutcome . Right =<< renderDefault hx viewedCtx Nothing
 
 -- | Resolves the full search\/filter\/pagination context
 -- ('Domain.Transaction.Filter.TransactionFilter', Track G Step G-1) a
@@ -390,7 +523,7 @@ validateInflowForm form = do
 -- when this inflow's own month now has a positive Ready to Assign, so
 -- 'renderInflowOutcome' carries the inflow's 'Day' through on success
 -- instead of discarding it like 'renderOutcome' does.
-createInflowHandler :: Maybe Text -> Maybe Text -> NewInflowForm -> AppM (Html ())
+createInflowHandler :: Maybe Text -> Maybe Text -> NewInflowForm -> AppM (PageOutcome TransactionsPagePayload)
 createInflowHandler hx currentUrl form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderInflowOutcome hx viewedCtx form.quickAddSource) $ do
@@ -398,7 +531,7 @@ createInflowHandler hx currentUrl form = do
     _ <- dbE (\conn -> Db.insertInflow conn aid day payee defaultStatus amt Nothing)
     pure day
 
-editInflowHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewInflowForm -> AppM (Html ())
+editInflowHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewInflowForm -> AppM (PageOutcome TransactionsPagePayload)
 editInflowHandler hx currentUrl txId' form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderReconciledOutcome "edit" hx viewedCtx) $ do
@@ -425,7 +558,7 @@ validateSpendingForm form = do
   payee <- either (const (throwError (ErrForm "Invalid payee."))) pure (validatePayee form.payee)
   pure (aid, day, payee, lines')
 
-createSpendingHandler :: Maybe Text -> Maybe Text -> NewSpendingForm -> AppM (Html ())
+createSpendingHandler :: Maybe Text -> Maybe Text -> NewSpendingForm -> AppM (PageOutcome TransactionsPagePayload)
 createSpendingHandler hx currentUrl form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderSpendingOutcome hx viewedCtx form.quickAddSource) $ do
@@ -433,7 +566,7 @@ createSpendingHandler hx currentUrl form = do
     _ <- dbE (\conn -> Db.insertSpending conn aid day payee defaultStatus lines' Nothing)
     pure (day, fmap (.categoryId) lines')
 
-editSpendingHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewSpendingForm -> AppM (Html ())
+editSpendingHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewSpendingForm -> AppM (PageOutcome TransactionsPagePayload)
 editSpendingHandler hx currentUrl txId' form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderReconciledSpendingOutcome hx viewedCtx) $ do
@@ -451,14 +584,14 @@ validateTransferForm form = do
   amt <- hoistMaybe (ErrForm "Invalid amount.") (parsePositiveEuros form.amount)
   pure (fromAid, toAid, day, amt)
 
-createTransferHandler :: Maybe Text -> Maybe Text -> NewTransferForm -> AppM (Html ())
+createTransferHandler :: Maybe Text -> Maybe Text -> NewTransferForm -> AppM (PageOutcome TransactionsPagePayload)
 createTransferHandler hx currentUrl form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderOutcome hx viewedCtx form.quickAddSource) $ do
     (fromAid, toAid, day, amt) <- validateTransferForm form
     void (dbE (\conn -> Db.insertTransfer conn (fromAid, toAid) day defaultStatus amt))
 
-editTransferHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewTransferForm -> AppM (Html ())
+editTransferHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewTransferForm -> AppM (PageOutcome TransactionsPagePayload)
 editTransferHandler hx currentUrl txId' form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderReconciledOutcome "edit" hx viewedCtx) $ do
@@ -468,7 +601,7 @@ editTransferHandler hx currentUrl txId' form = do
 -- | Toggles Uncleared <-> Cleared (the first step of reconciling; the
 -- account-wide second step lives on Api.Accounts). A no-op on an
 -- unknown id or an already-Reconciled transaction.
-toggleClearedHandler :: Maybe Text -> Maybe Text -> TransactionId -> AppM (Html ())
+toggleClearedHandler :: Maybe Text -> Maybe Text -> TransactionId -> AppM (PageOutcome TransactionsPagePayload)
 toggleClearedHandler hx currentUrl txId' = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderOutcome hx viewedCtx Nothing) $ db (`Db.setTransactionCleared` txId')
@@ -476,7 +609,7 @@ toggleClearedHandler hx currentUrl txId' = do
 -- | Deletes a transaction (both legs, for a transfer). Blocked
 -- server-side on an already-'Reconciled' transaction; the page itself
 -- never renders a Delete button for one, so this is defense in depth.
-deleteTransactionHandler :: Maybe Text -> Maybe Text -> TransactionId -> AppM (Html ())
+deleteTransactionHandler :: Maybe Text -> Maybe Text -> TransactionId -> AppM (PageOutcome TransactionsPagePayload)
 deleteTransactionHandler hx currentUrl txId' = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderReconciledOutcome "delete" hx viewedCtx) $
@@ -489,12 +622,12 @@ defaultStatus = Uncleared
 -- submission (@qas = Just "quick-add"@) re-renders just
 -- @#quick-add-panel@; everything else re-renders @viewedCtx@'s own
 -- search\/filter context (see 'renderOutcome'), via 'renderFragment'.
-withError :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Text -> ConnM (Html ())
+withError :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Text -> ConnM (PageResponse TransactionsPagePayload)
 withError _ _ (Just "quick-add") msg = renderQuickAddPanel (Just msg) Nothing
-withError hx (ym, filters) _ msg = renderFragment hx ym filters (Just msg)
+withError hx (ym, filters) _ msg = renderFragment hx ym filters (Just (FlashError msg))
 
 -- | Every mutating handler's success path — see 'withError'.
-renderDefault :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> ConnM (Html ())
+renderDefault :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> ConnM (PageResponse TransactionsPagePayload)
 renderDefault _ _ (Just "quick-add") = renderQuickAddPanel Nothing (Just "Transaction added.")
 renderDefault hx (ym, filters) _ = renderFragment hx ym filters Nothing
 
@@ -508,10 +641,10 @@ renderDefault hx (ym, filters) _ = renderFragment hx ym filters Nothing
 -- search\/filter context (see 'renderOutcome'\/'viewedContextFromCurrentUrl'),
 -- with the CTA folded in alongside it; the quick-add panel path has no
 -- filter context of its own to preserve.
-renderInflowOutcome :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either AppError Day -> ConnM (Html ())
-renderInflowOutcome hx viewedCtx qas (Left err) = withError hx viewedCtx qas (appErrorText err)
+renderInflowOutcome :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either AppError Day -> ConnM (PageOutcome TransactionsPagePayload)
+renderInflowOutcome hx viewedCtx qas (Left err) = respondOutcome . Left =<< withError hx viewedCtx qas (appErrorText err)
 renderInflowOutcome hx (ym, filters) qas (Right day) =
-  case qas of
+  respondOutcome . Right =<< case qas of
     Just "quick-add" -> do
       cta <- paydayCtaFor day
       renderQuickAddPanelWithCta Nothing (Just "Transaction added.") cta
@@ -538,10 +671,10 @@ paydayCtaFor day = do
 -- 'overspendingNudgeFor' can check *those* categories specifically
 -- (not every category in the budget) for a now-negative balance.
 renderSpendingOutcome
-  :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either AppError (Day, NonEmpty CategoryId) -> ConnM (Html ())
-renderSpendingOutcome hx viewedCtx qas (Left err) = withError hx viewedCtx qas (appErrorText err)
+  :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either AppError (Day, NonEmpty CategoryId) -> ConnM (PageOutcome TransactionsPagePayload)
+renderSpendingOutcome hx viewedCtx qas (Left err) = respondOutcome . Left =<< withError hx viewedCtx qas (appErrorText err)
 renderSpendingOutcome hx (ym, filters) qas (Right (day, touchedCids)) =
-  case qas of
+  respondOutcome . Right =<< case qas of
     Just "quick-add" -> do
       nudge <- overspendingNudgeFor day touchedCids
       renderQuickAddPanelWithCta Nothing (Just "Transaction added.") nudge
@@ -559,10 +692,11 @@ renderSpendingOutcome hx (ym, filters) qas (Right (day, touchedCids)) =
 -- never passes a quick-add @qas@, so unlike 'renderSpendingOutcome' there
 -- is nothing here to dispatch on.
 renderReconciledSpendingOutcome
-  :: Maybe Text -> (YearMonth, TransactionFilter) -> Either AppError (Day, NonEmpty CategoryId) -> ConnM (Html ())
-renderReconciledSpendingOutcome hx viewedCtx (Left err) = withError hx viewedCtx Nothing (reconciledErrorText "edit" err)
+  :: Maybe Text -> (YearMonth, TransactionFilter) -> Either AppError (Day, NonEmpty CategoryId) -> ConnM (PageOutcome TransactionsPagePayload)
+renderReconciledSpendingOutcome hx viewedCtx (Left err) =
+  respondOutcome . Left =<< withError hx viewedCtx Nothing (reconciledErrorText "edit" err)
 renderReconciledSpendingOutcome hx (ym, filters) (Right (day, touchedCids)) =
-  renderFragmentWithCta hx ym filters Nothing (SpendingNudgeFor day touchedCids)
+  respondOutcome . Right =<< renderFragmentWithCta hx ym filters Nothing (SpendingNudgeFor day touchedCids)
 
 -- | The Contextual Overspending Nudge (Track UX Step UX-4): for each of
 -- @touchedCids@ that's still active and now has a negative
@@ -596,8 +730,8 @@ overspendingNudgeFor day touchedCids = do
 -- (Track G Step G-1) derives the rendered page purely, in memory,
 -- rather than re-querying the database for either a narrower month or
 -- a global search.
-renderFragment :: Maybe Text -> YearMonth -> TransactionFilter -> Maybe Text -> ConnM (Html ())
-renderFragment hx ym filters err = renderFragmentWithCta hx ym filters err NoOutcomeCta
+renderFragment :: Maybe Text -> YearMonth -> TransactionFilter -> Maybe FlashBanner -> ConnM (PageResponse TransactionsPagePayload)
+renderFragment hx ym filters flash = renderFragmentWithCta hx ym filters flash NoOutcomeCta
 
 -- | What extra CTA\/nudge banner (if any) 'renderFragmentWithCta'
 -- renders alongside the triage bar — a plain sum type, rather than a
@@ -637,8 +771,8 @@ data OutcomeCta
 -- needs (AUDIT-02.4) tracks that same scope: @transactionsInMonth@ when
 -- scoped to one month, the *whole* @allTxs@ when searching globally —
 -- see 'Api.View.Transactions.TransactionsPageView''s own Haddock.
-renderFragmentWithCta :: Maybe Text -> YearMonth -> TransactionFilter -> Maybe Text -> OutcomeCta -> ConnM (Html ())
-renderFragmentWithCta hx ym filters err outcomeCta = do
+renderFragmentWithCta :: Maybe Text -> YearMonth -> TransactionFilter -> Maybe FlashBanner -> OutcomeCta -> ConnM (PageResponse TransactionsPagePayload)
+renderFragmentWithCta hx ym filters flash outcomeCta = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
   today <- localToday
@@ -665,19 +799,21 @@ renderFragmentWithCta hx ym filters err outcomeCta = do
           ]
       triage = triageBar unclearedCount overspentCount viewedBudget.readyToAssign ym
       cta = outcomeCtaHtml csrf categories budgets outcomeCta
+      mode
+        | hx == Just "true" = HxFragment
+        | otherwise = FullPage
   pure
-    ( pageOrFragmentWithStrip
-        manifest
-        csrf
-        settings
-        hx
-        "Transactions"
-        stripItems
-        ( transactionsContent
-            TransactionsPageView
-              { csrf
-              , err
-              , cta = triage <> cta
+    PageResponse
+      { csrf
+      , renderMode = mode
+      , strip = stripItems
+      , flash
+      , settings
+      , manifest
+      , payload =
+          RegisterView
+            RegisterPayload
+              { cta = triage <> cta
               , today
               , ym
               , filters
@@ -686,8 +822,7 @@ renderFragmentWithCta hx ym filters err outcomeCta = do
               , allTxsInMonth = siblingCtx
               , resultPage
               }
-        )
-    )
+      }
 
 -- | Renders 'OutcomeCta' purely from the one @[MonthlyBudget]@
 -- 'renderFragmentWithCta' already loaded — see its own Haddock.
@@ -713,20 +848,34 @@ txsInYearMonth ym = filter ((== ym) . dayToYearMonth . (.date))
 -- @showModal()@), so there's no non-JS path to it that would need one.
 -- Always carries a fresh out-of-band @#accounts-strip@ update
 -- alongside it, same reasoning as 'renderFragment'.
-renderQuickAddPanel :: Maybe Text -> Maybe Text -> ConnM (Html ())
+renderQuickAddPanel :: Maybe Text -> Maybe Text -> ConnM (PageResponse TransactionsPagePayload)
 renderQuickAddPanel err successMsg = renderQuickAddPanelWithCta err successMsg mempty
 
 -- | Like 'renderQuickAddPanel', with an extra slot for 'paydayCtaFor''s
 -- CTA banner, rendered inside @#quick-add-panel@ itself — see
 -- 'renderFragmentWithCta'.
-renderQuickAddPanelWithCta :: Maybe Text -> Maybe Text -> Html () -> ConnM (Html ())
+renderQuickAddPanelWithCta :: Maybe Text -> Maybe Text -> Html () -> ConnM (PageResponse TransactionsPagePayload)
 renderQuickAddPanelWithCta err successMsg cta = do
   csrf <- askCsrfToken
+  manifest <- askAssetManifest
   today <- localToday
-  (_, accounts, txs) <- db Db.loadAccountsSnapshot
+  (settings, accounts, txs) <- db Db.loadAccountsSnapshot
   categories <- db Db.listCategories
   let stripItems = buildAccountsStrip accounts txs
-  pure (quickAddPanel csrf err successMsg cta today accounts categories <> accountsStripAside True csrf stripItems)
+      flash = case (err, successMsg) of
+        (Just e, _) -> Just (FlashError e)
+        (_, Just s) -> Just (FlashSuccess s)
+        _ -> Nothing
+  pure
+    PageResponse
+      { csrf
+      , renderMode = HxQuickAdd
+      , strip = stripItems
+      , flash
+      , settings
+      , manifest
+      , payload = QuickAddView QuickAddPayload {cta, today, accounts, categories}
+      }
 
 -- | @GET \/transactions\/quick-add@ (Track UX Step UX-2): the global
 -- @+Transaction@ dialog's body, fetched via @htmx.ajax@ into

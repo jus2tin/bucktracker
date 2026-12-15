@@ -60,6 +60,7 @@ library
       Api.Nudge
       Api.Recurring
       Api.Reports
+      Api.Response
       Api.Settings
       Api.Svg
       Api.Transactions
@@ -182,6 +183,7 @@ library
     , optparse-applicative
     , resource-pool
     , safe-exceptions
+    , servant
     , servant-lucid
     , servant-server
     , sqlite-simple
