@@ -9,6 +9,8 @@ and this project adheres to the
 ## [Unreleased]
 
 ### Changed
+- **Post-Track 9 `AccountKind` Plain-ADT Refactor (`Domain.{Account,Archive.Codec,Archive.Verify,Budget}`, `Db.Account`, 1,535 tests):**
+  - Replaced `Account`'s correlated `(AccountType, Maybe CategoryId)` fields with a single `AccountKind` ADT (`CheckingAccount | SavingsAccount | CashAccount | TrackingAccount | CreditCardAccount CategoryId`) + `mkAccountKind` smart constructor (keeping `accountType`/`paymentCategoryId` as computed read-only `HasField` views with zero `TypeFamilies` and zero `SomeAccount` existential tax), validated at both `Db.Account.fromRow` (`fieldWith accountKindField`) and `Domain.Archive.Codec.accountFromJSON`, deleting the two now-unrepresentable branches in `Domain.Archive.Verify.checkCreditCardCoupling` and simplifying `Domain.Budget.creditCardPaymentCategories` (`1,535` passing tests, `0` HLint hints).
 - **Global `DuplicateRecordFields` & `NoFieldSelectors` (`package.yaml`, `.hlint.yaml`, 24 `src/` modules, 1,440 tests):**
   - Promoted `DuplicateRecordFields` and `NoFieldSelectors` to `package.yaml` `default-extensions` (mirrored in `.hlint.yaml`), removed 24 redundant module-local pragma headers across `src/`, and converted remaining bare record-selector calls to `OverloadedRecordDot`.
 - **Track 8 (Real-Data Gate) — Canonical Squashed SQLite Schema v1 (`migrations/0001_initial.sql`, `Db.{Migrations,Assignment,Transaction.Edit,Pool}`, `Cli`, `app/Main.hs`, `test/Db/{MigrationsSpec,QueryPlanSpec,ForecastSpec,PoolSpec}.hs`, 1,407 tests):**

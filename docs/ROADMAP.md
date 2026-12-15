@@ -85,9 +85,9 @@ flowchart TD
 
 ---
 
-## Deferred Post-Track-9 Ergonomics & Type-Level Backlog
+## Post-Track-9 Ergonomics & Type-Level Pass (Resolved 2026-12-15)
 
 - ~~**Promote `DuplicateRecordFields` + `NoFieldSelectors` to `package.yaml` `default-extensions` (and `.hlint.yaml`)**~~ ✅ *(Completed `a5acd2f`: 24 module-local pragma headers deleted, mirrored in `.hlint.yaml`.)*
-- **Rent-Tested `TypeFamilies` Design Pass (Post-Track 9):**
-  1. **Higher-Kinded Data (HKD) `type family Field phase a`:** Evaluate collapsing parallel `*Form` / `*Draft` / `*Fields` / `/api/v1` DTO records into a single phase-parameterized record where it measurably deletes glue.
-  2. **Account-Kind Indexing (`'OnBudget` / `'CreditCard` / `'Tracking`) + `PaymentCat k`:** Evaluate making `CreditCard` `paymentCategoryId` coupling and on-budget transaction rules compile-time proofs (weighed against `SomeAccount` existential wrapping cost at the SQLite boundary).
+- ~~**Rent-Tested `TypeFamilies` Design Pass:**~~ ✅ *(Resolved 2026-12-15, `DECISIONS.md` §17.6):*
+  1. **HKD (`type family Field phase a`):** Skipped — `*Form` / `*Draft` / `*Fields` / `Api.V1.Dto` shapes diverge across layers; failed the Rent Test.
+  2. **`AccountKind` Invariant (`0d1d72a`, `1,535` tests):** Solved with a plain ADT (`AccountKind = CheckingAccount | SavingsAccount | CashAccount | TrackingAccount | CreditCardAccount CategoryId`) + `mkAccountKind` instead of `TypeFamilies` / `SomeAccount` existentials — making `CreditCard` ↔ `paymentCategoryId` coupling unrepresentable at compile time with zero existential wrapping tax.
