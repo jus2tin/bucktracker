@@ -12,10 +12,10 @@ import qualified Data.Text.Encoding as TextEncoding
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
 import qualified Data.Vault.Lazy as Vault
-import Domain.Account (mkAccount)
+import Domain.Account (AccountKind (CheckingAccount), mkAccount)
 import Domain.Id (emptyIdMap, fromListId)
 import Domain.Import (CommitAction (CommitInflow), CommitRowInput (..))
-import Domain.Types (AccountId (AccountId), AccountType (Checking))
+import Domain.Types (AccountId (AccountId))
 import Network.HTTP.Types
   ( Header
   , hContentType
@@ -689,7 +689,7 @@ spec = describe "Api.Import (Track C §4.2)" $ do
 
   describe "resolveCommitBatch first-key-wins semantics (AUDIT-38)" $ do
     it "resolves a duplicate row0_action key by keeping its first occurrence (\"inflow\" before \"bogus\")" $ do
-      let targetAccount = unsafeFromRight (mkAccount (AccountId 1) "Checking" Checking "")
+      let targetAccount = unsafeFromRight (mkAccount (AccountId 1) "Checking" CheckingAccount "")
           accountsById = fromListId [(AccountId 1, targetAccount)]
           params = oneInflowRowParams ++ [("row0_action", "bogus")]
       case resolveCommitBatch targetAccount accountsById emptyIdMap params 1 of
@@ -698,7 +698,7 @@ spec = describe "Api.Import (Track C §4.2)" $ do
         Right rows -> expectationFailure ("expected exactly one resolved row, got " <> show (length rows))
 
     it "resolves the same duplicate key the other way round (\"bogus\" before \"inflow\") to the first, now-invalid value" $ do
-      let targetAccount = unsafeFromRight (mkAccount (AccountId 1) "Checking" Checking "")
+      let targetAccount = unsafeFromRight (mkAccount (AccountId 1) "Checking" CheckingAccount "")
           accountsById = fromListId [(AccountId 1, targetAccount)]
           params = ("row0_action", "bogus") : oneInflowRowParams
       resolveCommitBatch targetAccount accountsById emptyIdMap params 1 `shouldBe` Left [(1, "invalid action")]

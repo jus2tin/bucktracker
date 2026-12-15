@@ -27,7 +27,7 @@ import Data.Either (fromRight)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Text as Text
 import Data.Time (Day, UTCTime (UTCTime), fromGregorian, gregorianMonthLength)
-import Domain.Account (Account, AccountFields (..), StripAccumulator (..), mkAccount, unsafeReconstructAccount)
+import Domain.Account (Account, AccountFields (..), AccountKind (..), StripAccumulator (..), mkAccount, unsafeReconstructAccount)
 import Domain.Budget (Assignment (..), CategoryMonth (..))
 import Domain.Calendar (Months (..))
 import Domain.Category (Category, CategoryFields (..), mkCategory, unsafeReconstructCategory)
@@ -149,6 +149,21 @@ instance (Semigroup v, Arbitrary v) => Arbitrary (MonoidalMap (YearMonth, Catego
 
 instance Arbitrary AccountType where
   arbitrary = elements [minBound .. maxBound]
+
+-- | Every 'AccountKind', including a 'CreditCardAccount' with an
+-- arbitrary payment 'CategoryId' — the Post-Track 9 AccountKind
+-- refactor's own ambient 'Arbitrary' for 'Domain.AccountSpec''s
+-- property tests (mirrors the already-shared 'Arbitrary' 'AccountType'
+-- above).
+instance Arbitrary AccountKind where
+  arbitrary =
+    oneof
+      [ pure CheckingAccount
+      , pure SavingsAccount
+      , pure CashAccount
+      , pure TrackingAccount
+      , CreditCardAccount <$> arbitrary
+      ]
 
 instance Arbitrary TransactionStatus where
   arbitrary = elements [minBound .. maxBound]
@@ -276,11 +291,11 @@ instance Arbitrary CategoryMonth where
 
 -- * Entities via the real smart constructors
 
-genAccount :: Int -> AccountType -> Gen Account
-genAccount n ty =
-  case mkAccount (AccountId (fromIntegral n)) (Text.pack ("Account " ++ show n)) ty "" of
+genAccount :: Int -> AccountKind -> Gen Account
+genAccount n kind =
+  case mkAccount (AccountId (fromIntegral n)) (Text.pack ("Account " ++ show n)) kind "" of
     Right acc -> pure acc
-    Left _    -> genAccount n ty -- unreachable: the name is never empty
+    Left _    -> genAccount n kind -- unreachable: the name is never empty
 
 genCategory :: Int -> CategoryGroupId -> Gen Category
 genCategory n gid =
@@ -295,18 +310,17 @@ genCategory n gid =
 -- storage. The exact archival timestamp never matters to any property
 -- test that uses this (only whether 'archivedAt' is 'Nothing' or not),
 -- so it's a fixed, arbitrary instant rather than another generator.
-genArchivedAccount :: Int -> AccountType -> Gen Account
-genArchivedAccount n ty =
+genArchivedAccount :: Int -> AccountKind -> Gen Account
+genArchivedAccount n kind =
   pure
     ( unsafeReconstructAccount
         AccountFields
           { id = AccountId (fromIntegral n)
           , name = Text.pack ("Archived Account " ++ show n)
-          , accountType = ty
+          , kind = kind
           , archivedAt = Just fixedArchivedAt
           , iban = Nothing
           , lastReconciledAt = Nothing
-          , paymentCategoryId = Nothing
           }
     )
 
@@ -409,9 +423,9 @@ genWorld = do
 
   nOnBudget <- choose (1, 3)
   nTracking <- choose (0, 2)
-  onBudgetTypes <- vectorOf nOnBudget (elements [Checking, Savings, Cash])
+  onBudgetTypes <- vectorOf nOnBudget (elements [CheckingAccount, SavingsAccount, CashAccount])
   onBudgetAccs <- zipWithM genAccount [1 ..] onBudgetTypes
-  trackingAccs <- traverse (`genAccount` Tracking) [nOnBudget + 1 .. nOnBudget + nTracking]
+  trackingAccs <- traverse (`genAccount` TrackingAccount) [nOnBudget + 1 .. nOnBudget + nTracking]
   let accounts = onBudgetAccs ++ trackingAccs
 
   nCategories <- choose (1, 4)
@@ -474,9 +488,9 @@ genMultiMonthWorld = do
 
   nOnBudget <- choose (1, 3)
   nTracking <- choose (0, 2)
-  onBudgetTypes <- vectorOf nOnBudget (elements [Checking, Savings, Cash])
+  onBudgetTypes <- vectorOf nOnBudget (elements [CheckingAccount, SavingsAccount, CashAccount])
   onBudgetAccs <- zipWithM genAccount [1 ..] onBudgetTypes
-  trackingAccs <- traverse (`genAccount` Tracking) [nOnBudget + 1 .. nOnBudget + nTracking]
+  trackingAccs <- traverse (`genAccount` TrackingAccount) [nOnBudget + 1 .. nOnBudget + nTracking]
   let accounts = onBudgetAccs ++ trackingAccs
 
   nCategories <- choose (1, 4)

@@ -3,7 +3,7 @@ module Domain.ReportSpec (spec) where
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Proxy (Proxy (Proxy))
 import Data.Time (fromGregorian)
-import Domain.Account (Account, isOnBudget, mkAccount)
+import Domain.Account (Account, AccountKind (CheckingAccount, TrackingAccount), isOnBudget, mkAccount)
 import Domain.Category (CategoryGroup, CategoryGroupFields (..), mkCategory, unsafeReconstructCategoryGroup)
 import Domain.Gen
 import Domain.Report
@@ -98,7 +98,7 @@ spec = do
                  .&&. conjoin (zipWith (\prev pt -> pt.monthlyChange === Just (pt.netWorth <> negateCents prev.netWorth)) points rest)
 
     it "never filters out an archived account: its historical balance still counts toward every earlier month's net worth" $
-      case mkAccount (AccountId 1) "Old Bank" Checking "" of
+      case mkAccount (AccountId 1) "Old Bank" CheckingAccount "" of
         Right acc ->
           let archived = acc -- 'isArchived' isn't even consulted by buildNetWorthSeries; nothing to flip
               inflow = mkInflowTransaction (TransactionId 1) archived.id (fromGregorian 2026 1 10) "Salary" Cleared (cents 100000) Nothing
@@ -110,7 +110,7 @@ spec = do
         Left _ -> expectationFailure "mkAccount should succeed for valid input"
 
     it "a transaction dated in a month skipped by a gappy window still counts toward every later sampled month (R-1)" $
-      case mkAccount (AccountId 1) "Checking" Checking "" of
+      case mkAccount (AccountId 1) "Checking" CheckingAccount "" of
         Right acc ->
           -- `months` samples only January and June; the transaction falls
           -- in March, which never appears in `months` at all. It must
@@ -125,7 +125,7 @@ spec = do
 
   describe "buildSpendingBreakdown" $ do
     it "nets a category refund against the same month's outflow, flooring at zero rather than going negative" $
-      case (mkAccount (AccountId 1) "Checking" Checking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Clothing") of
+      case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Clothing") of
         (Right acc, Right cat) ->
           case mkYearMonth 2026 11 of
             Right november ->
@@ -138,7 +138,7 @@ spec = do
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "a category whose refunds exceed its spending nets to zero (a net credit), not a negative net spend" $
-      case (mkAccount (AccountId 1) "Checking" Checking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Clothing") of
+      case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Clothing") of
         (Right acc, Right cat) ->
           case mkYearMonth 2026 11 of
             Right november ->
@@ -155,7 +155,7 @@ spec = do
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "ignores a tracking account's categorized activity entirely" $
-      case (mkAccount (AccountId 1) "Brokerage" Tracking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Fees") of
+      case (mkAccount (AccountId 1) "Brokerage" TrackingAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Fees") of
         (Right acc, Right cat) ->
           case mkYearMonth 2026 11 of
             Right november ->
@@ -167,7 +167,7 @@ spec = do
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "omits a category with no activity at all this month from a group's categories" $
-      case (mkAccount (AccountId 1) "Checking" Checking "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Unused") of
+      case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Unused") of
         (Right acc, Right cat) ->
           case mkYearMonth 2026 11 of
             Right november ->
@@ -193,7 +193,7 @@ spec = do
 
   describe "buildCashFlowSeries" $ do
     it "excludeOpening=True drops an Inflow whose payee is exactly \"Opening Balance\"" $
-      case mkAccount (AccountId 1) "Checking" Checking "" of
+      case mkAccount (AccountId 1) "Checking" CheckingAccount "" of
         Right acc ->
           case mkYearMonth 2026 11 of
             Right november ->
@@ -207,7 +207,7 @@ spec = do
         Left _ -> expectationFailure "mkAccount should succeed for valid input"
 
     it "leaves an ordinary inflow (any other payee) untouched by excludeOpening" $
-      case mkAccount (AccountId 1) "Checking" Checking "" of
+      case mkAccount (AccountId 1) "Checking" CheckingAccount "" of
         Right acc ->
           case mkYearMonth 2026 11 of
             Right november ->

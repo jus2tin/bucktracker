@@ -7,7 +7,7 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (UTCTime (UTCTime), fromGregorian, toGregorian)
-import Domain.Account (mkAccount)
+import Domain.Account (AccountKind (CheckingAccount), mkAccount)
 import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..))
 import Domain.Category (Category, CategoryFields (..), mkCategory, unsafeReconstructCategory)
 import Domain.Error (DomainError (..))
@@ -213,7 +213,7 @@ spec = do
 
   describe "evaluateRecurringMonth (StatusPaid matching)" $ do
     it "marks a rule StatusPaid when a case-insensitively matching outflow exists in its category this month" $
-      case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Entertainment", mkAccount (AccountId 1) "Checking" Checking "", mkYearMonth 2026 11) of
+      case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Entertainment", mkAccount (AccountId 1) "Checking" CheckingAccount "", mkYearMonth 2026 11) of
         (Right cat, Right acc, Right november) ->
           let rule = testRule (RecurringRuleId 1) "Netflix" "netflix" cat.id (cents 1500) CadenceMonthly 15 Nothing False Nothing
               line = TransactionLine cat.id (cents (-1500)) :| []
@@ -224,7 +224,7 @@ spec = do
         _ -> expectationFailure "mkCategory/mkAccount/mkYearMonth should succeed for valid input"
 
     it "never marks StatusPaid from a refund (positive) line, even with a matching payee and category" $
-      case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Entertainment", mkAccount (AccountId 1) "Checking" Checking "", mkYearMonth 2026 11) of
+      case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Entertainment", mkAccount (AccountId 1) "Checking" CheckingAccount "", mkYearMonth 2026 11) of
         (Right cat, Right acc, Right november) ->
           let rule = testRule (RecurringRuleId 1) "Netflix" "netflix" cat.id (cents 1500) CadenceMonthly 15 Nothing False Nothing
               line = TransactionLine cat.id (cents 1500) :| []
@@ -287,7 +287,7 @@ spec = do
 
   describe "isPaidInMonth (AUDIT-35: blank payeeMatch defense-in-depth)" $
     it "never matches via a blank payeeMatch, even against a transaction with a matching outflow line" $
-      case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Entertainment", mkAccount (AccountId 1) "Checking" Checking "", mkYearMonth 2026 11) of
+      case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Entertainment", mkAccount (AccountId 1) "Checking" CheckingAccount "", mkYearMonth 2026 11) of
         (Right cat, Right acc, Right november) ->
           let rule = testRule (RecurringRuleId 1) "Blank payee" "" cat.id (cents 1500) CadenceMonthly 15 Nothing False Nothing
               line = TransactionLine cat.id (cents (-1500)) :| []

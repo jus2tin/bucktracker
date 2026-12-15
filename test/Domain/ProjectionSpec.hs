@@ -4,7 +4,7 @@ import Data.List.NonEmpty (NonEmpty ((:|)))
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isNothing, listToMaybe)
 import Data.Time (Day, fromGregorian, gregorianMonthLength, toGregorian)
-import Domain.Account (Account, isOnBudget, mkAccount)
+import Domain.Account (Account, AccountKind (CheckingAccount, SavingsAccount, TrackingAccount), isOnBudget, mkAccount)
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), budgetFor, monthsThrough, rolloverMonths)
 import Domain.Category (Category, mkCategory)
 import Domain.Error (DomainError (..))
@@ -108,9 +108,9 @@ pureMathSpec = describe "applyMonthlyGrowth / emergencyRunwayTenths (§6.1.1 con
 smartConstructorSpec :: Spec
 smartConstructorSpec = describe "mkForecastEvent / mkAccountGrowthRate (§6.1.1 concrete rejections)" $ do
   it "rejects every structurally-invalid draft/action combination, and accepts the valid ones" $
-    case ( mkAccount (AccountId 1) "Checking" Checking ""
-         , mkAccount (AccountId 2) "Savings" Savings ""
-         , mkAccount (AccountId 3) "Investments" Tracking ""
+    case ( mkAccount (AccountId 1) "Checking" CheckingAccount ""
+         , mkAccount (AccountId 2) "Savings" SavingsAccount ""
+         , mkAccount (AccountId 3) "Investments" TrackingAccount ""
          , mkDayOfMonth 15
          ) of
       (Right checkingAcc, Right savingsAcc, Right trackingAcc, Right dom) -> do
@@ -168,7 +168,7 @@ smartConstructorSpec = describe "mkForecastEvent / mkAccountGrowthRate (§6.1.1 
 inFlightCutoffSpec :: Spec
 inFlightCutoffSpec = describe "in-flight month cut-off (§3.3.4, §6.1.1 concrete example)" $
   it "with today = 2026-12-10, a December inflow due on day 5 is excluded but one due on day 15 fires" $
-    case (mkAccount (AccountId 1) "Checking" Checking "", mkDayOfMonth 5, mkDayOfMonth 15) of
+    case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkDayOfMonth 5, mkDayOfMonth 15) of
       (Right acc, Right domEarly, Right domLate) -> do
         let today = fromGregorian 2026 12 10
             eventOn dom =
@@ -190,7 +190,7 @@ inFlightCutoffSpec = describe "in-flight month cut-off (§3.3.4, §6.1.1 concret
 earlyPaidRuleSpec :: Spec
 earlyPaidRuleSpec = describe "TF1-01: an early-paid current-month rule is not double-counted" $
   it "with today = 2026-12-10, a rule due day 25 already paid on day 8 contributes no synthetic activity in December, but still fires normally in January" $
-    case ( mkAccount (AccountId 1) "Checking" Checking ""
+    case ( mkAccount (AccountId 1) "Checking" CheckingAccount ""
          , mkCategory (CategoryId 1) (CategoryGroupId 1) "Rent"
          , mkDayOfMonth 25
          , mkPositiveCents (cents 100000)
@@ -225,7 +225,7 @@ earlyPaidRuleSpec = describe "TF1-01: an early-paid current-month rule is not do
 dayLevelBoundarySpec :: Spec
 dayLevelBoundarySpec = describe "TF1-04: eventOccursInMonth enforces day-level [startDate, endDate] bounds" $ do
   it "a monthly event due before its own startDate's day-of-month doesn't fire in its start month, but fires normally the month after" $
-    case (mkAccount (AccountId 1) "Checking" Checking "", mkDayOfMonth 5) of
+    case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkDayOfMonth 5) of
       (Right acc, Right domEarly) -> do
         let today = fromGregorian 2025 12 1
             draft = ForecastEventDraft "Payday" PlannedInflow (cents 1000) ForecastMonthly (fromGregorian 2026 1 20) Nothing domEarly
@@ -238,7 +238,7 @@ dayLevelBoundarySpec = describe "TF1-04: eventOccursInMonth enforces day-level [
       _ -> expectationFailure "mkAccount/mkDayOfMonth should succeed for valid fixture input"
 
   it "a monthly event due after its own endDate's day-of-month doesn't fire in its end month, even though the month itself is in range" $
-    case (mkAccount (AccountId 1) "Checking" Checking "", mkDayOfMonth 15) of
+    case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkDayOfMonth 15) of
       (Right acc, Right domMid) -> do
         let today = fromGregorian 2025 12 1
             draft = ForecastEventDraft "Payday" PlannedInflow (cents 1000) ForecastMonthly (fromGregorian 2026 1 1) (Just (fromGregorian 2026 6 10)) domMid
@@ -300,8 +300,8 @@ f2Prop =
 
 genF3Case :: Gen (Day, ForecastHorizon, [Account], ForecastScenario, ForecastEvent)
 genF3Case = do
-  acc1 <- genAccount 1 Checking
-  acc2 <- genAccount 2 Savings
+  acc1 <- genAccount 1 CheckingAccount
+  acc2 <- genAccount 2 SavingsAccount
   today <- arbitrary
   h <- choose (1, 6)
   amt <- choose (1, 1000000)
@@ -334,7 +334,7 @@ f4Prop =
 
 genF5Case :: Gen (Day, Account, Transaction, BasisPoints)
 genF5Case = do
-  acc <- genAccount 1 Checking
+  acc <- genAccount 1 CheckingAccount
   today <- arbitrary
   startBal <- choose (0, 100000000)
   rateVal <- choose (0, 5000)

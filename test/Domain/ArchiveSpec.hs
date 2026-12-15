@@ -16,7 +16,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Data.Time (UTCTime (..), fromGregorian)
 
-import Domain.Account (Account, AccountFields (..), mkAccount, unsafeReconstructAccount)
+import Domain.Account (Account, AccountFields (..), AccountKind (CheckingAccount, CreditCardAccount, SavingsAccount), mkAccount, unsafeReconstructAccount)
 import Domain.Archive
 import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..), available, defaultCategoryRolloverPolicy, rolloverMonthsWithDeltas)
 import Domain.Category (Category, CategoryGroup, mkCategory, mkCategoryGroup)
@@ -215,11 +215,10 @@ genLedger = do
                 AccountFields
                   { id = AccountId (fromIntegral nextAccId)
                   , name = Text.pack ("Card " ++ show nextAccId)
-                  , accountType = CreditCard
+                  , kind = CreditCardAccount cardCat.id
                   , archivedAt = Nothing
                   , iban = Nothing
                   , lastReconciledAt = Nothing
-                  , paymentCategoryId = Just cardCat.id
                   }
         pure (baseAccounts ++ [cardAcc], [baseGroup, cardGroup], baseCategories ++ [cardCat])
       else pure (baseAccounts, [baseGroup], baseCategories)
@@ -308,8 +307,8 @@ fixedGroup :: CategoryGroup
 fixedGroup = unsafeFromRight (mkCategoryGroup (CategoryGroupId 1) "Group")
 
 fixedAccountA, fixedAccountB :: Account
-fixedAccountA = unsafeFromRight (mkAccount (AccountId 1) "Checking" Checking "")
-fixedAccountB = unsafeFromRight (mkAccount (AccountId 2) "Savings" Savings "")
+fixedAccountA = unsafeFromRight (mkAccount (AccountId 1) "Checking" CheckingAccount "")
+fixedAccountB = unsafeFromRight (mkAccount (AccountId 2) "Savings" SavingsAccount "")
 
 emptyLedger :: LedgerArchiveV1
 emptyLedger =
@@ -369,7 +368,7 @@ cardManualAssignmentWorld :: CardManualAssignmentWorld
 cardManualAssignmentWorld =
   CardManualAssignmentWorld checking' card' groceries' payment' m1 m2 assigns' purchaseTx' checkingLeg' cardLeg'
   where
-    checking' = unsafeFromRight (mkAccount (AccountId 1) "Checking" Checking "")
+    checking' = unsafeFromRight (mkAccount (AccountId 1) "Checking" CheckingAccount "")
     groceries' = unsafeFromRight (mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries")
     payment' = unsafeFromRight (mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment")
     m1 = unsafeFromRight (mkYearMonth 2026 6)
@@ -379,11 +378,10 @@ cardManualAssignmentWorld =
         AccountFields
           { id = AccountId 2
           , name = "ICS Visa"
-          , accountType = CreditCard
+          , kind = CreditCardAccount payment'.id
           , archivedAt = Nothing
           , iban = Nothing
           , lastReconciledAt = Nothing
-          , paymentCategoryId = Just payment'.id
           }
     purchaseLine = TransactionLine groceries'.id (negateCents (cents 3000)) :| []
     purchaseTx' = mkSpendingTransaction (TransactionId 1) card'.id (fromGregorian 2026 6 15) "Bol.com" Cleared purchaseLine Nothing
@@ -473,7 +471,7 @@ spec = describe "Domain.Archive" $ do
     it "rejects a transfer whose two legs each give the wrong counterAccountId (T71-03)" $ do
       let accC = fixedAccountA
           accS = fixedAccountB
-          accOther = unsafeFromRight (mkAccount (AccountId 3) "Other" Checking "")
+          accOther = unsafeFromRight (mkAccount (AccountId 3) "Other" CheckingAccount "")
           legA =
             unsafeReconstructTransaction
               TransactionFields
@@ -583,6 +581,32 @@ spec = describe "Domain.Archive" $ do
             \\"transactions\":[{\"id\":1,\"accountId\":1,\"date\":\"2026-01-01\",\"payee\":\"x\",\
             \\"status\":\"uncleared\",\"importHash\":null,\"kind\":\"transfer\",\"transferId\":1,\
             \\"counterAccountId\":2,\"amountCents\":0}]}"
+      (Aeson.eitherDecode badJson :: Either String LedgerArchiveV1) `shouldSatisfy` isLeft
+
+    -- | Post-Track 9 AccountKind refactor: a CreditCard account missing
+    -- its payment category, or a non-CreditCard account carrying one,
+    -- is now unrepresentable as an 'Domain.Account.AccountKind' at all
+    -- (rejected by 'Domain.Account.mkAccountKind' itself) — so this
+    -- malformed pairing must already fail cleanly right here, at
+    -- 'Domain.Archive.Codec.accountFromJSON', rather than reach
+    -- "Domain.Archive.Verify"'s own @checkCreditCardCoupling@ (which no
+    -- longer even checks for it).
+    it "rejects a CreditCard account JSON with no paymentCategoryId (a smart-constructor bypass attempt)" $ do
+      let badJson =
+            "{\"settings\":null,\
+            \\"accounts\":[{\"id\":1,\"name\":\"ICS Visa\",\"accountType\":\"credit_card\",\"archivedAt\":null,\
+            \\"iban\":null,\"lastReconciledAt\":null,\"paymentCategoryId\":null}],\
+            \\"categoryGroups\":[],\"categories\":[],\"categoryGoals\":[],\"assignments\":[],\
+            \\"transactions\":[],\"recurringRules\":[],\"payeeRules\":[],\"forecastScenarios\":[]}"
+      (Aeson.eitherDecode badJson :: Either String LedgerArchiveV1) `shouldSatisfy` isLeft
+
+    it "rejects a non-CreditCard account JSON that carries a paymentCategoryId anyway (a smart-constructor bypass attempt)" $ do
+      let badJson =
+            "{\"settings\":null,\
+            \\"accounts\":[{\"id\":1,\"name\":\"Checking\",\"accountType\":\"checking\",\"archivedAt\":null,\
+            \\"iban\":null,\"lastReconciledAt\":null,\"paymentCategoryId\":1}],\
+            \\"categoryGroups\":[],\"categories\":[],\"categoryGoals\":[],\"assignments\":[],\
+            \\"transactions\":[],\"recurringRules\":[],\"payeeRules\":[],\"forecastScenarios\":[]}"
       (Aeson.eitherDecode badJson :: Either String LedgerArchiveV1) `shouldSatisfy` isLeft
   where
     isRightArchive = either (const False) (const True)

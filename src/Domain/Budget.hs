@@ -43,7 +43,7 @@ import Data.Map.Strict (Map)
 import Data.Maybe (fromMaybe)
 import qualified Data.Map.Strict as Map
 import Data.Traversable (mapAccumL)
-import Domain.Account (Account, isArchived, isOnBudget)
+import Domain.Account (Account, AccountKind (CreditCardAccount), isArchived, isOnBudget)
 import Domain.Algebra (jordanSplit)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (MoveRequiresDistinctCategories))
@@ -62,7 +62,7 @@ import Domain.Transaction
   )
 import Domain.Types
   ( AccountId
-  , AccountType (CreditCard, Savings)
+  , AccountType (Savings)
   , Cents
   , CategoryGroupId
   , CategoryId
@@ -274,7 +274,7 @@ budgetBalancesAccounts accounts categoryMonths rta txs =
 -- re-scans @accounts@ once per month.
 creditCardPaymentCategories :: [Account] -> Map AccountId CategoryId
 creditCardPaymentCategories accounts =
-  Map.fromList [ (a.id, pid) | a <- accounts, a.accountType == CreditCard, Just pid <- [a.paymentCategoryId] ]
+  Map.fromList [ (a.id, pid) | a <- accounts, CreditCardAccount pid <- [a.kind] ]
 
 -- | The whole ledger's 'CreditCard' activity, pre-bucketed by month
 -- (AUDIT-31-style: built once per fold, never once per month) —

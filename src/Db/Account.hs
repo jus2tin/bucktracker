@@ -32,20 +32,54 @@ import Database.SQLite.Simple
   , query
   , query_
   )
+import Database.SQLite.Simple.FromField (Field, ResultError (ConversionFailed), fromField, returnError)
+import Database.SQLite.Simple.FromRow (fieldWith)
+import Database.SQLite.Simple.Ok (Ok (Errors, Ok))
 import qualified Db.Category as Category
 import Db.Field ()
 import Db.Handle (DbConn, dbConnSqlTraceMs, unwrapDbConn)
 import Db.Sql (archiveById, queryRead, queryRead_, queryScalar, unarchiveById)
 import Db.Tx (ReadTx, WriteTx, withImmediateTransactionE, withWriteTxE, writeTxAsReadTx, writeTxConn)
-import Domain.Account (Account, AccountFields (..), unsafeReconstructAccount)
+import Domain.Account (Account, AccountFields (..), AccountKind (..), accountKindPaymentCategoryId, mkAccountKind, unsafeReconstructAccount)
 import Domain.Error (DomainError (..))
-import Domain.Types (AccountId (..), AccountType (CreditCard), CategoryGroupId, CategoryId, Iban, mkIban, zeroCents)
+import Domain.Types (AccountId (..), AccountType (Cash, Checking, CreditCard, Savings, Tracking), CategoryGroupId, CategoryId, Iban, mkIban, zeroCents)
 import Domain.Validation (nonEmptyName)
 
+-- | Decodes @(type, payment_category_id)@ together through
+-- 'Domain.Account.mkAccountKind' once 'fromRow' below reaches the
+-- @payment_category_id@ column — 'RowParser' has no 'MonadFail' (see
+-- "Db.Field"'s own @yearMonthField@\/@monthField@), so an invalid
+-- pairing (which @migrations\/0012_credit_card_accounts.sql@'s own
+-- coupled @CHECK@ should make unreachable for a row this application
+-- wrote) is instead reported via 'returnError' on this column, the
+-- same multi-column 'fieldWith' technique "Db.Field" already uses for
+-- @YearMonth@.
+accountKindField :: AccountType -> Field -> Ok AccountKind
+accountKindField ty f = case (fromField f :: Ok (Maybe CategoryId)) of
+  Errors es -> Errors es
+  Ok paymentCid -> case mkAccountKind ty paymentCid of
+    Just kind -> Ok kind
+    Nothing   -> returnError ConversionFailed f "invalid (type, payment_category_id) pairing in an accounts row"
+
 instance FromRow Account where
-  fromRow =
-    fmap unsafeReconstructAccount
-      (AccountFields <$> field <*> field <*> field <*> field <*> field <*> field <*> field)
+  fromRow = do
+    aid <- field
+    name' <- field
+    ty <- field
+    archivedAt' <- field
+    iban' <- field
+    lastReconciledAt' <- field
+    kind <- fieldWith (accountKindField ty)
+    pure $
+      unsafeReconstructAccount
+        AccountFields
+          { id = aid
+          , name = name'
+          , kind = kind
+          , archivedAt = archivedAt'
+          , iban = iban'
+          , lastReconciledAt = lastReconciledAt'
+          }
 
 -- | Validates the name and, if it's valid, inserts a new account (with
 -- an optional, 'Domain.Types.mkIban'-sealed IBAN — "" or an
@@ -65,28 +99,27 @@ insertAccount dbConn name ty rawIban = case nonEmptyName "account" name of
   Left err -> pure (Left err)
   Right validName -> withWriteTxE (unwrapDbConn dbConn) $ \tx -> do
     let conn = writeTxConn tx
-    paymentResult <-
-      liftIO
-        ( if ty == CreditCard
-            then fmap Just <$> ensureCreditCardPaymentCategory tx validName
-            else pure (Right Nothing)
-        )
-    case paymentResult of
+    kindResult <- case ty of
+      CreditCard -> liftIO (fmap CreditCardAccount <$> ensureCreditCardPaymentCategory tx validName)
+      Checking   -> pure (Right CheckingAccount)
+      Savings    -> pure (Right SavingsAccount)
+      Cash       -> pure (Right CashAccount)
+      Tracking   -> pure (Right TrackingAccount)
+    case kindResult of
       Left err -> throwError err
-      Right paymentCid -> liftIO $ do
+      Right kind -> liftIO $ do
         execute
           conn
           "INSERT INTO accounts (name, type, archived_at, iban, payment_category_id) VALUES (?, ?, NULL, ?, ?)"
-          (validName, ty, iban, paymentCid)
+          (validName, ty, iban, accountKindPaymentCategoryId kind)
         rowId <- lastInsertRowId conn
         pure $ unsafeReconstructAccount AccountFields
           { id = AccountId rowId
           , name = validName
-          , accountType = ty
+          , kind = kind
           , archivedAt = Nothing
           , iban = iban
           , lastReconciledAt = Nothing
-          , paymentCategoryId = paymentCid
           }
   where
     iban = mkIban rawIban
