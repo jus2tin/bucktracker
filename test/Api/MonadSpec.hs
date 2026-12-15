@@ -38,6 +38,7 @@ import Api.Monad
 import qualified Db.Account as Db
 import Domain.Error (DomainError (EmptyName))
 import Domain.Types (AccountType (Checking))
+import Infra.Webhook (noopWebhookDispatcher)
 
 spec :: Spec
 spec = do
@@ -118,7 +119,7 @@ withTestAppEnv action =
     bracket (createPool (dir </> "test.db") Nothing) closePool $ \pool -> do
       csrfToken <- generateCsrfToken
       multipartVaultKey <- Vault.newKey
-      action (AppEnv (wrapDbPool Nothing pool) dir (dir </> "test.db") 8080 csrfToken multipartVaultKey Nothing emptyAssetManifest)
+      action (AppEnv (wrapDbPool Nothing pool) dir (dir </> "test.db") 8080 csrfToken multipartVaultKey Nothing emptyAssetManifest noopWebhookDispatcher)
 
 -- | 'withTestAppEnv', plus one 'DbConn' borrowed from that same pool
 -- for the duration — a 'ConnEnv' exactly as 'Api.Monad.withConnEnv'

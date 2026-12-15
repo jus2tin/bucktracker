@@ -31,6 +31,8 @@ module Api.Monad
   , askDbConn
   , askDbPath
   , askAssetManifest
+  , askWebhookDispatcher
+  , emitWebhookEvent
   , db
   , dbE
   , withConnEnv
@@ -52,6 +54,8 @@ import qualified Data.Vault.Lazy as Vault
 import Db.Handle (DbConn, DbPool, withDbConn)
 import Domain.Error (DomainError)
 import Domain.Types (YearMonth, dayToYearMonth, parseYearMonth)
+import Domain.Webhook (WebhookEvent)
+import Infra.Webhook (WebhookDispatcher (dispatchWebhookEvent))
 import qualified Network.Wai.Parse as WaiParse
 import Servant (Handler, ServerError)
 
@@ -96,6 +100,11 @@ data AppEnv = AppEnv
     -- ('Api.Assets.loadAssetManifest', computed once in @app\/Main.hs@)
     -- — every @\<link\>@\/@\<script\>@ 'Api.Html.pageShell' renders
     -- goes through 'Api.Assets.assetUrl' with this.
+  , appWebhookDispatcher :: WebhookDispatcher
+    -- ^ Track 9 Step API-3: the non-blocking front end of
+    -- 'Infra.Webhook.withWebhookWorker''s delivery queue, wired up
+    -- once in @app\/Main.hs@ (or 'Infra.Webhook.noopWebhookDispatcher'
+    -- in test fixtures) — see 'emitWebhookEvent'.
   }
 
 newtype AppM a = AppM (ReaderT AppEnv Handler a)
@@ -179,6 +188,21 @@ askDbPath = asks ((.appDbPath) . getAppEnv)
 -- | The boot-time @\/static\/*@ content hash map — see 'appAssetManifest'.
 askAssetManifest :: (MonadReader env m, HasAppEnv env) => m AssetManifest
 askAssetManifest = asks ((.appAssetManifest) . getAppEnv)
+
+-- | The current boot's webhook dispatcher — see 'appWebhookDispatcher'.
+-- Most callers want 'emitWebhookEvent' instead of this directly.
+askWebhookDispatcher :: (MonadReader env m, HasAppEnv env) => m WebhookDispatcher
+askWebhookDispatcher = asks ((.appWebhookDispatcher) . getAppEnv)
+
+-- | Hands @event@ to the active 'WebhookDispatcher' — a non-blocking
+-- enqueue (see "Infra.Webhook"'s module header), so this is safe to
+-- call right after a write commits, from 'AppM', 'ConnM', or 'ActionM'
+-- alike, with no risk of slowing down or failing the HTTP response
+-- that raised it.
+emitWebhookEvent :: (MonadReader env m, HasAppEnv env, MonadIO m) => WebhookEvent -> m ()
+emitWebhookEvent event = do
+  dispatcher <- askWebhookDispatcher
+  liftIO (dispatcher.dispatchWebhookEvent event)
 
 -- | The connection checked out for this request — see 'connDb'. Stays
 -- concrete to 'ConnEnv' (AUDIT-39), the one environment that actually

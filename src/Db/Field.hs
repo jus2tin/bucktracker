@@ -33,6 +33,7 @@ import Domain.Codec (AsTextEnum (..), TextEnum (..), textEnumFromText)
 import Domain.Goal (GoalKind (..))
 import Domain.Import.Rules (PayeeMatchMode (..))
 import Domain.Projection (ForecastCadence (..))
+import Domain.Webhook (WebhookEventType (..))
 import Domain.Settings
   ( AccentPalette (..)
   , DefaultLanding (..)
@@ -82,6 +83,9 @@ deriving via Int64 instance FromField PayeeRuleId
 
 deriving via Int64 instance ToField ApiTokenId
 deriving via Int64 instance FromField ApiTokenId
+
+deriving via Int64 instance ToField WebhookId
+deriving via Int64 instance FromField WebhookId
 
 -- 'Cents' is the one simple-newtype exception left as a manual
 -- instance: its constructor is deliberately unexported
@@ -168,6 +172,9 @@ deriving via AsTextEnum OverspendPolicy instance FromField OverspendPolicy
 
 deriving via AsTextEnum GoalKind instance ToField GoalKind
 deriving via AsTextEnum GoalKind instance FromField GoalKind
+
+deriving via AsTextEnum WebhookEventType instance ToField WebhookEventType
+deriving via AsTextEnum WebhookEventType instance FromField WebhookEventType
 
 -- 'Day' and 'UTCTime' already have a 'FromField'/'ToField' in
 -- sqlite-simple itself (as TEXT, "YYYY-MM-DD" resp. ISO8601-ish, so

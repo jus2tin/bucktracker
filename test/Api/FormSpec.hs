@@ -79,6 +79,7 @@ spec = do
     it "ScenarioId" $ property $ forAll genPositiveInt64 $ roundTrips . ScenarioId
     it "ForecastEventId" $ property $ forAll genPositiveInt64 $ roundTrips . ForecastEventId
     it "PayeeRuleId" $ property $ forAll genPositiveInt64 $ roundTrips . PayeeRuleId
+    it "WebhookId" $ property $ forAll genPositiveInt64 $ roundTrips . WebhookId
     it "YearMonth" $ property $ forAll genYearMonth roundTrips
     it "ThemeMode" $ property $ \m -> roundTrips (m :: ThemeMode)
     it "AccentPalette" $ property $ \p -> roundTrips (p :: AccentPalette)
@@ -108,6 +109,8 @@ spec = do
       property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid id" :: Either Text ForecastEventId)
     it "PayeeRuleId rejects garbage" $
       property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid id" :: Either Text PayeeRuleId)
+    it "WebhookId rejects garbage" $
+      property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid id" :: Either Text WebhookId)
     it "YearMonth rejects garbage" $
       property $ forAll garbageUrlPieces $ \t -> isLeft (parseUrlPiece t :: Either Text YearMonth)
     it "YearMonth rejects a non-YYYY-MM string" $

@@ -18,6 +18,7 @@ module Domain.Id
   , ForecastEventId (..)
   , PayeeRuleId (..)
   , ApiTokenId (..)
+  , WebhookId (..)
 
     -- * Int-keyed id maps/sets
   , IdKey (..)
@@ -87,6 +88,10 @@ newtype PayeeRuleId = PayeeRuleId Int64
 newtype ApiTokenId = ApiTokenId Int64
   deriving stock (Eq, Ord, Show)
 
+-- | A Track 9 Step API-3 'Domain.Webhook.Webhook''s identity.
+newtype WebhookId = WebhookId Int64
+  deriving stock (Eq, Ord, Show)
+
 -- | Converts one of the id newtypes above to the plain 'Int' an
 -- 'IdMap'\/'IdSet' actually keys on (@idKeyInt@), or round-trips it
 -- through its underlying 'Int64' (@idKeyInt64@\/@unsafeIdFromInt64@,
@@ -151,6 +156,11 @@ instance IdKey ApiTokenId where
   idKeyInt (ApiTokenId i) = fromIntegral i
   idKeyInt64 (ApiTokenId i) = i
   unsafeIdFromInt64 = ApiTokenId
+
+instance IdKey WebhookId where
+  idKeyInt (WebhookId i) = fromIntegral i
+  idKeyInt64 (WebhookId i) = i
+  unsafeIdFromInt64 = WebhookId
 
 -- | 'Just' @id@ for any @n >= 1@, 'Nothing' for @n <= 0@ — the one
 -- place a raw 'Int64' (already parsed, e.g. by

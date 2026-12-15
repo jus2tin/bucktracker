@@ -68,6 +68,7 @@ import Db.Backup (mkSerializedBackupAction)
 import Db.Handle (DbPool, wrapDbPool)
 import Db.Pool (closePool, createPool)
 import Domain.Types (YearMonth, dayToYearMonth)
+import Infra.Webhook (noopWebhookDispatcher)
 import Network.HTTP.Types (Status, hAccept, hContentType, hCookie, methodGet, methodPost)
 import Network.HTTP.Types.URI (renderSimpleQuery)
 import Network.Wai (Application, Middleware, requestHeaderHost, requestHeaders)
@@ -119,7 +120,7 @@ withRawTestAppAndPool action =
       multipartVaultKey <- Vault.newKey
       let dbPool = wrapDbPool Nothing pool
       createBackup <- mkSerializedBackupAction dbPool (dir </> "test.db")
-      let env = AppEnv dbPool staticDir (dir </> "test.db") testPort csrfToken multipartVaultKey (Just createBackup) emptyAssetManifest
+      let env = AppEnv dbPool staticDir (dir </> "test.db") testPort csrfToken multipartVaultKey (Just createBackup) emptyAssetManifest noopWebhookDispatcher
       action (csrfToken, application env, dbPool)
 
 -- | See the module header.

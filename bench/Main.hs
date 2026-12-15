@@ -21,6 +21,7 @@ import Api (application)
 import Api.Assets (emptyAssetManifest)
 import Api.Middleware (generateCsrfToken)
 import Api.Monad (AppEnv (AppEnv))
+import Infra.Webhook (noopWebhookDispatcher)
 import Api.View.Budget (BudgetPageView (..), budgetContent)
 import BenchWorld (Scale (Large, Medium, Small), World (..), buildAndSeedWorld, scaleLabel)
 import Control.DeepSeq (force)
@@ -233,7 +234,7 @@ withScalePool scale action =
       multipartVaultKey <- Vault.newKey
       let dbPool = wrapDbPool Nothing pool
       createBackup <- mkSerializedBackupAction dbPool (dir </> "bench.db")
-      let appEnv = AppEnv dbPool staticDir (dir </> "bench.db") 8080 csrfToken multipartVaultKey (Just createBackup) emptyAssetManifest
+      let appEnv = AppEnv dbPool staticDir (dir </> "bench.db") 8080 csrfToken multipartVaultKey (Just createBackup) emptyAssetManifest noopWebhookDispatcher
           app = application appEnv
       world <- withDbConn dbPool (`buildAndSeedWorld` scale)
       action world app dbPool

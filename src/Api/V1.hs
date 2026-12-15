@@ -43,7 +43,8 @@ import Network.HTTP.Media ((//))
 import Servant (Capture, Get, Header, JSON, Post, QueryParam, ReqBody, ServerT, err422, (:<|>) (..), (:>))
 
 import Api.Auth.Token (V1M, hoistDomainError, jsonError, requireScope, runV1)
-import Api.Monad (AppM, askDbConn, db, localToday, resolveViewedMonth)
+import Api.Monad (AppM, askDbConn, db, emitWebhookEvent, localToday, resolveViewedMonth)
+import Api.Nudge (overspentAmong)
 import Api.V1.Dto
 import qualified Db.Account as Db
 import qualified Db.Assignment as Db
@@ -54,7 +55,7 @@ import qualified Db.PayeeRule as Db
 import qualified Db.Transaction as Db
 import Domain.Account (Account, buildAccountsStrip, isArchived, normalizeIban)
 import Domain.ApiToken (TokenScope (..))
-import Domain.Budget (MoveSource (MoveFromCategory, MoveFromReadyToAssign), budgetFor)
+import Domain.Budget (MonthlyBudget (readyToAssign), MoveSource (MoveFromCategory, MoveFromReadyToAssign), budgetFor)
 import Domain.Category (isArchivedCategory)
 import Domain.Id (AccountId, CategoryId, fromListId, fromListIdSet, mkPositiveId)
 import Domain.Import (CommitAction (CommitCategory, CommitInflow, CommitTransfer), CommitRowInput (..), apiSyncHash, sha256Hex)
@@ -77,8 +78,10 @@ import Domain.Types
   , dayToYearMonth
   , ibanToText
   , mkPositiveCents
+  , negateCents
   , prevYearMonth
   )
+import Domain.Webhook (WebhookEvent (CategoryOverspentEvent, ImportSyncCompletedEvent, InflowReceivedEvent))
 
 -- * Routes
 
@@ -236,12 +239,27 @@ createTransactionHandler authHeader req = runV1 $ do
       "inflow" -> do
         amt <- requireField req.amountCents "amountCents is required for an inflow."
         tx <- hoistDomainError =<< liftIO (Db.insertInflow conn accId req.date req.payee status (cents amt) importHash)
+        -- Track 9 Step API-3 (§4): strictly after the insert commits.
+        let ym = dayToYearMonth req.date
+        history <- db (`Db.loadBudgetHistorySnapshot` ym)
+        emitWebhookEvent (InflowReceivedEvent req.date accId (cents amt) (budgetFor ym history.budgets).readyToAssign)
         pure (toTransactionDto tx)
       "spending" -> do
         linesList <- requireField req.lines "lines is required for a spending transaction."
         domainLines <- requireField (traverse toDomainLine linesList) "Invalid categoryId in lines."
         nel <- requireField (nonEmpty domainLines) "A spending transaction needs at least one line."
         tx <- hoistDomainError =<< liftIO (Db.insertSpending conn accId req.date req.payee status nel importHash)
+        -- Track 9 Step API-3 (§4): strictly after the insert commits.
+        let ym = dayToYearMonth req.date
+            touchedCids = fmap (.categoryId) domainLines
+        history <- db (`Db.loadBudgetHistorySnapshot` ym)
+        categories <- db Db.listCategories
+        let budget = budgetFor ym history.budgets
+        mapM_
+          ( \(cat, shortfall) ->
+              emitWebhookEvent (CategoryOverspentEvent ym cat.id cat.name (negateCents shortfall) budget.readyToAssign)
+          )
+          (overspentAmong touchedCids categories budget)
         pure (toTransactionDto tx)
       "transfer" -> do
         toAcc <- requireField (req.toAccountId >>= mkPositiveId) "Invalid toAccountId."
@@ -272,6 +290,12 @@ importSyncHandler authHeader rows = runV1 $ do
       grouped = Map.toList (Map.fromListWith (flip (++)) [(accId, [row]) | (accId, row) <- matched])
   conn <- askDbConn
   outcomes <- mapM (\(accId, rowsForAccount) -> hoistDomainError =<< liftIO (Db.commitImportBatchWithStatus conn Uncleared accId rowsForAccount)) grouped
+  -- Track 9 Step API-3 (§4): strictly after each account's own commit —
+  -- one event per touched account, carrying that account's own
+  -- imported\/skipped counts.
+  mapM_
+    (\((accId, _), (imported, skipped)) -> emitWebhookEvent (ImportSyncCompletedEvent accId imported skipped))
+    (zip grouped outcomes)
   let (importedTotal, skippedTotal) = foldl' (\(i, s) (imp, skip) -> (i + imp, s + skip)) (0 :: Int, 0 :: Int) outcomes
   pure
     ImportSyncResponse

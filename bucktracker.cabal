@@ -109,6 +109,7 @@ library
       Db.Transaction.Row
       Db.Transaction.Write
       Db.Tx
+      Db.Webhook
       Domain
       Domain.Account
       Domain.Algebra
@@ -141,7 +142,9 @@ library
       Domain.Transaction.Filter
       Domain.Types
       Domain.Validation
+      Domain.Webhook
       Infra.Trace
+      Infra.Webhook
   other-modules:
       Paths_bucktracker
   hs-source-dirs:
@@ -163,6 +166,7 @@ library
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -Wincomplete-record-selectors -Wambiguous-fields -Woperator-whitespace -Wredundant-bang-patterns
   build-depends:
       aeson
+    , async
     , autodocodec
     , autodocodec-openapi3
     , base >=4.7 && <5
@@ -176,6 +180,8 @@ library
     , filepath
     , groups
     , http-api-data
+    , http-client
+    , http-client-tls
     , http-media
     , http-types
     , lucid
@@ -188,6 +194,7 @@ library
     , servant-lucid
     , servant-server
     , sqlite-simple
+    , stm
     , temporary
     , text
     , time
@@ -283,6 +290,7 @@ test-suite bucktracker-test
       Db.Setup
       Db.TransactionSpec
       Db.TxSpec
+      Db.WebhookSpec
       Domain.AccountSpec
       Domain.AlgebraSpec
       Domain.ArchiveSpec
@@ -305,7 +313,9 @@ test-suite bucktracker-test
       Domain.TransactionSpec
       Domain.TypesSpec
       Domain.ValidationSpec
+      Domain.WebhookSpec
       Infra.TraceSpec
+      Infra.WebhookSpec
       Spec
       Test.Laws
       Paths_bucktracker
@@ -342,15 +352,18 @@ test-suite bucktracker-test
     , hspec
     , hspec-wai
     , http-api-data
+    , http-client
     , http-types
     , mtl
     , optparse-applicative
     , quickcheck-classes-base
     , servant-server
     , sqlite-simple
+    , stm
     , temporary
     , text
     , time
+    , uuid
     , vault
     , wai
     , wai-extra

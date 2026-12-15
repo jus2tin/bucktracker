@@ -16,8 +16,10 @@ import Lucid
 import Api.Html (csrfForm_, errorBanner, inputmode_, successBanner)
 import Api.Middleware (CsrfToken)
 import Domain.ApiToken (ApiToken, TokenScope (..), isRevoked, scopesToText)
+import Domain.Codec (TextEnum (textEnumToText))
 import Domain.Id (IdKey (idKeyInt64))
 import Domain.Money (centsToEuroText)
+import Domain.Webhook (Webhook, WebhookEventType, webhookEventTypesToText)
 import Domain.Settings
   ( SurplusPolicy (CapCarryAt)
   , UserSettings (..)
@@ -38,8 +40,8 @@ import Domain.Settings
 -- the one raw @bt_pat_...@ secret this request's own token was just
 -- issued with (§3.1's "shown exactly once" rule — no page render ever
 -- shows a previously created token's secret again).
-settingsContent :: CsrfToken -> UserSettings -> Maybe Text -> Maybe Text -> [ApiToken] -> Maybe Text -> Html ()
-settingsContent csrf settings err successMsg tokens newRawToken = div_ [id_ "settings-content"] $ do
+settingsContent :: CsrfToken -> UserSettings -> Maybe Text -> Maybe Text -> [ApiToken] -> Maybe Text -> [Webhook] -> Maybe Text -> Html ()
+settingsContent csrf settings err successMsg tokens newRawToken webhooks newWebhookSecret = div_ [id_ "settings-content"] $ do
   errorBanner err
   successBanner successMsg
   h1_ "Settings"
@@ -71,6 +73,7 @@ settingsContent csrf settings err successMsg tokens newRawToken = div_ [id_ "set
         surplusPolicyFields settings.defaultSurplusPolicy
       button_ [type_ "submit"] "Save settings"
   tokensSection csrf tokens newRawToken
+  webhooksSection csrf webhooks newWebhookSecret
   dangerZone csrf
 
 -- | Track 9 Step API-2's @\/settings\/tokens@ section (@docs\/phases\/track-api-json-plugins-spec.md@
@@ -143,6 +146,76 @@ tokensSection csrf tokens newRawToken =
 
     formatTimestamp :: UTCTime -> Text
     formatTimestamp = Text.pack . take 19 . show
+
+-- | Track 9 Step API-3's @\/settings\/webhooks@ section
+-- (@docs\/phases\/track-api-json-plugins-spec.md@ §4): the one place an
+-- outbound signed webhook is created, listed, toggled, and deleted.
+-- Mirrors 'tokensSection' exactly: the freshly-minted raw secret
+-- (@newWebhookSecret@) renders above the create form, once, right
+-- after this very request's own @POST@ — reloading the page afterward
+-- never shows it again (a webhook's secret is stored in the clear, so
+-- it could in principle be re-displayed, but never is, for the same
+-- "shown exactly once" discipline as a token's own raw secret).
+webhooksSection :: CsrfToken -> [Webhook] -> Maybe Text -> Html ()
+webhooksSection csrf webhooks newWebhookSecret =
+  section_ [id_ "webhooks"] $ do
+    h2_ "Webhooks"
+    p_ "Outbound HTTPS webhooks for budget/ledger events — each delivery is signed with HMAC-SHA256 (X-Bucktracker-Signature)."
+    maybe mempty newSecretBanner newWebhookSecret
+    if null webhooks
+      then p_ "No webhooks yet."
+      else table_ $ do
+        thead_ (tr_ (mapM_ th_cell ["Name", "URL", "Events", "Status", ""]))
+        tbody_ (mapM_ webhookRow (sortOn (Down . idKeyInt64 . (.id)) webhooks))
+    csrfForm_ csrf [method_ "post", action_ "/settings/webhooks"] $ do
+      label_ $ do
+        "Name "
+        input_ [type_ "text", name_ "webhookName", autocomplete_ "off", required_ ""]
+      label_ $ do
+        "Target URL "
+        input_ [type_ "text", name_ "targetUrl", autocomplete_ "off", required_ ""]
+      fieldset_ $ do
+        legend_ "Events"
+        mapM_ eventCheckbox [minBound .. maxBound]
+      button_ [type_ "submit"] "Create webhook"
+  where
+    th_cell :: Text -> Html ()
+    th_cell lbl = th_ (toHtml lbl)
+
+    newSecretBanner :: Text -> Html ()
+    newSecretBanner secret =
+      p_ [class_ "banner success", role_ "status"] $ do
+        strong_ "Webhook created — copy its secret now, it will not be shown again: "
+        code_ (toHtml secret)
+
+    eventCheckbox :: WebhookEventType -> Html ()
+    eventCheckbox et =
+      label_ $ do
+        input_ [type_ "checkbox", name_ "eventTypes", value_ (textEnumToText et)]
+        toHtml (" " <> textEnumToText et)
+
+    webhookRow :: Webhook -> Html ()
+    webhookRow hook =
+      tr_ $ do
+        td_ (toHtml hook.name)
+        td_ (toHtml hook.targetUrl)
+        td_ (toHtml (webhookEventTypesToText hook.eventTypes))
+        td_ (if hook.isEnabled then "enabled" else "disabled")
+        td_ $ do
+          csrfForm_
+            csrf
+            [method_ "post", action_ (webhookToggleUrl hook), class_ "inline-form"]
+            (button_ [type_ "submit"] (if hook.isEnabled then "Disable" else "Enable"))
+          csrfForm_
+            csrf
+            [method_ "post", action_ (webhookDeleteUrl hook), class_ "inline-form"]
+            (button_ [type_ "submit"] "Delete")
+
+    webhookToggleUrl :: Webhook -> Text
+    webhookToggleUrl hook = "/settings/webhooks/" <> Text.pack (show (idKeyInt64 hook.id)) <> "/toggle"
+
+    webhookDeleteUrl :: Webhook -> Text
+    webhookDeleteUrl hook = "/settings/webhooks/" <> Text.pack (show (idKeyInt64 hook.id)) <> "/delete"
 
 -- | Track 7 Step T7-2's GDPR hard erasure (@docs\/phases\/gdpr-portable-bundle-spec.md@
 -- §4): a clearly separated section, outside the appearance\/locale

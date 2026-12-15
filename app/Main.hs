@@ -28,6 +28,7 @@ import Db.Backup
 import Db.Handle (wrapDbPool)
 import qualified Db.Maintenance as Maintenance
 import Db.Pool (MaintenanceMode (MaintenanceReadOnly, MaintenanceReadWrite), MaintenanceOpenError (MissingDatabaseFile), closePool, createPool, openExistingForMaintenance)
+import Infra.Webhook (withWebhookWorker)
 import Network.HTTP.Types (hContentType, status500)
 import Network.Wai (Response, responseLBS)
 import Network.Wai.Handler.Warp
@@ -103,33 +104,38 @@ runServer config = do
     -- Storage Decoupling Level 1 (DECOUPLE-02): the one, already-
     -- serialized backup action — see 'Api.Monad.appCreateBackup'.
     createBackup <- mkSerializedBackupAction dbPool config.configDbPath
-    let env = AppEnv dbPool staticDir config.configDbPath config.configPort csrfToken multipartVaultKey (Just createBackup) assetManifest
-    putStrLn ("bucktracker: database ready at " <> config.configDbPath <> " (migrations applied).")
-    putStrLn ("bucktracker: listening on http://localhost:" <> show config.configPort)
-    -- Warp's plain 'run' binds to every network interface (defaultSettings'
-    -- host is "*4" = 0.0.0.0), not just loopback. That silently contradicts
-    -- the no-auth assumption in CLAUDE.md/DECISIONS.md ("runs on localhost
-    -- only") — anyone on the same LAN/Wi-Fi could otherwise reach this.
-    -- Bind explicitly to loopback instead. Not exposed as an env var on
-    -- purpose: an app with no auth should not make it easy to accidentally
-    -- widen this.
-    --
-    -- 'setOnExceptionResponse' (AUDIT-24): an explicit, generic 500
-    -- body with zero exception details — never leaking a stack trace
-    -- or exception message to the client, regardless of whatever
-    -- Warp's own default happens to render.
-    --
-    -- 'setGracefulShutdownTimeout' (Just 5) (MOD-2): on Ctrl-C/SIGTERM,
-    -- Warp stops accepting new connections but gives in-flight requests
-    -- up to 5s to finish normally before it force-closes them, instead
-    -- of cutting every open HTMX request off mid-response the instant
-    -- the signal arrives.
-    runSettings
-      ( setGracefulShutdownTimeout
-          (Just 5)
-          (setOnExceptionResponse genericErrorResponse (setHost "127.0.0.1" (setPort config.configPort defaultSettings)))
-      )
-      (application env)
+    -- Track 9 Step API-3: the outbound-webhook delivery worker — its
+    -- 'Infra.Webhook.WebhookDispatcher' goes on 'AppEnv', its own
+    -- background thread is cancelled cleanly ('withAsync') the moment
+    -- this whole server shuts down.
+    withWebhookWorker dbPool $ \webhookDispatcher -> do
+      let env = AppEnv dbPool staticDir config.configDbPath config.configPort csrfToken multipartVaultKey (Just createBackup) assetManifest webhookDispatcher
+      putStrLn ("bucktracker: database ready at " <> config.configDbPath <> " (migrations applied).")
+      putStrLn ("bucktracker: listening on http://localhost:" <> show config.configPort)
+      -- Warp's plain 'run' binds to every network interface (defaultSettings'
+      -- host is "*4" = 0.0.0.0), not just loopback. That silently contradicts
+      -- the no-auth assumption in CLAUDE.md/DECISIONS.md ("runs on localhost
+      -- only") — anyone on the same LAN/Wi-Fi could otherwise reach this.
+      -- Bind explicitly to loopback instead. Not exposed as an env var on
+      -- purpose: an app with no auth should not make it easy to accidentally
+      -- widen this.
+      --
+      -- 'setOnExceptionResponse' (AUDIT-24): an explicit, generic 500
+      -- body with zero exception details — never leaking a stack trace
+      -- or exception message to the client, regardless of whatever
+      -- Warp's own default happens to render.
+      --
+      -- 'setGracefulShutdownTimeout' (Just 5) (MOD-2): on Ctrl-C/SIGTERM,
+      -- Warp stops accepting new connections but gives in-flight requests
+      -- up to 5s to finish normally before it force-closes them, instead
+      -- of cutting every open HTMX request off mid-response the instant
+      -- the signal arrives.
+      runSettings
+        ( setGracefulShutdownTimeout
+            (Just 5)
+            (setOnExceptionResponse genericErrorResponse (setHost "127.0.0.1" (setPort config.configPort defaultSettings)))
+        )
+        (application env)
 
 genericErrorResponse :: SomeException -> Response
 genericErrorResponse _ =
