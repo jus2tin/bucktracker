@@ -55,6 +55,7 @@ library
       Api.Html
       Api.Import
       Api.Import.Form
+      Api.Mcp
       Api.Middleware
       Api.Monad
       Api.Nudge
@@ -251,6 +252,7 @@ test-suite bucktracker-test
       Api.ForecastSpec
       Api.FormSpec
       Api.ImportSpec
+      Api.McpSpec
       Api.MonadSpec
       Api.MoneySpec
       Api.RecurringSpec
