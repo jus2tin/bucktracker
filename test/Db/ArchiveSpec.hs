@@ -17,6 +17,7 @@ import Db.Archive
   , restoreLedgerArchive
   )
 import Db.Assignment (setAssignment)
+import Db.Backup (checkIntegrity)
 import Db.Category (insertCategory, insertCategoryGroup)
 import qualified Db.Forecast as Forecast
 import Db.Handle (wrapDbConn)
@@ -24,12 +25,15 @@ import Db.Maintenance (eraseAllLedgerData)
 import Db.Migrations (runMigrations)
 import Db.Setup (expectRight, withTestDb)
 import Db.Transaction (insertInflow)
-import Domain.Archive (ArchiveEnvelope (..), LedgerArchiveV1 (..))
+import Domain.Archive (ArchiveEnvelope (..), LedgerArchiveV1 (..), buildArchiveEnvelope, validateAndVerifyArchive, verifiedLedger)
+import Domain.ArchiveSpec (genLedger)
 import Domain.Projection (ForecastScenario (..))
 import Domain.Types (AccountType (Checking, CreditCard), TransactionStatus (Cleared), cents, mkYearMonth)
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
+import Test.Hspec.QuickCheck (modifyMaxSuccess)
+import Test.QuickCheck
 import Test.Hspec
 
 -- | A fixed, deterministic export timestamp -- irrelevant to every
@@ -150,6 +154,60 @@ spec = do
           result `shouldBe` Right ()
           reExported <- exportLedgerArchive targetConn asOf
           reExported.ledger `shouldBe` envelope.ledger
+
+  -- | AUDIT-41 (ARCH-1): "Domain.ArchiveSpec"'s own ARCH-1 property only
+  -- ever round-trips through 'Data.Aeson.encode'\/'Data.Aeson.eitherDecode'
+  -- in memory — it never actually touches a real, migrated SQLite
+  -- database. This closes that gap: every 'Domain.ArchiveSpec.genLedger'
+  -- case restores cleanly into a fresh @:memory:@ database
+  -- ('restoreLedgerArchive' itself, not just the pure codec), re-exports
+  -- byte-identically, and leaves the database passing both
+  -- @PRAGMA integrity_check@ and @PRAGMA foreign_key_check@ — so a
+  -- restore that merely "looks right" in memory but would actually
+  -- violate a real @FOREIGN KEY@\/@CHECK@ constraint (or leave a
+  -- corrupted page behind) can never pass unnoticed. @maxSuccess = 30@:
+  -- each case spins up a real SQLite connection and runs a full
+  -- migration, so this is deliberately far more expensive per case than
+  -- the in-memory property it complements.
+  describe "Db.Archive (ARCH-1): restoring genLedger into a real, migrated SQLite database" $
+    modifyMaxSuccess (const 30) $
+      it "succeeds, re-exports an identical archive, and leaves integrity_check/foreign_key_check clean" $
+        property $
+          forAll genLedger $ \ledger ->
+            ioProperty $ case validateAndVerifyArchive ledger of
+              Left errs -> pure (counterexample ("initial validation failed: " ++ show errs) False)
+              Right verified ->
+                withTestDb $ \targetConn -> do
+                  let envelope = buildArchiveEnvelope asOf (verifiedLedger verified)
+                  result <- restoreLedgerArchive targetConn ":memory:" IntoEmpty envelope
+                  case result of
+                    Left err -> pure (counterexample ("restore failed: " ++ show err) False)
+                    Right () -> do
+                      reExported <- exportLedgerArchive targetConn asOf
+                      integrity <- checkIntegrity targetConn
+                      fkViolations <- query_ targetConn "PRAGMA foreign_key_check" :: IO [(Text, Int, Text, Int)]
+                      let expected = verifiedLedger verified
+                          actual = reExported.ledger
+                          diffs =
+                            [ fieldLabel
+                            | (fieldLabel, eq) <-
+                                [ ("settings" :: String, expected.settings == actual.settings)
+                                , ("accounts", expected.accounts == actual.accounts)
+                                , ("categoryGroups", expected.categoryGroups == actual.categoryGroups)
+                                , ("categories", expected.categories == actual.categories)
+                                , ("categoryGoals", expected.categoryGoals == actual.categoryGoals)
+                                , ("assignments", expected.assignments == actual.assignments)
+                                , ("transactions", expected.transactions == actual.transactions)
+                                , ("recurringRules", expected.recurringRules == actual.recurringRules)
+                                , ("payeeRules", expected.payeeRules == actual.payeeRules)
+                                , ("forecastScenarios", expected.forecastScenarios == actual.forecastScenarios)
+                                ]
+                            , not eq
+                            ]
+                      pure $
+                        counterexample ("re-exported ledger differs in fields: " ++ show diffs ++ "\nexpected: " ++ show expected ++ "\nactual: " ++ show actual) (actual == expected)
+                          .&&. counterexample ("integrity_check failed: " ++ show integrity) (integrity == Right ())
+                          .&&. counterexample ("foreign_key_check reported violations: " ++ show fkViolations) (null fkViolations)
 
   around withTestDb $
     describe "Db.Maintenance.eraseAllLedgerData with a CreditCard account (T71-01)" $

@@ -19,6 +19,7 @@ module Db.Archive
 import Control.Monad (forM_, unless)
 import Control.Monad.Except (ExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
+import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map.Strict as Map
 import Data.Time (UTCTime)
@@ -63,7 +64,22 @@ import Domain.Types (CategoryId, TransferId, centsValue, positiveCentsToCents)
 -- extended with 'Db.Goal.loadCategoryGoals' and 'Db.Settings.getUserSettings',
 -- and with every forecast scenario (not just the unarchived ones
 -- "Db.Export" itself only ever needs to show the live UI) so GDPR
--- portability never silently drops an archived scenario.
+-- portability never silently drops an archived scenario. @transactions@
+-- is re-sorted by id (AUDIT-41): 'Db.Transaction.listAllTransactionsTx'
+-- orders @(date, id)@, the right order for a human-facing transaction
+-- list but not a stable one across an export\/restore\/re-export cycle
+-- — a restored transaction keeps its exact original id
+-- ('Db.Transaction.Write.insertTransactionWithId') but that id's
+-- position among rows with the same or an out-of-order @date@ can
+-- still shift, which previously broke ARCH-1's own "re-exports a
+-- byte-identical archive" guarantee for any ledger whose ids and dates
+-- aren't already in the same relative order. @forecastScenarios@ is
+-- re-sorted by id for the exact same reason:
+-- 'Db.Forecast.listForecastScenariosTx' orders @(is_baseline DESC,
+-- id)@ — right for @\/forecast@'s own scenario picker, which always
+-- wants the baseline scenario first, but not stable across a restore
+-- unless the baseline scenario already happened to be first in the
+-- archive's own list.
 exportLedgerArchive :: Connection -> UTCTime -> IO ArchiveEnvelope
 exportLedgerArchive conn exportedAt = do
   ledger' <- withReadTx conn $ \tx -> do
@@ -86,10 +102,10 @@ exportLedgerArchive conn exportedAt = do
         , categories = cats'
         , categoryGoals = Map.toList goalsMap
         , assignments = assigns
-        , transactions = txs
+        , transactions = sortOn (.id) txs
         , recurringRules = rules
         , payeeRules = payeeRulesList
-        , forecastScenarios = scenarios
+        , forecastScenarios = sortOn (.id) scenarios
         }
   pure (buildArchiveEnvelope exportedAt ledger')
 

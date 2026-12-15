@@ -21,8 +21,9 @@ import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
+import Data.Time (toGregorian)
 
-import Domain.Account (Account, isOnBudget)
+import Domain.Account (Account, isOnBudget, sameBudgetStatus)
 import Domain.Archive.Types (LedgerArchiveV1 (..))
 import Domain.Budget
   ( Assignment (..)
@@ -37,7 +38,7 @@ import Domain.Budget
 import Domain.Calendar (yearMonthToText)
 import Domain.Category (Category)
 import Domain.Import.Rules (PayeeRuleAction (..))
-import Domain.Projection (ForecastAction (..), ForecastScenario (..))
+import Domain.Projection (ForecastAction (..), ForecastEvent, ForecastScenario (..))
 import Domain.Settings (UserSettings, defaultUserSettings)
 import Domain.Transaction (Categorization (..), Transaction, TransactionLine (..), transactionAmount)
 import Domain.Types
@@ -48,9 +49,10 @@ import Domain.Types
   , TransactionId
   , TransferId
   , dayToYearMonth
+  , ibanToText
   , zeroCents
   )
-import Domain.Id (IdKey (..), IdSet, fromListIdSet, memberIdSet)
+import Domain.Id (ForecastEventId, IdKey (..), IdSet, fromListIdSet, memberIdSet)
 import Domain.Validation (Validation (..))
 
 -- | Every way a whole archive can fail 'validateAndVerifyArchive' —
@@ -69,6 +71,37 @@ data ArchiveError
   | ArchiveDuplicateAssignment CategoryId Text
   | ArchiveDuplicateImportHash AccountId Text
   | ArchiveMultipleBaselineScenarios
+  | -- | AUDIT-41 (hole 1): a 'Domain.Projection.ForecastEvent' whose
+    -- @endDate@ is before its own @startDate@ — the exact check
+    -- 'Domain.Projection.mkForecastEvent' enforces, which
+    -- "Domain.Archive.Codec"'s @forecastEventFromJSON@ cannot run
+    -- itself (it decodes one event at a time, with no ledger context).
+    ArchiveForecastEventEndBeforeStart ForecastEventId
+  | -- | AUDIT-41 (holes 2\/3): a 'Domain.Projection.PlannedTransfer'
+    -- event onto its own account, or onto a counterpart of mismatched
+    -- budget status — mirrors 'Domain.Projection.mkForecastEvent''s
+    -- own @validateAction@.
+    ArchiveForecastEventTransferInvalid ForecastEventId Text
+  | -- | AUDIT-41 (hole 4): a 'Domain.Projection.PlannedExpense' event
+    -- posted to an account that isn't on-budget.
+    ArchiveForecastEventRequiresOnBudgetAccount ForecastEventId
+  | -- | AUDIT-41 (hole 5): a 'Domain.Types.TransferId' @<= 0@ on a
+    -- transfer leg — 'checkTransfers' itself never looks at the id's
+    -- own sign, only at how many legs share it.
+    ArchiveNonPositiveTransferId TransferId
+  | -- | AUDIT-41 (hole 6): a transaction or forecast event 'Data.Time.Day'
+    -- outside @[1900, 2200]@ — the same range 'Domain.Types.mkYearMonth'
+    -- already enforces for every *budget* month, but never checked
+    -- against a raw stored 'Data.Time.Day' until now.
+    ArchiveDateOutOfRange Text Int
+  | -- | AUDIT-41 (hole 7a): two accounts sharing the same normalized
+    -- IBAN — mirrors @migrations\/0001_initial.sql@'s own
+    -- @idx_accounts_iban@ unique index.
+    ArchiveDuplicateIban Text
+  | -- | AUDIT-41 (hole 7b): two forecast scenarios sharing the same
+    -- @name@ — mirrors @forecast_scenarios.name@'s own @UNIQUE@
+    -- column constraint.
+    ArchiveDuplicateScenarioName Text
   deriving stock (Eq, Show)
 
 -- | An archive that has already passed 'validateAndVerifyArchive' — the
@@ -140,6 +173,11 @@ validateAndVerifyArchive ledger' =
       , checkV (checkDuplicateAssignments ledger'.assignments)
       , checkV (checkDuplicateImportHashes ledger'.transactions)
       , checkV (checkBaselineScenarios ledger'.forecastScenarios)
+      , checkV (checkForecastEvents accountsById allEvents)
+      , checkV (checkTransferIdsPositive ledger'.transactions)
+      , checkV (checkDayBounds ledger'.transactions allEvents)
+      , checkV (checkDuplicateIban ledger'.accounts)
+      , checkV (checkDuplicateScenarioNames ledger'.forecastScenarios)
       ]
 
     accountsById = Map.fromList [(a.id, a) | a <- ledger'.accounts]
@@ -262,6 +300,108 @@ checkBaselineScenarios :: [ForecastScenario] -> [ArchiveError]
 checkBaselineScenarios scenarios
   | length (filter (.isBaseline) scenarios) > 1 = [ArchiveMultipleBaselineScenarios]
   | otherwise = []
+
+-- | No two 'Domain.Projection.ForecastScenario's may share the same
+-- @name@ (AUDIT-41 hole 7b) — mirrors @forecast_scenarios.name@'s own
+-- @UNIQUE@ column constraint, exact (not case-normalized) text.
+checkDuplicateScenarioNames :: [ForecastScenario] -> [ArchiveError]
+checkDuplicateScenarioNames scenarios =
+  [ ArchiveDuplicateScenarioName nm
+  | grp <- NE.group (sort (map (.name) scenarios))
+  , length grp > 1
+  , let nm = NE.head grp
+  ]
+
+-- | No two 'Domain.Account.Account's may share the same normalized
+-- IBAN (AUDIT-41 hole 7a) — mirrors @migrations\/0001_initial.sql@'s
+-- own @idx_accounts_iban@ partial unique index (@WHERE iban IS NOT
+-- NULL@, so any number of accounts with no IBAN at all is fine).
+-- 'Domain.Types.Iban' is already normalized by 'Domain.Types.mkIban'
+-- at construction, so a plain 'ibanToText' equality is enough — no
+-- second normalization pass needed here.
+checkDuplicateIban :: [Account] -> [ArchiveError]
+checkDuplicateIban accounts =
+  [ ArchiveDuplicateIban ibText
+  | grp <- NE.group (sort [ibanToText ib | a <- accounts, Just ib <- [a.iban]])
+  , length grp > 1
+  , let ibText = NE.head grp
+  ]
+
+-- | Every 'Domain.Types.TransferId' appearing on a transfer leg must be
+-- strictly positive (AUDIT-41 hole 5) — 'checkTransfers' only ever
+-- checks how many legs share a given id, how they sum, and their
+-- accounts/budget status; it never looks at the id's own sign, so a
+-- @TransferId 0@ (or negative) pair that is otherwise perfectly
+-- well-formed (2 distinct accounts, correct @counterAccountId@s,
+-- matching budget status, zero sum) would slip through unnoticed.
+checkTransferIdsPositive :: [Transaction] -> [ArchiveError]
+checkTransferIdsPositive txs =
+  [ ArchiveNonPositiveTransferId tid
+  | grp <- NE.group (sort [tid | tx <- txs, TransferLeg tid _ _ <- [tx.categorization]])
+  , let tid = NE.head grp
+  , idKeyInt tid <= 0
+  ]
+
+-- | Every transaction's own @date@ and every forecast event's
+-- @startDate@\/@endDate@ must fall inside @[1900, 2200]@ (AUDIT-41 hole
+-- 6) — the exact range 'Domain.Types.mkYearMonth' already enforces for
+-- every *budget* month, but a raw stored 'Data.Time.Day' itself was
+-- never checked against it, so a decoded archive could otherwise carry
+-- a date so far outside this range that 'Domain.Types.dayToYearMonth'\/
+-- 'Domain.Calendar' arithmetic over it would behave unpredictably.
+checkDayBounds :: [Transaction] -> [ForecastEvent] -> [ArchiveError]
+checkDayBounds txs events =
+  [ ArchiveDateOutOfRange "transactions.date" (idKeyInt tx.id)
+  | tx <- txs
+  , not (dayInRange tx.date)
+  ]
+    ++ concat
+      [ [ArchiveDateOutOfRange "forecastEvents.startDate" (idKeyInt ev.id) | not (dayInRange ev.startDate)]
+          ++ [ArchiveDateOutOfRange "forecastEvents.endDate" (idKeyInt ev.id) | Just end <- [ev.endDate], not (dayInRange end)]
+      | ev <- events
+      ]
+  where
+    dayInRange d = let (y, _, _) = toGregorian d in y >= 1900 && y <= 2200
+
+-- | Every 'Domain.Projection.ForecastEvent' must satisfy the exact same
+-- invariants 'Domain.Projection.mkForecastEvent' enforces when a
+-- scenario is built interactively — an @endDate@ before @startDate@
+-- (AUDIT-41 hole 1), a 'Domain.Projection.PlannedTransfer' onto itself
+-- (hole 2) or onto a counterpart of mismatched budget status (hole 3),
+-- and a 'Domain.Projection.PlannedExpense' on an account that isn't
+-- on-budget (hole 4). "Domain.Archive.Codec"'s own @forecastEventFromJSON@
+-- necessarily bypasses 'Domain.Projection.mkForecastEvent' (it decodes
+-- one event at a time, with no 'Domain.Account.Account' list of its
+-- own to resolve against), so this is the one place that gap closes,
+-- with the whole ledger's own @accountsById@ in scope. A dangling
+-- @accountId@\/counterpart is already reported separately, via
+-- @checkFks@ — 'Map.lookup' returning 'Nothing' here is simply skipped
+-- rather than re-reported.
+checkForecastEvents :: Map AccountId Account -> [ForecastEvent] -> [ArchiveError]
+checkForecastEvents accountsById = concatMap checkEvent
+  where
+    checkEvent ev = endDateCheck ev ++ actionCheck ev
+
+    endDateCheck ev = case ev.endDate of
+      Just end | end < ev.startDate -> [ArchiveForecastEventEndBeforeStart ev.id]
+      _ -> []
+
+    actionCheck ev = case ev.action of
+      PlannedInflow -> []
+      PlannedExpense _ ->
+        [ ArchiveForecastEventRequiresOnBudgetAccount ev.id
+        | Just acc <- [Map.lookup ev.accountId accountsById]
+        , not (isOnBudget acc)
+        ]
+      PlannedTransfer counterpartyId
+        | counterpartyId == ev.accountId ->
+            [ArchiveForecastEventTransferInvalid ev.id "counterpart is the same account"]
+        | otherwise ->
+            [ ArchiveForecastEventTransferInvalid ev.id "counterpart has mismatched budget status"
+            | Just acc <- [Map.lookup ev.accountId accountsById]
+            , Just cp <- [Map.lookup counterpartyId accountsById]
+            , not (sameBudgetStatus acc cp)
+            ]
 
 -- | No 'Domain.Transaction.Categorized' transaction on a 'Domain.Types.Tracking'
 -- account (Invariant 1's own on-budget requirement).

@@ -5,18 +5,25 @@
 -- entities themselves) plus the negative cases
 -- 'Domain.Archive.validateAndVerifyArchive' and the hand-written codecs
 -- must reject.
-module Domain.ArchiveSpec (spec) where
+-- | 'genLedger' is also re-exported for "Db.ArchiveSpec"'s own ARCH-1
+-- SQLite round-trip property (AUDIT-41): the exact same
+-- strictly-valid-by-construction ledger generator, so a real,
+-- migrated SQLite database is exercised against the identical
+-- distribution this module's own in-memory ARCH-1 property already
+-- covers, rather than a second, possibly-diverging generator.
+module Domain.ArchiveSpec (spec, genLedger) where
 
 import Control.Monad (zipWithM)
 import qualified Data.Aeson as Aeson
 import Data.Either (isLeft)
+import Data.List (find)
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
-import Data.Time (UTCTime (..), fromGregorian)
+import Data.Time (Day, UTCTime (..), addDays, fromGregorian)
 
-import Domain.Account (Account, AccountFields (..), AccountKind (CheckingAccount, CreditCardAccount, SavingsAccount), mkAccount, unsafeReconstructAccount)
+import Domain.Account (Account, AccountFields (..), AccountKind (CheckingAccount, CreditCardAccount, SavingsAccount, TrackingAccount), isOnBudget, mkAccount, sameBudgetStatus, unsafeReconstructAccount)
 import Domain.Archive
 import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..), available, defaultCategoryRolloverPolicy, rolloverMonthsWithDeltas)
 import Domain.Category (Category, CategoryGroup, mkCategory, mkCategoryGroup)
@@ -28,9 +35,11 @@ import Domain.Projection
   ( ForecastAction (..)
   , ForecastCadence (..)
   , ForecastEvent
+  , ForecastEventDraft (..)
   , ForecastEventFields (..)
   , ForecastRuleOverride (..)
   , ForecastScenario (..)
+  , mkForecastEvent
   , unsafeReconstructForecastEvent
   )
 import Domain.Recurring (RecurringRule, RecurringRuleFields (..), mkRecurringSchedule, unsafeReconstructRecurringRule)
@@ -135,49 +144,60 @@ genPayeeRule n catIds accIds = do
           }
     )
 
-genForecastEvent :: Int -> ScenarioId -> [AccountId] -> [CategoryId] -> Gen ForecastEvent
-genForecastEvent n scenarioId accIds catIds = do
-  accountId' <- elements accIds
+-- | Builds every event through 'mkForecastEvent' itself (AUDIT-41),
+-- never 'unsafeReconstructForecastEvent' — so 'genLedger' can never
+-- again produce an event 'Domain.Archive.Verify.validateAndVerifyArchive'
+-- would reject: a 'PlannedExpense' only ever targets an on-budget
+-- account's own category, a 'PlannedTransfer' only ever targets a
+-- distinct, same-budget-status counterpart, and @endDate@ (generated
+-- as @startDate@ plus a non-negative offset, never independently) is
+-- always @>= startDate@.
+genForecastEvent :: Int -> ScenarioId -> [Account] -> [CategoryId] -> Gen ForecastEvent
+genForecastEvent n scenarioId accounts catIds = do
+  acc <- elements accounts
+  let onBudgetCats = if isOnBudget acc then catIds else []
+      sameStatusCounterparts = [a | a <- accounts, a.id /= acc.id, sameBudgetStatus acc a]
   action <-
     oneof
       ( [pure PlannedInflow]
-          ++ [PlannedExpense <$> elements catIds | not (null catIds)]
-          ++ [PlannedTransfer <$> elements accIds | not (null accIds)]
+          ++ [PlannedExpense <$> elements onBudgetCats | not (null onBudgetCats)]
+          ++ [PlannedTransfer . (.id) <$> elements sameStatusCounterparts | not (null sameStatusCounterparts)]
       )
+  let mCounterpart = case action of
+        PlannedTransfer cpId -> find ((== cpId) . (.id)) accounts
+        _                    -> Nothing
   amt <- genPositiveCents
   cadence <- elements [ForecastOnce, ForecastMonthly, ForecastQuarterly, ForecastAnnual]
   startDate <- arbitrary
   hasEnd <- arbitrary
-  endDate <- if hasEnd then Just <$> arbitrary else pure Nothing
+  endOffset <- choose (0, 3650)
+  let endDate = if hasEnd then Just (addDays endOffset startDate) else Nothing
   expectedDayInt <- choose (1, 28)
-  case (mkDayOfMonth expectedDayInt, mkNonEmptyName "forecast event" (Text.pack ("Event " ++ show n))) of
-    (Right expectedDay, Right name) ->
-      pure
-        ( unsafeReconstructForecastEvent
-            ForecastEventFields
-              { id = ForecastEventId (fromIntegral n)
-              , scenarioId = scenarioId
-              , name = name
-              , accountId = accountId'
-              , action = action
-              , amount = amt
-              , cadence = cadence
-              , startDate = startDate
-              , endDate = endDate
-              , expectedDay = expectedDay
-              }
-        )
-    _ -> genForecastEvent n scenarioId accIds catIds -- unreachable: every branch above supplies valid input
+  case mkDayOfMonth expectedDayInt of
+    Right expectedDay ->
+      case mkForecastEvent (ForecastEventId (fromIntegral n)) scenarioId acc mCounterpart
+             ForecastEventDraft
+               { name = Text.pack ("Event " ++ show n)
+               , action = action
+               , amount = positiveCentsToCents amt
+               , cadence = cadence
+               , startDate = startDate
+               , endDate = endDate
+               , expectedDay = expectedDay
+               } of
+        Right ev -> pure ev
+        Left _   -> genForecastEvent n scenarioId accounts catIds -- unreachable: action/dates/amount are all already valid by construction
+    Left _ -> genForecastEvent n scenarioId accounts catIds -- unreachable: expectedDayInt is always in [1,28]
 
-genScenario :: Int -> [AccountId] -> [CategoryId] -> [RecurringRuleId] -> Gen ForecastScenario
-genScenario n accIds catIds ruleIds = do
+genScenario :: Int -> [Account] -> [CategoryId] -> [RecurringRuleId] -> Gen ForecastScenario
+genScenario n accounts catIds ruleIds = do
   isBaseline <- arbitrary
   excludeDiscretionary <- arbitrary
   nEvents <- choose (0, 3)
-  events <- mapM (\i -> genForecastEvent (n * 100 + i) (ScenarioId (fromIntegral n)) accIds catIds) [1 .. nEvents]
+  events <- mapM (\i -> genForecastEvent (n * 100 + i) (ScenarioId (fromIntegral n)) accounts catIds) [1 .. nEvents]
   overrideRuleIds <- sublistOf ruleIds
   overrides <- traverse (\rid -> (,) rid <$> genOverride) overrideRuleIds
-  rateAccIds <- sublistOf accIds
+  rateAccIds <- sublistOf (map (.id) accounts)
   rates <- traverse (\aid -> (,) aid <$> genRate) rateAccIds
   pure
     ForecastScenario
@@ -238,7 +258,7 @@ genLedger = do
 
   nScenarios <- choose (0, 2)
   let ruleIds = map (.id) rules
-  rawScenarios <- mapM (\i -> genScenario i accIds catIds ruleIds) [1 .. nScenarios]
+  rawScenarios <- mapM (\i -> genScenario i accounts catIds ruleIds) [1 .. nScenarios]
   -- At most one scenario may be the baseline (T71-03): clear every
   -- generated 'isBaseline' past the first, rather than rejecting the
   -- whole ledger and biasing the generator's distribution.
@@ -404,8 +424,132 @@ cardManualAssignmentLedger =
   where
     w = cardManualAssignmentWorld
 
+-- * AUDIT-41: close all 7 archive verifier/codec holes (§1.2, §4.2)
+
+-- | A minimal, otherwise-valid 'ForecastEvent' on @aid@ — every field
+-- but @action@\/@startDate@\/@endDate@ is a fixed, irrelevant filler,
+-- so each negative case below only ever varies the one thing it's
+-- actually testing. Built via 'unsafeReconstructForecastEvent' (not
+-- 'Domain.Projection.mkForecastEvent') precisely because these cases
+-- exist to prove 'Domain.Archive.Verify.validateAndVerifyArchive'
+-- itself (not the smart constructor) catches a bad event once it's
+-- already inside a decoded archive — exactly what
+-- "Domain.Archive.Codec"'s own @forecastEventFromJSON@ must now also
+-- reject, since it has no 'Domain.Account.Account' list of its own to
+-- validate against.
+rawForecastEvent :: AccountId -> ForecastAction -> Day -> Maybe Day -> ForecastEvent
+rawForecastEvent aid action startDate endDate =
+  unsafeReconstructForecastEvent
+    ForecastEventFields
+      { id = ForecastEventId 1
+      , scenarioId = ScenarioId 1
+      , name = unsafeFromRight (mkNonEmptyName "forecast event" "Event")
+      , accountId = aid
+      , action = action
+      , amount = unsafeFromRight (mkPositiveCents (cents 1000))
+      , cadence = ForecastMonthly
+      , startDate = startDate
+      , endDate = endDate
+      , expectedDay = unsafeFromRight (mkDayOfMonth 1)
+      }
+
+scenarioWith :: [ForecastEvent] -> ForecastScenario
+scenarioWith evs = ForecastScenario (ScenarioId 1) "S" True False evs Map.empty Map.empty Nothing
+
+fixedTrackingAccount :: Account
+fixedTrackingAccount = unsafeFromRight (mkAccount (AccountId 3) "Investments" TrackingAccount "")
+
+fixedCategoryA :: Category
+fixedCategoryA = unsafeFromRight (mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries")
+
+archiveHolesSpec :: Spec
+archiveHolesSpec = describe "AUDIT-41: validateAndVerifyArchive closes all 7 verifier/codec holes" $ do
+  it "(1) rejects a ForecastEvent whose endDate is before its startDate" $ do
+    let ev = rawForecastEvent fixedAccountA.id PlannedInflow (fromGregorian 2026 6 1) (Just (fromGregorian 2026 1 1))
+        ledger = emptyLedger {accounts = [fixedAccountA], forecastScenarios = [scenarioWith [ev]]}
+    validateAndVerifyArchive ledger `shouldSatisfy` isLeft
+
+  it "(2) rejects a PlannedTransfer ForecastEvent whose counterpart is its own account" $ do
+    let ev = rawForecastEvent fixedAccountA.id (PlannedTransfer fixedAccountA.id) (fromGregorian 2026 1 1) Nothing
+        ledger = emptyLedger {accounts = [fixedAccountA], forecastScenarios = [scenarioWith [ev]]}
+    validateAndVerifyArchive ledger `shouldSatisfy` isLeft
+
+  it "(3) rejects a PlannedTransfer ForecastEvent between an on-budget and a tracking account" $ do
+    let ev = rawForecastEvent fixedAccountA.id (PlannedTransfer fixedTrackingAccount.id) (fromGregorian 2026 1 1) Nothing
+        ledger = emptyLedger {accounts = [fixedAccountA, fixedTrackingAccount], forecastScenarios = [scenarioWith [ev]]}
+    validateAndVerifyArchive ledger `shouldSatisfy` isLeft
+
+  it "(4) rejects a PlannedExpense ForecastEvent on a Tracking account" $ do
+    let ev = rawForecastEvent fixedTrackingAccount.id (PlannedExpense fixedCategoryA.id) (fromGregorian 2026 1 1) Nothing
+        ledger =
+          emptyLedger
+            { accounts = [fixedTrackingAccount]
+            , categoryGroups = [fixedGroup]
+            , categories = [fixedCategoryA]
+            , forecastScenarios = [scenarioWith [ev]]
+            }
+    validateAndVerifyArchive ledger `shouldSatisfy` isLeft
+
+  it "(5) rejects an otherwise-valid 2-leg transfer pair sharing TransferId 0" $ do
+    let (legA, legB) =
+          unsafeFromRight (mkTransferPair (TransferId 0) (TransactionId 1, fixedAccountA.id) (TransactionId 2, fixedAccountB.id) (fromGregorian 2026 1 1) Cleared (cents 500))
+        ledger = emptyLedger {accounts = [fixedAccountA, fixedAccountB], transactions = [legA, legB]}
+    validateAndVerifyArchive ledger `shouldSatisfy` isLeft
+
+  it "(5) rejects a transaction whose accountId is a negative AccountId that names no real account" $ do
+    let tx =
+          unsafeReconstructTransaction
+            TransactionFields
+              { id = TransactionId 1
+              , accountId = AccountId (-1)
+              , date = fromGregorian 2026 1 1
+              , payee = "x"
+              , status = Uncleared
+              , categorization = Inflow (cents 100)
+              , importHash = Nothing
+              }
+        ledger = emptyLedger {transactions = [tx]}
+    validateAndVerifyArchive ledger `shouldSatisfy` isLeft
+
+  it "(6) rejects a transaction dated in year 1899, before the [1900,2200] bound" $ do
+    let tx =
+          unsafeReconstructTransaction
+            TransactionFields
+              { id = TransactionId 1
+              , accountId = fixedAccountA.id
+              , date = fromGregorian 1899 12 31
+              , payee = "x"
+              , status = Uncleared
+              , categorization = Inflow (cents 100)
+              , importHash = Nothing
+              }
+        ledger = emptyLedger {accounts = [fixedAccountA], transactions = [tx]}
+    validateAndVerifyArchive ledger `shouldSatisfy` isLeft
+
+  it "(6) rejects a ForecastEvent startDate in year 2201, after the [1900,2200] bound" $ do
+    let ev = rawForecastEvent fixedAccountA.id PlannedInflow (fromGregorian 2201 1 1) Nothing
+        ledger = emptyLedger {accounts = [fixedAccountA], forecastScenarios = [scenarioWith [ev]]}
+    validateAndVerifyArchive ledger `shouldSatisfy` isLeft
+
+  it "(7) rejects two accounts sharing the same normalized IBAN" $ do
+    let accA =
+          unsafeReconstructAccount
+            AccountFields {id = AccountId 1, name = "Checking", kind = CheckingAccount, archivedAt = Nothing, iban = mkIban "NL91ABNA0417164300", lastReconciledAt = Nothing}
+        accB =
+          unsafeReconstructAccount
+            AccountFields {id = AccountId 2, name = "Savings", kind = SavingsAccount, archivedAt = Nothing, iban = mkIban "NL91 ABNA 0417 1643 00", lastReconciledAt = Nothing}
+        ledger = emptyLedger {accounts = [accA, accB]}
+    validateAndVerifyArchive ledger `shouldSatisfy` isLeft
+
+  it "(7) rejects two forecast scenarios sharing the same name" $ do
+    let s1 = ForecastScenario (ScenarioId 1) "Same Name" True False [] Map.empty Map.empty Nothing
+        s2 = ForecastScenario (ScenarioId 2) "Same Name" False False [] Map.empty Map.empty Nothing
+        ledger = emptyLedger {forecastScenarios = [s1, s2]}
+    validateAndVerifyArchive ledger `shouldSatisfy` isLeft
+
 spec :: Spec
 spec = describe "Domain.Archive" $ do
+  archiveHolesSpec
   describe "ARCH-1 round trip" $
     it "export -> JSON -> decode -> verify reproduces an identical ledger (and therefore identical monthly totals)" $
       forAll genLedger $ \ledger ->
