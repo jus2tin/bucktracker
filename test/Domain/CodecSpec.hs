@@ -17,6 +17,7 @@ import Domain.Import.Rules (PayeeMatchMode)
 import Domain.Projection (ForecastCadence)
 import Domain.Settings (AccentPalette, DefaultLanding, NumberLocale, OverspendPolicy, ThemeMode, UiDensity)
 import Domain.Types (AccountType, RecurringCadence, TransactionStatus)
+import Domain.Webhook (WebhookEventType)
 
 spec :: Spec
 spec = do
@@ -33,3 +34,4 @@ spec = do
   textEnumLaws (Proxy @ForecastCadence)
   textEnumLaws (Proxy @PayeeMatchMode)
   textEnumLaws (Proxy @TokenScope)
+  textEnumLaws (Proxy @WebhookEventType)

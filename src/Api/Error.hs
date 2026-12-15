@@ -84,3 +84,7 @@ domainErrorText (UnknownCategoryId _) = "Unknown category."
 domainErrorText MovesOntoArchivedAccount = "Cannot move a transaction onto an archived account."
 domainErrorText MovesOntoArchivedCategory = "Cannot categorize a transaction against a newly chosen archived category."
 domainErrorText MovesOntoArchivedTransferAccount = "Cannot move a transfer onto an archived account."
+domainErrorText InvalidWebhookUrl =
+  "Webhook URL must be https://, or http://127.0.0.1/http://localhost (optionally with a port), and at most 500 characters."
+domainErrorText WebhookRequiresAtLeastOneEventType = "Select at least one event type."
+domainErrorText InvalidWebhookSecret = "Invalid webhook secret."

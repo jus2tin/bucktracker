@@ -81,18 +81,21 @@ library:
   source-dirs: src
   dependencies:
   - aeson             # Domain.Export/Api.Export: GET /export/ledger.json's Generic-derived ToJSON instances (Track G Step G-4)
+  - async             # Infra.Webhook: withAsync background delivery worker (Track 9 Step API-3)
   - autodocodec       # Api.V1.Dto: one HasCodec per DTO drives both its ToJSON/FromJSON (via Autodocodec) and its openapi.json schema (Track 9 Step API-2)
   - autodocodec-openapi3 # Api.V1: declareNamedSchemaViaCodec turns each HasCodec above into a GET /api/v1/openapi.json schema
   - base16-bytestring # Domain.Import.sha256Hex: hex-encode the SHA-256 digest without a hand-rolled loop
   - bytestring
   - containers
   - cookie            # Web.Cookie.parseCookies: RFC 6265 Cookie header parsing in Api.Middleware
-  - cryptohash-sha256 # Domain.Import.ImportHash: pure SHA-256 for the dedup fingerprint
+  - cryptohash-sha256 # Domain.Import.ImportHash/Domain.Webhook: pure SHA-256/HMAC-SHA256 (dedup fingerprint, outbound webhook signatures)
   - direct-sqlite    # for Db.Backup: the online backup API isn't in sqlite-simple itself
   - directory        # XDG data path for the default DB file
   - filepath
   - groups            # Domain.Algebra/Domain.Calendar/Domain.Percentage: Group/Abelian instances (Cents, Months, BasisPoints)
   - http-api-data     # Web.FormUrlEncoded (FromForm) for HTMX forms
+  - http-client       # Infra.Webhook: outbound HTTP delivery for signed webhooks (Track 9 Step API-3)
+  - http-client-tls   # Infra.Webhook: TLS manager for https:// webhook targets
   - http-media        # Api.Export: custom text/csv;charset=utf-8 and application/json;charset=utf-8 Accept instances (Track G Step G-4)
   - http-types        # Api.Middleware: Host/Origin/Cookie header handling
   - lucid
@@ -105,6 +108,7 @@ library:
   - servant-lucid     # MimeRender HTML (Html ()) for Servant handlers
   - servant-server    # also re-exports the bare "Servant" convenience module every Api.* imports
   - sqlite-simple
+  - stm               # Infra.Webhook: bounded TBQueue WebhookEvent (Track 9 Step API-3)
   - temporary         # Api.Export: GET /export/snapshot.db stages its verified backup copy in withSystemTempDirectory (Track 7 Step T7-2)
   - time
   - uuid
@@ -183,6 +187,8 @@ tests:
     - temporary  # AUDIT-33: withSystemTempDirectory, race-free vs. openTempFile+removeFile+createDirectory
     - groups     # Domain.AlgebraSpec/Domain.CalendarSpec/Domain.PercentageSpec: Group/Abelian law properties
     - quickcheck-classes-base # AUDIT-37: automated Semigroup/Monoid/Eq/Ord law suite (Test.Laws)
+    - stm        # Infra.WebhookSpec: driving Infra.Webhook's TBQueue directly (Track 9 Step API-3)
+    - uuid       # Infra.WebhookSpec: validating the X-Bucktracker-Delivery header is a well-formed UUID
 
 benchmarks:
   bucktracker-bench:

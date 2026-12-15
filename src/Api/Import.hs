@@ -73,7 +73,7 @@ import Api.Assets (AssetManifest)
 import Api.Error (domainErrorText)
 import Api.Form (hoistMaybe, parsePositiveAccountId)
 import Api.Import.Form (invalidRowsMessage, lookupAccount, lookupParam, parseIntParam, resolveCommitBatch)
-import Api.Monad (AppM, askAssetManifest, askCsrfToken, localToday, withConn)
+import Api.Monad (AppM, askAssetManifest, askCsrfToken, askWebhookDispatcher, localToday, withConn)
 import Api.Nudge (overspendingBannerFor)
 import Api.View.Nudge (paydayCtaIfPositive)
 import Api.View.Import (payeeRulesSection, previewTable, uploadForm, wrapPage)
@@ -108,6 +108,8 @@ import Domain.Import.Camt053 (parseCamt053)
 import qualified Domain.Import.Csv as Csv
 import Domain.Import.Rules (findMatchingRule)
 import Domain.Types (CategoryId, PayeeRuleId, YearMonth, dayToYearMonth, ibanToText, mkIban, zeroCents)
+import Domain.Webhook (WebhookEvent (ImportSyncCompletedEvent))
+import Infra.Webhook (WebhookDispatcher (dispatchWebhookEvent))
 
 type ImportApi =
   "import" :> Get '[HTML] (Html ())
@@ -370,7 +372,8 @@ importCommitHandler :: Maybe Text -> ([Param], [File LBS.ByteString]) -> AppM (H
 importCommitHandler hx multipart = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
-  outcome <- runExceptT (commitSteps manifest csrf hx multipart)
+  dispatcher <- askWebhookDispatcher
+  outcome <- runExceptT (commitSteps manifest csrf dispatcher hx multipart)
   case outcome of
     Right html -> pure html
     Left (200, html) -> pure html
@@ -396,9 +399,9 @@ importCommitHandler hx multipart = do
 -- already need, MOD-3b — matching 'Api.Transactions') after
 -- 'commitImportBatch' actually runs, since that's the one path here
 -- that changes account balances.
-commitSteps :: AssetManifest -> CsrfToken -> Maybe Text -> ([Param], [File LBS.ByteString]) -> ExceptT (Int, Html ()) AppM (Html ())
-commitSteps manifest csrf hx (params, _files) = do
-  result <- lift (withConn (runCommitSteps manifest csrf hx params))
+commitSteps :: AssetManifest -> CsrfToken -> WebhookDispatcher -> Maybe Text -> ([Param], [File LBS.ByteString]) -> ExceptT (Int, Html ()) AppM (Html ())
+commitSteps manifest csrf dispatcher hx (params, _files) = do
+  result <- lift (withConn (runCommitSteps manifest csrf dispatcher hx params))
   either throwError pure result
 
 -- | 'commitSteps''s body, inside the single pool checkout 'commitSteps'
@@ -409,8 +412,8 @@ commitSteps manifest csrf hx (params, _files) = do
 -- run sequentially against the one connection 'commitSteps' borrows
 -- once.
 runCommitSteps
-  :: AssetManifest -> CsrfToken -> Maybe Text -> [Param] -> DbConn -> IO (Either (Int, Html ()) (Html ()))
-runCommitSteps manifest csrf hx params conn = runExceptT $ do
+  :: AssetManifest -> CsrfToken -> WebhookDispatcher -> Maybe Text -> [Param] -> DbConn -> IO (Either (Int, Html ()) (Html ()))
+runCommitSteps manifest csrf dispatcher hx params conn = runExceptT $ do
   accounts <- liftIO (loadImportContext conn)
   categories <- liftIO (Db.listCategories conn)
   stripItems <- liftIO (Db.loadAccountsStripSnapshot conn)
@@ -439,6 +442,11 @@ runCommitSteps manifest csrf hx params conn = runExceptT $ do
     -- of silently discarding just that one row's write.
     Left domainErr -> throwError (400, errorForm (Just ("Could not import: " <> domainErrorText domainErr <> " Nothing was imported.")))
     Right (imported, skipped) -> liftIO $ do
+      -- Track 9 Step API-3 (§4): strictly after 'commitImportBatch''s
+      -- own transaction has already committed above — never allowed to
+      -- fail or roll back this response (see 'Infra.Webhook''s module
+      -- header).
+      dispatcher.dispatchWebhookEvent (ImportSyncCompletedEvent targetAccount.id imported skipped)
       -- Track UX Step UX-3's Payday Allocation CTA: only worth checking
       -- at all when at least one committed row actually had inflow
       -- impact (an Inflow, or a positive categorized line) — the CTA

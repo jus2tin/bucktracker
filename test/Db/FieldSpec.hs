@@ -26,6 +26,7 @@ import Domain.Import.Rules (PayeeMatchMode)
 import Domain.Projection (ForecastCadence (..))
 import Domain.Settings (AccentPalette, DefaultLanding, NumberLocale, OverspendPolicy, ThemeMode, UiDensity)
 import Domain.Types
+import Domain.Webhook (WebhookEventType)
 import Test.Hspec
 import Test.QuickCheck
 
@@ -154,6 +155,9 @@ spec = do
     it "RecurringRuleId round-trips through an INTEGER column" $
       property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (RecurringRuleId i))
 
+    it "WebhookId round-trips through an INTEGER column" $
+      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (WebhookId i))
+
   describe "ToField/FromField ImportHash (SQLite round-trip, AUDIT-37)" $
     it "round-trips through a TEXT column" $
       property $ \t -> ioProperty (roundTripsViaSql "CREATE TABLE t (v TEXT)" (ImportHash (Text.pack t)))
@@ -221,3 +225,11 @@ spec = do
 
     it "rejects a column holding an unknown enum value" $
       ioProperty (rejectsRawText @GoalKind "CREATE TABLE t (v TEXT)" "bogus-goal-kind")
+
+  describe "AsTextEnum WebhookEventType (SQLite round-trip, Track 9 Step API-3)" $ do
+    it "round-trips every WebhookEventType through a TEXT column" $
+      property $ forAll (elements [minBound .. maxBound]) $ \t ->
+        ioProperty (roundTripsViaSql "CREATE TABLE t (v TEXT)" (t :: WebhookEventType))
+
+    it "rejects a column holding an unknown enum value" $
+      ioProperty (rejectsRawText @WebhookEventType "CREATE TABLE t (v TEXT)" "bogus-event-type")

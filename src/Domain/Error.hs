@@ -259,4 +259,23 @@ data DomainError
     -- already archived — the transfer counterpart to
     -- 'MovesOntoArchivedAccount'.
     MovesOntoArchivedTransferAccount
+  | -- | Track 9 Step API-3's 'Domain.Webhook.validateWebhookUrl' rejected
+    -- a @target_url@ that wasn't @https://...@ or a loopback
+    -- @http://127.0.0.1[:port]/...@\/@http://localhost[:port]/...@ — the
+    -- one gate standing between an outbound webhook and SSRF against an
+    -- arbitrary internal/cloud-metadata address (e.g.
+    -- @http://169.254.169.254/...@), a blank/control-character/
+    -- over-500-character URL, or a non-@http(s)@ scheme such as
+    -- @file://@.
+    InvalidWebhookUrl
+  | -- | 'Db.Webhook.insertWebhook' rejected an empty @event_types@ set —
+    -- a webhook that never fires for anything is never a legitimate one
+    -- to create.
+    WebhookRequiresAtLeastOneEventType
+  | -- | 'Db.Webhook.insertWebhook' rejected a secret that wasn't exactly
+    -- 64 lowercase hex characters (migration
+    -- @0002_api_tokens_and_webhooks.sql@'s own @CHECK (length(secret_hex) = 64)@)
+    -- — defense in depth: every secret this application itself
+    -- generates already satisfies this, by construction.
+    InvalidWebhookSecret
   deriving stock (Eq, Show)

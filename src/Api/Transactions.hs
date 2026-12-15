@@ -55,7 +55,7 @@ import Data.Bifunctor (first)
 import Api.Error (appErrorText)
 import Api.Form (ensure, hoistEither, hoistMaybe, parsePositiveAccountId, parsePositiveCategoryId)
 import Api.Middleware (CsrfToken)
-import Api.Monad (ActionM, AppError (..), AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
+import Api.Monad (ActionM, AppError (..), AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, emitWebhookEvent, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
 import Api.Response
   ( FlashBanner (FlashError, FlashSuccess)
   , PageOutcome
@@ -72,7 +72,7 @@ import qualified Db.Account as Db
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
 import qualified Db.Transaction as Db
-import Api.Nudge (overspendingBannerFor)
+import Api.Nudge (overspendingBannerFor, overspentAmong)
 import Api.Transactions.Form (NewInflowForm (..), NewSpendingForm (..), NewTransferForm (..))
 import Api.View.Nudge (paydayCtaIfPositive)
 import Api.View.Transactions (TransactionsPageView (..), quickAddPanel, transactionsContent, triageBar)
@@ -96,6 +96,7 @@ import Domain.Transaction.Filter
   , statusFilterFromText
   )
 import Domain.Validation (validatePayee)
+import Domain.Webhook (WebhookEvent (CategoryOverspentEvent, InflowReceivedEvent))
 import Domain.Types
   ( AccountId
   , CategoryId
@@ -529,6 +530,12 @@ createInflowHandler hx currentUrl form = do
   runConnMutation (renderInflowOutcome hx viewedCtx form.quickAddSource) $ do
     (aid, day, payee, amt) <- validateInflowForm form
     _ <- dbE (\conn -> Db.insertInflow conn aid day payee defaultStatus amt Nothing)
+    -- Track 9 Step API-3 (§4): strictly after the insert commits — an
+    -- outbound delivery is never allowed to fail or roll back this
+    -- response (see 'Infra.Webhook''s module header).
+    let ym = dayToYearMonth day
+    history <- db (`Db.loadBudgetHistorySnapshot` ym)
+    emitWebhookEvent (InflowReceivedEvent day aid amt (budgetFor ym history.budgets).readyToAssign)
     pure day
 
 editInflowHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewInflowForm -> AppM (PageOutcome TransactionsPagePayload)
@@ -564,6 +571,17 @@ createSpendingHandler hx currentUrl form = do
   runConnMutation (renderSpendingOutcome hx viewedCtx form.quickAddSource) $ do
     (aid, day, payee, lines') <- validateSpendingForm form
     _ <- dbE (\conn -> Db.insertSpending conn aid day payee defaultStatus lines' Nothing)
+    let ym = dayToYearMonth day
+        touchedCids = toList (fmap (.categoryId) lines')
+    -- Track 9 Step API-3 (§4): strictly after the insert commits — see
+    -- 'createInflowHandler''s own comment.
+    history <- db (`Db.loadBudgetHistorySnapshot` ym)
+    let budget = budgetFor ym history.budgets
+    mapM_
+      ( \(cat, shortfall) ->
+          emitWebhookEvent (CategoryOverspentEvent ym cat.id cat.name (negateCents shortfall) budget.readyToAssign)
+      )
+      (overspentAmong touchedCids history.categories budget)
     pure (day, fmap (.categoryId) lines')
 
 editSpendingHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewSpendingForm -> AppM (PageOutcome TransactionsPagePayload)

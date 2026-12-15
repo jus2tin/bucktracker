@@ -385,6 +385,81 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
         afterRevoke <- get1 app "/settings" [hostHeader "localhost:8080"]
         bodyContains "revoked" afterRevoke `shouldBe` True
 
+  describe "CSRF enforcement on POST /settings/webhooks (Track 9 Step API-3)" $
+    it "rejects a POST with no CSRF cookie/token at all, without creating any webhook" $
+      withRawTestApp $ \(_, app) -> do
+        let sreq =
+              SRequest
+                (mkRequest methodPost "/settings/webhooks" [hostHeader "localhost:8080", (hContentType, "application/x-www-form-urlencoded")])
+                ( LBS.fromStrict
+                    ( renderSimpleQuery
+                        False
+                        [("webhookName", "Attacker Hook"), ("targetUrl", "https://evil.example/hook"), ("eventTypes", "budget.category_overspent")]
+                    )
+                )
+        resp <- srequest' app sreq
+        simpleStatus resp `shouldBe` status403
+        settingsPage <- get1 app "/settings" [hostHeader "localhost:8080"]
+        bodyContains "Attacker Hook" settingsPage `shouldBe` False
+
+  describe "CSRF enforcement on POST /settings/webhooks/:id/toggle (Track 9 Step API-3)" $
+    it "rejects a POST with no CSRF cookie/token at all, without toggling the webhook" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <-
+          srequest'
+            app
+            (postForm csrf "/settings/webhooks" [("webhookName", "Stays Enabled"), ("targetUrl", "https://example.com/hook"), ("eventTypes", "budget.category_overspent")])
+        let sreq =
+              SRequest
+                (mkRequest methodPost "/settings/webhooks/1/toggle" [hostHeader "localhost:8080", (hContentType, "application/x-www-form-urlencoded")])
+                ""
+        resp <- srequest' app sreq
+        simpleStatus resp `shouldBe` status403
+        settingsPage <- get1 app "/settings" [hostHeader "localhost:8080"]
+        bodyContains "enabled" settingsPage `shouldBe` True
+
+  describe "CSRF enforcement on POST /settings/webhooks/:id/delete (Track 9 Step API-3)" $
+    it "rejects a POST with no CSRF cookie/token at all, without deleting the webhook" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <-
+          srequest'
+            app
+            (postForm csrf "/settings/webhooks" [("webhookName", "Stays Alive"), ("targetUrl", "https://example.com/hook"), ("eventTypes", "budget.category_overspent")])
+        let sreq =
+              SRequest
+                (mkRequest methodPost "/settings/webhooks/1/delete" [hostHeader "localhost:8080", (hContentType, "application/x-www-form-urlencoded")])
+                ""
+        resp <- srequest' app sreq
+        simpleStatus resp `shouldBe` status403
+        settingsPage <- get1 app "/settings" [hostHeader "localhost:8080"]
+        bodyContains "Stays Alive" settingsPage `shouldBe` True
+
+  describe "POST /settings/webhooks (Track 9 Step API-3): create, display-once, toggle, delete" $
+    it "shows the raw secret exactly once, never again on a later page load, and toggle/delete round-trip" $
+      withRawTestApp $ \(csrf, app) -> do
+        createResp <-
+          srequest'
+            app
+            (postForm csrf "/settings/webhooks" [("webhookName", "Display Once Hook"), ("targetUrl", "https://example.com/hook"), ("eventTypes", "budget.category_overspent")])
+        simpleStatus createResp `shouldBe` status200
+        bodyContains "Webhook created" createResp `shouldBe` True
+
+        afterReload <- get1 app "/settings" [hostHeader "localhost:8080"]
+        bodyContains "Display Once Hook" afterReload `shouldBe` True
+        bodyContains "enabled" afterReload `shouldBe` True
+
+        toggleResp <- srequest' app (postForm csrf "/settings/webhooks/1/toggle" [])
+        simpleStatus toggleResp `shouldBe` status200
+
+        afterToggle <- get1 app "/settings" [hostHeader "localhost:8080"]
+        bodyContains "disabled" afterToggle `shouldBe` True
+
+        deleteResp <- srequest' app (postForm csrf "/settings/webhooks/1/delete" [])
+        simpleStatus deleteResp `shouldBe` status200
+
+        afterDelete <- get1 app "/settings" [hostHeader "localhost:8080"]
+        bodyContains "Display Once Hook" afterDelete `shouldBe` False
+
   describe "CSRF enforcement on POST /export/restore-json (Track 7 Step T7-2)" $
     it "rejects a multipart POST with no CSRF cookie/token at all, without restoring anything" $
       withRawTestApp $ \(_, app) -> do
