@@ -1,6 +1,6 @@
 module CliSpec (spec) where
 
-import Cli (BackupDest (..), Cmd (..), CmdAction (..), ImportMode (..), cliParserInfo)
+import Cli (BackupDest (..), Cmd (..), CmdAction (..), ImportMode (..), McpWriteMode (..), cliParserInfo)
 import Options.Applicative (ParserResult (Failure), defaultPrefs, execParserPure, getParseResult)
 import Test.Hspec
 
@@ -85,6 +85,15 @@ spec = describe "Cli.cliParserInfo" $ do
 
   it "Track 8: rejects a bare --reset-db without --yes-i-am-sure" $
     isParseFailure ["--reset-db"] `shouldBe` True
+
+  it "Track 9 Step API-4: parses a bare --mcp as McpServer McpReadOnly" $
+    parse ["--mcp"] `shouldBe` Just (Cmd (McpServer McpReadOnly) Nothing Nothing)
+
+  it "Track 9 Step API-4: parses --mcp --allow-writes as McpServer McpAllowWrites" $
+    parse ["--mcp", "--allow-writes"] `shouldBe` Just (Cmd (McpServer McpAllowWrites) Nothing Nothing)
+
+  it "Track 9 Step API-4: rejects a bare --allow-writes without --mcp" $
+    isParseFailure ["--allow-writes"] `shouldBe` True
 
 parse :: [String] -> Maybe Cmd
 parse args = getParseResult (execParserPure defaultPrefs cliParserInfo args)

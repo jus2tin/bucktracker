@@ -1,0 +1,653 @@
+-- | @bucktracker-exe --mcp@ (Track 9 Step API-4,
+-- @docs\/phases\/track-api-json-plugins-spec.md@ §5): a local, zero-
+-- cloud-leakage MCP (Model Context Protocol) server, newline-delimited
+-- JSON-RPC 2.0 over @stdin@\/@stdout@. 'runMcpStdio' is the real
+-- @stdin@\/@stdout@ loop; 'handleRpcLine' is its pure-ish, directly
+-- testable core (one already-decoded line in, at most one encoded
+-- response line out — 'Nothing' for a JSON-RPC notification, which by
+-- spec gets no response at all).
+--
+-- Every read tool reuses the exact same "Db.*"\/"Domain.*" reads and
+-- "Api.V1.Dto" conversions the HTML\/HTMX pages and @\/api\/v1\/*@
+-- already use (never a second, parallel query) — see each tool's own
+-- Haddock below. Every write tool is gated by 'McpWriteMode': under
+-- 'Cli.McpReadOnly' (the default) only the four read tools are even
+-- visible in 'toolSpecsFor', so a write tool call there fails the same
+-- way an unknown tool name does (@-32602@), never silently.
+module Api.Mcp
+  ( handleRpcLine
+  , runMcpStdio
+  ) where
+
+import Control.Monad (unless)
+import Data.Aeson (Value, object, toJSON, (.=))
+import qualified Data.Aeson as Aeson
+import Data.Aeson.Key (Key)
+import qualified Data.Aeson.KeyMap as KeyMap
+import Data.Aeson.Types (parseMaybe)
+import Data.Bifunctor (first)
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as BSC
+import qualified Data.ByteString.Lazy as LBS
+import Data.Char (isSpace)
+import Data.Int (Int64)
+import Data.List (find, sortOn)
+import Data.List.NonEmpty (NonEmpty ((:|)))
+import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Text (Text)
+import qualified Data.Text as Text
+import Data.Text.Encoding (decodeUtf8)
+import Data.Time (Day, getZonedTime, localDay, toGregorian, zonedTimeToLocalTime)
+import System.IO (hFlush, isEOF, stdin, stdout)
+
+import Api.Error (domainErrorText)
+import Api.V1.Dto
+  ( ReportsSummaryDto (..)
+  , TransactionsPageDto (..)
+  , toCashFlowMonthDto
+  , toCategorySpendingDto
+  , toMonthlyBudgetDto
+  , toNetWorthPointDto
+  , toTransactionDto
+  )
+import Cli (McpWriteMode (..))
+import qualified Db.Assignment as Db
+import qualified Db.Budget as Db
+import qualified Db.Forecast as Db
+import qualified Db.PayeeRule as Db
+import qualified Db.Transaction as Db
+import Db.Handle (DbPool, withDbConn)
+import Domain.Account (Account, isArchived, isOnBudget)
+import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), MoveSource (..), available, budgetFor)
+import Domain.Goal (goalUnderfunded)
+import Domain.Id (IdKey (idKeyInt64), fromListId, lookupId, mkPositiveId)
+import Domain.Import.Rules
+  ( PayeeRule
+  , PayeeRuleAction (ActionCategory)
+  , PayeeRuleDraft (..)
+  , payeeMatchModeFromText
+  , payeeMatchModeToText
+  )
+import Domain.Parse (parseIsoDashedDate, parseStrictInt64)
+import Domain.Projection
+  ( ForecastAction (PlannedInflow)
+  , ForecastCadence (ForecastMonthly)
+  , ForecastEventDraft (..)
+  , ForecastHorizon (MonthlyRunway)
+  , ForecastScenario (..)
+  , ProjectedMonth (..)
+  , ProjectedWorld (..)
+  , mkForecastEvent
+  , projectScenario
+  )
+import Domain.Report (GroupSpending (..), OpeningBalancePolicy (IncludeOpeningBalances), buildCashFlowSeries, buildNetWorthSeries, buildSpendingBreakdown)
+import Domain.Transaction (TransactionLine (..))
+import Domain.Transaction.Filter
+  ( FilteredPage (..)
+  , StatusFilter (AnyStatus)
+  , TransactionFilter (..)
+  , defaultTransactionFilter
+  , matchesFilter
+  , paginateMatches
+  , statusFilterFromText
+  )
+import Domain.Types
+  ( AccountId
+  , CategoryId
+  , ForecastEventId (ForecastEventId)
+  , PositiveCents
+  , ScenarioId (ScenarioId)
+  , TransactionStatus (Uncleared)
+  , YearMonth
+  , cents
+  , centsValue
+  , dayToYearMonth
+  , mkDayOfMonth
+  , mkPositiveCents
+  , negateCents
+  , parseYearMonth
+  , positiveCentsToCents
+  , prevYearMonth
+  , yearMonthToText
+  , zeroCents
+  )
+
+-- * Request parsing / response encoding
+
+jsonRpcVersion :: Text
+jsonRpcVersion = "2.0"
+
+encodeResult :: Value -> Value -> LBS.ByteString
+encodeResult rid result = Aeson.encode (object ["jsonrpc" .= jsonRpcVersion, "id" .= rid, "result" .= result])
+
+encodeError :: Value -> Int -> Text -> LBS.ByteString
+encodeError rid code message =
+  Aeson.encode (object ["jsonrpc" .= jsonRpcVersion, "id" .= rid, "error" .= object ["code" .= code, "message" .= message]])
+
+-- | 'Nothing' iff @obj@ carries no @"id"@ member at all (a JSON-RPC
+-- notification, per spec never answered) — a response is only ever
+-- withheld for that reason, never because of how the request turned
+-- out.
+respondIf :: Bool -> LBS.ByteString -> Maybe LBS.ByteString
+respondIf hasId payload = if hasId then Just payload else Nothing
+
+-- | The whole testable core (module header): decodes one already-read
+-- line, dispatches it, and encodes at most one response line — never
+-- throws, every failure mode (malformed JSON, an unknown method, an
+-- unknown\/disallowed tool) is folded into an ordinary JSON-RPC error
+-- response instead.
+handleRpcLine :: McpWriteMode -> DbPool -> BS.ByteString -> IO (Maybe LBS.ByteString)
+handleRpcLine writeMode pool line
+  | BSC.all isSpace line = pure Nothing
+  | otherwise = case Aeson.eitherDecodeStrict line of
+      Left _ -> pure (Just (encodeError Aeson.Null (-32700) "Parse error"))
+      Right (Aeson.Object obj) -> dispatchRequest writeMode pool obj
+      Right _ -> pure (Just (encodeError Aeson.Null (-32600) "Invalid Request"))
+
+dispatchRequest :: McpWriteMode -> DbPool -> Aeson.Object -> IO (Maybe LBS.ByteString)
+dispatchRequest writeMode pool obj = dispatchMethod writeMode pool hasId ridValue methodM paramsObj
+  where
+    hasId = KeyMap.member "id" obj
+    ridValue = fromMaybe Aeson.Null (KeyMap.lookup "id" obj)
+    methodM = case KeyMap.lookup "method" obj of
+      Just (Aeson.String t) -> Just t
+      _ -> Nothing
+    paramsObj = case KeyMap.lookup "params" obj of
+      Just (Aeson.Object p) -> p
+      _ -> KeyMap.empty
+
+-- | The MCP lifecycle methods (module header §5), plus @tools\/list@\/
+-- @tools\/call@ — every other method name, and a request with no
+-- @"method"@ string at all, is @-32601@.
+dispatchMethod :: McpWriteMode -> DbPool -> Bool -> Value -> Maybe Text -> Aeson.Object -> IO (Maybe LBS.ByteString)
+dispatchMethod _ _ hasId rid (Just "initialize") _ =
+  pure (respondIf hasId (encodeResult rid initializeResult))
+dispatchMethod _ _ _ _ (Just "notifications/initialized") _ =
+  pure Nothing
+dispatchMethod _ _ hasId rid (Just "ping") _ =
+  pure (respondIf hasId (encodeResult rid (object [])))
+dispatchMethod writeMode _ hasId rid (Just "tools/list") _ =
+  pure (respondIf hasId (encodeResult rid (object ["tools" .= map toolSpecSummary (toolSpecsFor writeMode)])))
+dispatchMethod writeMode pool hasId rid (Just "tools/call") paramsObj = do
+  outcome <- dispatchToolCall writeMode pool paramsObj
+  pure (respondIf hasId (either (uncurry (encodeError rid)) (encodeResult rid) outcome))
+dispatchMethod _ _ hasId rid _ _ =
+  pure (respondIf hasId (encodeError rid (-32601) "Method not found"))
+
+initializeResult :: Value
+initializeResult =
+  object
+    [ "protocolVersion" .= ("2024-11-05" :: Text)
+    , "capabilities" .= object ["tools" .= object []]
+    , "serverInfo" .= object ["name" .= ("bucktracker" :: Text), "version" .= ("0.1.0.0" :: Text)]
+    ]
+
+-- | @params.name@ against 'toolSpecsFor', so a write tool's name is
+-- simply absent (and therefore @-32602@, same as a genuinely unknown
+-- name) under 'McpReadOnly' — never a second, separate "write tool
+-- under read-only" error path to keep in sync with 'toolSpecsFor'.
+dispatchToolCall :: McpWriteMode -> DbPool -> Aeson.Object -> IO (Either (Int, Text) Value)
+dispatchToolCall writeMode pool paramsObj = case nameM of
+  Nothing -> pure (Left (-32602, "Missing or invalid tool name."))
+  Just name -> case find (\spec -> spec.toolName == name) (toolSpecsFor writeMode) of
+    Nothing -> pure (Left (-32602, "Unknown tool: " <> name))
+    Just spec -> Right . toolOutcomeResult <$> spec.toolHandler argsObj pool
+  where
+    nameM = argText "name" paramsObj
+    argsObj = case KeyMap.lookup "arguments" paramsObj of
+      Just (Aeson.Object a) -> a
+      _ -> KeyMap.empty
+
+toolOutcomeResult :: ToolOutcome -> Value
+toolOutcomeResult (ToolOk value) = object ["content" .= [textContent (jsonText value)], "isError" .= False]
+toolOutcomeResult (ToolDomainError msg) = object ["content" .= [textContent msg], "isError" .= True]
+
+textContent :: Text -> Value
+textContent t = object ["type" .= ("text" :: Text), "text" .= t]
+
+jsonText :: Value -> Text
+jsonText = decodeUtf8 . LBS.toStrict . Aeson.encode
+
+-- * Tool table
+
+-- | What one tool call resolves to: 'ToolOk' for a genuine success
+-- (@isError: false@), 'ToolDomainError' for a validation\/domain
+-- failure the caller can act on (@isError: true@, but still an
+-- ordinary JSON-RPC *result*, never a JSON-RPC error — those are
+-- reserved for the protocol-level failures 'dispatchToolCall'\/
+-- 'dispatchMethod' handle).
+data ToolOutcome = ToolOk Value | ToolDomainError Text
+
+data ToolSpec = ToolSpec
+  { toolName :: Text
+  , toolDescription :: Text
+  , toolInputSchema :: Value
+  , toolHandler :: Aeson.Object -> DbPool -> IO ToolOutcome
+  }
+
+toolSpecSummary :: ToolSpec -> Value
+toolSpecSummary spec = object ["name" .= spec.toolName, "description" .= spec.toolDescription, "inputSchema" .= spec.toolInputSchema]
+
+-- | Always visible, zero mutation (module header).
+readToolSpecs :: [ToolSpec]
+readToolSpecs =
+  [ ToolSpec
+      "get_budget_snapshot"
+      "Monthly budget snapshot: every category's envelope balance, Ready to Assign, overspent categories and underfunded goals."
+      (object ["type" .= ("object" :: Text), "properties" .= object ["month" .= stringSchema "YYYY-MM, defaults to the current local month."]])
+      toolGetBudgetSnapshot
+  , ToolSpec
+      "query_transactions"
+      "Searches/filters the transaction register."
+      ( object
+          [ "type" .= ("object" :: Text)
+          , "properties"
+              .= object
+                [ "month" .= stringSchema "YYYY-MM, defaults to the current local month."
+                , "accountId" .= intSchema "Restrict to one account."
+                , "categoryId" .= intSchema "Restrict to transactions with a line against this category."
+                , "status" .= enumSchema ["uncleared", "cleared", "reconciled"] "Restrict to one status; omit for any."
+                , "payeeQuery" .= stringSchema "Case-insensitive substring match on payee."
+                , "minCents" .= intSchema "Inclusive lower bound on the transaction's absolute amount."
+                , "maxCents" .= intSchema "Inclusive upper bound on the transaction's absolute amount."
+                , "page" .= intSchema "1-indexed page number; defaults to 1."
+                ]
+          ]
+      )
+      toolQueryTransactions
+  , ToolSpec
+      "get_spending_trends"
+      "Net worth, cash flow and category spending trends across the trailing months."
+      (object ["type" .= ("object" :: Text), "properties" .= object ["monthsBack" .= intSchema "1-60, defaults to 6."]])
+      toolGetSpendingTrends
+  , ToolSpec
+      "simulate_forecast"
+      "Projects account balances and the budget forward from the real ledger, optionally with extra monthly savings -- a read-only what-if, never a ledger write."
+      ( object
+          [ "type" .= ("object" :: Text)
+          , "properties"
+              .= object
+                [ "horizonMonths" .= intSchema "1-240, defaults to 12."
+                , "extraMonthlySavingsCents" .= intSchema "An extra monthly inflow into the first active on-budget account; defaults to 0."
+                ]
+          ]
+      )
+      toolSimulateForecast
+  ]
+
+-- | Only visible under 'McpAllowWrites' (module header).
+writeToolSpecs :: [ToolSpec]
+writeToolSpecs =
+  [ ToolSpec
+      "record_quick_expense"
+      "Records a single-line spending transaction, always Uncleared, so it surfaces in the \"N uncleared\" triage pill for human review."
+      ( requiredObjectSchema
+          ["accountId", "date", "payee", "categoryId", "amountCents"]
+          [ "accountId" .= intSchema "Which account the expense posts to."
+          , "date" .= stringSchema "YYYY-MM-DD."
+          , "payee" .= stringSchema "Free-form payee text."
+          , "categoryId" .= intSchema "Which category the expense is charged against."
+          , "amountCents" .= intSchema "A positive amount (the expense's magnitude, not pre-negated)."
+          ]
+      )
+      toolRecordQuickExpense
+  , ToolSpec
+      "propose_payee_categorization_rule"
+      "Creates a payee auto-categorization rule (\"when the payee contains/is/starts with <pattern>, pre-select this category\")."
+      ( requiredObjectSchema
+          ["pattern", "matchMode", "categoryId"]
+          [ "pattern" .= stringSchema "The payee pattern to match against."
+          , "matchMode" .= enumSchema ["contains", "exact", "prefix"] "How 'pattern' is compared."
+          , "categoryId" .= intSchema "Which category a match pre-selects."
+          ]
+      )
+      toolProposePayeeRule
+  , ToolSpec
+      "cover_overspent_envelope"
+      "Moves money from Ready to Assign (or another category) into an overspent category's current-month assignment, atomically."
+      ( requiredObjectSchema
+          ["month", "from", "toCategoryId", "amountCents"]
+          [ "month" .= stringSchema "YYYY-MM."
+          , "from" .= stringSchema "\"rta\" or a positive category id to move out of."
+          , "toCategoryId" .= intSchema "The overspent category to cover."
+          , "amountCents" .= intSchema "A positive amount to move."
+          ]
+      )
+      toolCoverOverspent
+  ]
+
+toolSpecsFor :: McpWriteMode -> [ToolSpec]
+toolSpecsFor McpReadOnly = readToolSpecs
+toolSpecsFor McpAllowWrites = readToolSpecs ++ writeToolSpecs
+
+stringSchema :: Text -> Value
+stringSchema desc = object ["type" .= ("string" :: Text), "description" .= desc]
+
+intSchema :: Text -> Value
+intSchema desc = object ["type" .= ("integer" :: Text), "description" .= desc]
+
+enumSchema :: [Text] -> Text -> Value
+enumSchema values desc = object ["type" .= ("string" :: Text), "enum" .= values, "description" .= desc]
+
+requiredObjectSchema :: [Text] -> [(Key, Value)] -> Value
+requiredObjectSchema required properties =
+  object ["type" .= ("object" :: Text), "required" .= required, "properties" .= object properties]
+
+-- * Argument helpers
+
+argText :: Key -> Aeson.Object -> Maybe Text
+argText k = parseMaybe (Aeson..: k)
+
+argInt :: Key -> Aeson.Object -> Maybe Int
+argInt k = parseMaybe (Aeson..: k)
+
+argInt64 :: Key -> Aeson.Object -> Maybe Int64
+argInt64 k = parseMaybe (Aeson..: k)
+
+clampInt :: Int -> Int -> Int -> Int
+clampInt lo hi n = max lo (min hi n)
+
+localToday :: IO Day
+localToday = localDay . zonedTimeToLocalTime <$> getZonedTime
+
+-- | @args.month@ if present and valid, else today's local month —
+-- mirrors 'Api.Monad.resolveViewedMonth''s own "never error on a
+-- missing/bad month" leniency.
+resolveMonthArg :: Aeson.Object -> IO YearMonth
+resolveMonthArg args = case argText "month" args >>= parseYearMonth of
+  Just ym -> pure ym
+  Nothing -> dayToYearMonth <$> localToday
+
+-- * Read tools
+
+-- | Reuses 'Db.Budget.loadBudgetPageSnapshot' and 'toMonthlyBudgetDto'
+-- (the exact same read \/budget's own @Accept: application\/json@ and
+-- @\/api\/v1\/budget\/:month@ already serve), plus every category whose
+-- 'available' balance is negative (overspent) and every goal-carrying
+-- category 'goalUnderfunded' by more than zero.
+toolGetBudgetSnapshot :: Aeson.Object -> DbPool -> IO ToolOutcome
+toolGetBudgetSnapshot args pool = do
+  ym <- resolveMonthArg args
+  snap <- withDbConn pool (`Db.loadBudgetPageSnapshot` ym)
+  let history = snap.history
+      catIndex = fromListId [(c.id, c) | c <- history.categories]
+      mb = budgetFor ym history.budgets
+      dto = toMonthlyBudgetDto ym snap.goals catIndex mb
+      overspent =
+        [ object ["categoryId" .= idKeyInt64 cm.categoryId, "categoryName" .= cat.name, "availableCents" .= centsValue (available cm)]
+        | cm <- mb.categoryMonths
+        , available cm < zeroCents
+        , Just cat <- [lookupId cm.categoryId catIndex]
+        ]
+      underfunded =
+        [ object ["categoryId" .= idKeyInt64 cm.categoryId, "categoryName" .= cat.name, "underfundedCents" .= centsValue underfundedAmt]
+        | cm <- mb.categoryMonths
+        , Just cat <- [lookupId cm.categoryId catIndex]
+        , Just goal <- [Map.lookup cm.categoryId snap.goals]
+        , let underfundedAmt = goalUnderfunded ym cm goal
+        , underfundedAmt > zeroCents
+        ]
+  pure (ToolOk (object ["budget" .= dto, "overspentCategories" .= overspent, "underfundedGoals" .= underfunded]))
+
+-- | Reuses 'Domain.Transaction.Filter' and 'toTransactionDto' — the
+-- exact same filter\/paginate pipeline @\/api\/v1\/transactions@ already
+-- runs (see "Api.V1".@listTransactionsHandler@).
+toolQueryTransactions :: Aeson.Object -> DbPool -> IO ToolOutcome
+toolQueryTransactions args pool = do
+  ym <- resolveMonthArg args
+  let flt =
+        (defaultTransactionFilter ym)
+          { accountId = argInt64 "accountId" args >>= mkPositiveId
+          , categoryId = argInt64 "categoryId" args >>= mkPositiveId
+          , status = maybe AnyStatus statusFilterFromText (argText "status" args)
+          , queryText = argText "payeeQuery" args
+          , minCents = cents <$> argInt64 "minCents" args
+          , maxCents = cents <$> argInt64 "maxCents" args
+          , page = fromMaybe 1 (argInt "page" args)
+          }
+  txs <- withDbConn pool Db.listAllTransactions
+  let paged = paginateMatches flt.page flt.pageSize (filter (matchesFilter flt) txs)
+  pure
+    ( ToolOk
+        ( toJSON
+            TransactionsPageDto
+              { items = map toTransactionDto paged.items
+              , totalMatches = fromIntegral paged.totalMatches
+              , page = fromIntegral paged.currentPage
+              , totalPages = fromIntegral paged.totalPages
+              }
+        )
+    )
+
+-- | Reuses 'Db.Budget.loadReportsSnapshot' and every
+-- 'Domain.Report' builder @\/api\/v1\/reports\/summary@ already calls,
+-- over the caller's own @monthsBack@ window instead of a fixed 12.
+toolGetSpendingTrends :: Aeson.Object -> DbPool -> IO ToolOutcome
+toolGetSpendingTrends args pool = do
+  today <- localToday
+  let monthsBack = clampInt 1 60 (fromMaybe 6 (argInt "monthsBack" args))
+      ym = dayToYearMonth today
+      months = reverse (take monthsBack (iterate prevYearMonth ym))
+  (accounts, groups, categories, txs) <- withDbConn pool Db.loadReportsSnapshot
+  let netWorth = buildNetWorthSeries accounts months txs
+      spendingGroups = buildSpendingBreakdown accounts categories groups ym txs
+      cashFlow = buildCashFlowSeries IncludeOpeningBalances accounts months txs
+  pure
+    ( ToolOk
+        ( toJSON
+            ReportsSummaryDto
+              { netWorth = map toNetWorthPointDto netWorth
+              , cashFlow = map toCashFlowMonthDto cashFlow
+              , spendingByCategory = concatMap (map toCategorySpendingDto . (.categories)) spendingGroups
+              }
+        )
+    )
+
+-- | Reads 'Db.Forecast.loadForecastSnapshot' (a plain read, never
+-- 'Db.Forecast.ensureBaselineScenario' -- this never writes a Baseline
+-- scenario into SQLite just to answer a what-if) and runs
+-- 'Domain.Projection.projectScenario' over an ad-hoc, never-persisted
+-- 'ForecastScenario' built fresh for this one call by
+-- 'buildAdHocScenario' -- entirely in memory, zero mutation either way.
+toolSimulateForecast :: Aeson.Object -> DbPool -> IO ToolOutcome
+toolSimulateForecast args pool = do
+  today <- localToday
+  let horizon = MonthlyRunway (clampInt 1 240 (fromMaybe 12 (argInt "horizonMonths" args)))
+      extraCents = fromMaybe 0 (argInt64 "extraMonthlySavingsCents" args)
+  snap <- withDbConn pool (`Db.loadForecastSnapshot` dayToYearMonth today)
+  case buildAdHocScenario today extraCents snap.accounts of
+    Left msg -> pure (ToolDomainError msg)
+    Right scenario -> do
+      let world = projectScenario today horizon snap.accounts snap.categories snap.assignments snap.transactions snap.rules scenario
+      pure (ToolOk (projectedWorldJson world))
+
+-- | A scenario that exists only for this one call -- 'ScenarioId' @0@
+-- and 'ForecastEventId' @0@ are synthetic, never written or looked up
+-- against storage (mirrors how 'Domain.Projection.syntheticBudgetTxs'
+-- already fabricates negative, never-persisted 'Domain.Types.TransactionId's
+-- for the same reason). With no @extraMonthlySavingsCents@ this is
+-- just the real ledger projected forward, byte-identical to passing an
+-- empty-events Baseline. With some, it's modeled as a genuine monthly
+-- 'PlannedInflow' event into the first active on-budget account found
+-- (lowest id, deterministic) -- rejected as a domain error when no such
+-- account exists, since there would then be nowhere for the extra
+-- savings to land.
+buildAdHocScenario :: Day -> Int64 -> [Account] -> Either Text ForecastScenario
+buildAdHocScenario today extraCents accounts
+  | extraCents <= 0 = Right baseScenario
+  | otherwise = case targetAccount of
+      Nothing -> Left "No active on-budget account available to model extraMonthlySavingsCents."
+      Just acc -> do
+        dom <- first (const "Invalid day of month.") (mkDayOfMonth dayOfMonth)
+        ev <-
+          first (const "extraMonthlySavingsCents must be a positive amount.") $
+            mkForecastEvent
+              (ForecastEventId 0)
+              (ScenarioId 0)
+              acc
+              Nothing
+              ForecastEventDraft
+                { name = "MCP: extra monthly savings"
+                , action = PlannedInflow
+                , amount = cents extraCents
+                , cadence = ForecastMonthly
+                , startDate = today
+                , endDate = Nothing
+                , expectedDay = dom
+                }
+        Right baseScenario {events = [ev]}
+  where
+    baseScenario =
+      ForecastScenario
+        { id = ScenarioId 0
+        , name = "MCP ad-hoc scenario"
+        , isBaseline = True
+        , excludeDiscretionary = False
+        , events = []
+        , ruleOverrides = Map.empty
+        , accountRates = Map.empty
+        , archivedAt = Nothing
+        }
+    targetAccount = listToMaybe (sortOn (idKeyInt64 . (.id)) [a | a <- accounts, isOnBudget a, not (isArchived a)])
+    (_, _, dayOfMonth) = toGregorian today
+
+projectedWorldJson :: ProjectedWorld -> Value
+projectedWorldJson w =
+  object
+    [ "startMonth" .= yearMonthToText w.startMonth
+    , "endNetWorthCents" .= centsValue w.endNetWorth
+    , "overdraftMonths" .= w.overdraftMonths
+    , "categoryShortfalls" .= w.categoryShortfalls
+    , "emergencyRunwayTenths" .= w.emergencyRunwayTenths
+    , "lowestAccountBalanceCents" .= (centsValue . (\(_, _, c) -> c) <$> w.lowestAccountBalance)
+    , "months" .= map projectedMonthJson w.months
+    ]
+
+projectedMonthJson :: ProjectedMonth -> Value
+projectedMonthJson m =
+  object
+    [ "month" .= yearMonthToText m.month
+    , "netWorthCents" .= centsValue m.netWorth
+    , "onBudgetCashCents" .= centsValue m.onBudgetCash
+    , "trackingAssetsCents" .= centsValue m.trackingAssets
+    , "trackingDebtsCents" .= centsValue m.trackingDebts
+    , "interestEarnedCents" .= centsValue m.interestEarned
+    , "overdraftAccountCount" .= length m.overdraftAccounts
+    , "shortfallCategoryCount" .= length m.shortfallCats
+    ]
+
+-- * Write tools
+
+-- | Reuses 'Db.Transaction.insertSpending' (the same write
+-- @POST \/api\/v1\/transactions@ already calls for @kind: "spending"@) —
+-- always 'Uncleared', per the module header\/ticket (never silently
+-- 'Domain.Types.Cleared', so a quick-logged expense still shows up for
+-- human review).
+toolRecordQuickExpense :: Aeson.Object -> DbPool -> IO ToolOutcome
+toolRecordQuickExpense args pool = case parseRecordQuickExpenseArgs args of
+  Left msg -> pure (ToolDomainError msg)
+  Right (accId, day, payee, cid, posAmt) -> do
+    result <-
+      withDbConn pool $ \conn ->
+        Db.insertSpending conn accId day payee Uncleared (TransactionLine cid (negateCents (positiveCentsToCents posAmt)) :| []) Nothing
+    pure (either (ToolDomainError . domainErrorText) (ToolOk . toJSON . toTransactionDto) result)
+
+parseRecordQuickExpenseArgs :: Aeson.Object -> Either Text (AccountId, Day, Text, CategoryId, PositiveCents)
+parseRecordQuickExpenseArgs args = do
+  accId <- maybe (Left "Unknown accountId.") Right (argInt64 "accountId" args >>= mkPositiveId)
+  day <- maybe (Left "Invalid date (expected YYYY-MM-DD).") Right (argText "date" args >>= parseIsoDashedDate)
+  payee <- maybe (Left "payee is required.") Right (nonBlank =<< argText "payee" args)
+  cid <- maybe (Left "Unknown categoryId.") Right (argInt64 "categoryId" args >>= mkPositiveId)
+  amt <- maybe (Left "amountCents must be a positive integer.") Right (argInt64 "amountCents" args)
+  posAmt <- first (const "amountCents must be positive.") (mkPositiveCents (cents amt))
+  Right (accId, day, payee, cid, posAmt)
+
+nonBlank :: Text -> Maybe Text
+nonBlank t = if Text.null (Text.strip t) then Nothing else Just t
+
+-- | Reuses 'Domain.Import.Rules.mkPayeeRuleAction'\/'validatePayeeRulePattern'
+-- (via 'Db.PayeeRule.insertPayeeRule') -- the same validation
+-- @\/import@'s own "Save rule for payee" checkbox goes through.
+-- @priority@ is fixed at @100@, 'Db.PayeeRule''s own documented default
+-- for a freshly created rule (matches a plain @\/import@ save, which
+-- never exposes a priority field of its own either).
+toolProposePayeeRule :: Aeson.Object -> DbPool -> IO ToolOutcome
+toolProposePayeeRule args pool = case parseProposeRuleArgs args of
+  Left msg -> pure (ToolDomainError msg)
+  Right draft -> do
+    result <- withDbConn pool (`Db.insertPayeeRule` draft)
+    pure (either (ToolDomainError . domainErrorText) (ToolOk . payeeRuleJson) result)
+
+parseProposeRuleArgs :: Aeson.Object -> Either Text PayeeRuleDraft
+parseProposeRuleArgs args = do
+  pat <- maybe (Left "pattern is required.") Right (argText "pattern" args)
+  mode <-
+    maybe
+      (Left "Invalid matchMode (expected \"contains\", \"exact\" or \"prefix\").")
+      Right
+      (argText "matchMode" args >>= payeeMatchModeFromText)
+  cid <- maybe (Left "Unknown categoryId.") Right (argInt64 "categoryId" args >>= mkPositiveId)
+  Right PayeeRuleDraft {draftPattern = pat, matchMode = mode, action = ActionCategory cid, priority = 100}
+
+payeeRuleJson :: PayeeRule -> Value
+payeeRuleJson rule =
+  object
+    [ "id" .= idKeyInt64 rule.id
+    , "pattern" .= rule.rulePattern
+    , "matchMode" .= payeeMatchModeToText rule.matchMode
+    , "categoryId" .= actionCategoryId rule.action
+    , "priority" .= rule.priority
+    ]
+  where
+    actionCategoryId (ActionCategory cid) = idKeyInt64 cid
+    actionCategoryId _ = 0 :: Int64
+
+-- | Reuses 'Db.Assignment.moveAssignment' (the same write
+-- @POST \/api\/v1\/budget\/:month\/move@ already calls), which itself
+-- runs 'Domain.Budget.planMoveMoney' and writes its plan inside one
+-- atomic transaction (see 'Db.Assignment.moveAssignment''s own
+-- Haddock) -- preserving Invariant 1 the same way every other caller
+-- of that function already does.
+toolCoverOverspent :: Aeson.Object -> DbPool -> IO ToolOutcome
+toolCoverOverspent args pool = case parseCoverOverspentArgs args of
+  Left msg -> pure (ToolDomainError msg)
+  Right (ym, source, toCid, posAmt) -> do
+    result <- withDbConn pool (\conn -> Db.moveAssignment conn ym source toCid posAmt)
+    pure (either (ToolDomainError . domainErrorText) (const (ToolOk (object ["ok" .= True]))) result)
+
+parseCoverOverspentArgs :: Aeson.Object -> Either Text (YearMonth, MoveSource, CategoryId, PositiveCents)
+parseCoverOverspentArgs args = do
+  ym <- maybe (Left "Invalid month (expected YYYY-MM).") Right (argText "month" args >>= parseYearMonth)
+  fromRaw <- maybe (Left "from is required.") Right (argText "from" args)
+  source <- case fromRaw of
+    "rta" -> Right MoveFromReadyToAssign
+    other ->
+      maybe
+        (Left "Invalid \"from\": expected \"rta\" or a positive category id.")
+        (Right . MoveFromCategory)
+        (parseStrictInt64 1 maxBound other >>= mkPositiveId)
+  toCid <- maybe (Left "Unknown toCategoryId.") Right (argInt64 "toCategoryId" args >>= mkPositiveId)
+  amt <- maybe (Left "amountCents must be a positive integer.") Right (argInt64 "amountCents" args)
+  posAmt <- first (const "amountCents must be positive.") (mkPositiveCents (cents amt))
+  Right (ym, source, toCid, posAmt)
+
+-- * stdin/stdout loop
+
+-- | Reads newline-delimited JSON-RPC requests from @stdin@ until EOF,
+-- answering each via 'handleRpcLine' -- a notification yields
+-- 'Nothing' and is silently skipped, never a blank line on @stdout@.
+-- Never throws on a single bad line (every failure mode 'handleRpcLine'
+-- itself already turns into a JSON-RPC error response).
+runMcpStdio :: McpWriteMode -> DbPool -> IO ()
+runMcpStdio writeMode pool = loop
+  where
+    loop = do
+      eof <- isEOF
+      unless eof $ do
+        line <- BSC.hGetLine stdin
+        mResponse <- handleRpcLine writeMode pool line
+        case mResponse of
+          Nothing -> pure ()
+          Just resp -> LBS.hPut stdout (resp <> "\n") >> hFlush stdout
+        loop

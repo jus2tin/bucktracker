@@ -10,6 +10,7 @@ module Cli
   , CmdAction (..)
   , BackupDest (..)
   , ImportMode (..)
+  , McpWriteMode (..)
   , cliParserInfo
   ) where
 
@@ -34,6 +35,16 @@ data BackupDest
 data ImportMode = IntoEmpty | ReplaceWithBackup
   deriving stock (Eq, Show)
 
+-- | @--mcp@'s own write gate (Track 9 Step API-4): 'McpReadOnly' (the
+-- default) exposes only the four read tools; 'McpAllowWrites'
+-- (@--mcp --allow-writes@) additionally exposes the three guarded
+-- write tools. A dedicated sum type rather than a bare 'Bool'
+-- (CLAUDE.md "Total functions only" — make illegal states
+-- unrepresentable): a call site reads @McpAllowWrites@, not a naked
+-- @True@ whose meaning depends on remembering this flag's polarity.
+data McpWriteMode = McpReadOnly | McpAllowWrites
+  deriving stock (Eq, Show)
+
 -- | Which of the exclusive one-shot actions to run — 'Serve' (the
 -- default, when none of the others is given) starts the Warp server;
 -- every other variant runs once and exits, never starting it.
@@ -46,6 +57,7 @@ data CmdAction
   | ImportArchive FilePath ImportMode
   | EraseLedger
   | ResetDb
+  | McpServer McpWriteMode
   deriving stock (Eq, Show)
 
 -- | The whole parsed command line: one 'CmdAction', plus the two
@@ -95,6 +107,7 @@ actionParser =
     <|> importArchiveCommand
     <|> eraseLedgerCommand
     <|> resetDbCommand
+    <|> mcpCommand
     <|> pure Serve
   where
     serveCommand = argument serveReader (metavar "serve" <> help "Start the Warp server (the default when no command is given)")
@@ -143,6 +156,24 @@ actionParser =
               <> help "Back up (if the file exists), then delete and recreate the database from scratch -- requires --yes-i-am-sure too, then exits"
           )
         <*> flag' () (long "yes-i-am-sure" <> help "Confirms --reset-db, guarding against an accidental invocation")
+    -- @--allow-writes@ is only ever declared inside this one
+    -- alternative, alongside the @--mcp@ flag' it's sequenced after
+    -- (mirroring @--erase-ledger --confirm-erase@/@--reset-db
+    -- --yes-i-am-sure@ above): a bare @--allow-writes@ with no @--mcp@
+    -- never matches this whole alternative, leaves that flag
+    -- unconsumed by every other one, and so fails the parse outright
+    -- rather than being silently ignored.
+    mcpCommand =
+      (\() writeMode -> McpServer writeMode)
+        <$> flag' () (long "mcp" <> help "Run a local MCP (Model Context Protocol) JSON-RPC server over stdin/stdout, then exit at EOF")
+        <*> mcpWriteModeOption
+    mcpWriteModeOption =
+      flag
+        McpReadOnly
+        McpAllowWrites
+        ( long "allow-writes"
+            <> help "Also expose the MCP server's guarded write tools (record_quick_expense/propose_payee_categorization_rule/cover_overspent_envelope) -- requires --mcp"
+        )
 
 -- | Shares 'Config.parsePort' with @BUCKTRACKER_PORT@ itself
 -- (MOD2-02): a bad @--port@ used to pass @optparse-applicative@'s bare

@@ -2,9 +2,10 @@ module Main (main) where
 
 import Api (application)
 import Api.Assets (loadAssetManifest)
+import qualified Api.Mcp as Mcp
 import Api.Middleware (generateCsrfToken)
 import Api.Monad (AppEnv (AppEnv))
-import Cli (BackupDest (..), Cmd (..), CmdAction (..), ImportMode (..), cliParserInfo)
+import Cli (BackupDest (..), Cmd (..), CmdAction (..), ImportMode (..), McpWriteMode, cliParserInfo)
 import Config (Config (..), loadConfig)
 import Control.Exception (SomeException, bracket)
 import qualified Data.Aeson as Aeson
@@ -43,7 +44,7 @@ import Paths_bucktracker (getDataDir)
 import System.Directory (doesFileExist, removeFile)
 import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
-import System.IO (hPutStrLn, hSetEncoding, stderr, stdout, utf8)
+import System.IO (BufferMode (LineBuffering), hPutStrLn, hSetBuffering, hSetEncoding, stderr, stdin, stdout, utf8)
 
 main :: IO ()
 main = do
@@ -69,6 +70,7 @@ main = do
     ImportArchive inputPath mode -> runImportArchive config inputPath mode
     EraseLedger -> runEraseLedger config
     ResetDb -> runResetDb config
+    McpServer writeMode -> runMcpServer config writeMode
 
 -- | @--port@\/@--db-path@ take precedence over whatever
 -- 'Config.loadConfig' already read from the environment.
@@ -132,6 +134,28 @@ runServer config = do
 genericErrorResponse :: SomeException -> Response
 genericErrorResponse _ =
   responseLBS status500 [(hContentType, "text/plain; charset=utf-8")] "Internal Server Error"
+
+-- | @--mcp@ (Track 9 Step API-4): opens the configured database via
+-- 'Db.Pool.createPool' the same way @--init-db@\/'runServer' do
+-- (migrations applied, WAL mode set), but inside this one 'bracket'
+-- only -- 'Network.Wai.Handler.Warp.runSettings' is never called, so
+-- no port is ever bound and nothing else on the machine can reach
+-- this process over the network. Forces UTF-8 + line buffering on
+-- both @stdin@ and @stdout@ (MOD-2-style, mirroring the console
+-- encoding fix above) so 'Api.Mcp.runMcpStdio''s newline-delimited
+-- JSON-RPC framing is never split mid-line by a differing buffering
+-- mode; any startup note goes to @stderr@ only, exactly as the ticket
+-- requires, since a stray line on @stdout@ would otherwise corrupt
+-- the very first JSON-RPC response a client reads.
+runMcpServer :: Config -> McpWriteMode -> IO ()
+runMcpServer config writeMode = do
+  hSetEncoding stdin utf8
+  hSetEncoding stdout utf8
+  hSetBuffering stdin LineBuffering
+  hSetBuffering stdout LineBuffering
+  hPutStrLn stderr ("bucktracker: MCP server ready at " <> config.configDbPath <> " (stdio, newline-delimited JSON-RPC).")
+  bracket (createPool config.configDbPath config.configSqlTraceMs) closePool $ \pool ->
+    Mcp.runMcpStdio writeMode (wrapDbPool config.configSqlTraceMs pool)
 
 -- | @--integrity-check@: opens the configured database read-only
 -- (AUDIT-25 — never 'createPool': that would create an empty database
