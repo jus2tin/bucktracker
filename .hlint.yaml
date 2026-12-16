@@ -24,10 +24,11 @@
     - -XDuplicateRecordFields
     - -XNoFieldSelectors
 
-# Disallow TemplateHaskell repo-wide (GEMINI.md / CLAUDE.md policy).
+# Disallow TemplateHaskell and TypeFamilies/UndecidableInstances repo-wide (GEMINI.md / CLAUDE.md / DECISIONS.md §17.6).
 - extensions:
     - default: true
     - {name: [TemplateHaskell, TemplateHaskellQuotes], within: [], message: "TemplateHaskell is forbidden across Bucktracker (GEMINI.md / CLAUDE.md)."}
+    - {name: [TypeFamilies, UndecidableInstances], within: [], message: "TypeFamilies and UndecidableInstances are forbidden across Bucktracker (DECISIONS.md §17.6, AUDIT-43)."}
 
 # Disallow debug traces, unsafe top-level IO, and SQLite/Tx leakage outside Db.*.
 - modules:
@@ -40,6 +41,7 @@
 # Test specs and helpers remain exempt for concise assertions/fixtures.
 - functions:
     - {name: [Db.Handle.unwrapDbConn, Db.Handle.wrapDbConn], within: ["Db.*", Db.Transaction.Row, Db.Transaction.Query, Db.Transaction.Write, Db.Transaction.Edit], message: "Never unwrap or construct raw DbConn outside Db.* (Storage Decoupling Level 1)."}
+    - {name: [Database.SQLite.Simple.query, Database.SQLite.Simple.query_, Database.SQLite.Simple.execute, Database.SQLite.Simple.execute_, Database.SQLite.Simple.executeMany], within: [Db.Exec, Db.Setup, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Run all SQL through Db.Exec / Db.Sql (sqlQuery/sqlExecute) so BUCKTRACKER_SQL_TRACE_MS sees every statement (AUDIT-43)."}
     - {name: Data.Text.Read.decimal, within: [Domain.Parse], message: "Use Domain.Parse (parseBoundedInteger / parseStrictInt / parseStrictInt64) instead of raw Data.Text.Read.decimal (AUDIT-20)."}
     - {name: Data.Text.Read.signed, within: [Domain.Parse], message: "Use Domain.Parse / Domain.Money instead of raw Data.Text.Read.signed (AUDIT-20)."}
     - {name: [System.IO.Unsafe.unsafePerformIO, System.IO.Unsafe.unsafeInterleaveIO], within: [], message: "Unsafe IO escapes are forbidden; allocate state in app/Main.hs or pass via AppEnv."}
@@ -57,4 +59,8 @@
     - {name: Data.Maybe.fromJust, within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): pattern match or use maybe / fromMaybe."}
     - {name: Data.List.NonEmpty.fromList, within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): use Data.List.NonEmpty.nonEmpty instead of fromList."}
     - {name: ["Data.Map.!", "Data.Map.Strict.!"], within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): use Data.Map.Strict.lookup or findWithDefault instead of (!)."}
+    - {name: ["Data.IntMap.!", "Data.IntMap.Strict.!"], within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md, AUDIT-43): use Data.IntMap.Strict.lookup or findWithDefault instead of (!)."}
+    - {name: [Prelude.scanl1, Data.List.scanl1, Prelude.scanr1, Data.List.scanr1], within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md, AUDIT-43): use scanl / scanr with an explicit seed."}
+    - {name: [Prelude.foldl1, Data.List.foldl1, Data.Foldable.foldl1, Data.List.foldl1', Prelude.foldr1, Data.List.foldr1, Data.Foldable.foldr1], within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md, AUDIT-43): use NonEmpty or foldl' with explicit empty handling."}
+    - {name: [Data.List.maximumBy, Data.Foldable.maximumBy, Data.List.minimumBy, Data.Foldable.minimumBy], within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md, AUDIT-43): use foldl' with explicit empty handling or NonEmpty."}
     - {name: [Data.Text.head, Data.Text.tail, Data.Text.init, Data.Text.last], within: [Api.Setup, Db.Setup, Domain.Gen, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Total functions only (CLAUDE.md): use Data.Text.uncons or Data.Text.unsnoc instead of partial Text accessors."}
