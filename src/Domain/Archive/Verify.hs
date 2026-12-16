@@ -14,6 +14,7 @@ module Domain.Archive.Verify
   , validateAndVerifyArchive
   ) where
 
+import Data.Either (isRight)
 import Data.List (sort)
 import qualified Data.List.NonEmpty as NE
 import Data.List.NonEmpty (NonEmpty)
@@ -21,7 +22,6 @@ import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
-import Data.Time (toGregorian)
 
 import Domain.Account (Account, isOnBudget, sameBudgetStatus)
 import Domain.Archive.Types (LedgerArchiveV1 (..))
@@ -53,7 +53,7 @@ import Domain.Types
   , zeroCents
   )
 import Domain.Id (ForecastEventId, IdKey (..), IdSet, fromListIdSet, memberIdSet)
-import Domain.Validation (Validation (..))
+import Domain.Validation (Validation (..), validateDayBounds)
 
 -- | Every way a whole archive can fail 'validateAndVerifyArchive' —
 -- always a cross-entity problem (a single bad entity already fails to
@@ -361,7 +361,7 @@ checkDayBounds txs events =
       | ev <- events
       ]
   where
-    dayInRange d = let (y, _, _) = toGregorian d in y >= 1900 && y <= 2200
+    dayInRange = isRight . validateDayBounds
 
 -- | Every 'Domain.Projection.ForecastEvent' must satisfy the exact same
 -- invariants 'Domain.Projection.mkForecastEvent' enforces when a

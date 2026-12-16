@@ -71,6 +71,26 @@ spec = withTestApp $ do
       response <- postHtmlForm "/accounts" [("name", ""), ("accountType", "checking")]
       liftIO (simpleStatus response `shouldBe` status422)
 
+  describe "IBAN rejection (AUDIT-42: a 422 banner, never a 500 or a silently dropped IBAN)" $ do
+    it "rejects creating an account with an IBAN already in use, or an invalid one" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking"), ("accountIban", "NL91ABNA0417164300")]
+      duplicate <- postHtmlForm "/accounts" [("name", "Second"), ("accountType", "checking"), ("accountIban", "NL91 ABNA 0417 1643 00")]
+      liftIO (simpleStatus duplicate `shouldBe` status422)
+      liftIO (bodyContains "already linked to this IBAN" duplicate `shouldBe` True)
+      invalid <- postHtmlForm "/accounts" [("name", "Third"), ("accountType", "checking"), ("accountIban", replicate 35 '1')]
+      liftIO (simpleStatus invalid `shouldBe` status422)
+      liftIO (bodyContains "Invalid IBAN" invalid `shouldBe` True)
+
+    it "rejects linking a duplicate or invalid IBAN afterward, keeping the account's current one" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking"), ("accountIban", "NL91ABNA0417164300")]
+      _ <- postHtmlForm "/accounts" [("name", "Savings"), ("accountType", "savings"), ("accountIban", "NL11ABNA0417164311")]
+      duplicate <- postHtmlForm "/accounts/2/iban" [("iban", "NL91ABNA0417164300")]
+      liftIO (simpleStatus duplicate `shouldBe` status422)
+      invalid <- postHtmlForm "/accounts/2/iban" [("iban", replicate 35 '1')]
+      liftIO (simpleStatus invalid `shouldBe` status422)
+      page <- get "/accounts"
+      liftIO (bodyContains "NL11ABNA0417164311" page `shouldBe` True)
+
   describe "POST /accounts/:id/archive" $ do
     it "archives the account: the button disappears, the status changes" $ do
       _ <- postHtmlForm "/accounts" [("name", "Old Account"), ("accountType", "cash")]

@@ -9,6 +9,7 @@ module Api.Accounts
 
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson (toJSON)
+import Data.Bifunctor (first)
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -17,7 +18,7 @@ import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Error (appErrorText)
-import Api.Form (hoistMaybe)
+import Api.Form (hoistEither, hoistMaybe)
 import Api.Monad
   ( AppError (..)
   , AppM
@@ -45,10 +46,10 @@ import Domain.Money (centsToEuroText, parseSignedEuros)
 import Api.View.Accounts (accountsContent)
 import qualified Db.Account as Db
 import qualified Db.Transaction as Db
-import Domain.Account (Account, buildAccountsStrip)
+import Domain.Account (Account, buildAccountsStrip, parseOptionalIban)
 import Domain.Error (DomainError (EmptyName))
 import Domain.Transaction (Transaction)
-import Domain.Types (AccountId, accountTypeFromText, mkIban)
+import Domain.Types (AccountId, accountTypeFromText)
 import System.FilePath (takeFileName)
 import Web.FormUrlEncoded (FromForm)
 
@@ -210,11 +211,13 @@ reconcileAccountHandler hx aid form = runConnMutation (renderReconcileOutcome hx
         )
 
 -- | Links (or, on a blank submission, unlinks) an account's IBAN
--- after the fact (Track C §4.1) — a no-op write on an unknown id,
+-- after the fact (Track C §4.1); an invalid one is rejected instead of
+-- silently unlinking the current one (AUDIT-42). A no-op write on an unknown id,
 -- consistent with every other per-account handler here.
 setAccountIbanHandler :: Maybe Text -> AccountId -> SetAccountIbanForm -> AppM (PageOutcome AccountsPageDto)
 setAccountIbanHandler hx aid form = runConnMutation (renderOutcome hx) $ do
-  db (\conn -> Db.setAccountIban conn aid (mkIban form.iban))
+  iban <- hoistEither (first ErrDomain (parseOptionalIban form.iban))
+  dbE (\conn -> Db.setAccountIban conn aid iban)
   pure Nothing
 
 -- | Manual, user-triggered backup from the Accounts page (Track B

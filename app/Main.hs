@@ -5,13 +5,12 @@ import Api.Assets (loadAssetManifest)
 import qualified Api.Mcp as Mcp
 import Api.Middleware (generateCsrfToken)
 import Api.Monad (AppEnv (AppEnv))
-import Cli (BackupDest (..), Cmd (..), CmdAction (..), ImportMode (..), McpWriteMode, cliParserInfo)
-import Config (Config (..), loadConfig)
-import Control.Exception (SomeException, bracket)
+import Cli (BackupDest (..), Cmd (..), CmdAction (..), ImportMode (..), McpWriteMode, cliParserInfo, resolveConfig)
+import Config (Config (..), configErrorText, defaultDbPath, readConfigEnv)
+import Control.Exception (SomeException, bracket, displayException, try)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.Vault.Lazy as Vault
-import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (getCurrentTime)
@@ -55,12 +54,14 @@ main = do
   -- encoding of stdout/stderr follows that codepage.
   hSetEncoding stdout utf8
   hSetEncoding stderr utf8
-  -- Parsed *before* 'loadConfig' (MOD-2): @--help@\/@--version@ must
+  -- Parsed *before* the environment (MOD-2): @--help@\/@--version@ must
   -- exit 0 cleanly via optparse-applicative's own 'helper'\/'infoOption'
   -- handling, regardless of whatever BUCKTRACKER_PORT/BUCKTRACKER_DB_PATH
   -- happen to already be set to in the environment this runs in.
   cmd <- execParser cliParserInfo
-  config <- applyCliOverrides cmd <$> loadConfig
+  dbPathDefault <- defaultDbPath
+  resolved <- resolveConfig cmd dbPathDefault <$> readConfigEnv
+  config <- either (\err -> hPutStrLn stderr ("bucktracker: " <> configErrorText err) >> exitFailure) pure resolved
   case cmd.cmdAction of
     Serve -> runServer config
     IntegrityCheck -> runIntegrityCheck config
@@ -72,15 +73,6 @@ main = do
     EraseLedger -> runEraseLedger config
     ResetDb -> runResetDb config
     McpServer writeMode -> runMcpServer config writeMode
-
--- | @--port@\/@--db-path@ take precedence over whatever
--- 'Config.loadConfig' already read from the environment.
-applyCliOverrides :: Cmd -> Config -> Config
-applyCliOverrides cmd config =
-  config
-    { configPort = fromMaybe config.configPort cmd.cmdPortOverride
-    , configDbPath = fromMaybe config.configDbPath cmd.cmdDbPathOverride
-    }
 
 runServer :: Config -> IO ()
 runServer config = do
@@ -106,8 +98,9 @@ runServer config = do
     createBackup <- mkSerializedBackupAction dbPool config.configDbPath
     -- Track 9 Step API-3: the outbound-webhook delivery worker — its
     -- 'Infra.Webhook.WebhookDispatcher' goes on 'AppEnv', its own
-    -- background thread is cancelled cleanly ('withAsync') the moment
-    -- this whole server shuts down.
+    -- background thread drains what's already queued for a bounded
+    -- grace window once this whole server shuts down (AUDIT-42), before
+    -- 'closePool' runs.
     withWebhookWorker dbPool $ \webhookDispatcher -> do
       let env = AppEnv dbPool staticDir config.configDbPath config.configPort csrfToken multipartVaultKey (Just createBackup) assetManifest webhookDispatcher
       putStrLn ("bucktracker: database ready at " <> config.configDbPath <> " (migrations applied).")
@@ -265,10 +258,12 @@ toRestoreMode ReplaceWithBackup = Archive.ReplaceWithBackup
 -- left to confirm by the time this runs.
 runEraseLedger :: Config -> IO ()
 runEraseLedger config = do
-  outcome <- openExistingForMaintenance MaintenanceReadWrite config.configDbPath Maintenance.eraseAllLedgerData
+  outcome <- openExistingForMaintenance MaintenanceReadWrite config.configDbPath (try . Maintenance.eraseAllLedgerData)
   case outcome of
     Left err -> reportMaintenanceOpenError err
-    Right () -> putStrLn "bucktracker: ledger data erased." >> exitSuccess
+    Right (Left busy) ->
+      hPutStrLn stderr ("bucktracker: erase incomplete: " <> displayException (busy :: Maintenance.WalCheckpointBusy)) >> exitFailure
+    Right (Right ()) -> putStrLn "bucktracker: ledger data erased." >> exitSuccess
 
 -- | @--init-db@ (AUDIT-25): the one CLI command that *does* go through
 -- 'Db.Pool.createPool' rather than 'openExistingForMaintenance' —

@@ -16,6 +16,7 @@ module Db.Archive
   , restoreLedgerArchiveConn
   ) where
 
+import Control.Exception.Safe (try)
 import Control.Monad (forM_, unless)
 import Control.Monad.Except (ExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
@@ -176,7 +177,12 @@ restoreLedgerArchive conn dbPath mode envelope
         case backupResult of
           Left err -> pure (Left (RestoreBackupFailed err))
           Right _backupPath -> do
-            Maintenance.eraseAllLedgerData conn
+            -- AUDIT-42: a busy WAL checkpoint only means the *old*
+            -- ledger's bytes may linger in the -wal file, which is moot
+            -- here (the backup just taken holds them all anyway).
+            -- Letting it abort would strand the target erased but not
+            -- yet restored.
+            _ <- try (Maintenance.eraseAllLedgerData conn) :: IO (Either Maintenance.WalCheckpointBusy ())
             pure (Right ())
 
     insertIntoEmptiedTarget :: LedgerArchiveV1 -> WriteTx -> ExceptT RestoreError IO ()

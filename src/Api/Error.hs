@@ -9,6 +9,7 @@
 module Api.Error
   ( domainErrorText
   , appErrorText
+  , filterRangeErrorText
   ) where
 
 import Data.Text (Text)
@@ -16,6 +17,7 @@ import qualified Data.Text as Text
 
 import Api.Monad (AppError (..))
 import Domain.Error (DomainError (..))
+import Domain.Transaction.Filter (InvalidFilterRange (..))
 
 -- | Renders any 'AppError' for display (AUDIT-40): an 'ErrForm'
 -- message is already user-facing text, an 'ErrDomain' one defers to
@@ -27,6 +29,12 @@ import Domain.Error (DomainError (..))
 appErrorText :: AppError -> Text
 appErrorText (ErrForm msg) = msg
 appErrorText (ErrDomain err) = domainErrorText err
+
+-- | Shared by the two programmatic search surfaces
+-- (@\/api\/v1\/transactions@ and @--mcp@'s @query_transactions@).
+filterRangeErrorText :: InvalidFilterRange -> Text
+filterRangeErrorText DateRangeReversed = "dateFrom must not be after dateTo."
+filterRangeErrorText AmountRangeReversed = "minCents must not be greater than maxCents."
 
 -- | See the module header.
 domainErrorText :: DomainError -> Text
@@ -88,3 +96,6 @@ domainErrorText InvalidWebhookUrl =
   "Webhook URL must be https://, or http://127.0.0.1/http://localhost (optionally with a port), and at most 500 characters."
 domainErrorText WebhookRequiresAtLeastOneEventType = "Select at least one event type."
 domainErrorText InvalidWebhookSecret = "Invalid webhook secret."
+domainErrorText InvalidIban = "Invalid IBAN."
+domainErrorText (DuplicateIban _) = "Another account is already linked to this IBAN."
+domainErrorText (DateOutOfRange _) = "Date must be between 1900-01-01 and 2200-12-31."

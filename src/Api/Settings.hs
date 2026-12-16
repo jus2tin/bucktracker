@@ -7,6 +7,7 @@ module Api.Settings
   , settingsServer
   ) where
 
+import Control.Exception.Safe (displayException, try)
 import Control.Monad.Except (ExceptT, runExceptT)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans (lift)
@@ -50,6 +51,7 @@ import Domain.Settings
   , themeModeFromText
   , uiDensityFromText
   )
+import Domain.Validation (nonEmptyName)
 import Domain.Webhook (WebhookEventType)
 
 type SettingsApi =
@@ -186,7 +188,9 @@ parseUpdateSettingsForm form = do
 -- 'Db.Maintenance.eraseAllLedgerData''s own Haddock for exactly what
 -- "forensic-clean" means on SQLite (@PRAGMA secure_delete@, then
 -- @VACUUM@\/@wal_checkpoint(TRUNCATE)@ once the deletes themselves have
--- committed).
+-- committed). A 'Db.Maintenance.WalCheckpointBusy' is a @503@ banner,
+-- never a success message: erased bytes may still sit in the @-wal@ file
+-- (AUDIT-42).
 eraseLedgerHandler :: EraseLedgerForm -> AppM (Html ())
 eraseLedgerHandler form = do
   outcome <- runExceptT eraseSteps
@@ -206,10 +210,17 @@ eraseLedgerHandler form = do
       | form.confirmPhrase /= "ERASE" = do
           html <- lift (withConnEnv (renderFragment Nothing (Just "Type ERASE to confirm.") Nothing Nothing Nothing))
           throwError (400, html)
-      | otherwise = lift $ withConnEnv $ do
-          conn <- askDbConn
-          liftIO (Maintenance.eraseAllLedgerDataConn conn)
-          renderFragment Nothing Nothing (Just "All ledger data has been erased.") Nothing Nothing
+      | otherwise = do
+          outcome <- lift $ withConnEnv $ do
+            conn <- askDbConn
+            erased <- liftIO (try (Maintenance.eraseAllLedgerDataConn conn))
+            case erased of
+              Right () -> Right <$> renderFragment Nothing Nothing (Just "All ledger data has been erased.") Nothing Nothing
+              Left busy -> Left <$> renderFragment Nothing (Just (incompleteErasureText busy)) Nothing Nothing Nothing
+          either (\html -> throwError (503, html)) pure outcome
+
+    incompleteErasureText :: Maintenance.WalCheckpointBusy -> Text
+    incompleteErasureText busy = "Erasure incomplete: " <> Text.pack (displayException busy)
 
 -- | Track 9 Step API-2's own @POST \/settings\/tokens@: creates a
 -- scoped token and shows its raw secret exactly once, directly in the
@@ -218,8 +229,8 @@ eraseLedgerHandler form = do
 createTokenHandler :: CreateTokenForm -> AppM (Html ())
 createTokenHandler form = withConnEnv $ do
   conn <- askDbConn
-  case validateTokenName form.tokenName of
-    Left err -> renderFragment Nothing (Just err) Nothing Nothing Nothing
+  case nonEmptyName "token" form.tokenName of
+    Left err -> renderFragment Nothing (Just (domainErrorText err)) Nothing Nothing Nothing
     Right name'
       | Set.null scopeSet -> renderFragment Nothing (Just "Select at least one scope.") Nothing Nothing Nothing
       | otherwise -> do
@@ -227,19 +238,6 @@ createTokenHandler form = withConnEnv $ do
           renderFragment Nothing Nothing (Just "Token created.") (Just raw) Nothing
       where
         scopeSet = parseScopeSet form.scopes
-
--- | Rejects a blank name or one over the @api_tokens.name@ column's
--- own @CHECK (length(name) <= 80)@ (migration
--- @0002_api_tokens_and_webhooks.sql@) — kept as plain 'Text' validation
--- here (not a 'Domain.Error.DomainError') since a token's name is an
--- Api-layer label with no further domain invariant of its own.
-validateTokenName :: Text -> Either Text Text
-validateTokenName raw
-  | Text.null stripped = Left "Token name is required."
-  | Text.length stripped > 80 = Left "Token name is too long (max 80 characters)."
-  | otherwise = Right stripped
-  where
-    stripped = Text.strip raw
 
 -- | Every checked scope checkbox that parses as a real
 -- 'Domain.ApiToken.TokenScope' — an unrecognized value (never possible

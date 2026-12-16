@@ -1,6 +1,7 @@
 module Domain.AccountSpec (spec) where
 
 import Data.Proxy (Proxy (Proxy))
+import qualified Data.Text as Text
 import Domain.Account
 import Domain.Error (DomainError (..))
 import Domain.Gen (World (..), genWorld)
@@ -55,6 +56,15 @@ spec = do
       case mkAccount (AccountId 1) "Checking" CheckingAccount "nl91 abna 0417 164300" of
         Right acc -> fmap ibanToText acc.iban `shouldBe` Just "NL91ABNA0417164300"
         Left _    -> expectationFailure "mkAccount with a valid name should succeed"
+
+    it "AUDIT-42: treats a whitespace-only IBAN as blank" $
+      fmap (.iban) (mkAccount (AccountId 1) "Checking" CheckingAccount " \t ") `shouldBe` Right Nothing
+
+    it "AUDIT-42: rejects a 35-character IBAN instead of silently dropping it" $
+      mkAccount (AccountId 1) "Checking" CheckingAccount ("NL" <> Text.replicate 33 "1") `shouldBe` Left InvalidIban
+
+    it "AUDIT-42: rejects non-blank input that normalizes to nothing" $
+      mkAccount (AccountId 1) "Checking" CheckingAccount "--" `shouldBe` Left InvalidIban
 
   describe "isOnBudget" $
     it "is true for every AccountType except Tracking" $
