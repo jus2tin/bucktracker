@@ -20,6 +20,11 @@ module Api.V1.Dto
     AccountDto (..)
   , AccountsResponseDto (..)
 
+    -- * Categories
+  , CategoryGroupDto (..)
+  , CategoryDto (..)
+  , CategoriesResponseDto (..)
+
     -- * Budget
   , GoalDto (..)
   , CategoryBudgetDto (..)
@@ -52,6 +57,8 @@ module Api.V1.Dto
     -- so the @\/api\/v1\/*@ JSON shape and a page's own JSON shape for
     -- the exact same data can never drift apart.
   , toAccountDto
+  , toCategoryGroupDto
+  , toCategoryDto
   , toTransactionDto
   , toTransactionsPageDto
   , toCategoryBudgetDto
@@ -82,11 +89,12 @@ import Data.Time (Day, UTCTime)
 
 import Domain.Account (AccountStripItem (..), isArchived)
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available)
-import Domain.Category (Category)
+import Domain.Category (Category, CategoryGroup, isArchivedCategory, isArchivedGroup)
 import Domain.Goal (CategoryGoal, goalKind, goalKindToText, goalTarget, goalTargetMonth, goalUnderfunded)
 import Domain.Id (CategoryId, IdKey (idKeyInt64), IdMap, lookupId)
 import Domain.Percentage (basisPointsValue)
 import Domain.Report (CashFlowMonth (..), CategorySpending (..), NetWorthPoint (..))
+import Domain.Settings (overspendPolicyToText, surplusPolicyCap, surplusPolicyTag)
 import Domain.Transaction (Categorization (Categorized, Inflow, TransferLeg), Transaction, TransactionLine (..), transactionAmount)
 import Domain.Transaction.Filter (FilteredPage (..))
 import Domain.Types
@@ -134,6 +142,71 @@ newtype AccountsResponseDto = AccountsResponseDto
 
 instance HasCodec AccountsResponseDto where
   codec = object "AccountsResponse" $ AccountsResponseDto <$> requiredField' "accounts" .= (.accounts)
+
+-- * Categories (@GET \/api\/v1\/categories@, AUDIT-45)
+
+data CategoryGroupDto = CategoryGroupDto
+  { id        :: Int64
+  , name      :: Text
+  , sortOrder :: Int
+  , archived  :: Bool
+  }
+  deriving stock (Eq, Show)
+  deriving (FromJSON, ToJSON) via (Autodocodec CategoryGroupDto)
+
+instance HasCodec CategoryGroupDto where
+  codec =
+    object "CategoryGroup" $
+      CategoryGroupDto
+        <$> requiredField' "id" .= (.id)
+        <*> requiredField' "name" .= (.name)
+        <*> requiredField' "sortOrder" .= (.sortOrder)
+        <*> requiredField' "archived" .= (.archived)
+
+-- | @overspendOverride@\/@surplusOverrideTag@\/@surplusOverrideCapCents@
+-- mirror 'Db.Category.RawCategoryRow''s own column shape: 'Nothing'
+-- means "no per-category override, falls back to @\/settings@'s own
+-- default" (the same tag\/cap-pair coupling 'Domain.Settings.mkSurplusPolicy'
+-- enforces on the way in).
+data CategoryDto = CategoryDto
+  { id                      :: Int64
+  , groupId                 :: Int64
+  , name                    :: Text
+  , sortOrder               :: Int
+  , archived                :: Bool
+  , overspendOverride       :: Maybe Text
+  , surplusOverrideTag      :: Maybe Text
+  , surplusOverrideCapCents :: Maybe Int64
+  }
+  deriving stock (Eq, Show)
+  deriving (FromJSON, ToJSON) via (Autodocodec CategoryDto)
+
+instance HasCodec CategoryDto where
+  codec =
+    object "Category" $
+      CategoryDto
+        <$> requiredField' "id" .= (.id)
+        <*> requiredField' "groupId" .= (.groupId)
+        <*> requiredField' "name" .= (.name)
+        <*> requiredField' "sortOrder" .= (.sortOrder)
+        <*> requiredField' "archived" .= (.archived)
+        <*> optionalField' "overspendOverride" .= (.overspendOverride)
+        <*> optionalField' "surplusOverrideTag" .= (.surplusOverrideTag)
+        <*> optionalField' "surplusOverrideCapCents" .= (.surplusOverrideCapCents)
+
+data CategoriesResponseDto = CategoriesResponseDto
+  { groups     :: [CategoryGroupDto]
+  , categories :: [CategoryDto]
+  }
+  deriving stock (Eq, Show)
+  deriving (FromJSON, ToJSON) via (Autodocodec CategoriesResponseDto)
+
+instance HasCodec CategoriesResponseDto where
+  codec =
+    object "CategoriesResponse" $
+      CategoriesResponseDto
+        <$> requiredField' "groups" .= (.groups)
+        <*> requiredField' "categories" .= (.categories)
 
 -- * Budget (@GET \/api\/v1\/budget\/:month@)
 
@@ -465,6 +538,28 @@ toAccountDto item =
     , unclearedCount = fromIntegral item.unclearedCount
     , lastReconciledAt = item.account.lastReconciledAt
     , archived = isArchived item.account
+    }
+
+toCategoryGroupDto :: CategoryGroup -> CategoryGroupDto
+toCategoryGroupDto g =
+  CategoryGroupDto
+    { id = idKeyInt64 g.id
+    , name = g.name
+    , sortOrder = g.sortOrder
+    , archived = isArchivedGroup g
+    }
+
+toCategoryDto :: Category -> CategoryDto
+toCategoryDto c =
+  CategoryDto
+    { id = idKeyInt64 c.id
+    , groupId = idKeyInt64 c.groupId
+    , name = c.name
+    , sortOrder = c.sortOrder
+    , archived = isArchivedCategory c
+    , overspendOverride = overspendPolicyToText <$> c.overspendOverride
+    , surplusOverrideTag = surplusPolicyTag <$> c.surplusOverride
+    , surplusOverrideCapCents = centsValue <$> (c.surplusOverride >>= surplusPolicyCap)
     }
 
 toTransactionDto :: Transaction -> TransactionDto

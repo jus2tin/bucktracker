@@ -12,12 +12,12 @@ module Db.Settings
 
 import Control.Monad.Except (throwError)
 import Control.Monad.IO.Class (liftIO)
-import Data.Either (fromRight)
 import Data.Int (Int64)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import Database.SQLite.Simple ((:.) (..))
 
+import qualified Db.Error as DbErr
 import Db.Field ()
 import Db.Handle (DbConn)
 import Db.Sql (queryRead_, sqlExecute, sqlQuery_)
@@ -51,7 +51,7 @@ getUserSettings dbConn = do
       "SELECT theme_mode, accent_palette, ui_density, number_locale, default_landing, \
         \default_overspend_policy, default_surplus_policy, default_surplus_cap_cents \
         \FROM user_settings WHERE id = 1"
-  pure (maybe defaultUserSettings assembleUserSettings (listToMaybe rows))
+  maybe (pure defaultUserSettings) assembleUserSettings (listToMaybe rows)
 
 -- | Like 'getUserSettings', scoped to an open 'Db.Tx.ReadTx' (AUDIT-39)
 -- — so a caller folding this into a larger snapshot (e.g.
@@ -65,7 +65,7 @@ getUserSettingsTx tx = do
       "SELECT theme_mode, accent_palette, ui_density, number_locale, default_landing, \
         \default_overspend_policy, default_surplus_policy, default_surplus_cap_cents \
         \FROM user_settings WHERE id = 1"
-  pure (maybe defaultUserSettings assembleUserSettings (listToMaybe rows))
+  maybe (pure defaultUserSettings) assembleUserSettings (listToMaybe rows)
 
 -- | Plain row shape of the @user_settings@ table — every column but
 -- the surplus tag\/cap pair already round-trips through its own
@@ -76,25 +76,27 @@ type RawUserSettingsRow =
   (ThemeMode, AccentPalette, UiDensity, NumberLocale, DefaultLanding)
     :. (OverspendPolicy, Text, Maybe Int64)
 
--- | Falls back to 'defaultUserSettings''s own surplus policy on a
--- @(tag, cap)@ pair migration @0009_user_settings.sql@'s own @CHECK@
--- already rules out for a row this application wrote (same reasoning
--- as 'Db.Field.AsTextEnum''s own defense-in-depth re-validation on the
--- way back out of storage) — a corrupt surplus column alone shouldn't
--- take down an otherwise-valid settings read.
-assembleUserSettings :: RawUserSettingsRow -> UserSettings
-assembleUserSettings ((theme, accent, density, locale, landing) :. (overspend, surplusTag, mCapRaw)) =
-  UserSettings
-    { themeMode = theme
-    , accentPalette = accent
-    , uiDensity = density
-    , numberLocale = locale
-    , defaultLanding = landing
-    , defaultOverspendPolicy = overspend
-    , defaultSurplusPolicy = fromRight defaultUserSettings.defaultSurplusPolicy resolvedSurplus
-    }
-  where
-    resolvedSurplus = mkSurplusPolicy surplusTag (cents <$> mCapRaw)
+-- | Re-validates a @(tag, cap)@ pair migration @0009_user_settings.sql@'s
+-- own @CHECK@ should already rule out for a row this application wrote
+-- (same reasoning as 'Db.Field.AsTextEnum''s own defense-in-depth
+-- re-validation on the way back out of storage) — only ever throws
+-- 'Db.Error.CorruptDatabaseRow' (AUDIT-45: this used to silently fall
+-- back to 'defaultUserSettings''s own surplus policy instead).
+assembleUserSettings :: RawUserSettingsRow -> IO UserSettings
+assembleUserSettings ((theme, accent, density, locale, landing) :. (overspend, surplusTag, mCapRaw)) = do
+  resolvedSurplus <-
+    DbErr.requireRight "user_settings" (Just 1) "default_surplus_policy/default_surplus_cap_cents" $
+      mkSurplusPolicy surplusTag (cents <$> mCapRaw)
+  pure
+    UserSettings
+      { themeMode = theme
+      , accentPalette = accent
+      , uiDensity = density
+      , numberLocale = locale
+      , defaultLanding = landing
+      , defaultOverspendPolicy = overspend
+      , defaultSurplusPolicy = resolvedSurplus
+      }
 
 -- | Upserts the singleton row — 'Either' 'DomainError' per CLAUDE.md's
 -- own write-path convention, even though every field but the surplus

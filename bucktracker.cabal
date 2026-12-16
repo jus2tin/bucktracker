@@ -92,6 +92,7 @@ library
       Db.Backup
       Db.Budget
       Db.Category
+      Db.Error
       Db.Exec
       Db.Export
       Db.Field

@@ -1,10 +1,3 @@
--- | 'FromRow' here is an unavoidable orphan: 'Domain.Account.Account''s
--- constructor is deliberately private (see 'unsafeReconstructAccount'),
--- so a non-orphan instance would need a private row type purely to
--- re-shape four plain columns into the existing constructor — not worth
--- it for a straight 1:1 mapping (contrast "Db.Transaction", whose rows
--- need real per-kind assembly logic).
-{-# OPTIONS_GHC -Wno-orphans #-}
 module Db.Account
   ( insertAccount
   , getAccount
@@ -23,55 +16,63 @@ import Control.Monad.Except (ExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
+import Data.Time (UTCTime)
 import Database.SQLite.Simple (FromRow (..), Only (Only), field)
-import Database.SQLite.Simple.FromField (Field, ResultError (ConversionFailed), fromField, returnError)
-import Database.SQLite.Simple.FromRow (fieldWith)
-import Database.SQLite.Simple.Ok (Ok (Errors, Ok))
 import qualified Db.Category as Category
+import qualified Db.Error as DbErr
 import Db.Field ()
 import Db.Handle (DbConn)
 import Db.Sql (archiveById, queryExistsRead, queryRead, queryRead_, queryScalar, sqlExecute, sqlLastInsertRowId, sqlQuery, sqlQuery_, unarchiveById)
 import Db.Tx (ReadTx, WriteTx, withImmediateTransactionE, withWriteTxE, writeTxAsReadTx, writeTxConn)
 import Domain.Account (Account, AccountFields (..), AccountKind (..), accountKindPaymentCategoryId, mkAccountKind, parseOptionalIban, unsafeReconstructAccount)
 import Domain.Error (DomainError (..))
+import Domain.Id (idKeyInt64)
 import Domain.Types (AccountId (..), AccountType (Cash, Checking, CreditCard, Savings, Tracking), CategoryGroupId, CategoryId, Iban, zeroCents)
 import Domain.Validation (nonEmptyName)
 
--- | Decodes @(type, payment_category_id)@ together through
--- 'Domain.Account.mkAccountKind' once 'fromRow' below reaches the
--- @payment_category_id@ column — 'RowParser' has no 'MonadFail' (see
--- "Db.Field"'s own @yearMonthField@\/@monthField@), so an invalid
--- pairing (which @migrations\/0012_credit_card_accounts.sql@'s own
--- coupled @CHECK@ should make unreachable for a row this application
--- wrote) is instead reported via 'returnError' on this column, the
--- same multi-column 'fieldWith' technique "Db.Field" already uses for
--- @YearMonth@.
-accountKindField :: AccountType -> Field -> Ok AccountKind
-accountKindField ty f = case (fromField f :: Ok (Maybe CategoryId)) of
-  Errors es -> Errors es
-  Ok paymentCid -> case mkAccountKind ty paymentCid of
-    Just kind -> Ok kind
-    Nothing   -> returnError ConversionFailed f "invalid (type, payment_category_id) pairing in an accounts row"
+-- | Plain row shape of the @accounts@ table, before 'assembleAccount'
+-- seals @type@\/@payment_category_id@ into 'Domain.Account.Account''s
+-- sealed 'AccountKind' (AUDIT-45: replaces an orphan @FromRow Account@
+-- instance that decoded @(type, payment_category_id)@ via a raw
+-- 'Database.SQLite.Simple.FromField.returnError', rather than the
+-- shared 'Db.Error.CorruptDatabaseRow' every other @Db.*@ module's row
+-- assembler now throws).
+data RawAccountRow = RawAccountRow
+  { rawId :: AccountId
+  , rawName :: Text
+  , rawType :: AccountType
+  , rawArchivedAt :: Maybe UTCTime
+  , rawIban :: Maybe Iban
+  , rawLastReconciledAt :: Maybe UTCTime
+  , rawPaymentCategoryId :: Maybe CategoryId
+  }
 
-instance FromRow Account where
-  fromRow = do
-    aid <- field
-    name' <- field
-    ty <- field
-    archivedAt' <- field
-    iban' <- field
-    lastReconciledAt' <- field
-    kind <- fieldWith (accountKindField ty)
-    pure $
-      unsafeReconstructAccount
-        AccountFields
-          { id = aid
-          , name = name'
-          , kind = kind
-          , archivedAt = archivedAt'
-          , iban = iban'
-          , lastReconciledAt = lastReconciledAt'
-          }
+instance FromRow RawAccountRow where
+  fromRow =
+    RawAccountRow
+      <$> field <*> field <*> field <*> field
+      <*> field <*> field <*> field
+
+-- | Seals a 'RawAccountRow' into a real 'Account' — only ever throws
+-- 'CorruptDatabaseRow' if @(type, payment_category_id)@ fails
+-- 'Domain.Account.mkAccountKind' re-validation, which
+-- @migrations\/0012_credit_card_accounts.sql@'s own coupled @CHECK@
+-- should make unreachable for a row this application wrote.
+assembleAccount :: RawAccountRow -> IO Account
+assembleAccount raw = do
+  kind <-
+    DbErr.requireJust "accounts" (Just (idKeyInt64 raw.rawId)) "type/payment_category_id" $
+      mkAccountKind raw.rawType raw.rawPaymentCategoryId
+  pure $
+    unsafeReconstructAccount
+      AccountFields
+        { id = raw.rawId
+        , name = raw.rawName
+        , kind = kind
+        , archivedAt = raw.rawArchivedAt
+        , iban = raw.rawIban
+        , lastReconciledAt = raw.rawLastReconciledAt
+        }
 
 -- | Validates the name and the optional IBAN
 -- ('Domain.Account.parseOptionalIban') and, if both are valid and no
@@ -173,7 +174,7 @@ getAccount dbConn aid = do
     sqlQuery dbConn
       "SELECT id, name, type, archived_at, iban, last_reconciled_at, payment_category_id FROM accounts WHERE id = ?"
       (Only aid)
-  pure (listToMaybe rows)
+  traverse assembleAccount (listToMaybe rows)
 
 -- | Like 'getAccount', scoped to an open 'Db.Tx.ReadTx' (AUDIT-39).
 getAccountTx :: ReadTx -> AccountId -> IO (Maybe Account)
@@ -182,21 +183,25 @@ getAccountTx tx aid = do
     queryRead tx
       "SELECT id, name, type, archived_at, iban, last_reconciled_at, payment_category_id FROM accounts WHERE id = ?"
       (Only aid)
-  pure (listToMaybe rows)
+  traverse assembleAccount (listToMaybe rows)
 
 listAccounts :: DbConn -> IO [Account]
-listAccounts dbConn =
-  sqlQuery_
-    dbConn
-    "SELECT id, name, type, archived_at, iban, last_reconciled_at, payment_category_id FROM accounts ORDER BY id"
+listAccounts dbConn = do
+  rows <-
+    sqlQuery_
+      dbConn
+      "SELECT id, name, type, archived_at, iban, last_reconciled_at, payment_category_id FROM accounts ORDER BY id"
+  traverse assembleAccount rows
 
 -- | Like 'listAccounts', scoped to an open 'Db.Tx.ReadTx' (AUDIT-39) —
 -- mirrors 'Db.Category.listCategoryGroupsTx'.
 listAccountsTx :: ReadTx -> IO [Account]
-listAccountsTx tx =
-  queryRead_
-    tx
-    "SELECT id, name, type, archived_at, iban, last_reconciled_at, payment_category_id FROM accounts ORDER BY id"
+listAccountsTx tx = do
+  rows <-
+    queryRead_
+      tx
+      "SELECT id, name, type, archived_at, iban, last_reconciled_at, payment_category_id FROM accounts ORDER BY id"
+  traverse assembleAccount rows
 
 -- | Sets (or clears, via 'Nothing') an account's linked IBAN —
 -- sealing the raw form field into a 'Domain.Types.Iban' is the

@@ -515,7 +515,7 @@ recurringRuleFromJSON = withObject "RecurringRule" $ \o -> do
   archivedAt <- o .:? "archivedAt"
   cadence <- maybe (fail ("unknown cadence: " <> Text.unpack cadenceText)) pure (cadenceFromText cadenceText)
   (validName, validPayee) <- either (fail . show) pure (validateRecurringInputs rawName rawPayeeMatch)
-  amt <- either (fail . show) pure (mkPositiveCents (cents amtCents))
+  amt <- maybe (fail "amountCents must be positive") pure (mkPositiveCents (cents amtCents))
   schedule <- either (fail . show) pure (mkRecurringSchedule cadence anchorMonth)
   expectedDay <- either (fail . show) pure (mkDayOfMonth expectedDayInt)
   pure $ unsafeReconstructRecurringRule RecurringRuleFields
@@ -621,7 +621,7 @@ forecastEventFromJSON = withObject "ForecastEvent" $ \o -> do
   endDate' <- o .:? "endDate"
   expectedDayInt <- o .: "expectedDay"
   name <- either (fail . show) pure (mkNonEmptyName "forecast event" rawName)
-  amt <- either (fail . show) pure (mkPositiveCents (cents amtCents))
+  amt <- maybe (fail "amountCents must be positive") pure (mkPositiveCents (cents amtCents))
   expectedDay <- either (fail . show) pure (mkDayOfMonth expectedDayInt)
   pure $ unsafeReconstructForecastEvent ForecastEventFields
     { id = eid
@@ -655,7 +655,7 @@ ruleOverridePairFromJSON = withObject "ForecastRuleOverride" $ \o -> do
       "pause" -> pure PauseRule
       "overrideAmount" -> do
         amtCents <- oo .: "amountCents"
-        either (fail . show) (pure . OverrideAmount) (mkPositiveCents (cents amtCents))
+        maybe (fail "amountCents must be positive") (pure . OverrideAmount) (mkPositiveCents (cents amtCents))
       other -> fail ("unknown rule override tag: " <> Text.unpack other)
   pure (rid, ov)
 

@@ -17,6 +17,7 @@ module Domain.Error
 import Data.Int (Int64)
 import Data.Text (Text)
 import Data.Time (Day)
+import Domain.Algebra (Cents)
 import Domain.Iban (Iban)
 import Domain.Id (AccountId, CategoryGroupId, CategoryId, RecurringRuleId, ScenarioId)
 
@@ -94,8 +95,15 @@ data DomainError
     -- decided entirely by which account is "from" and which is "to",
     -- never by the amount itself.
     TransferAmountMustBePositive
-  | -- | A 'Domain.Recurring.RecurringRule''s amount was zero or negative.
-    RecurringAmountMustBePositive
+  | -- | AUDIT-45: a 'Domain.Algebra.PositiveCents' amount was zero or
+    -- negative — the one error 'Domain.Algebra.mkPositiveCents' itself
+    -- raises, shared by every one of its callers (a recurring rule's
+    -- amount, a forecast event's amount, a move-money amount, ...).
+    -- Previously hardcoded as a recurring-rule-specific error even for
+    -- a forecast event or a move-money amount; a caller that needs its
+    -- own more specific wording (e.g. 'Domain.Goal.mkCategoryGoal''s
+    -- own 'GoalTargetMustBePositive') maps this to that wording itself.
+    AmountMustBePositive
   | -- | A 'Domain.Recurring.RecurringRule''s expected billing day was
     -- outside [1,31]. The 'Int' is the rejected day.
     InvalidExpectedDay Int
@@ -220,8 +228,8 @@ data DomainError
     SurplusCapMustBeNonNegative
   | -- | Track Settings SET-3's 'Domain.Goal.mkCategoryGoal' rejected a
     -- @target_cents@ that wasn't strictly positive — mirrors
-    -- 'RecurringAmountMustBePositive' for a 'Domain.Goal.CategoryGoal''s
-    -- own target amount.
+    -- 'AmountMustBePositive' for a 'Domain.Goal.CategoryGoal''s own
+    -- target amount.
     GoalTargetMustBePositive
   | -- | Track Settings SET-3's 'Domain.Goal.mkCategoryGoal' got a
     -- @(goal_kind, target_year, target_month)@ combination
@@ -295,4 +303,11 @@ data DomainError
     -- archive) fell outside @[1900, 2200]@, the range every
     -- 'Domain.Calendar.YearMonth' is already confined to.
     DateOutOfRange Day
+  | -- | AUDIT-45: 'Db.Transaction.Edit.reconcileAccountIfMatches' found
+    -- the account's own 'Domain.Budget.clearedBalance' doesn't match
+    -- the statement balance the caller asserted — the 'Cents' carried
+    -- is that actual cleared balance, for the "doesn't match" message.
+    -- Replaces the former nested @Either DomainError (Either Cents ())@
+    -- return shape with one flat 'Either'.
+    ReconcileBalanceMismatch Cents
   deriving stock (Eq, Show)

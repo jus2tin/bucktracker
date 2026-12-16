@@ -10,7 +10,7 @@ import qualified Data.Text as Text
 import Data.Time (showGregorian)
 import Database.SQLite.Simple (Only (Only), close, open, query_)
 import Domain.Types (yearMonthToText)
-import Network.HTTP.Types (Header, hContentType, methodPost, status200, status400)
+import Network.HTTP.Types (Header, hContentType, methodPost, status200, status400, status422)
 import Network.Wai.Test (SResponse (simpleBody, simpleStatus), simpleHeaders)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -234,13 +234,13 @@ spec = withTestApp $ do
       liftIO (simpleStatus response `shouldBe` status400)
       liftIO (bodyContains "Could not parse this file" response `shouldBe` True)
 
-    it "rejects an archive whose payloadSha256 no longer matches its contents, with 400" $ do
+    it "rejects an archive whose payloadSha256 no longer matches its contents, with 422 (AUDIT-45)" $ do
       archive <- simpleBody <$> get "/export/archive.json"
       let tampered = case Aeson.decode archive of
             Just (Aeson.Object obj) -> Aeson.encode (Aeson.Object (KeyMap.insert "payloadSha256" (Aeson.String (Text.replicate 64 "0")) obj))
             _ -> archive
       response <- postRestore (restoreBody "RESTORE" (LBS.toStrict tampered))
-      liftIO (simpleStatus response `shouldBe` status400)
+      liftIO (simpleStatus response `shouldBe` status422)
       liftIO (bodyContains "checksum does not match" response `shouldBe` True)
 
     it "restores a real account from a genuine archive.json round trip, after a verified pre-restore backup" $ do

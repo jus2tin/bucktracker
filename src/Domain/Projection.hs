@@ -231,7 +231,7 @@ mkForecastEvent
   -> Either DomainError ForecastEvent
 mkForecastEvent eid sid acc mCounterpart draft = do
   validName <- mkNonEmptyName "forecast event" draft.name
-  amt <- mkPositiveCents draft.amount
+  amt <- maybe (Left AmountMustBePositive) Right (mkPositiveCents draft.amount)
   validateDateRange draft.startDate draft.endDate
   validateAction acc mCounterpart draft.action
   Right ForecastEvent

@@ -70,7 +70,7 @@ import Domain.Types
 -- queries (transaction rows, then their lines), and without a shared
 -- snapshot a transaction (and its lines) deleted by a *different*
 -- connection in between those two could otherwise throw
--- 'Db.Transaction.Row.CorruptRow'.
+-- 'Db.Error.CorruptDatabaseRow'.
 classifyDuplicates :: DbConn -> AccountId -> [ImportedRow] -> IO [(ImportedRow, DuplicateStatus)]
 classifyDuplicates dbConn aid rows = withReadTx dbConn (\tx -> classifyDuplicatesTx tx aid rows)
 

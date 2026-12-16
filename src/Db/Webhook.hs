@@ -7,6 +7,7 @@ module Db.Webhook
   , listEnabledWebhooksForEvent
   , insertWebhook
   , setWebhookEnabled
+  , toggleWebhookEnabled
   , deleteWebhook
   ) where
 
@@ -17,12 +18,13 @@ import Data.Time (UTCTime, getCurrentTime)
 import Database.SQLite.Simple (FromRow (..), Only (Only), Query, field)
 import Control.Monad.IO.Class (liftIO)
 
+import qualified Db.Error as DbErr
 import Db.Field ()
 import Db.Handle (DbConn)
 import Db.Sql (sqlExecute, sqlLastInsertRowId, sqlQuery_)
 import Db.Tx (withWriteTxE, writeTxConn)
 import Domain.Error (DomainError)
-import Domain.Id (WebhookId (WebhookId))
+import Domain.Id (WebhookId (WebhookId), idKeyInt64)
 import Domain.Validation (nonEmptyName)
 import Domain.Webhook
   ( Webhook
@@ -52,18 +54,24 @@ data RawWebhookRow = RawWebhookRow
 instance FromRow RawWebhookRow where
   fromRow = RawWebhookRow <$> field <*> field <*> field <*> field <*> field <*> field <*> field
 
-assembleWebhook :: RawWebhookRow -> Webhook
-assembleWebhook raw =
-  unsafeReconstructWebhook
-    WebhookFields
-      { id = raw.rawId
-      , name = raw.rawName
-      , targetUrl = raw.rawTargetUrl
-      , secretHex = raw.rawSecretHex
-      , eventTypes = webhookEventTypesFromText raw.rawEventTypes
-      , isEnabled = raw.rawIsEnabled
-      , createdAt = raw.rawCreatedAt
-      }
+-- | Seals a 'RawWebhookRow' into a real 'Webhook' — only ever throws
+-- 'Db.Error.CorruptDatabaseRow' if @event_types@ contains a segment
+-- 'Domain.Webhook.webhookEventTypesFromText' doesn't recognize
+-- (AUDIT-45: this used to silently drop it).
+assembleWebhook :: RawWebhookRow -> IO Webhook
+assembleWebhook raw = do
+  eventTypes <- DbErr.requireRight "webhooks" (Just (idKeyInt64 raw.rawId)) "event_types" (webhookEventTypesFromText raw.rawEventTypes)
+  pure $
+    unsafeReconstructWebhook
+      WebhookFields
+        { id = raw.rawId
+        , name = raw.rawName
+        , targetUrl = raw.rawTargetUrl
+        , secretHex = raw.rawSecretHex
+        , eventTypes = eventTypes
+        , isEnabled = raw.rawIsEnabled
+        , createdAt = raw.rawCreatedAt
+        }
 
 webhookSelectColumns :: Query
 webhookSelectColumns = "SELECT id, name, target_url, secret_hex, event_types, is_enabled, created_at FROM webhooks"
@@ -73,7 +81,7 @@ webhookSelectColumns = "SELECT id, name, target_url, secret_hex, event_types, is
 listWebhooks :: DbConn -> IO [Webhook]
 listWebhooks dbConn = do
   rows <- sqlQuery_ dbConn (webhookSelectColumns <> " ORDER BY id")
-  pure (map assembleWebhook rows)
+  traverse assembleWebhook rows
 
 -- | Every *enabled* webhook subscribed to @eventType@ — the one lookup
 -- "Infra.Webhook"'s delivery worker makes for each dequeued
@@ -84,7 +92,7 @@ listWebhooks dbConn = do
 listEnabledWebhooksForEvent :: DbConn -> WebhookEventType -> IO [Webhook]
 listEnabledWebhooksForEvent dbConn eventType = do
   rows <- sqlQuery_ dbConn (webhookSelectColumns <> " WHERE is_enabled = 1 ORDER BY id")
-  pure (filter (\w -> eventType `Set.member` w.eventTypes) (map assembleWebhook rows))
+  filter (\w -> eventType `Set.member` w.eventTypes) <$> traverse assembleWebhook rows
 
 -- | Validates @name@ (migration @0002@'s own @<= 80@-char
 -- 'Domain.Validation.nonEmptyName' bound), @targetUrl@ (the SSRF gate,
@@ -127,10 +135,21 @@ insertWebhook dbConn rawNm rawUrl rawEventTypes rawSecret =
       validSecret <- validateWebhookSecretHex rawSecret
       pure (validName, validUrl, validEventTypes, validSecret)
 
--- | Flips @is_enabled@ — the @\/settings\/webhooks\/:id\/toggle@ action.
+-- | Sets @is_enabled@ to an explicit value — used by anything that
+-- already knows which state it wants (e.g. a restore).
 setWebhookEnabled :: DbConn -> WebhookId -> Bool -> IO ()
 setWebhookEnabled dbConn wid enabled =
   sqlExecute dbConn "UPDATE webhooks SET is_enabled = ? WHERE id = ?" (enabled, wid)
+
+-- | Flips @is_enabled@ atomically, in SQL, without reading the current
+-- value first — the @\/settings\/webhooks\/:id\/toggle@ action
+-- (AUDIT-45: this used to be a read-then-write — list every webhook,
+-- find this one, then 'setWebhookEnabled' its negated value — two
+-- separate, unlocked pool round-trips a concurrent toggle could race
+-- between).
+toggleWebhookEnabled :: DbConn -> WebhookId -> IO ()
+toggleWebhookEnabled dbConn wid =
+  sqlExecute dbConn "UPDATE webhooks SET is_enabled = 1 - is_enabled WHERE id = ?" (Only wid)
 
 -- | Unlike 'Db.ApiToken.revokeApiToken' (soft-revoke, kept for audit),
 -- a webhook registration carries no history worth keeping once removed

@@ -15,13 +15,13 @@ import Db.Assignment (setAssignment)
 import Db.Backup (checkIntegrity, createTimestampedBackup, offlineStepPages, offlineYieldMicros)
 import Db.Budget (BudgetHistorySnapshot (..), applyCoverOverspent, loadBudgetHistorySnapshot)
 import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
+import Db.Error (CorruptDatabaseRow)
 import Db.Handle (wrapDbConn)
 import Db.Import (CommitAction (CommitCategory), CommitRowInput (..), classifyDuplicates, commitImportBatch)
 import Db.Pool (closePool, createPool, withConnection)
 import Db.Setup (expectRight, withTestDbConn)
 import Db.Transaction
   ( AccountStripItem (..)
-  , CorruptRow
   , deleteTransaction
   , getTransaction
   , insertInflow
@@ -46,6 +46,7 @@ import Domain.Error
       , CategorizedTransactionRequiresOnBudgetAccount
       , MovesOntoArchivedAccount
       , MovesOntoArchivedCategory
+      , ReconcileBalanceMismatch
       , TransactionKindMismatch
       , TransferAmountMustBePositive
       , TransferRequiresDistinctAccounts
@@ -536,7 +537,7 @@ transactionCrudSpec = around withTestDbConn $
       tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 10000) Nothing >>= expectRight
       setTransactionCleared conn tx.id
       result <- reconcileAccountIfMatches conn acc.id (cents 10000)
-      result `shouldBe` Right (Right ())
+      result `shouldBe` Right ()
       afterAttempt <- getTransaction conn tx.id
       fmap (.status) afterAttempt `shouldBe` Just Reconciled
 
@@ -545,7 +546,7 @@ transactionCrudSpec = around withTestDbConn $
       tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 10000) Nothing >>= expectRight
       setTransactionCleared conn tx.id
       result <- reconcileAccountIfMatches conn acc.id (cents 9999)
-      result `shouldBe` Right (Left (cents 10000))
+      result `shouldBe` Left (ReconcileBalanceMismatch (cents 10000))
       afterAttempt <- getTransaction conn tx.id
       fmap (.status) afterAttempt `shouldBe` Just Cleared
 
@@ -556,7 +557,7 @@ transactionCrudSpec = around withTestDbConn $
       beforeReconcile <- getAccount conn acc.id
       fmap (.lastReconciledAt) beforeReconcile `shouldBe` Just Nothing
       result <- reconcileAccountIfMatches conn acc.id (cents 10000)
-      result `shouldBe` Right (Right ())
+      result `shouldBe` Right ()
       afterReconcile <- getAccount conn acc.id
       fmap (isJust . (.lastReconciledAt)) afterReconcile `shouldBe` Just True
 
@@ -565,13 +566,19 @@ transactionCrudSpec = around withTestDbConn $
       tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 10000) Nothing >>= expectRight
       setTransactionCleared conn tx.id
       result <- reconcileAccountIfMatches conn acc.id (cents 9999)
-      result `shouldBe` Right (Left (cents 10000))
+      result `shouldBe` Left (ReconcileBalanceMismatch (cents 10000))
       afterAttempt <- getAccount conn acc.id
       fmap (.lastReconciledAt) afterAttempt `shouldBe` Just Nothing
 
     it "reconcileAccountIfMatches reports UnknownAccountId for an id with no account row at all (AUDIT-39)" $ \conn -> do
       result <- reconcileAccountIfMatches conn (AccountId 999999) (cents 10000)
       result `shouldBe` Left (UnknownAccountId (AccountId 999999))
+
+    it "reconcileAccountIfMatches rejects an archived account (AUDIT-45)" $ \conn -> do
+      acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
+      archiveAccount conn acc.id
+      result <- reconcileAccountIfMatches conn acc.id (cents 10000)
+      result `shouldBe` Left ArchivedAccount
 
     describe "loadAccountsStripSnapshot (Track UX Step UX-1)" $ do
       it "reports balance, clearedBalance and unclearedCount for one account" $ \conn -> do
@@ -598,16 +605,16 @@ transactionCrudSpec = around withTestDbConn $
         items <- loadAccountsStripSnapshot conn
         map ((.id) . (.account)) items `shouldBe` [checkingAcc.id, trackingAcc.id, archivedNonZero.id]
 
--- | Db.Transaction.CorruptRow (Track B §4.1.3): the migrations' own
--- CHECK constraint on transactions.kind makes an unknown kind value
--- unreachable through the real schema, so this builds its own
--- ad-hoc, constraint-free "transactions" table to simulate exactly
--- that — e.g. a future migration relaxing the CHECK, or a maintenance
--- script writing a bad row directly.
+-- | Db.Error.CorruptDatabaseRow (Track B §4.1.3, AUDIT-45): the
+-- migrations' own CHECK constraint on transactions.kind makes an
+-- unknown kind value unreachable through the real schema, so this
+-- builds its own ad-hoc, constraint-free "transactions" table to
+-- simulate exactly that — e.g. a future migration relaxing the CHECK,
+-- or a maintenance script writing a bad row directly.
 corruptRowSpec :: Spec
 corruptRowSpec =
   describe "rowToTransaction (unknown transactions.kind)" $
-    it "throws CorruptRow instead of silently treating it as categorized" $ do
+    it "throws CorruptDatabaseRow instead of silently treating it as categorized" $ do
       conn <- open ":memory:"
       execute_
         conn
@@ -619,10 +626,10 @@ corruptRowSpec =
         conn
         "INSERT INTO transactions (id, account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
         \VALUES (1, 1, '2026-01-01', 'Bogus', 'uncleared', 'bogus-kind', NULL, NULL, NULL, NULL)"
-      result <- try (getTransaction (wrapDbConn conn) (TransactionId 1)) :: IO (Either CorruptRow (Maybe Transaction))
+      result <- try (getTransaction (wrapDbConn conn) (TransactionId 1)) :: IO (Either CorruptDatabaseRow (Maybe Transaction))
       result `shouldSatisfy` isLeftCorruptRow
 
-isLeftCorruptRow :: Either CorruptRow (Maybe Transaction) -> Bool
+isLeftCorruptRow :: Either CorruptDatabaseRow (Maybe Transaction) -> Bool
 isLeftCorruptRow (Left _) = True
 isLeftCorruptRow (Right _) = False
 
@@ -721,7 +728,7 @@ walConcurrencySpec =
               -- own shared 'Db.Tx.ReadTx' snapshot exists to close — a
               -- transaction (and its lines) read mid-write by a
               -- *different* connection must never surface as a
-              -- 'Db.Transaction.Row.CorruptRow'. Running clean to
+              -- 'Db.Error.CorruptDatabaseRow'. Running clean to
               -- completion (no exception out of 'concurrently_') is
               -- itself the assertion; the final 'checkIntegrity' below
               -- additionally covers a torn read\/write underneath it.

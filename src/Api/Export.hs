@@ -45,12 +45,15 @@ import Api.Multipart (MultipartCaps (..))
 import Api.Monad
   ( AppM
   , ConnM
+  , RestoreFailureStatus (RestoreBadRequest, RestoreServerError, RestoreUnprocessable)
   , askAssetManifest
   , askCsrfToken
   , askDbConn
   , askDbPath
   , db
+  , htmlStatus
   , localToday
+  , restoreFailureStatusCode
   , withConnEnv
   )
 import Api.View.Common (pageWithStrip)
@@ -72,7 +75,7 @@ import Domain.Export
   , transactionsToLedgerRows
   )
 import Domain.Id (fromListId)
-import Lucid (Html, renderBS)
+import Lucid (Html)
 
 -- * Custom content types
 
@@ -261,8 +264,9 @@ exportSnapshotDbHandler = do
 -- | Track 7 Step T7-2's web archive restore (@docs\/phases\/gdpr-portable-bundle-spec.md@
 -- §3.1): requires the exact confirmation phrase @"RESTORE"@ (never
 -- just any non-empty text) before a single row is touched, rejecting a
--- missing\/wrong phrase, a missing upload, a file that isn't valid
--- JSON, or a tampered\/invalid archive with a real @400@ — mirrors
+-- missing\/wrong phrase, a missing upload, or a file that isn't valid
+-- JSON with a real @400@, and a tampered\/invalid archive with a real
+-- @422@ (AUDIT-45: 'restoreErrorStatus') — mirrors
 -- 'Api.Import.importCommitHandler''s own @(Int, Html ())@-carrying
 -- 'ExceptT' shape (never 'Api.Monad.runConnMutation', whose friendly
 -- error banners always render at @200@). None of those early exits
@@ -282,35 +286,28 @@ exportRestoreJsonHandler requestVault = do
   outcome <- runExceptT (restoreSteps params files)
   case outcome of
     Right html -> pure html
-    Left (200, html) -> pure html
-    Left (code, html) ->
-      throwError
-        err400
-          { errHTTPCode = code
-          , errBody = renderBS html
-          , errHeaders = [(hContentType, "text/html; charset=utf-8")]
-          }
+    Left (status, html) -> throwError (htmlStatus (restoreFailureStatusCode status) html)
 
-restoreSteps :: [Param] -> [File LBS.ByteString] -> ExceptT (Int, Html ()) AppM (Html ())
+restoreSteps :: [Param] -> [File LBS.ByteString] -> ExceptT (RestoreFailureStatus, Html ()) AppM (Html ())
 restoreSteps params files = do
-  phrase <- maybe (reject "Type RESTORE to confirm.") pure (lookupParam "confirmPhrase" params)
+  phrase <- maybe (reject RestoreBadRequest "Type RESTORE to confirm.") pure (lookupParam "confirmPhrase" params)
   rejectUnless (phrase == "RESTORE") "Type RESTORE to confirm."
-  fileInfo <- maybe (reject "Choose an archive file to upload.") pure (lookup "archiveFile" files)
-  envelope <- either (const (reject "Could not parse this file as a Bucktracker archive.")) pure (Aeson.eitherDecode (fileContent fileInfo))
+  fileInfo <- maybe (reject RestoreBadRequest "Choose an archive file to upload.") pure (lookup "archiveFile" files)
+  envelope <- either (const (reject RestoreBadRequest "Could not parse this file as a Bucktracker archive.")) pure (Aeson.eitherDecode (fileContent fileInfo))
   result <- lift (withConnEnv (restoreArchiveAction envelope))
   case result of
-    Left err -> reject (restoreErrorText err)
+    Left err -> reject (restoreErrorStatus err) (restoreErrorText err)
     Right () -> lift (withConnEnv (renderExportFragment Nothing (Just successMessage)))
   where
     successMessage = "Ledger restored from the uploaded archive. A verified pre-restore backup was created first."
 
-    reject :: Text -> ExceptT (Int, Html ()) AppM a
-    reject msg = do
+    reject :: RestoreFailureStatus -> Text -> ExceptT (RestoreFailureStatus, Html ()) AppM a
+    reject status msg = do
       html <- lift (withConnEnv (renderExportFragment (Just msg) Nothing))
-      throwError (400, html)
+      throwError (status, html)
 
-    rejectUnless :: Bool -> Text -> ExceptT (Int, Html ()) AppM ()
-    rejectUnless cond msg = if cond then pure () else reject msg
+    rejectUnless :: Bool -> Text -> ExceptT (RestoreFailureStatus, Html ()) AppM ()
+    rejectUnless cond msg = if cond then pure () else reject RestoreBadRequest msg
 
 -- | The only place 'Db.Archive.restoreLedgerArchive' is ever
 -- called — always 'Db.Archive.ReplaceWithBackup', see
@@ -320,6 +317,15 @@ restoreArchiveAction envelope = do
   conn <- askDbConn
   dbPath <- askDbPath
   liftIO (Archive.restoreLedgerArchive conn dbPath Archive.ReplaceWithBackup envelope)
+
+-- | Every 'Db.Archive.RestoreError' is a request the server understood
+-- but couldn't apply, except 'Archive.RestoreBackupFailed' — the one
+-- that isn't actually the caller's fault (AUDIT-45).
+restoreErrorStatus :: Archive.RestoreError -> RestoreFailureStatus
+restoreErrorStatus (Archive.RestoreBackupFailed _) = RestoreServerError
+restoreErrorStatus Archive.RestoreHashMismatch = RestoreUnprocessable
+restoreErrorStatus (Archive.RestoreValidationFailed _) = RestoreUnprocessable
+restoreErrorStatus Archive.RestoreTargetNotEmpty = RestoreUnprocessable
 
 -- | A plain, user-safe rendering of a 'Db.Archive.RestoreError' — never
 -- the raw constructor\/exception text.

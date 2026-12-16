@@ -35,7 +35,7 @@ import Data.Text (Text)
 import Data.Time (Day, getCurrentTime)
 import Database.SQLite.Simple (Only (Only))
 import Db.Handle (DbConn)
-import Db.Sql (queryExists, sqlExecute)
+import Db.Sql (sqlExecute, sqlQuery)
 import Db.Transaction.Query (getTransaction, listTransactionsForAccount, transferSiblingsOf)
 import Db.Transaction.Write
   ( insertInflowRows
@@ -96,7 +96,8 @@ reconcileAccount conn aid =
     (Reconciled, aid, Cleared)
 
 -- | Reconciliation's "commit" step, made atomic (AUDIT-05, extended
--- AUDIT-39 with its own existence check): computes
+-- AUDIT-39 with its own existence check, AUDIT-45 with its own
+-- archived-account check and a flat 'Either'): computes
 -- 'Domain.Budget.clearedBalance' and compares it against
 -- @statementBalance@, and only on a match runs the write — both inside
 -- one SQL transaction, on one connection, so no concurrently-cleared
@@ -107,19 +108,24 @@ reconcileAccount conn aid =
 -- 'Api.Accounts.reconcileAccountHandler'. 'Left (UnknownAccountId aid)'
 -- when @aid@ doesn't exist at all (AUDIT-39 — 'Api.Accounts' used to
 -- check this itself, via its own unlocked 'Db.Account.listAccounts'
--- read, before ever calling this); 'Right (Left cleared)' carries the
--- actual cleared balance back, for the "doesn't match" message;
--- 'Right (Right ())' means the write happened — which, from Track UX
--- Step UX-1 onward, also stamps 'Domain.Account.Account''s
--- @lastReconciledAt@ (@accounts.last_reconciled_at@) in the same
--- transaction, so the two never drift apart. Left untouched on a
--- mismatch.
-reconcileAccountIfMatches :: DbConn -> AccountId -> Cents -> IO (Either DomainError (Either Cents ()))
+-- read, before ever calling this), 'Left ArchivedAccount' when it
+-- exists but is archived (AUDIT-45: previously unchecked here, so an
+-- archived account could still be reconciled), 'Left
+-- (Domain.Error.ReconcileBalanceMismatch cleared)' carries the actual
+-- cleared balance back, for the "doesn't match" message (AUDIT-45:
+-- replaces the former nested @Either DomainError (Either Cents ())@
+-- shape with this one flat 'Either'); 'Right ()' means the write
+-- happened — which, from Track UX Step UX-1 onward, also stamps
+-- 'Domain.Account.Account''s @lastReconciledAt@
+-- (@accounts.last_reconciled_at@) in the same transaction, so the two
+-- never drift apart. Left untouched on a mismatch.
+reconcileAccountIfMatches :: DbConn -> AccountId -> Cents -> IO (Either DomainError ())
 reconcileAccountIfMatches conn aid statementBalance = withImmediateTransaction conn $ do
-  exists <- queryExists conn "SELECT 1 FROM accounts WHERE id = ?" (Only aid)
-  if not exists
-    then pure (Left (UnknownAccountId aid))
-    else do
+  rows <- sqlQuery conn "SELECT archived_at IS NULL FROM accounts WHERE id = ?" (Only aid)
+  case rows :: [Only Bool] of
+    [] -> pure (Left (UnknownAccountId aid))
+    [Only False] -> pure (Left ArchivedAccount)
+    _ -> do
       txs <- listTransactionsForAccount conn aid
       let cleared = clearedBalance aid txs
       if cleared == statementBalance
@@ -127,8 +133,8 @@ reconcileAccountIfMatches conn aid statementBalance = withImmediateTransaction c
           reconcileAccount conn aid
           now <- getCurrentTime
           sqlExecute conn "UPDATE accounts SET last_reconciled_at = ? WHERE id = ?" (now, aid)
-          pure (Right (Right ()))
-        else pure (Right (Left cleared))
+          pure (Right ())
+        else pure (Left (ReconcileBalanceMismatch cleared))
 
 -- | Deletes a transaction's row(s): both legs sharing a @transfer_id@
 -- plus the shared @transfers@ row for a transfer, otherwise just the

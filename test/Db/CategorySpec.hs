@@ -1,6 +1,7 @@
 module Db.CategorySpec (spec) where
 
 import Data.Either (fromRight)
+import Data.Maybe (fromMaybe)
 import Db.Assignment (setAssignment)
 import Db.Budget (archiveCategoryIfClean)
 import Db.Category
@@ -71,7 +72,7 @@ simpleRuleDraft :: CategoryId -> RecurringRuleDraft
 simpleRuleDraft cid =
   RecurringRuleDraft "Netflix" "Netflix" cid (toPositiveCents (cents 1500)) toSchedule (toDayOfMonth 15) False
   where
-    toPositiveCents c = fromRight (toPositiveCents (cents 1)) (mkPositiveCents c)
+    toPositiveCents c = fromMaybe (toPositiveCents (cents 1)) (mkPositiveCents c)
     toDayOfMonth d = fromRight (toDayOfMonth 1) (mkDayOfMonth d)
     toSchedule = fromRight toSchedule (mkRecurringSchedule CadenceMonthly Nothing)
 

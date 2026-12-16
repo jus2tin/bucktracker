@@ -405,11 +405,11 @@ routesSpec = withTestApp $ do
       response <- postHtmlForm "/transactions/spending" (singleLineSpending day "1" "1" "12.34")
       liftIO (bodyContains "not allowed on tracking accounts" response `shouldBe` True)
 
-    it "rejects an unknown category with an error message, without adding a row" $ do
+    it "rejects an unknown category with an error message, without adding a row (AUDIT-45: no longer reported as archived)" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
       day <- liftIO today
       response <- postHtmlForm "/transactions/spending" (singleLineSpending day "1" "999" "12.34")
-      liftIO (bodyContains "This category is archived." response `shouldBe` True)
+      liftIO (bodyContains "Unknown category." response `shouldBe` True)
 
     it "rejects a new expense on an archived account" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]

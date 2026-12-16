@@ -7,7 +7,6 @@ module Db.Transaction.Row
   ( TransactionRow (..)
   , LineRow (..)
   , GroupedLineRow (..)
-  , CorruptRow (..)
   , transactionColumnsSelect
   , assembleTransaction
   , rowToTransaction
@@ -18,17 +17,18 @@ module Db.Transaction.Row
   , fetchAllLinesGrouped
   ) where
 
-import Control.Exception (Exception, throwIO)
+import Control.Exception (throwIO)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NonEmpty
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (Day)
 import Database.SQLite.Simple (FromRow (..), Only (Only), Query, ToRow, field)
+import Db.Error (CorruptDatabaseRow (CorruptDatabaseRow))
 import Db.Field ()
 import Db.Handle (DbConn)
 import Db.Sql (sqlQuery, sqlQuery_)
-import Domain.Id (IdMap, emptyIdMap, fromDistinctAscListId, lookupId)
+import Domain.Id (IdMap, emptyIdMap, fromDistinctAscListId, idKeyInt64, lookupId)
 import Domain.Transaction
   ( Categorization (Categorized, Inflow, TransferLeg)
   , Transaction
@@ -50,13 +50,10 @@ import Domain.Types
 -- in the migrations, should be impossible (e.g. kind = 'inflow' but
 -- amount is NULL). Not a silent, wrong default: that would corrupt
 -- data; a plain 'error'/'fromJust' would in turn break the
--- total-functions rule. This is the IO equivalent: an explicit, typed,
--- catchable exception.
-newtype CorruptRow = CorruptRow Text deriving stock (Show)
-instance Exception CorruptRow
-
-requireField :: Text -> Maybe a -> IO a
-requireField label = maybe (throwIO (CorruptRow label)) pure
+-- total-functions rule. 'Db.Error.CorruptDatabaseRow' is the IO
+-- equivalent: an explicit, typed, catchable exception.
+requireField :: TransactionId -> Text -> Maybe a -> IO a
+requireField txId' label = maybe (throwIO (CorruptDatabaseRow "transactions" (Just (idKeyInt64 txId')) label)) pure
 
 -- | The one @transactions@ column list every @SELECT@ against it
 -- shares (AUDIT-22: this used to be spelled out literally, identically,
@@ -112,21 +109,23 @@ instance FromRow GroupedLineRow where
 -- ('rowToTransaction', via 'fetchLines') and the batched path
 -- ('rowsToTransactions', via a pre-fetched 'Map.Map'), so both apply
 -- the exact same kind dispatch. Any @trKind@ other than
--- @"inflow"@\/@"transfer"@\/@"categorized"@ throws 'CorruptRow' instead
--- of silently treating it as categorized — the migrations' own @CHECK@
--- constraint should make this unreachable, but a later migration
--- relaxing that constraint must fail loudly here, not misread the row.
+-- @"inflow"@\/@"transfer"@\/@"categorized"@ throws
+-- 'Db.Error.CorruptDatabaseRow' instead of silently treating it as
+-- categorized — the migrations' own @CHECK@ constraint should make
+-- this unreachable, but a later migration relaxing that constraint
+-- must fail loudly here, not misread the row.
 assembleTransaction :: IO (NonEmpty TransactionLine) -> TransactionRow -> IO Transaction
 assembleTransaction fetchCategorizedLines row = do
   categorization <- case row.trKind of
-    "inflow" -> Inflow <$> requireField "transactions.amount (kind=inflow)" row.trAmount
+    "inflow" -> Inflow <$> requireField row.trId "transactions.amount (kind=inflow)" row.trAmount
     "transfer" ->
       TransferLeg
-        <$> requireField "transactions.transfer_id (kind=transfer)" row.trTransferId
-        <*> requireField "transactions.counterpart_account_id (kind=transfer)" row.trCounterpart
-        <*> requireField "transactions.amount (kind=transfer)" row.trAmount
+        <$> requireField row.trId "transactions.transfer_id (kind=transfer)" row.trTransferId
+        <*> requireField row.trId "transactions.counterpart_account_id (kind=transfer)" row.trCounterpart
+        <*> requireField row.trId "transactions.amount (kind=transfer)" row.trAmount
     "categorized" -> Categorized <$> fetchCategorizedLines
-    other -> throwIO (CorruptRow ("unknown transactions.kind: " <> other))
+    other ->
+      throwIO (CorruptDatabaseRow "transactions" (Just (idKeyInt64 row.trId)) ("unknown transactions.kind: " <> other))
   pure $ unsafeReconstructTransaction TransactionFields
     { id             = row.trId
     , accountId      = row.trAccount
@@ -156,7 +155,11 @@ fetchLines conn txId' = do
     (x : xs) -> pure (x :| xs)
     [] ->
       throwIO
-        (CorruptRow ("transaction_lines has none for kind='categorized' transaction " <> Text.pack (show txId')))
+        ( CorruptDatabaseRow
+            "transaction_lines"
+            (Just (idKeyInt64 txId'))
+            ("none for kind='categorized' transaction " <> Text.pack (show txId'))
+        )
 
 -- | The batched equivalent of calling 'rowToTransaction' once per row
 -- (Track B §1.2): replaces what would otherwise be one @SELECT@ per
@@ -198,7 +201,11 @@ lookupLinesOrThrow :: IdMap TransactionId (NonEmpty TransactionLine) -> Transact
 lookupLinesOrThrow linesMap row =
   maybe
     ( throwIO
-        (CorruptRow ("transaction_lines has none for kind='categorized' transaction " <> Text.pack (show row.trId)))
+        ( CorruptDatabaseRow
+            "transaction_lines"
+            (Just (idKeyInt64 row.trId))
+            ("none for kind='categorized' transaction " <> Text.pack (show row.trId))
+        )
     )
     pure
     (lookupId row.trId linesMap)

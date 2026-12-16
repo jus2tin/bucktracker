@@ -28,7 +28,6 @@ module Db.Sql
   , queryExistsRead
   ) where
 
-import Control.Monad (unless)
 import Control.Monad.Except (ExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.Time (getCurrentTime)
@@ -39,7 +38,7 @@ import Db.Exec (sqlChanges, sqlExecute, sqlExecuteMany, sqlExecute_, sqlLastInse
 import Db.Field ()
 import Db.Handle (DbConn)
 import Db.Tx (ReadTx, readTxConn)
-import Domain.Error (DomainError (ArchivedCategory))
+import Domain.Error (DomainError (ArchivedCategory, UnknownCategoryId))
 import Domain.Types (CategoryId)
 
 -- | 'True' iff @cid@ names an existing, unarchived category — a
@@ -52,18 +51,23 @@ isActiveCategory :: DbConn -> CategoryId -> IO Bool
 isActiveCategory conn cid =
   queryExists conn "SELECT 1 FROM categories WHERE id = ? AND archived_at IS NULL" (Only cid)
 
--- | Rejects a target category that doesn't exist, or that's already
--- archived (as 'ArchivedCategory' — conflating "missing" and
--- "archived" the same way every other archived-target check in this
--- codebase does). Always runs inside the caller's own open write
+-- | Rejects a target category that doesn't exist ('UnknownCategoryId',
+-- AUDIT-45 — previously conflated with "archived" below, the one
+-- @isActiveCategory@-based 'Bool' check can't tell apart), or that
+-- exists but is already archived ('ArchivedCategory'). One indexed row
+-- lookup, same as 'isActiveCategory', so distinguishing the two costs
+-- nothing extra. Always runs inside the caller's own open write
 -- transaction, so a concurrent archive can never land in the gap
 -- between this check and whatever write follows it. Callers that need
 -- a different 'DomainError' on failure (e.g. 'Db.Recurring''s
 -- @ArchivedTargetCategory@) use 'isActiveCategory' directly instead.
 requireActiveCategory :: DbConn -> CategoryId -> ExceptT DomainError IO ()
 requireActiveCategory conn cid = do
-  active <- liftIO (isActiveCategory conn cid)
-  unless active (throwError ArchivedCategory)
+  rows <- liftIO (sqlQuery conn "SELECT archived_at IS NULL FROM categories WHERE id = ?" (Only cid))
+  case rows :: [Only Bool] of
+    [] -> throwError (UnknownCategoryId cid)
+    [Only True] -> pure ()
+    _ -> throwError ArchivedCategory
 
 -- | A single scalar column from a query guaranteed (by its own @SUM@\/
 -- @COUNT@\/@COALESCE@ shape) to return exactly one row — falls back to

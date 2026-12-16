@@ -1,39 +1,75 @@
 -- | Routes and handlers for category groups and categories: keep thin,
 -- HTTP translation only (CLAUDE.md "Architecture") — the real logic
 -- already lives in 'Db.Category'/'Domain.Category', and all Lucid
--- rendering lives in 'Api.View.Categories' (AUDIT-28).
+-- rendering lives in 'Api.View.Categories' (AUDIT-28). AUDIT-45:
+-- upgraded onto the same 'Api.Response.PageResponse'/'RenderHtmlPage'/
+-- 'Servant.API.UVerb' pattern 'Api.Accounts'/'Api.Budget'/
+-- 'Api.Transactions' already use — this page used to be the one
+-- holdout still rendering every validation failure at a plain @200@
+-- (never a real @422@) and, unlike every other page, without the
+-- persistent Accounts Strip sidebar at all ('Api.Html.pageOrFragment',
+-- never 'Api.View.Common.pageOrFragmentWithStrip').
 module Api.Categories
   ( CategoriesApi
   , categoriesServer
   ) where
 
 import Control.Monad (void)
+import Data.Aeson (toJSON)
 import Data.Text (Text)
 import GHC.Generics (Generic)
-import Lucid (Html)
 import Servant
 import Servant.HTML.Lucid (HTML)
 
 import Api.Error (appErrorText)
 import Api.Form (hoistMaybe, parsePositiveCategoryGroupId)
-import Api.Html (pageOrFragment)
 import Api.Monad (AppError (..), AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, runConnMutation, withConnEnv)
+import Api.Response
+  ( FlashBanner (FlashError)
+  , PageOutcome
+  , PageResponse (..)
+  , RenderHtmlPage (..)
+  , RenderMode (FullPage, HxFragment)
+  , flashErrorText
+  , respondOutcome
+  )
+import Api.V1.Dto (CategoriesResponseDto (CategoriesResponseDto), toCategoryDto, toCategoryGroupDto)
 import Api.View.Categories (categoriesContent)
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
-import qualified Db.Settings as Db
+import qualified Db.Transaction as Db
+import Domain.Account (AccountStripItem, buildAccountsStrip)
+import Domain.Category (Category, CategoryGroup)
 import Domain.Error (DomainError (EmptyName))
 import Domain.Types (CategoryGroupId, CategoryId, dayToYearMonth)
 import Web.FormUrlEncoded (FromForm)
 
+-- | Every mutating route's own response shape — see
+-- 'Api.Budget.BudgetMutationResponse'.
+type CategoryMutationResponse = UVerb 'POST '[HTML, JSON] '[WithStatus 200 (PageResponse CategoriesPageDto), WithStatus 422 (PageResponse CategoriesPageDto)]
+
 type CategoriesApi =
-  "categories" :> Get '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "category-groups" :> ReqBody '[FormUrlEncoded] NewCategoryGroupForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "category-groups" :> Capture "id" CategoryGroupId :> "archive" :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "category-groups" :> Capture "id" CategoryGroupId :> "unarchive" :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "categories" :> ReqBody '[FormUrlEncoded] NewCategoryForm :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "categories" :> Capture "id" CategoryId :> "archive" :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "categories" :> Capture "id" CategoryId :> "unarchive" :> Post '[HTML] (Html ())
+  "categories" :> Get '[HTML, JSON] (PageResponse CategoriesPageDto)
+    :<|> Header "HX-Request" Text :> "category-groups" :> ReqBody '[FormUrlEncoded] NewCategoryGroupForm :> CategoryMutationResponse
+    :<|> Header "HX-Request" Text :> "category-groups" :> Capture "id" CategoryGroupId :> "archive" :> CategoryMutationResponse
+    :<|> Header "HX-Request" Text :> "category-groups" :> Capture "id" CategoryGroupId :> "unarchive" :> CategoryMutationResponse
+    :<|> Header "HX-Request" Text :> "categories" :> ReqBody '[FormUrlEncoded] NewCategoryForm :> CategoryMutationResponse
+    :<|> Header "HX-Request" Text :> "categories" :> Capture "id" CategoryId :> "archive" :> CategoryMutationResponse
+    :<|> Header "HX-Request" Text :> "categories" :> Capture "id" CategoryId :> "unarchive" :> CategoryMutationResponse
+
+-- | @GET \/categories@'s own rich payload (AUDIT-45, mirrors
+-- 'Api.Accounts.AccountsPageDto') — every mutation on this page
+-- re-renders the exact same shape.
+data CategoriesPageDto = CategoriesPageDto
+  { groups     :: [CategoryGroup]
+  , categories :: [Category]
+  , stripItems :: [AccountStripItem]
+  }
+
+instance RenderHtmlPage CategoriesPageDto where
+  pageTitle _ = "Categories"
+  renderMainHtml _ csrf flash dto = categoriesContent csrf (flashErrorText flash) dto.groups dto.categories
+  pageJson dto = toJSON (CategoriesResponseDto (map toCategoryGroupDto dto.groups) (map toCategoryDto dto.categories))
 
 newtype NewCategoryGroupForm = NewCategoryGroupForm
   { name :: Text
@@ -61,14 +97,16 @@ categoriesServer =
     :<|> archiveCategoryHandler
     :<|> unarchiveCategoryHandler
 
-listCategoriesHandler :: AppM (Html ())
+listCategoriesHandler :: AppM (PageResponse CategoriesPageDto)
 listCategoriesHandler = withConnEnv (renderFragment Nothing Nothing)
 
--- | Every mutating handler's single entry point (AUDIT-28) — same
--- shape as 'Api.Accounts.renderOutcome'/'Api.Transactions.renderOutcome'.
-renderOutcome :: Maybe Text -> Either AppError () -> ConnM (Html ())
-renderOutcome hx (Left err) = renderFragment hx (Just (categoryErrorText err))
-renderOutcome hx (Right ()) = renderFragment hx Nothing
+-- | Every mutating handler's single entry point (AUDIT-28, AUDIT-45) —
+-- same shape as 'Api.Accounts.renderOutcome': an honest @422@ on a
+-- failed 'Api.Monad.ActionM' pipeline, never a bare @200@ with an error
+-- banner.
+renderOutcome :: Maybe Text -> Either AppError () -> ConnM (PageOutcome CategoriesPageDto)
+renderOutcome hx (Left err) = respondOutcome . Left =<< renderFragment hx (Just (FlashError (categoryErrorText err)))
+renderOutcome hx (Right ()) = respondOutcome . Right =<< renderFragment hx Nothing
 
 -- | "Name must not be empty." — see 'Api.Accounts.accountErrorText'
 -- (same reasoning: every constructor's @kind@ argument is lower-case
@@ -82,7 +120,7 @@ categoryErrorText :: AppError -> Text
 categoryErrorText (ErrDomain (EmptyName _)) = "Name must not be empty."
 categoryErrorText err = appErrorText err
 
-createCategoryGroupHandler :: Maybe Text -> NewCategoryGroupForm -> AppM (Html ())
+createCategoryGroupHandler :: Maybe Text -> NewCategoryGroupForm -> AppM (PageOutcome CategoriesPageDto)
 createCategoryGroupHandler hx form = runConnMutation (renderOutcome hx) $
   void (dbE (\conn -> Db.insertCategoryGroup conn form.name))
 
@@ -92,15 +130,15 @@ createCategoryGroupHandler hx form = runConnMutation (renderOutcome hx) $
 -- group vanished from the "add category" picker, with no way back to
 -- it except archiving every category individually first anyway — this
 -- just makes that ordering explicit instead of a confusing dead end.
-archiveCategoryGroupHandler :: Maybe Text -> CategoryGroupId -> AppM (Html ())
+archiveCategoryGroupHandler :: Maybe Text -> CategoryGroupId -> AppM (PageOutcome CategoriesPageDto)
 archiveCategoryGroupHandler hx gid = runConnMutation (renderOutcome hx) $
   dbE (`Db.archiveCategoryGroupIfEmpty` gid)
 
-unarchiveCategoryGroupHandler :: Maybe Text -> CategoryGroupId -> AppM (Html ())
+unarchiveCategoryGroupHandler :: Maybe Text -> CategoryGroupId -> AppM (PageOutcome CategoriesPageDto)
 unarchiveCategoryGroupHandler hx gid = runConnMutation (renderOutcome hx) $
   db (`Db.unarchiveCategoryGroup` gid)
 
-createCategoryHandler :: Maybe Text -> NewCategoryForm -> AppM (Html ())
+createCategoryHandler :: Maybe Text -> NewCategoryForm -> AppM (PageOutcome CategoriesPageDto)
 createCategoryHandler hx form = runConnMutation (renderOutcome hx) $ do
   gid <- hoistMaybe (ErrForm "Unknown category group.") (parsePositiveCategoryGroupId form.groupId)
   void (dbE (\conn -> Db.insertCategory conn gid form.categoryName))
@@ -119,26 +157,37 @@ createCategoryHandler hx form = runConnMutation (renderOutcome hx) $ do
 -- read here followed by a separately-locked recurring-rule check and
 -- write. A no-op (not an error) on an unknown id, consistent with the
 -- Db layer.
-archiveCategoryHandler :: Maybe Text -> CategoryId -> AppM (Html ())
+archiveCategoryHandler :: Maybe Text -> CategoryId -> AppM (PageOutcome CategoriesPageDto)
 archiveCategoryHandler hx cid = runConnMutation (renderOutcome hx) $ do
   today <- localToday
   void (dbE (\conn -> Db.archiveCategoryIfClean conn (dayToYearMonth today) cid))
 
-unarchiveCategoryHandler :: Maybe Text -> CategoryId -> AppM (Html ())
+unarchiveCategoryHandler :: Maybe Text -> CategoryId -> AppM (PageOutcome CategoriesPageDto)
 unarchiveCategoryHandler hx cid = runConnMutation (renderOutcome hx) $
   db (`Db.unarchiveCategory` cid)
 
 -- | Every handler renders back through this, on the one checked-out
--- 'Db.Handle.DbConn'. A plain (non-HTMX) request gets a full page
--- back — the progressive-enhancement fallback for when HTMX didn't
--- load — an HTMX request gets just the @#categories-content@ fragment
--- it's about to swap in (hx-swap="outerHTML"); see
--- 'Api.Html.pageOrFragment'. Both reads share one read snapshot
--- ('Db.Category.loadCategoriesSnapshot', Track B §1.4).
-renderFragment :: Maybe Text -> Maybe Text -> ConnM (Html ())
-renderFragment hx err = do
+-- 'Db.Handle.DbConn'. AUDIT-45: now folds in 'Db.Transaction.loadAccountsSnapshot'
+-- (the same one read 'Api.Settings.renderFragment' already shares) so
+-- this page's own 'PageResponse' carries a real 'strip' — previously
+-- always empty, since nothing here ever read an account or a
+-- transaction — giving @\/categories@ the persistent Accounts Strip
+-- sidebar every other primary page already has.
+renderFragment :: Maybe Text -> Maybe FlashBanner -> ConnM (PageResponse CategoriesPageDto)
+renderFragment hx flash = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
-  settings <- db Db.getUserSettings
+  (settings, accounts, txs) <- db Db.loadAccountsSnapshot
   (groups, categories) <- db Db.loadCategoriesSnapshot
-  pure (pageOrFragment manifest csrf settings hx "Categories" (categoriesContent csrf err groups categories))
+  let stripItems = buildAccountsStrip accounts txs
+      mode = if hx == Just "true" then HxFragment else FullPage
+  pure
+    PageResponse
+      { csrf
+      , renderMode = mode
+      , strip = stripItems
+      , flash
+      , settings
+      , manifest
+      , payload = CategoriesPageDto {groups, categories, stripItems}
+      }

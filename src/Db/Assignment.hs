@@ -1,7 +1,3 @@
--- | 'FromRow' here is an unavoidable orphan — see 'Db.Account''s
--- pragma note; 'Domain.Budget.Assignment' is a plain, already-public
--- record with no invariant a row type would need to protect.
-{-# OPTIONS_GHC -Wno-orphans #-}
 module Db.Assignment
   ( setAssignment
   , setAssignmentTx
@@ -22,14 +18,25 @@ import Control.Monad.IO.Class (liftIO)
 import Database.SQLite.Simple (FromRow (..), Only (Only), field)
 import Db.Field (yearMonthField)
 import Db.Handle (DbConn)
-import Db.Sql (isActiveCategory, queryExists, queryExistsRead, sqlExecute, sqlExecuteMany, sqlQuery, sqlQuery_)
+import Db.Sql (queryRead, sqlExecute, sqlExecuteMany, sqlQuery, sqlQuery_)
 import Db.Tx (ReadTx, WriteTx, readTxConn, withImmediateTransactionE, withWriteTxE, writeTxAsReadTx, writeTxConn)
 import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..), MoveSource (..), planMoveMoney)
 import Domain.Error (DomainError (ArchivedCategory, UnknownCategoryId))
 import Domain.Types (CategoryId, Cents, PositiveCents, YearMonth, zeroCents)
 
-instance FromRow Assignment where
-  fromRow = Assignment <$> field <*> yearMonthField <*> field
+-- | Plain row shape of the @assignments@ table (AUDIT-45: replaces an
+-- orphan @FromRow Assignment@ instance with a private, non-orphan one
+-- on this intermediate shape instead, matching every other @Db.*@
+-- table module — 'Domain.Budget.Assignment' itself has no invariant a
+-- row type would need to protect, so 'toAssignment' below is a plain
+-- relabeling, not a re-validation).
+data RawAssignmentRow = RawAssignmentRow CategoryId YearMonth Cents
+
+instance FromRow RawAssignmentRow where
+  fromRow = RawAssignmentRow <$> field <*> yearMonthField <*> field
+
+toAssignment :: RawAssignmentRow -> Assignment
+toAssignment (RawAssignmentRow cid ym amt) = Assignment cid ym amt
 
 -- | "Upsert": sets (or overwrites) how much has been assigned to this
 -- category this month — one row per (category, month), see the
@@ -61,22 +68,26 @@ setAssignmentTx tx = setAssignment (writeTxConn tx)
 -- but archived") or that's already archived ('Domain.Error.ArchivedCategory')
 -- — the 'Db.Tx.WriteTx'-scoped core shared by 'setAssignmentIfActiveTx',
 -- 'setAssignmentsBatchIfActiveTx' and (via 'requireActiveCategory')
--- 'moveAssignment'.
+-- 'moveAssignment'. One @SELECT archived_at IS NULL@ (AUDIT-45:
+-- this used to be two separate queries — an existence check, then
+-- 'Db.Sql.isActiveCategory' — for exactly this one row).
 requireActiveCategoryTx :: WriteTx -> CategoryId -> ExceptT DomainError IO ()
 requireActiveCategoryTx tx cid = do
-  exists <- liftIO (queryExistsRead (writeTxAsReadTx tx) "SELECT 1 FROM categories WHERE id = ?" (Only cid))
-  unless exists (throwError (UnknownCategoryId cid))
-  active <- liftIO (isActiveCategory (writeTxConn tx) cid)
-  unless active (throwError ArchivedCategory)
+  rows <- liftIO (queryRead (writeTxAsReadTx tx) "SELECT archived_at IS NULL FROM categories WHERE id = ?" (Only cid))
+  case rows :: [Only Bool] of
+    [] -> throwError (UnknownCategoryId cid)
+    [Only True] -> pure ()
+    _ -> throwError ArchivedCategory
 
 -- | 'requireActiveCategoryTx' on a plain 'DbConn' — for
 -- 'moveAssignment', which isn't itself yet 'Db.Tx.WriteTx'-scoped.
 requireActiveCategory :: DbConn -> CategoryId -> ExceptT DomainError IO ()
 requireActiveCategory conn cid = do
-  exists <- liftIO (queryExists conn "SELECT 1 FROM categories WHERE id = ?" (Only cid))
-  unless exists (throwError (UnknownCategoryId cid))
-  active <- liftIO (isActiveCategory conn cid)
-  unless active (throwError ArchivedCategory)
+  rows <- liftIO (sqlQuery conn "SELECT archived_at IS NULL FROM categories WHERE id = ?" (Only cid))
+  case rows :: [Only Bool] of
+    [] -> throwError (UnknownCategoryId cid)
+    [Only True] -> pure ()
+    _ -> throwError ArchivedCategory
 
 -- | Like 'setAssignment', but atomically (AUDIT-22) rejects assigning
 -- to a category that doesn't exist, or that's already archived —
@@ -163,17 +174,18 @@ moveAssignment dbConn ym source targetCid amt = withImmediateTransactionE dbConn
 
 listAssignmentsForMonth :: DbConn -> YearMonth -> IO [Assignment]
 listAssignmentsForMonth dbConn ym =
-  sqlQuery
-    dbConn
-    "SELECT category_id, year, month, amount FROM assignments WHERE year = ? AND month = ?"
-    (ym.year, ym.month)
+  map toAssignment
+    <$> sqlQuery
+      dbConn
+      "SELECT category_id, year, month, amount FROM assignments WHERE year = ? AND month = ?"
+      (ym.year, ym.month)
 
 -- | Every assignment ever made, across all months — unlike
 -- 'listAssignmentsForMonth', deliberately not restricted to one month.
 -- Needed to fold the multi-month rollover
 -- ('Domain.Budget.rolloverMonths', DECISIONS.md §8 H-5).
 listAllAssignments :: DbConn -> IO [Assignment]
-listAllAssignments conn = sqlQuery_ conn "SELECT category_id, year, month, amount FROM assignments"
+listAllAssignments conn = map toAssignment <$> sqlQuery_ conn "SELECT category_id, year, month, amount FROM assignments"
 
 -- | Like 'listAllAssignments', but for a caller
 -- ('Db.Forecast.loadForecastSnapshot', TF1-02) that already holds an

@@ -60,13 +60,21 @@ instance TextEnum TokenScope where
 scopesToText :: Set TokenScope -> Text
 scopesToText = Text.intercalate "," . map textEnumToText . Set.toAscList
 
--- | The inverse of 'scopesToText' — total: an unrecognized comma-
--- separated segment (never possible for a scope set this application
--- itself wrote, only defense in depth against a hand-edited row) is
--- silently dropped rather than failing the whole parse, mirroring
--- every other @*FromText@ in "Domain.*".
-scopesFromText :: Text -> Set TokenScope
-scopesFromText raw = Set.fromList [s | seg <- Text.splitOn "," raw, Just s <- [textEnumFromText (Text.strip seg)]]
+-- | The inverse of 'scopesToText' — total, and (AUDIT-45) no longer
+-- silently drops an unrecognized comma-separated segment (never
+-- possible for a scope set this application itself wrote, only
+-- defense in depth against a hand-edited row): 'Left' the first
+-- unrecognized segment instead, so "Db.ApiToken" can surface it as a
+-- loud 'Db.Error.CorruptDatabaseRow' rather than quietly granting fewer
+-- scopes than the row actually names. An all-blank @raw@ (the
+-- legitimate "no scopes granted" state) is 'Right' the empty set, never
+-- treated as an unrecognized token.
+scopesFromText :: Text -> Either Text (Set TokenScope)
+scopesFromText raw
+  | Text.null (Text.strip raw) = Right Set.empty
+  | otherwise = Set.fromList <$> traverse parseSegment (Text.splitOn "," raw)
+  where
+    parseSegment seg = let s = Text.strip seg in maybe (Left s) Right (textEnumFromText s)
 
 -- | The one-way transform a raw @bt_pat_...@ secret goes through
 -- before it's ever stored or compared (§3.1): 64 lowercase hex

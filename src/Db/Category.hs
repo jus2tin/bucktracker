@@ -1,7 +1,3 @@
--- | 'FromRow' here is an unavoidable orphan — see 'Db.Account''s
--- pragma note; same reasoning for both 'Domain.Category.CategoryGroup'
--- and 'Domain.Category.Category'.
-{-# OPTIONS_GHC -Wno-orphans #-}
 module Db.Category
   ( insertCategoryGroup
   , listCategoryGroups
@@ -36,8 +32,10 @@ import Data.Int (Int64)
 import Data.List (findIndex)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
+import Data.Time (UTCTime)
 import Database.SQLite.Simple (FromRow (..), Only (Only), Query, field, (:.) (..))
 import Database.SQLite.Simple.ToField (ToField)
+import qualified Db.Error as DbErr
 import Db.Field ()
 import Db.Handle (DbConn)
 import Db.Sql (archiveById, queryRead, queryRead_, sqlExecute, sqlLastInsertRowId, sqlQuery, sqlQuery_, unarchiveById)
@@ -54,45 +52,81 @@ import Domain.Category
   , unsafeReconstructCategoryGroup
   )
 import Domain.Error (DomainError (..))
+import Domain.Id (idKeyInt64)
 import Domain.Settings (OverspendPolicy, SurplusPolicy, mkSurplusPolicy, overspendPolicyToText, surplusPolicyCap, surplusPolicyTag)
 import Domain.Types (CategoryGroupId (..), CategoryId (..), cents)
 import Domain.Validation (nonEmptyName)
 
-instance FromRow CategoryGroup where
-  fromRow =
-    fmap unsafeReconstructCategoryGroup
-      (CategoryGroupFields <$> field <*> field <*> field <*> field)
+-- | Plain row shape of the @category_groups@ table (AUDIT-45: replaces
+-- an orphan @FromRow CategoryGroup@ instance — mirrors 'Db.Assignment.RawAssignmentRow':
+-- no invariant of its own to re-validate, so 'toCategoryGroup' below is
+-- a plain relabeling).
+data RawCategoryGroupRow = RawCategoryGroupRow CategoryGroupId Text (Maybe UTCTime) Int
 
-instance FromRow Category where
-  fromRow = do
-    cid <- field
-    gid <- field
-    name <- field
-    archivedAt <- field
-    sortOrder <- field
-    overspendOverride <- field
-    surplusTag <- field
-    surplusCap <- field
-    pure $ unsafeReconstructCategory CategoryFields
-      { id = cid
-      , groupId = gid
-      , name = name
-      , archivedAt = archivedAt
-      , sortOrder = sortOrder
-      , overspendOverride = overspendOverride
-      , surplusOverride = resolveSurplusOverride surplusTag surplusCap
-      }
+instance FromRow RawCategoryGroupRow where
+  fromRow = RawCategoryGroupRow <$> field <*> field <*> field <*> field
+
+toCategoryGroup :: RawCategoryGroupRow -> CategoryGroup
+toCategoryGroup (RawCategoryGroupRow cgid name' archivedAt' sortOrder') =
+  unsafeReconstructCategoryGroup
+    CategoryGroupFields {id = cgid, name = name', archivedAt = archivedAt', sortOrder = sortOrder'}
+
+-- | Plain row shape of the @categories@ table, before 'assembleCategory'
+-- seals @surplus_policy@\/@surplus_cap_cents@ into a real
+-- 'SurplusPolicy' override (AUDIT-45: replaces an orphan @FromRow
+-- Category@ instance).
+data RawCategoryRow = RawCategoryRow
+  { rawId :: CategoryId
+  , rawGroupId :: CategoryGroupId
+  , rawName :: Text
+  , rawArchivedAt :: Maybe UTCTime
+  , rawSortOrder :: Int
+  , rawOverspendOverride :: Maybe OverspendPolicy
+  , rawSurplusTag :: Maybe Text
+  , rawSurplusCap :: Maybe Int64
+  }
+
+instance FromRow RawCategoryRow where
+  fromRow =
+    RawCategoryRow
+      <$> field <*> field <*> field <*> field
+      <*> field <*> field <*> field <*> field
+
+-- | Seals a 'RawCategoryRow' into a real 'Category' — only ever throws
+-- 'Db.Error.CorruptDatabaseRow' if @(surplus_policy, surplus_cap_cents)@
+-- fails 'mkSurplusPolicy' re-validation (AUDIT-45: this used to
+-- silently fall back to "no override" instead).
+assembleCategory :: RawCategoryRow -> IO Category
+assembleCategory raw = do
+  surplusOverride <- resolveSurplusOverride raw.rawId raw.rawSurplusTag raw.rawSurplusCap
+  pure $
+    unsafeReconstructCategory
+      CategoryFields
+        { id = raw.rawId
+        , groupId = raw.rawGroupId
+        , name = raw.rawName
+        , archivedAt = raw.rawArchivedAt
+        , sortOrder = raw.rawSortOrder
+        , overspendOverride = raw.rawOverspendOverride
+        , surplusOverride = surplusOverride
+        }
 
 -- | Assembles a category's own 'SurplusPolicy' override from its raw
 -- @(surplus_policy, surplus_cap_cents)@ column pair, re-validating via
 -- 'mkSurplusPolicy' on the way back out of storage (same defense-in-
 -- depth stance as 'Db.Settings.assembleUserSettings'): a @NULL@ tag
--- means no override at all, and a tag/cap pair migration
--- @0010_category_rollover_policies.sql@'s own trigger already rules out
--- falls back to "no override" rather than failing the whole row read.
-resolveSurplusOverride :: Maybe Text -> Maybe Int64 -> Maybe SurplusPolicy
-resolveSurplusOverride Nothing _ = Nothing
-resolveSurplusOverride (Just tag) mCapRaw = either (const Nothing) Just (mkSurplusPolicy tag (cents <$> mCapRaw))
+-- means no override at all; any tag/cap pair migration
+-- @0010_category_rollover_policies.sql@'s own trigger should already
+-- rule out instead throws 'Db.Error.CorruptDatabaseRow'.
+resolveSurplusOverride :: CategoryId -> Maybe Text -> Maybe Int64 -> IO (Maybe SurplusPolicy)
+resolveSurplusOverride _ Nothing _ = pure Nothing
+resolveSurplusOverride cid (Just tag) mCapRaw =
+  Just
+    <$> DbErr.requireRight
+      "categories"
+      (Just (idKeyInt64 cid))
+      "surplus_policy/surplus_cap_cents"
+      (mkSurplusPolicy tag (cents <$> mCapRaw))
 
 -- | The 'sortOrder' a freshly-inserted 'CategoryGroup' gets: one more
 -- than the current max among every group (archived or not — an
@@ -142,24 +176,27 @@ insertCategoryGroupTx tx = insertCategoryGroupConn (writeTxConn tx)
 
 listCategoryGroups :: DbConn -> IO [CategoryGroup]
 listCategoryGroups dbConn =
-  sqlQuery_ dbConn "SELECT id, name, archived_at, sort_order FROM category_groups ORDER BY sort_order, id"
+  map toCategoryGroup
+    <$> sqlQuery_ dbConn "SELECT id, name, archived_at, sort_order FROM category_groups ORDER BY sort_order, id"
 
 -- | Like 'listCategoryGroups', but for a caller that already holds an
 -- open 'Db.Tx.ReadTx' and needs this read on that *exact* snapshot
 -- (AUDIT-39) — mirrors 'Db.Assignment.listAllAssignmentsTx'.
 listCategoryGroupsTx :: ReadTx -> IO [CategoryGroup]
-listCategoryGroupsTx tx = queryRead_ tx "SELECT id, name, archived_at, sort_order FROM category_groups ORDER BY sort_order, id"
+listCategoryGroupsTx tx =
+  map toCategoryGroup
+    <$> queryRead_ tx "SELECT id, name, archived_at, sort_order FROM category_groups ORDER BY sort_order, id"
 
 getCategoryGroup :: DbConn -> CategoryGroupId -> IO (Maybe CategoryGroup)
 getCategoryGroup dbConn gid = do
   rows <- sqlQuery dbConn "SELECT id, name, archived_at, sort_order FROM category_groups WHERE id = ?" (Only gid)
-  pure (listToMaybe rows)
+  pure (toCategoryGroup <$> listToMaybe rows)
 
 -- | Like 'getCategoryGroup', scoped to an open 'Db.Tx.ReadTx' (AUDIT-39).
 getCategoryGroupTx :: ReadTx -> CategoryGroupId -> IO (Maybe CategoryGroup)
 getCategoryGroupTx tx gid = do
   rows <- queryRead tx "SELECT id, name, archived_at, sort_order FROM category_groups WHERE id = ?" (Only gid)
-  pure (listToMaybe rows)
+  pure (toCategoryGroup <$> listToMaybe rows)
 
 -- | Renames a category group in place, validated the same way
 -- 'insertCategoryGroup' validates a new one — a no-op (not an error) on
@@ -262,28 +299,34 @@ insertCategoryTx :: WriteTx -> CategoryGroupId -> Text -> IO (Either DomainError
 insertCategoryTx tx = insertCategoryConn (writeTxConn tx)
 
 listCategories :: DbConn -> IO [Category]
-listCategories dbConn =
-  sqlQuery_
-    dbConn
-    "SELECT id, group_id, name, archived_at, sort_order, overspend_policy, surplus_policy, surplus_cap_cents \
-      \FROM categories ORDER BY sort_order, id"
+listCategories dbConn = do
+  rows <-
+    sqlQuery_
+      dbConn
+      "SELECT id, group_id, name, archived_at, sort_order, overspend_policy, surplus_policy, surplus_cap_cents \
+        \FROM categories ORDER BY sort_order, id"
+  traverse assembleCategory rows
 
 -- | Like 'listCategories', but for a caller that already holds an open
 -- 'Db.Tx.ReadTx' (AUDIT-39) — mirrors 'listCategoryGroupsTx'.
 listCategoriesTx :: ReadTx -> IO [Category]
-listCategoriesTx tx =
-  queryRead_
-    tx
-    "SELECT id, group_id, name, archived_at, sort_order, overspend_policy, surplus_policy, surplus_cap_cents \
-      \FROM categories ORDER BY sort_order, id"
+listCategoriesTx tx = do
+  rows <-
+    queryRead_
+      tx
+      "SELECT id, group_id, name, archived_at, sort_order, overspend_policy, surplus_policy, surplus_cap_cents \
+        \FROM categories ORDER BY sort_order, id"
+  traverse assembleCategory rows
 
 listCategoriesInGroup :: DbConn -> CategoryGroupId -> IO [Category]
-listCategoriesInGroup dbConn gid =
-  sqlQuery
-    dbConn
-    "SELECT id, group_id, name, archived_at, sort_order, overspend_policy, surplus_policy, surplus_cap_cents \
-      \FROM categories WHERE group_id = ? ORDER BY sort_order, id"
-    (Only gid)
+listCategoriesInGroup dbConn gid = do
+  rows <-
+    sqlQuery
+      dbConn
+      "SELECT id, group_id, name, archived_at, sort_order, overspend_policy, surplus_policy, surplus_cap_cents \
+        \FROM categories WHERE group_id = ? ORDER BY sort_order, id"
+      (Only gid)
+  traverse assembleCategory rows
 
 -- | Idempotent (@AND archived_at IS NULL@) — see 'Db.Account.archiveAccount'.
 archiveCategory :: DbConn -> CategoryId -> IO ()

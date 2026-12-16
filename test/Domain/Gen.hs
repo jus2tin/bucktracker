@@ -121,13 +121,11 @@ instance Arbitrary SignSplit where
 genPositiveCents :: Gen PositiveCents
 genPositiveCents = do
   n <- choose (1, 100000000)
-  case mkPositiveCents (cents n) of
-    Right p  -> pure p
-    Left _   -> genPositiveCents
+  maybe genPositiveCents pure (mkPositiveCents (cents n))
 
 instance Arbitrary PositiveCents where
   arbitrary = genPositiveCents
-  shrink p = rights (map mkPositiveCents (shrink (positiveCentsToCents p)))
+  shrink p = mapMaybe mkPositiveCents (shrink (positiveCentsToCents p))
 
 -- | AUDIT-40: 'quickcheck-classes-base''s 'semigroupLaws'\/'monoidLaws'
 -- need an ambient 'Arbitrary' for whichever concrete 'IdMap'\/

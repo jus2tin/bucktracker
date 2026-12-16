@@ -570,7 +570,7 @@ parseRecordQuickExpenseArgs args = do
   payee <- first domainErrorText (validatePayee rawPayee)
   cid <- maybe (Left "Unknown categoryId.") Right (argInt64 "categoryId" args >>= mkPositiveId)
   amt <- maybe (Left "amountCents must be a positive integer.") Right (argInt64 "amountCents" args)
-  posAmt <- first (const "amountCents must be positive.") (mkPositiveCents (cents amt))
+  posAmt <- maybe (Left "amountCents must be positive.") Right (mkPositiveCents (cents amt))
   Right (accId, day, payee, cid, posAmt)
 
 nonBlank :: Text -> Maybe Text
@@ -633,7 +633,7 @@ parseCoverOverspentArgs args = do
   source <- maybe (Left moveSourceErrorText) Right (parseMoveSourceOrId fromRaw)
   toCid <- maybe (Left "Unknown toCategoryId.") Right (argInt64 "toCategoryId" args >>= mkPositiveId)
   amt <- maybe (Left "amountCents must be a positive integer.") Right (argInt64 "amountCents" args)
-  posAmt <- first (const "amountCents must be positive.") (mkPositiveCents (cents amt))
+  posAmt <- maybe (Left "amountCents must be positive.") Right (mkPositiveCents (cents amt))
   Right (ym, source, toCid, posAmt)
 
 -- * stdin/stdout loop

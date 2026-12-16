@@ -13,7 +13,6 @@ module Db.PayeeRule
   , insertPayeeRuleWithId
   ) where
 
-import Control.Exception (Exception, throwIO)
 import Control.Monad (unless)
 import Control.Monad.Except (ExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
@@ -22,12 +21,14 @@ import Data.Text (Text)
 import Data.Time (UTCTime)
 import Database.SQLite.Simple (FromRow (..), Only (Only), field, (:.) (..))
 import Db.Account (getAccount)
+import qualified Db.Error as DbErr
 import Db.Field ()
 import Db.Handle (DbConn)
 import Db.Sql (archiveById, isActiveCategory, sqlExecute, sqlLastInsertRowId, sqlQuery, sqlQuery_)
 import Db.Tx (ReadTx, WriteTx, readTxConn, withImmediateTransactionE, writeTxConn)
 import Domain.Account (isArchived)
 import Domain.Error (DomainError (ArchivedTargetAccount, ArchivedTargetCategory))
+import Domain.Id (idKeyInt64)
 import Domain.Import.Rules
   ( PayeeMatchMode
   , PayeeRule
@@ -62,15 +63,12 @@ instance FromRow RawPayeeRuleRow where
       <$> field <*> field <*> field <*> field
       <*> field <*> field <*> field <*> field
 
--- | Only ever thrown if a row has a shape that, given migration
--- @0008_payee_rules.sql@'s own @CHECK@ constraints, should be impossible
--- — see 'Db.Recurring.CorruptRecurringRuleRow' for the same reasoning.
-newtype CorruptPayeeRuleRow = CorruptPayeeRuleRow Text deriving stock (Show)
-instance Exception CorruptPayeeRuleRow
-
 -- | Seals a 'RawPayeeRuleRow' into a real 'Domain.Import.Rules.PayeeRule'
 -- — re-validates @pattern@\/@action_kind@+targets on the way back out of
 -- storage (defense in depth, mirrors 'Db.Recurring.assembleRecurringRule').
+-- Only ever throws 'Db.Error.CorruptDatabaseRow' if a row has a shape
+-- that, given migration @0008_payee_rules.sql@'s own @CHECK@
+-- constraints, should be impossible.
 assemblePayeeRule :: RawPayeeRuleRow -> IO PayeeRule
 assemblePayeeRule raw = do
   pat <- requireRight "pattern" (validatePayeeRulePattern raw.rawPattern)
@@ -84,7 +82,8 @@ assemblePayeeRule raw = do
     , archivedAt = raw.rawArchivedAt
     }
   where
-    requireRight label = either (\_ -> throwIO (CorruptPayeeRuleRow label)) pure
+    requireRight :: Text -> Either e a -> IO a
+    requireRight = DbErr.requireRight "payee_rules" (Just (idKeyInt64 raw.rawId))
 
 -- The column list is spelled out literally at each call site (matching
 -- 'Db.Recurring'\/'Db.Account'\/'Db.Category') rather than assembled via

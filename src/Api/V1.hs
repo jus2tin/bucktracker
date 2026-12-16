@@ -365,8 +365,8 @@ moveMoneyHandler ym authHeader req = runV1 $ do
   source <- maybe (throwError (jsonError err422 moveSourceErrorText)) pure (parseMoveSourceOrId req.from)
   toCid <- maybe (throwError (jsonError err422 "Invalid toCategoryId.")) pure (mkPositiveId req.toCategoryId)
   amt <-
-    either
-      (const (throwError (jsonError err422 "amountCents must be positive.")))
+    maybe
+      (throwError (jsonError err422 "amountCents must be positive."))
       pure
       (mkPositiveCents (cents req.amountCents))
   runCommand ym (\env -> LedgerService.moveBudgetMoney env ym source toCid amt)

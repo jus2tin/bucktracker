@@ -12,7 +12,6 @@ module Db.Recurring
   , insertRecurringRuleWithId
   ) where
 
-import Control.Exception (Exception, throwIO)
 import Control.Monad (unless)
 import Control.Monad.Except (ExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
@@ -23,11 +22,13 @@ import Data.Time (UTCTime)
 import Database.SQLite.Simple (FromRow (..), Only (Only), field, (:.) (..))
 import Db.Assignment (listAssignmentsForMonth)
 import Db.Category (listCategories)
+import qualified Db.Error as DbErr
 import Db.Field ()
 import Db.Handle (DbConn)
 import Db.Sql (archiveById, isActiveCategory, sqlChanges, sqlExecute, sqlExecuteMany, sqlLastInsertRowId, sqlQuery, sqlQuery_)
 import Db.Tx (ReadTx, WriteTx, readTxConn, withImmediateTransaction, withImmediateTransactionE, writeTxConn)
 import Domain.Error (DomainError (ArchivedTargetCategory))
+import Domain.Id (idKeyInt64)
 import Domain.Recurring
   ( FundMode
   , RecurringRule
@@ -79,13 +80,6 @@ instance FromRow RawRecurringRuleRow where
       <$> field <*> field <*> field <*> field <*> field
       <*> field <*> field <*> field <*> field <*> field
 
--- | Only ever thrown if a row has a shape that, given
--- @migrations/0004_recurring_rules.sql@'s own @CHECK@ constraint on
--- @(cadence, anchor_month)@, should be impossible — see
--- 'Db.Transaction.Row.CorruptRow' for the same reasoning applied there.
-newtype CorruptRecurringRuleRow = CorruptRecurringRuleRow Text deriving stock (Show)
-instance Exception CorruptRecurringRuleRow
-
 -- | Seals a 'RawRecurringRuleRow' into a real 'RecurringRule' — the one
 -- place a stored row's @amount@\/@cadence@+@anchor_month@\/
 -- @expected_day@ columns are re-validated via
@@ -93,10 +87,13 @@ instance Exception CorruptRecurringRuleRow
 -- 'Domain.Types.mkDayOfMonth' on the way back out of storage
 -- (AUDIT-29), the same defense-in-depth stance as every other
 -- @Db.Field@ 'FromField' instance that re-checks an enum\/bounded
--- column.
+-- column. Only ever throws 'Db.Error.CorruptDatabaseRow' if a row has a
+-- shape that, given @migrations/0004_recurring_rules.sql@'s own
+-- @CHECK@ constraint on @(cadence, anchor_month)@, should be
+-- impossible.
 assembleRecurringRule :: RawRecurringRuleRow -> IO RecurringRule
 assembleRecurringRule raw = do
-  amt <- requireRight "amount" (mkPositiveCents raw.rawAmount)
+  amt <- requireJust "amount" (mkPositiveCents raw.rawAmount)
   dom <- requireRight "expected_day" (mkDayOfMonth raw.rawExpectedDay)
   sch <- requireRight "cadence/anchor_month" (mkRecurringSchedule raw.rawCadence raw.rawAnchorMonth)
   pure $ unsafeReconstructRecurringRule RecurringRuleFields
@@ -111,7 +108,11 @@ assembleRecurringRule raw = do
     , archivedAt = raw.rawArchivedAt
     }
   where
-    requireRight label = either (\_ -> throwIO (CorruptRecurringRuleRow label)) pure
+    rowId = Just (idKeyInt64 raw.rawId)
+    requireRight :: Text -> Either e a -> IO a
+    requireRight = DbErr.requireRight "recurring_rules" rowId
+    requireJust :: Text -> Maybe a -> IO a
+    requireJust = DbErr.requireJust "recurring_rules" rowId
 
 -- The column list is spelled out literally at each call site (matching
 -- 'Db.Account'\/'Db.Category') rather than assembled via a shared

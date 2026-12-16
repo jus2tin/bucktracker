@@ -96,7 +96,7 @@ data CategoryGoal
 -- mirroring 'Domain.Recurring.mkRecurringSchedule'.
 mkCategoryGoal :: GoalKind -> Cents -> Maybe Int -> Maybe Int -> Either DomainError CategoryGoal
 mkCategoryGoal kind rawCents mYear mMonth = do
-  target <- first (const GoalTargetMustBePositive) (mkPositiveCents rawCents)
+  target <- maybe (Left GoalTargetMustBePositive) Right (mkPositiveCents rawCents)
   case (kind, mYear, mMonth) of
     (TargetByMonth, Just y, Just m) -> TargetByMonthGoal target <$> first (const InvalidGoalTargetMonth) (mkYearMonth y m)
     (TargetByMonth, _, _)           -> Left InvalidGoalTargetMonth
