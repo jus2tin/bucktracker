@@ -1,8 +1,8 @@
 module Api.ImportSpec (spec) where
 
-import Api.Import (MultipartVaultKey (..), VaultMultipart)
 import Api.Import.Form (resolveCommitBatch)
 import Api.Middleware (CsrfToken (unCsrfToken))
+import Api.Multipart (MultipartCaps (..), lookupMultipart)
 import Api.Setup (bodyContains, withRawTestApp)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
@@ -12,6 +12,7 @@ import qualified Data.Text.Encoding as TextEncoding
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
 import qualified Data.Vault.Lazy as Vault
+import Db.Setup (expectRight)
 import Domain.Account (AccountKind (CheckingAccount), mkAccount)
 import Domain.Id (emptyIdMap, fromListId)
 import Domain.Import (CommitAction (CommitInflow), CommitRowInput (..))
@@ -31,10 +32,9 @@ import Network.HTTP.Types
   , status413
   )
 import Network.HTTP.Types.URI (renderSimpleQuery)
-import Network.Wai (Application, Request, defaultRequest, requestHeaderHost, requestHeaders, requestMethod, vault)
-import Network.Wai.Parse (File, FileInfo (..), Param)
+import Network.Wai (Application, Request, defaultRequest, requestHeaderHost, requestHeaders, requestMethod)
+import Network.Wai.Parse (FileInfo (..), Param)
 import Network.Wai.Test (SRequest (SRequest), SResponse (simpleBody, simpleStatus), runSession, setPath, srequest)
-import Servant (Context (..), Handler, PlainText, Post, Proxy (Proxy), serveWithContext, (:>))
 import Test.Hspec
 
 spec :: Spec
@@ -57,18 +57,54 @@ spec = describe "Api.Import (Track C §4.2)" $ do
         resp <- get1 app "/import/unknown" [hostHeader "localhost:8080"]
         simpleStatus resp `shouldBe` status404
 
-  describe "VaultMultipart cached-parse size enforcement (MOD3B-02)" $ do
-    it "rejects a cached vault parse carrying a file over the route's own maxFileSizeMiB cap, with 400" $ do
-      vaultKey <- Vault.newKey
-      let oversizedFile = ("statementFile", FileInfo "f.txt" "text/plain" (LBS.replicate (2 * 1024 * 1024) 0))
-      resp <- srequest' (vaultMultipartTestApp vaultKey ([], [oversizedFile])) (SRequest (mkRequest methodPost "/" []) "")
-      simpleStatus resp `shouldBe` status400
+  describe "lookupMultipart (MOD3B-02: a route's own caps always apply to the middleware's parse)" $ do
+    let caps = MultipartCaps {maxFiles = 1, maxFileBytes = 1000}
+        file size = ("statementFile", FileInfo "f.txt" "text/plain" (LBS.replicate size 0))
+        lookupSeeded files = do
+          key <- Vault.newKey
+          pure (length . snd <$> lookupMultipart key caps (Vault.insert key ([], files) Vault.empty))
 
-    it "still accepts a cached vault parse whose file fits within the route's own maxFileSizeMiB cap" $ do
-      vaultKey <- Vault.newKey
-      let okFile = ("statementFile", FileInfo "f.txt" "text/plain" (LBS.replicate (512 * 1024) 0))
-      resp <- srequest' (vaultMultipartTestApp vaultKey ([], [okFile])) (SRequest (mkRequest methodPost "/" []) "")
-      simpleStatus resp `shouldBe` status200
+    it "returns a parse exactly at both caps" $
+      lookupSeeded [file 1000] `shouldReturn` Just 1
+    it "returns a parse without any files" $
+      lookupSeeded [] `shouldReturn` Just 0
+    it "refuses a file one byte over the size cap" $
+      lookupSeeded [file 1001] `shouldReturn` Nothing
+    it "refuses one file too many" $
+      lookupSeeded [file 1, file 1] `shouldReturn` Nothing
+    it "is Nothing, not an error, when the middleware stored no parse at all" $ do
+      key <- Vault.newKey
+      fmap fst (lookupMultipart key caps Vault.empty) `shouldBe` Nothing
+
+  -- The preview table's own <form> has no enctype, so this is how every
+  -- real commit arrives, with and without JavaScript.
+  describe "POST /import/commit as application/x-www-form-urlencoded" $ do
+    let urlencoded = (hContentType, "application/x-www-form-urlencoded")
+        commitFields = [("targetAccountId", "1"), ("rowCount", "0")]
+        commit app headers fields =
+          srequest' app (SRequest (mkRequest methodPost "/import/commit" (hostHeader "localhost:8080" : urlencoded : headers)) (LBS.fromStrict (renderSimpleQuery False fields)))
+
+    it "reaches the handler with its fields intact on the X-CSRF-Token header path" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        resp <- commit app [cookieHeader csrf, csrfHeader csrf] commitFields
+        simpleStatus resp `shouldBe` status200
+        bodyContains "Invalid import submission." resp `shouldBe` False
+
+    it "reaches the handler for a statement of several hundred rows too (far over 64 KiB, far under the 2 MiB cap)" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        let padding = [("payee_" <> BS8.pack (show i), BS8.replicate 200 'x') | i <- [1 .. 1000 :: Int]]
+        resp <- commit app [cookieHeader csrf, csrfHeader csrf] (commitFields ++ padding)
+        simpleStatus resp `shouldBe` status200
+        bodyContains "Invalid import submission." resp `shouldBe` False
+
+    it "reaches the handler with its fields intact on the _csrf form-field path" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf
+        resp <- commit app [cookieHeader csrf] (("_csrf", tokenBytes csrf) : commitFields)
+        simpleStatus resp `shouldBe` status200
+        bodyContains "Invalid import submission." resp `shouldBe` False
 
   describe "POST /import/preview CSRF on a multipart body" $ do
     it "rejects a multipart POST with no X-CSRF-Token header and no _csrf field" $
@@ -154,11 +190,9 @@ spec = describe "Api.Import (Track C §4.2)" $ do
         simpleStatus resp `shouldBe` status403
 
   describe "POST /import/{preview,commit} malformed multipart on the X-CSRF-Token header path (AUDIT-24)" $ do
-    -- The X-CSRF-Token header path never parses the body itself inside
-    -- Api.Middleware.checkFinalCsrf (it short-circuits on the header
-    -- match alone), so a malformed multipart body only ever gets
-    -- parsed once it reaches Api.Import's own handler — previously
-    -- with no try/catch of its own, turning into an unhandled 500. A
+    -- On the X-CSRF-Token header path Api.Middleware.checkFinalCsrf
+    -- never looks at the body (the header match alone is enough), so an
+    -- unparseable upload passes CSRF and must still end in a 400. A
     -- missing/mismatched boundary alone doesn't make wai-extra's
     -- parser throw (it degrades to zero parts), so this instead trips
     -- its own num-files cap: two file parts against preview's 1-file
@@ -689,8 +723,8 @@ spec = describe "Api.Import (Track C §4.2)" $ do
 
   describe "resolveCommitBatch first-key-wins semantics (AUDIT-38)" $ do
     it "resolves a duplicate row0_action key by keeping its first occurrence (\"inflow\" before \"bogus\")" $ do
-      let targetAccount = unsafeFromRight (mkAccount (AccountId 1) "Checking" CheckingAccount "")
-          accountsById = fromListId [(AccountId 1, targetAccount)]
+      targetAccount <- expectRight (mkAccount (AccountId 1) "Checking" CheckingAccount "")
+      let accountsById = fromListId [(AccountId 1, targetAccount)]
           params = oneInflowRowParams ++ [("row0_action", "bogus")]
       case resolveCommitBatch targetAccount accountsById emptyIdMap params 1 of
         Left errs -> expectationFailure ("expected success, got " <> show errs)
@@ -698,8 +732,8 @@ spec = describe "Api.Import (Track C §4.2)" $ do
         Right rows -> expectationFailure ("expected exactly one resolved row, got " <> show (length rows))
 
     it "resolves the same duplicate key the other way round (\"bogus\" before \"inflow\") to the first, now-invalid value" $ do
-      let targetAccount = unsafeFromRight (mkAccount (AccountId 1) "Checking" CheckingAccount "")
-          accountsById = fromListId [(AccountId 1, targetAccount)]
+      targetAccount <- expectRight (mkAccount (AccountId 1) "Checking" CheckingAccount "")
+      let accountsById = fromListId [(AccountId 1, targetAccount)]
           params = ("row0_action", "bogus") : oneInflowRowParams
       resolveCommitBatch targetAccount accountsById emptyIdMap params 1 `shouldBe` Left [(1, "invalid action")]
 
@@ -718,9 +752,6 @@ oneInflowRowParams =
   , ("row0_hash", "deadbeef")
   , ("row0_action", "inflow")
   ]
-
-unsafeFromRight :: Show e => Either e a -> a
-unsafeFromRight = either (error . show) id
 
 -- | Grabs from @marker@ (e.g. @"category:1"@) up to the end of that
 -- @\<option\>@'s own opening tag, and checks whether @"selected"@
@@ -787,31 +818,6 @@ createCategory app csrf categoryName groupId =
         (mkRequest methodPost "/categories" [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf, (hContentType, "application/x-www-form-urlencoded")])
         (LBS.fromStrict (renderSimpleQuery False [("categoryName", categoryName), ("groupId", groupId)]))
     )
-
--- * 'Api.Import.VaultMultipart' cached-parse size enforcement (MOD3B-02)
-
--- | A single @'VaultMultipart' 1 1@ route (a 1 MiB-per-file cap,
--- deliberately smaller than 'Api.Middleware.csrfMultipartParseOptions'\'s
--- own 10 MiB), serving only the one trivial handler below.
-type VaultMultipartTestApi = VaultMultipart 1 1 :> Post '[PlainText] String
-
-vaultMultipartTestServer :: ([Param], [File LBS.ByteString]) -> Handler String
-vaultMultipartTestServer _ = pure "ok"
-
--- | Builds a tiny standalone 'Application' serving only
--- 'VaultMultipartTestApi', with @cached@ pre-seeded directly into the
--- request's 'Vault.Vault' under @vaultKey@ — exercising
--- 'Api.Import.VaultMultipart''s own @bodyCheck@ against a cached parse
--- directly, without going through the full app, 'Api.Middleware', or
--- a real multipart body (MOD3B-02: the whole point is that a cached
--- parse coming from somewhere *more* permissive than this route's own
--- @maxFileSizeMiB@ must still be re-checked against it).
-vaultMultipartTestApp :: Vault.Key ([Param], [File LBS.ByteString]) -> ([Param], [File LBS.ByteString]) -> Application
-vaultMultipartTestApp vaultKey cached req = innerApp (seed req)
-  where
-    innerApp = serveWithContext (Proxy :: Proxy VaultMultipartTestApi) vaultContext vaultMultipartTestServer
-    vaultContext = MultipartVaultKey vaultKey :. EmptyContext
-    seed r = r {vault = Vault.insert vaultKey cached (vault r)}
 
 -- * Multipart body construction
 

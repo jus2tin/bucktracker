@@ -5,7 +5,7 @@ import qualified Data.Text as Text
 import Database.SQLite.Simple (Only (Only), execute)
 import Db.Account (archiveAccount, insertAccount)
 import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
-import Db.Handle (DbConn, unwrapDbConn, wrapDbConn)
+import Db.Handle (DbConn, wrapDbConn)
 import Db.PayeeRule
 import Db.Setup (expectRight, withTestDb, withTestDbConn)
 import Domain.Error (DomainError (ArchivedTargetAccount, ArchivedTargetCategory))
@@ -207,7 +207,7 @@ payeeRuleSpec = around withTestDbConn $
     describe "upsertPayeeRuleForPayeeTx" $ do
       it "inserts a fresh MatchExact rule when none existed for that payee" $ \conn -> do
         cid <- withCategory conn
-        upsertPayeeRuleForPayeeTx (unwrapDbConn conn) "Jumbo" (ActionCategory cid)
+        upsertPayeeRuleForPayeeTx conn "Jumbo" (ActionCategory cid)
         rules <- listPayeeRules conn
         map (.rulePattern) rules `shouldBe` ["Jumbo"]
         map (.matchMode) rules `shouldBe` [MatchExact]
@@ -217,23 +217,23 @@ payeeRuleSpec = around withTestDbConn $
         cid1 <- withCategory conn
         group2 <- insertCategoryGroup conn "Transport" >>= expectRight
         cat2 <- insertCategory conn group2.id "Fuel" >>= expectRight
-        upsertPayeeRuleForPayeeTx (unwrapDbConn conn) "Shell" (ActionCategory cid1)
-        upsertPayeeRuleForPayeeTx (unwrapDbConn conn) "SHELL" (ActionCategory cat2.id)
+        upsertPayeeRuleForPayeeTx conn "Shell" (ActionCategory cid1)
+        upsertPayeeRuleForPayeeTx conn "SHELL" (ActionCategory cat2.id)
         rules <- listPayeeRules conn
         map (.action) rules `shouldBe` [ActionCategory cat2.id]
 
       it "un-archives the matched rule it updates" $ \conn -> do
         cid <- withCategory conn
-        upsertPayeeRuleForPayeeTx (unwrapDbConn conn) "Jumbo" (ActionCategory cid)
+        upsertPayeeRuleForPayeeTx conn "Jumbo" (ActionCategory cid)
         rules1 <- listPayeeRules conn
         case rules1 of
           [rule] -> archivePayeeRule conn rule.id
           _ -> expectationFailure "expected exactly one rule"
-        upsertPayeeRuleForPayeeTx (unwrapDbConn conn) "Jumbo" (ActionCategory cid)
+        upsertPayeeRuleForPayeeTx conn "Jumbo" (ActionCategory cid)
         rules2 <- listPayeeRules conn
         map isArchivedPayeeRule rules2 `shouldBe` [False]
 
       it "silently no-ops on a pattern that's over 120 characters, rather than failing the surrounding commit" $ \conn -> do
-        upsertPayeeRuleForPayeeTx (unwrapDbConn conn) (Text.replicate 121 "x") ActionInflow
+        upsertPayeeRuleForPayeeTx conn (Text.replicate 121 "x") ActionInflow
         rules <- listPayeeRules conn
         rules `shouldBe` []

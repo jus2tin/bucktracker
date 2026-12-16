@@ -12,7 +12,6 @@ module Api.View.Budget
   ) where
 
 import Control.Monad (unless)
-import Data.List (find)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -43,7 +42,7 @@ import Api.Html
 import Api.Middleware (CsrfToken)
 import Domain.Money (centsToEuroText)
 import Api.View.Common (categoryGroupIdText, categoryIdText, categoryNameMap, groupNameMap, lookupNameOrDash, monthNav)
-import Api.View.Nudge (coverDrawer)
+import Api.View.Nudge (coverDrawer, coverSources)
 import Domain.Budget (CategoryMonth (..), available)
 import Domain.Category
   ( Category
@@ -60,6 +59,7 @@ import Domain.Goal
   , goalTargetMonth
   , goalUnderfunded
   )
+import Domain.Id (IdMap, fromListId, lookupId)
 import Domain.Settings
   ( NumberLocale
   , SurplusPolicy (CapCarryAt)
@@ -337,26 +337,28 @@ budgetTable locale csrf ym groups categories categoryMonths rta goals =
       tbody_ (mapM_ groupSection visibleGroups)
   where
     catNameMap = categoryNameMap categories
+    catsById = fromListId [(c.id, c) | c <- categories]
+    sources = coverSources categories categoryMonths
     visibleGroups =
       [ (g, visibleRows)
       | g <- groups
-      , let visibleRows = filter (isVisible categories) (rowsForGroup g)
+      , let visibleRows = filter (isVisible catsById) (rowsForGroup g)
       , not (null visibleRows)
       ]
     rowsForGroup g = [cm | cm <- categoryMonths, groupIdOf cm.categoryId == Just g.id]
-    groupIdOf cid = (.groupId) <$> find ((== cid) . (.id)) categories
+    groupIdOf cid = (.groupId) <$> lookupId cid catsById
 
     groupSection :: (CategoryGroup, [CategoryMonth]) -> Html ()
     groupSection (g, rows) = do
       tr_ [class_ "group-header"] $ do
         th_ [colspan_ "5"] (toHtml g.name)
         th_ (groupRowActions csrf ym g)
-      mapM_ (categoryMonthRow locale csrf ym catNameMap categories rta categoryMonths goals) rows
+      mapM_ (categoryMonthRow locale csrf ym catNameMap catsById rta sources goals) rows
 
-isVisible :: [Category] -> CategoryMonth -> Bool
-isVisible categories cm = not (archived && allZero)
+isVisible :: IdMap CategoryId Category -> CategoryMonth -> Bool
+isVisible catsById cm = not (archived && allZero)
   where
-    archived = maybe False isArchivedCategory (find ((== cm.categoryId) . (.id)) categories)
+    archived = maybe False isArchivedCategory (lookupId cm.categoryId catsById)
     allZero = cm.carriedIn == zeroCents && cm.assigned == zeroCents && cm.activity == zeroCents
 
 -- | Rename\/reorder\/archive, only for an active group — an archived
@@ -413,17 +415,17 @@ reorderDirectionText MoveUp   = "up"
 reorderDirectionText MoveDown = "down"
 
 categoryMonthRow
-  :: NumberLocale -> CsrfToken -> YearMonth -> Map CategoryId Text -> [Category] -> Cents -> [CategoryMonth]
+  :: NumberLocale -> CsrfToken -> YearMonth -> Map CategoryId Text -> IdMap CategoryId Category -> Cents -> [(Category, Cents)]
   -> Map CategoryId CategoryGoal -> CategoryMonth -> Html ()
-categoryMonthRow locale csrf ym catNameMap categories rta categoryMonths goals cm = tr_ $ do
+categoryMonthRow locale csrf ym catNameMap catsById rta sources goals cm = tr_ $ do
   td_ (toHtml (lookupNameOrDash catNameMap cm.categoryId))
   td_ [class_ "amount"] (toHtml (formatMoney locale cm.carriedIn))
   td_ [class_ "amount"] (assignedCell csrf ym cm)
   td_ [class_ "amount"] (activityCell locale ym cm)
-  td_ [class_ "amount"] (availableCell locale csrf ym categories rta categoryMonths cm)
+  td_ [class_ "amount"] (availableCell locale csrf ym catsById rta sources cm)
   td_ $ do
     goalProgressPill locale ym cm (Map.lookup cm.categoryId goals)
-    categoryRowActions locale csrf ym categories goals cm.categoryId
+    categoryRowActions locale csrf ym catsById goals cm.categoryId
 
 -- | The "Activity" column's deep-link (Track UX Step UX-4): a non-zero
 -- figure is a shortcut straight to the register, pre-scoped to this
@@ -446,21 +448,21 @@ activityCell locale ym cm
 -- 'categoryRowActions'): 'Domain.Budget.planMoveMoney''s target must be
 -- active, so a click there could only ever come back as
 -- 'Domain.Error.ArchivedCategory'.
-availableCell :: NumberLocale -> CsrfToken -> YearMonth -> [Category] -> Cents -> [CategoryMonth] -> CategoryMonth -> Html ()
-availableCell locale csrf ym categories rta categoryMonths cm
+availableCell :: NumberLocale -> CsrfToken -> YearMonth -> IdMap CategoryId Category -> Cents -> [(Category, Cents)] -> CategoryMonth -> Html ()
+availableCell locale csrf ym catsById rta sources cm
   | avail < zeroCents = do
       span_ [class_ "avail-pill avail-neg"] (toHtml (formatMoney locale avail))
-      unless archived (coverDrawer True csrf ym "" categories rta categoryMonths cm.categoryId (negateCents avail))
+      unless archived (coverDrawer True csrf ym "" rta sources cm.categoryId (negateCents avail))
   | avail == zeroCents = span_ [class_ "avail-pill avail-zero"] (toHtml (formatMoney locale avail))
   | otherwise = span_ [class_ "avail-pill avail-pos"] (toHtml (formatMoney locale avail))
   where
     avail = available cm
-    archived = maybe False isArchivedCategory (find ((== cm.categoryId) . (.id)) categories)
+    archived = maybe False isArchivedCategory (lookupId cm.categoryId catsById)
 
 -- | Rename\/reorder\/archive\/goal, only for an active category — same
 -- reasoning as 'groupRowActions'.
-categoryRowActions :: NumberLocale -> CsrfToken -> YearMonth -> [Category] -> Map CategoryId CategoryGoal -> CategoryId -> Html ()
-categoryRowActions locale csrf ym categories goals cid = case find ((== cid) . (.id)) categories of
+categoryRowActions :: NumberLocale -> CsrfToken -> YearMonth -> IdMap CategoryId Category -> Map CategoryId CategoryGoal -> CategoryId -> Html ()
+categoryRowActions locale csrf ym catsById goals cid = case lookupId cid catsById of
   Nothing -> mempty
   Just cat
     | isArchivedCategory cat -> mempty

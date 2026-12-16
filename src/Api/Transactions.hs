@@ -765,7 +765,7 @@ data OutcomeCta
 -- 'Domain.Transaction.Filter.matchesFilter' \/ 'paginateMatches' over
 -- the *whole* @allTxs@ snapshot — @filters.monthScope@ itself decides
 -- whether that narrows to one month or searches every month. The
--- sibling-lookup context 'Api.View.Transactions.isLockedTransaction'
+-- sibling-lookup context 'Api.View.Transactions.reconciledTransfers'
 -- needs (AUDIT-02.4) tracks that same scope: @transactionsInMonth@ when
 -- scoped to one month, the *whole* @allTxs@ when searching globally —
 -- see 'Api.View.Transactions.TransactionsPageView''s own Haddock.

@@ -19,12 +19,13 @@ import Control.Monad.Except (ExceptT (ExceptT), throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import qualified Data.Set as Set
-import Database.SQLite.Simple (Connection, Only (Only), query)
+import Database.SQLite.Simple (Only (Only))
 import qualified Db.Account as Account
 import Db.Category (listCategories)
-import Db.Handle (DbConn, unwrapDbConn, wrapDbConn)
+import Db.Handle (DbConn)
 import qualified Db.PayeeRule as PayeeRule
 import qualified Db.Settings as Settings
+import Db.Sql (sqlQuery)
 import qualified Db.Transaction as Transaction
 import Db.Tx (ReadTx, WriteTx, readTxConn, withReadTx, withWriteTxE, writeTxConn)
 import Domain.Account (Account, isOnBudget)
@@ -71,7 +72,7 @@ import Domain.Types
 -- connection in between those two could otherwise throw
 -- 'Db.Transaction.Row.CorruptRow'.
 classifyDuplicates :: DbConn -> AccountId -> [ImportedRow] -> IO [(ImportedRow, DuplicateStatus)]
-classifyDuplicates dbConn aid rows = withReadTx (unwrapDbConn dbConn) (\tx -> classifyDuplicatesTx tx aid rows)
+classifyDuplicates dbConn aid rows = withReadTx dbConn (\tx -> classifyDuplicatesTx tx aid rows)
 
 classifyDuplicatesTx :: ReadTx -> AccountId -> [ImportedRow] -> IO [(ImportedRow, DuplicateStatus)]
 classifyDuplicatesTx tx aid rows = do
@@ -95,11 +96,11 @@ loadImportContext = Account.listAccounts
 -- uncoordinated pool checkouts that could each see a different,
 -- inconsistent point in time.
 loadImportPageSnapshot :: DbConn -> IO (UserSettings, [Account], [Transaction], [Category], [PayeeRule])
-loadImportPageSnapshot dbConn = withReadTx (unwrapDbConn dbConn) $ \tx -> do
+loadImportPageSnapshot dbConn = withReadTx dbConn $ \tx -> do
   settings <- Settings.getUserSettingsTx tx
-  accounts <- Account.listAccounts (wrapDbConn (readTxConn tx))
+  accounts <- Account.listAccounts (readTxConn tx)
   txs <- Transaction.listAllTransactionsTx tx
-  categories <- listCategories (wrapDbConn (readTxConn tx))
+  categories <- listCategories (readTxConn tx)
   rules <- PayeeRule.listPayeeRulesTx tx
   pure (settings, accounts, txs, categories, rules)
 
@@ -112,9 +113,9 @@ loadImportPageSnapshot dbConn = withReadTx (unwrapDbConn dbConn) $ \tx -> do
 -- audit), so none of them can see a write (e.g. a category archived, a
 -- rule saved by a concurrent commit) land in between them.
 preparePreview :: DbConn -> AccountId -> [ImportedRow] -> IO ([Category], [PayeeRule], [(ImportedRow, DuplicateStatus)])
-preparePreview dbConn aid rows = withReadTx (unwrapDbConn dbConn) $ \tx -> do
+preparePreview dbConn aid rows = withReadTx dbConn $ \tx -> do
   classified <- classifyDuplicatesTx tx aid rows
-  categories <- filter (not . isArchivedCategory) <$> listCategories (wrapDbConn (readTxConn tx))
+  categories <- filter (not . isArchivedCategory) <$> listCategories (readTxConn tx)
   rules <- PayeeRule.listPayeeRulesTx tx
   pure (categories, rules, classified)
 
@@ -166,18 +167,18 @@ commitImportBatch dbConn = commitImportBatchWithStatus dbConn Cleared
 commitImportBatchWithStatus :: DbConn -> TransactionStatus -> AccountId -> [CommitRowInput] -> IO (Either DomainError (Int, Int))
 commitImportBatchWithStatus dbConn status targetAccountId rows =
   withSpanIO "import:commit-batch" $
-    withWriteTxE (unwrapDbConn dbConn) $ \tx -> do
+    withWriteTxE dbConn $ \tx -> do
       targetAcc <- Transaction.requireActiveAccountTx tx targetAccountId
-      categories <- liftIO (listCategories (wrapDbConn (writeTxConn tx)))
+      categories <- liftIO (listCategories (writeTxConn tx))
       let activeCategoryIds = fromListIdSet [c.id | c <- categories, not (isArchivedCategory c)]
       existingHashes <- liftIO (fetchExistingHashes (writeTxConn tx) targetAccountId)
       (imported, _) <- foldM (commitOneRow status tx targetAcc activeCategoryIds) (0, existingHashes) rows
       pure (imported, length rows - imported)
 
-fetchExistingHashes :: Connection -> AccountId -> IO (Set.Set ImportHash)
+fetchExistingHashes :: DbConn -> AccountId -> IO (Set.Set ImportHash)
 fetchExistingHashes conn aid = do
   rows <-
-    query conn "SELECT import_hash FROM transactions WHERE account_id = ? AND import_hash IS NOT NULL" (Only aid)
+    sqlQuery conn "SELECT import_hash FROM transactions WHERE account_id = ? AND import_hash IS NOT NULL" (Only aid)
       :: IO [Only ImportHash]
   pure (Set.fromList [h | Only h <- rows])
 
@@ -249,7 +250,7 @@ commitOneRow status tx targetAcc activeCategoryIds (imported, hashes) row
           pure (imported + 1, Set.insert row.criHash hashes)
         CommitTransfer _otherAccountId (Just existingLegId) -> do
           changed <-
-            liftIO (Transaction.attachImportHash (wrapDbConn (writeTxConn tx)) targetAcc.id existingLegId row.criHash)
+            liftIO (Transaction.attachImportHash (writeTxConn tx) targetAcc.id existingLegId row.criHash)
           pure
             ( if changed then imported + 1 else imported
             , if changed then Set.insert row.criHash hashes else hashes
@@ -272,7 +273,7 @@ commitOneRow status tx targetAcc activeCategoryIds (imported, hashes) row
                _ <-
                  ExceptT
                    ( Transaction.insertTransferWithHashesInTx
-                       (wrapDbConn (writeTxConn tx)) (fromAccountId, toAccountId) row.criDay status transferAmount legHashes
+                       (writeTxConn tx) (fromAccountId, toAccountId) row.criDay status transferAmount legHashes
                    )
                pure (imported + 1, Set.insert row.criHash hashes)
       when row.criSaveRule (liftIO (PayeeRule.upsertPayeeRuleForPayeeTx (writeTxConn tx) row.criPayee (commitActionToRuleAction row.criAction)))

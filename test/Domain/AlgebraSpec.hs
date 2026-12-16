@@ -2,6 +2,7 @@ module Domain.AlgebraSpec (spec) where
 
 import Data.Group (invert, (~~))
 import Data.List.NonEmpty (toList)
+import Data.Maybe (listToMaybe)
 import Data.Proxy (Proxy (Proxy))
 import Domain.Algebra
 import Domain.Gen (genCents)
@@ -61,4 +62,4 @@ spec = do
         let count = min 10000 (max 1 n)
             parts = toList (splitEvenly amt n)
             clampedIdx = max 0 (min (count - 1) idx)
-        in splitEvenlyAt amt n idx == parts !! clampedIdx
+        in Just (splitEvenlyAt amt n idx) === listToMaybe (drop clampedIdx parts)

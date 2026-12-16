@@ -56,6 +56,7 @@ import Domain.Settings
   , uiDensityFromText
   , uiDensityToText
   )
+import Domain.Transaction.Filter (StatusFilter)
 import Domain.Types (YearMonth, parseYearMonth, yearMonthToText)
 
 -- | Lifts a 'Maybe', failing with @e@ on 'Nothing' — the generic
@@ -190,6 +191,16 @@ instance FromHttpApiData DefaultLanding where
 
 instance ToHttpApiData DefaultLanding where
   toUrlPiece = defaultLandingToText
+
+-- | Strict, unlike 'Domain.Transaction.Filter.statusFilterFromText'
+-- (which degrades an unknown @?status=@ to "any status"): an instance
+-- that accepted garbage could never be a lawful inverse of
+-- 'toUrlPiece', so the leniency stays with the callers that want it.
+instance FromHttpApiData StatusFilter where
+  parseUrlPiece t = maybe (Left "invalid status filter") Right (textEnumFromText t)
+
+instance ToHttpApiData StatusFilter where
+  toUrlPiece = textEnumToText
 
 instance FromHttpApiData YearMonth where
   parseUrlPiece t = maybe (Left "invalid YearMonth (expected YYYY-MM)") Right (parseYearMonth t)

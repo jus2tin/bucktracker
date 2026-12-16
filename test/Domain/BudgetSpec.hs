@@ -7,10 +7,10 @@ import qualified Data.Map.Strict as Map
 import Data.Time (UTCTime (UTCTime), fromGregorian)
 import Domain.Account (Account, AccountFields (..), AccountKind (CheckingAccount, CreditCardAccount, SavingsAccount), mkAccount, unsafeReconstructAccount)
 import Domain.Budget
-import Domain.Category (Category, CategoryFields (..), mkCategory, unsafeReconstructCategory)
+import Domain.Category (Category, CategoryFields (..), isArchivedCategory, mkCategory, unsafeReconstructCategory)
 import Domain.Error (DomainError (MoveRequiresDistinctCategories))
 import Domain.Gen
-import Domain.Settings (CategoryRolloverPolicy (..), OverspendPolicy (..), SurplusPolicy (..), mkSurplusPolicy)
+import Domain.Settings (CategoryRolloverPolicy (..), OverspendPolicy (..), SurplusPolicy (..), UserSettings (..), defaultUserSettings, mkSurplusPolicy)
 import Domain.Transaction (Transaction, TransactionFields (..), TransactionLine (..), mkInflowTransaction, mkSpendingTransaction, mkTransferPair, transactionAmount, unsafeReconstructTransaction)
 import Domain.Types
 import Test.Hspec
@@ -148,7 +148,7 @@ spec = do
 
   describe "budgetBalancesAccounts (invariant 1: the ledger balances)" $
     it "on-budget account balances == category balances + Ready to Assign" $
-      forAll genWorld $ \w ->
+      forAllShrink genWorld shrink $ \w ->
         let categoryMonths =
               [ buildCategoryMonth w.wAccounts c.id w.wMonth zeroCents w.wAssignments w.wTransactions
               | c <- w.wCategories
@@ -208,47 +208,32 @@ spec = do
                r.rtaAdjustment `shouldBe` cents (-500)
         Left _ -> expectationFailure "mkYearMonth 2026 12 should succeed"
 
-  describe "rolloverMonths (multi-month regression for invariant 1, DECISIONS.md §8 H-5)" $
+  describe "rolloverMonths (multi-month regression for generalized invariant 1, DECISIONS.md §8 H-5)" $
     it "balances at every month in the sequence, not just the first" $
-      forAll genMultiMonthWorld $ \w ->
-        let categoryIds = map (.id) w.mmwCategories
-            monthlyBudgets =
-              rolloverMonths w.mmwAccounts categoryIds w.mmwMonths w.mmwAssignments w.mmwTransactions
-            balancesAt mb =
-              let txsUpTo = filter ((<= mb.month) . dayToYearMonth . (.date)) w.mmwTransactions
-              in onBudgetBalanceTotal w.mmwAccounts txsUpTo
-                   == mconcat (map available mb.categoryMonths) <> mb.readyToAssign
-        in conjoin (map balancesAt monthlyBudgets)
+      forAllShrink genMultiMonthWorld shrink (balancesEveryMonth (const defaultCategoryRolloverPolicy))
 
   describe "rolloverMonthsWith (Step SET-2 ALG-1: multi-month regression under mixed per-category overrides)" $
-    it "keeps invariant 1 at every month, even with every category on its own arbitrary (OverspendPolicy, SurplusPolicy)" $
-      forAll genMultiMonthWorld $ \w ->
-        let categoryIds = map (.id) w.mmwCategories
-        in forAll (vectorOf (length categoryIds) arbitrary) $ \policies ->
-             let policyMap = Map.fromList (zip categoryIds policies)
-                 policyFor cid = Map.findWithDefault defaultCategoryRolloverPolicy cid policyMap
-                 monthlyBudgets =
-                   rolloverMonthsWith policyFor w.mmwAccounts categoryIds w.mmwMonths w.mmwAssignments w.mmwTransactions
-                 balancesAt mb =
-                   let txsUpTo = filter ((<= mb.month) . dayToYearMonth . (.date)) w.mmwTransactions
-                   in onBudgetBalanceTotal w.mmwAccounts txsUpTo
-                        == mconcat (map available mb.categoryMonths) <> mb.readyToAssign
-             in conjoin (map balancesAt monthlyBudgets)
+    it "keeps generalized invariant 1 at every month, with each category on its own overrides over arbitrary defaults" $
+      forAllShrink genMultiMonthWorld shrink $ \w ->
+        forAllShrink arbitrary shrink $ \defaults ->
+          let settings = defaultUserSettings {defaultOverspendPolicy = defaults.overspend, defaultSurplusPolicy = defaults.surplus}
+              policies = Map.fromList [(c.id, effectivePolicy settings c) | c <- w.mmwCategories]
+          in balancesEveryMonth (\cid -> Map.findWithDefault defaults cid policies) w
 
   describe "copyAssignmentsFromPreviousMonth FillEmptyOnly (Track UX Step UX-3: payday allocation loop)" $ do
     it "is idempotent: merging its own suggestion in as this month's assignments leaves nothing left to copy on a second pass" $
-      forAll genWorld $ \w ->
+      forAllShrink genWorld shrink $ \w ->
         let firstPass = copyAssignmentsFromPreviousMonth FillEmptyOnly w.wMonth w.wCategories w.wAssignments
             merged = w.wAssignments ++ [Assignment cid w.wMonth amt | (cid, amt) <- Map.toList firstPass]
             secondPass = copyAssignmentsFromPreviousMonth FillEmptyOnly w.wMonth w.wCategories merged
         in Map.null secondPass
 
     it "never suggests a non-positive amount (a negative previous assignment is skipped, never re-subtracted)" $
-      forAll genWorld $ \w ->
+      forAllShrink genWorld shrink $ \w ->
         all (> zeroCents) (Map.elems (copyAssignmentsFromPreviousMonth FillEmptyOnly w.wMonth w.wCategories w.wAssignments))
 
     it "keeps invariant 1 (budgetBalancesAccounts) once the suggested copy is merged into this month's assignments" $
-      forAll genWorld $ \w ->
+      forAllShrink genWorld shrink $ \w ->
         let copied = copyAssignmentsFromPreviousMonth FillEmptyOnly w.wMonth w.wCategories w.wAssignments
             merged = w.wAssignments ++ [Assignment cid w.wMonth amt | (cid, amt) <- Map.toList copied]
             categoryMonths =
@@ -293,14 +278,14 @@ spec = do
         Left _ -> expectationFailure "mkYearMonth 2026 2 should succeed"
 
     it "is idempotent: a second pass over the merged result suggests exactly the same plan again (f . f == f)" $
-      forAll genWorld $ \w ->
+      forAllShrink genWorld shrink $ \w ->
         let firstPass = copyAssignmentsFromPreviousMonth OverwriteAllActive w.wMonth w.wCategories w.wAssignments
             w' = applyPlan w (Map.toList firstPass)
             secondPass = copyAssignmentsFromPreviousMonth OverwriteAllActive w'.wMonth w'.wCategories w'.wAssignments
         in secondPass === firstPass
 
     it "keeps invariant 1 (budgetBalancesAccounts) once the suggested overwrite is merged into this month's assignments" $
-      forAll genWorld $ \w ->
+      forAllShrink genWorld shrink $ \w ->
         let copied = copyAssignmentsFromPreviousMonth OverwriteAllActive w.wMonth w.wCategories w.wAssignments
             w' = applyPlan w (Map.toList copied)
         in worldBalances w'
@@ -343,7 +328,7 @@ spec = do
         _ -> expectationFailure "mkCategory/mkYearMonth should succeed for valid input"
 
     it "never allocates more cents than Ready to Assign has available" $
-      forAll genWorld $ \w ->
+      forAllShrink genWorld shrink $ \w ->
         let mb = worldBudget w
             plan = coverOverspentPlan w.wCategories mb
             oldAssignedFor cid = maybe zeroCents (.assigned) (find ((== cid) . (.categoryId)) mb.categoryMonths)
@@ -352,20 +337,22 @@ spec = do
         in totalCovered <= max zeroCents mb.readyToAssign
 
     it "keeps invariant 1 (budgetBalancesAccounts) once the plan is merged into this month's assignments" $
-      forAll genWorld $ \w ->
+      forAllShrink genWorld shrink $ \w ->
         let mb = worldBudget w
             plan = coverOverspentPlan w.wCategories mb
             w' = applyPlan w (Map.toList plan.assignments)
         in worldBalances w'
 
     it "fully eliminates negative available for every originally overspent category once nothing is left uncovered" $
-      forAll genWorld $ \w ->
+      forAllShrink genWorld shrink $ \w ->
         let mb = worldBudget w
             plan = coverOverspentPlan w.wCategories mb
         in plan.uncovered == zeroCents ==>
              let w' = applyPlan w (Map.toList plan.assignments)
                  mb' = worldBudget w'
-                 wasOverspentIds = [cm.categoryId | cm <- mb.categoryMonths, available cm < zeroCents]
+                 -- 'coverOverspentPlan' only ever assigns to active categories
+                 activeIds = [c.id | c <- w.wCategories, not (isArchivedCategory c)]
+                 wasOverspentIds = [cm.categoryId | cm <- mb.categoryMonths, cm.categoryId `elem` activeIds, available cm < zeroCents]
              in conjoin
                   [ available cm' >= zeroCents
                   | cid <- wasOverspentIds
@@ -374,20 +361,20 @@ spec = do
 
   describe "planMoveMoney (Track UX Step UX-4's move-money loop)" $ do
     it "rejects moving a category to itself" $
-      forAll genWorld $ \w ->
+      forAllShrink genWorld shrink $ \w ->
         forAll (elements w.wCategories) $ \cat ->
           forAll genPositiveCents $ \amt ->
             planMoveMoney (MoveFromCategory cat.id) cat.id amt (worldBudget w) === Left MoveRequiresDistinctCategories
 
     it "MoveFromReadyToAssign only ever raises the target category's own assigned amount by amt" $
-      forAll genWorld $ \w ->
+      forAllShrink genWorld shrink $ \w ->
         forAll (elements w.wCategories) $ \targetCat ->
           forAll genPositiveCents $ \amt ->
             planMoveMoney MoveFromReadyToAssign targetCat.id amt (worldBudget w)
               === Right [(targetCat.id, assignedIn w targetCat.id <> positiveCentsToCents amt)]
 
     it "MoveFromCategory moves amt directly between the two categories (total assigned, and so Ready to Assign, unchanged)" $
-      forAll genWorld $ \w ->
+      forAllShrink genWorld shrink $ \w ->
         length w.wCategories >= 2 ==>
           forAll (elements w.wCategories) $ \srcCat ->
             forAll (elements (filter ((/= srcCat.id) . (.id)) w.wCategories)) $ \targetCat ->
@@ -399,7 +386,7 @@ spec = do
                         ]
 
     it "keeps invariant 1 (budgetBalancesAccounts) once a successful MoveFromReadyToAssign is applied" $
-      forAll genWorld $ \w ->
+      forAllShrink genWorld shrink $ \w ->
         forAll (elements w.wCategories) $ \targetCat ->
           forAll genPositiveCents $ \amt ->
             case planMoveMoney MoveFromReadyToAssign targetCat.id amt (worldBudget w) of
@@ -407,7 +394,7 @@ spec = do
               Right plan -> property (worldBalances (applyPlan w plan))
 
     it "keeps invariant 1 (budgetBalancesAccounts) once a successful MoveFromCategory is applied" $
-      forAll genWorld $ \w ->
+      forAllShrink genWorld shrink $ \w ->
         length w.wCategories >= 2 ==>
           forAll (elements w.wCategories) $ \srcCat ->
             forAll (elements (filter ((/= srcCat.id) . (.id)) w.wCategories)) $ \targetCat ->
@@ -515,8 +502,7 @@ spec = do
                 [s.mmMonth1, s.mmMonth2]
                 s.mmAssignments
                 s.mmTxs
-            monthDeltaTotals = [mconcat (Map.elems d) | (_, d) <- budgetsWithDeltas]
-            cumulativeDeltas = scanl1 (<>) monthDeltaTotals
+            cumulativeDeltas = cumulativeDeltaTotals budgetsWithDeltas
             txsThrough m = filter ((<= m) . dayToYearMonth . (.date)) s.mmTxs
             holdsFor (mb, _) cum =
               onBudgetBalanceTotal s.mmAccounts (txsThrough mb.month) <> cum
@@ -706,6 +692,25 @@ applyPlan w plan =
   where
     planCids = map fst plan
     newRows = [Assignment cid w.wMonth amt | (cid, amt) <- plan]
+
+-- | Every month's envelope deltas, summed over all months so far.
+cumulativeDeltaTotals :: [(MonthlyBudget, Map.Map CategoryId Cents)] -> [Cents]
+cumulativeDeltaTotals = drop 1 . scanl (\acc (_, d) -> acc <> mconcat (Map.elems d)) zeroCents
+
+-- | Generalized invariant 1: at the end of every month, the money in
+-- the on-budget accounts plus every credit-card reservation made so far
+-- equals what's in the envelopes plus Ready to Assign. Without cards
+-- the deltas are all zero and this is plain invariant 1.
+balancesEveryMonth :: (CategoryId -> CategoryRolloverPolicy) -> MultiMonthWorld -> Property
+balancesEveryMonth policyFor w =
+  conjoin (zipWith balancesAt budgets (cumulativeDeltaTotals budgets))
+  where
+    budgets =
+      rolloverMonthsWithDeltas policyFor w.mmwAccounts (map (.id) w.mmwCategories) w.mmwMonths w.mmwAssignments w.mmwTransactions
+    balancesAt (mb, _) cumulative =
+      let txsUpTo = filter ((<= mb.month) . dayToYearMonth . (.date)) w.mmwTransactions
+      in onBudgetBalanceTotal w.mmwAccounts txsUpTo <> cumulative
+           === foldMap available mb.categoryMonths <> mb.readyToAssign
 
 -- | Invariant 1 (the ledger balances), re-derived straight from
 -- whichever 'World' is passed in — the same check the top-level

@@ -78,13 +78,16 @@ spec = do
           _                  -> False
 
   describe "buildAccountsStrip" $ do
-    it "returns exactly one item per account, in the same order 'genWorld' built them in \
-       \(every on-budget account already precedes every tracking account there)" $
-      property $ forAll genWorld $ \w ->
-        map (\item -> item.account.id) (buildAccountsStrip w.wAccounts w.wTransactions) === map (.id) w.wAccounts
+    it "lists active on-budget accounts, then active tracking ones, then only those archived ones still holding a balance" $
+      property $ forAllShrink genWorld shrink $ \w ->
+        let active = filter (not . isArchived) w.wAccounts
+            balanceOf aid = foldMap transactionAmount [tx | tx <- w.wTransactions, tx.accountId == aid]
+            expected = filter isOnBudget active ++ filter (not . isOnBudget) active
+              ++ [a | a <- w.wAccounts, isArchived a, balanceOf a.id /= zeroCents]
+        in map (\item -> item.account.id) (buildAccountsStrip w.wAccounts w.wTransactions) === map (.id) expected
 
     it "sums each account's own transactions into its balance/clearedBalance/unclearedCount" $
-      property $ forAll genWorld $ \w ->
+      property $ forAllShrink genWorld shrink $ \w ->
         let items = buildAccountsStrip w.wAccounts w.wTransactions
             txsFor aid = [tx | tx <- w.wTransactions, tx.accountId == aid]
             expectedBalance aid = foldMap transactionAmount (txsFor aid)

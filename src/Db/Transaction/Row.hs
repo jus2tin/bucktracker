@@ -24,17 +24,10 @@ import qualified Data.List.NonEmpty as NonEmpty
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (Day)
-import Database.SQLite.Simple
-  ( Connection
-  , FromRow (..)
-  , Only (Only)
-  , Query
-  , ToRow
-  , field
-  , query
-  , query_
-  )
+import Database.SQLite.Simple (FromRow (..), Only (Only), Query, ToRow, field)
 import Db.Field ()
+import Db.Handle (DbConn)
+import Db.Sql (sqlQuery, sqlQuery_)
 import Domain.Id (IdMap, emptyIdMap, fromDistinctAscListId, lookupId)
 import Domain.Transaction
   ( Categorization (Categorized, Inflow, TransferLeg)
@@ -149,13 +142,13 @@ assembleTransaction fetchCategorizedLines row = do
 -- 'Db.Transaction.Query.transferSiblingsOf', which only ever handle a
 -- single row or a one-element sibling list. See 'rowsToTransactions'
 -- for the batched equivalent used by every multi-row listing.
-rowToTransaction :: Connection -> TransactionRow -> IO Transaction
+rowToTransaction :: DbConn -> TransactionRow -> IO Transaction
 rowToTransaction conn row = assembleTransaction (fetchLines conn row.trId) row
 
-fetchLines :: Connection -> TransactionId -> IO (NonEmpty TransactionLine)
+fetchLines :: DbConn -> TransactionId -> IO (NonEmpty TransactionLine)
 fetchLines conn txId' = do
   rows <-
-    query
+    sqlQuery
       conn
       "SELECT category_id, amount FROM transaction_lines WHERE transaction_id = ? ORDER BY id"
       (Only txId')
@@ -176,7 +169,7 @@ fetchLines conn txId' = do
 -- 'AccountId') — passed straight through to 'fetchLinesGrouped' so the
 -- @transaction_lines@ scan is scoped to the same rows the caller
 -- already fetched, instead of the whole table.
-rowsToTransactions :: ToRow q => Connection -> Query -> q -> [TransactionRow] -> IO [Transaction]
+rowsToTransactions :: ToRow q => DbConn -> Query -> q -> [TransactionRow] -> IO [Transaction]
 rowsToTransactions conn predicateClause predicateParams rows =
   rowsToTransactionsWith rows (fetchLinesGrouped conn predicateClause predicateParams)
 
@@ -187,7 +180,7 @@ rowsToTransactions conn predicateClause predicateParams rows =
 -- @WHERE transaction_id IN (SELECT id FROM transactions WHERE 1 = 1)@
 -- this used to build (a full, index-defeating subquery scan to express
 -- "no scoping at all").
-allRowsToTransactions :: Connection -> [TransactionRow] -> IO [Transaction]
+allRowsToTransactions :: DbConn -> [TransactionRow] -> IO [Transaction]
 allRowsToTransactions conn rows = rowsToTransactionsWith rows (fetchAllLinesGrouped conn)
 
 -- | Shared by 'rowsToTransactions'\/'allRowsToTransactions': assembles
@@ -218,10 +211,10 @@ lookupLinesOrThrow linesMap row =
 -- 'rowsToTransactions'\' callers need is whatever rows they themselves
 -- already fetched).
 fetchLinesGrouped
-  :: ToRow q => Connection -> Query -> q -> IO (IdMap TransactionId (NonEmpty TransactionLine))
+  :: ToRow q => DbConn -> Query -> q -> IO (IdMap TransactionId (NonEmpty TransactionLine))
 fetchLinesGrouped conn predicateClause predicateParams = do
   rows <-
-    query
+    sqlQuery
       conn
       ( "SELECT transaction_id, category_id, amount FROM transaction_lines"
           <> " WHERE transaction_id IN (SELECT id FROM transactions WHERE " <> predicateClause <> ")"
@@ -232,9 +225,9 @@ fetchLinesGrouped conn predicateClause predicateParams = do
 
 -- | Like 'fetchLinesGrouped', but for every @transaction_lines@ row in
 -- the whole table — 'allRowsToTransactions''s own unscoped read (MOD-2).
-fetchAllLinesGrouped :: Connection -> IO (IdMap TransactionId (NonEmpty TransactionLine))
+fetchAllLinesGrouped :: DbConn -> IO (IdMap TransactionId (NonEmpty TransactionLine))
 fetchAllLinesGrouped conn = do
-  rows <- query_ conn "SELECT transaction_id, category_id, amount FROM transaction_lines ORDER BY transaction_id, id"
+  rows <- sqlQuery_ conn "SELECT transaction_id, category_id, amount FROM transaction_lines ORDER BY transaction_id, id"
   pure (groupLines rows)
 
 -- | @O(L)@ (MOD-2, replacing an @O(N)@ fold through 'Data.Map.Strict'):

@@ -43,10 +43,10 @@ module Api.Monad
 
 import Api.Assets (AssetManifest)
 import Api.Middleware (CsrfToken)
+import Api.Multipart (ParsedMultipart)
 import Control.Monad.Except (ExceptT, MonadError, runExceptT, throwError)
 import Control.Monad.IO.Class (MonadIO, liftIO)
 import Control.Monad.Reader (MonadReader, ReaderT, ask, asks, runReaderT)
-import qualified Data.ByteString.Lazy as LBS
 import Data.Text (Text)
 import Data.Time (Day)
 import Data.Time.LocalTime (getZonedTime, localDay, zonedTimeToLocalTime)
@@ -56,7 +56,6 @@ import Domain.Error (DomainError)
 import Domain.Types (YearMonth, dayToYearMonth, parseYearMonth)
 import Domain.Webhook (WebhookEvent)
 import Infra.Webhook (WebhookDispatcher (dispatchWebhookEvent))
-import qualified Network.Wai.Parse as WaiParse
 import Servant (Handler, ServerError)
 
 data AppEnv = AppEnv
@@ -70,9 +69,9 @@ data AppEnv = AppEnv
   , appDbPath    :: FilePath
     -- ^ Track 7 Step T7-2: the configured SQLite file's own on-disk
     -- path (@Config.configDbPath@) — needed, read-only, by
-    -- 'Api.Export''s @\/export\/snapshot.db@ ('Db.Backup.backupToConn''s
+    -- 'Api.Export''s @\/export\/snapshot.db@ ('Db.Backup.backupTo''s
     -- own @sourceDbPath@) and @\/export\/restore-json@
-    -- ('Db.Archive.restoreLedgerArchiveConn''s own pre-restore backup).
+    -- ('Db.Archive.restoreLedgerArchive''s own pre-restore backup).
     -- Never used to open a second, independent connection of its own —
     -- every read\/write still goes through the one 'DbConn' 'withConnEnv'
     -- already checked out of 'appPool'.
@@ -82,9 +81,9 @@ data AppEnv = AppEnv
   , appCsrfToken :: CsrfToken
     -- ^ The one per-boot CSRF secret, generated once in @app\/Main.hs@
     -- (Track B §2.2).
-  , appMultipartVaultKey :: Vault.Key ([WaiParse.Param], [WaiParse.File LBS.ByteString])
-    -- ^ The 'Vault.Key' "Api.Middleware" caches its own one-shot
-    -- multipart parse under, and "Api.Import" reads back (AUDIT-24) —
+  , appMultipartVaultKey :: Vault.Key ParsedMultipart
+    -- ^ The 'Vault.Key' "Api.Middleware" stores an upload's one
+    -- parse under, and 'Api.Import.requireMultipart' reads back (AUDIT-24) —
     -- generated once in @app\/Main.hs@ via 'Vault.newKey', so it stays
     -- ordinary 'IO' rather than an @unsafePerformIO@ top-level constant.
   , appCreateBackup :: Maybe (IO (Either Text FilePath))

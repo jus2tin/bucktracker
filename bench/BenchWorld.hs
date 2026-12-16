@@ -34,16 +34,16 @@ import qualified Data.Text as Text
 import Data.Time (Day, fromGregorian)
 import Db.Account (insertAccount)
 import Db.Assignment (setAssignment)
-import Db.Category (insertCategory, insertCategoryGroup)
+import Db.Category (insertCategory, insertCategoryGroup, listCategories, listCategoryGroups)
 import Db.Handle (DbConn)
-import Db.Transaction (insertInflow, insertSpending)
+import Db.Transaction (insertInflow, insertSpending, insertTransfer)
 import Domain.Account (Account, isOnBudget)
 import Domain.Budget (Assignment (..))
 import Domain.Category (Category, CategoryGroup)
 import Domain.Transaction (Transaction, TransactionLine (TransactionLine))
 import Domain.Types
   ( AccountId
-  , AccountType (Cash, Checking, Savings, Tracking)
+  , AccountType (Cash, Checking, CreditCard, Savings, Tracking)
   , Cents
   , TransactionStatus (Cleared)
   , YearMonth
@@ -137,9 +137,10 @@ pickCycle ne offset count = take count (map (pick1 ne) [offset ..])
 -- | The account-type scaffolding pattern 'buildAndSeedWorld' cycles
 -- through — a fixed 'NonEmpty' walked via 'pick1' instead of
 -- 'Prelude.cycle' (CLAUDE.md "Total functions only": 'cycle' throws on
--- an empty list; 'pick1' never does).
+-- an empty list; 'pick1' never does). Every 'Scale' seeds at least 6
+-- accounts, so each one includes a credit card (AUDIT-43).
 accountTypePattern :: NonEmpty AccountType
-accountTypePattern = Checking :| [Savings, Cash, Checking, Savings, Tracking]
+accountTypePattern = Checking :| [Savings, CreditCard, Cash, Savings, Tracking]
 
 -- | Builds every account\/group\/category\/assignment\/transaction for
 -- @scale@ and persists them into @dbConn@ — accounts\/groups\/categories
@@ -192,15 +193,22 @@ buildAndSeedWorld dbConn scale = do
       plannedTxs = buildTxPlan (scaleTxCount scale) months onBudgetAccountsNE accountsNE categoriesNE (mkStdGen 42)
 
   forM_ assignments $ \a -> setAssignment dbConn a.categoryId a.month a.amount
-  txns <- forM plannedTxs $ \case
-    PlannedInflow accId day amt -> insertInflow dbConn accId day "Bench Income" Cleared amt Nothing >>= expectRight
-    PlannedSpending accId day lns -> insertSpending dbConn accId day "Bench Groceries" Cleared lns Nothing >>= expectRight
+  txns <- fmap concat . forM plannedTxs $ \case
+    PlannedInflow accId day amt -> insertInflow dbConn accId day "Bench Income" Cleared amt Nothing >>= fmap pure . expectRight
+    PlannedSpending accId day lns -> insertSpending dbConn accId day "Bench Groceries" Cleared lns Nothing >>= fmap pure . expectRight
+    PlannedTransfer pair day amt -> (\(fromLeg, toLeg) -> [fromLeg, toLeg]) <$> (insertTransfer dbConn pair day Cleared amt >>= expectRight)
+
+  -- Re-read rather than reusing @categories@\/@groups@: seeding a credit
+  -- card also created its own payment category (and that one's group),
+  -- which every @Domain.*@ fold needs to see.
+  allCategories <- listCategories dbConn
+  allGroups <- listCategoryGroups dbConn
 
   pure
     World
       { wAccounts = accounts
-      , wCategories = categories
-      , wCategoryGroups = groups
+      , wCategories = allCategories
+      , wCategoryGroups = allGroups
       , wMonths = months
       , wAssignments = assignments
       , wTransactions = txns
@@ -219,15 +227,18 @@ expectRight = either (throwIO . userError . show) pure
 data PlannedTx
   = PlannedInflow AccountId Day Cents
   | PlannedSpending AccountId Day (NonEmpty TransactionLine)
+  | PlannedTransfer (AccountId, AccountId) Day Cents
 
--- | Produces exactly @n@ planned transactions (never an indexed-into
+-- | Produces exactly @n@ planned transaction *rows* — a transfer is
+-- always two of them, one per leg (AUDIT-43) — (never an indexed-into
 -- infinite stream, CLAUDE.md "Total functions only"): one single
 -- 'StdGen' threaded explicitly through structural recursion on the
 -- count, each step drawing a day, an inflow\/spending coin flip, an
 -- amount, a line count and a "which account\/category" offset, then
 -- recursing on the *next* generator 'System.Random.randomR' handed
 -- back — mirrors "test/Domain/Gen.hs"'s categorized\/inflow mix
--- (roughly 1 in 6 an inflow, the rest 1-3-line categorized spending)
+-- (roughly 1 in 6 an inflow and 1 in 6 a transfer, card payoffs
+-- included, the rest 1-3-line categorized spending)
 -- without depending on 'Test.QuickCheck.Gen'.
 buildTxPlan :: Int -> NonEmpty YearMonth -> NonEmpty Account -> NonEmpty Account -> NonEmpty Category -> StdGen -> [PlannedTx]
 buildTxPlan n months onBudgetAccs allAccs categories = go n
@@ -262,10 +273,17 @@ buildTxPlan n months onBudgetAccs allAccs categories = go n
           lns = case NonEmpty.nonEmpty (map (`TransactionLine` amt) catIds) of
             Just ne -> ne
             Nothing -> TransactionLine (NonEmpty.head categories).id amt :| [] -- unreachable: see above
-          tx
-            | kindPick == 0 = PlannedInflow (pickAccount allAccs) day amt
-            | otherwise = PlannedSpending (pickAccount onBudgetAccs) day lns
-       in tx : go (k - 1) g5
+          -- Always from the primary on-budget account to one of the
+          -- others, so the two are distinct by construction; 'Nothing'
+          -- only if there's just the one.
+          transferTarget = (`pick1` offsetPick) <$> NonEmpty.nonEmpty (NonEmpty.tail onBudgetAccs)
+       in case transferTarget of
+            Just target
+              | kindPick == 1, k >= 2 ->
+                  PlannedTransfer ((NonEmpty.head onBudgetAccs).id, target.id) day amt : go (k - 2) g5
+            _
+              | kindPick == 0 -> PlannedInflow (pickAccount allAccs) day amt : go (k - 1) g5
+              | otherwise -> PlannedSpending (pickAccount onBudgetAccs) day lns : go (k - 1) g5
 
     dayFromPick :: Int -> Day
     dayFromPick pick =

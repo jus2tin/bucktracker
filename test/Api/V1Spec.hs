@@ -14,6 +14,7 @@ module Api.V1Spec (spec) where
 import Api.Auth.Token (createApiToken)
 import Api.Setup (localToday, withRawTestAppAndPool)
 import Api.V1.Dto
+import Autodocodec (HasCodec, eitherDecodeJSONViaCodec, encodeJSONViaCodec)
 import Control.Monad (forM_, void)
 import Data.Aeson (Value, eitherDecode, encode)
 import qualified Data.ByteString as BS
@@ -23,7 +24,7 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
-import Data.Time (Day, addGregorianMonthsClip, fromGregorian)
+import Data.Time (Day, UTCTime (UTCTime), addGregorianMonthsClip, fromGregorian, secondsToDiffTime)
 import Db.Account (archiveAccount, insertAccount)
 import Db.ApiToken (revokeApiToken)
 import Db.Category (insertCategory, insertCategoryGroup)
@@ -32,6 +33,7 @@ import Db.PayeeRule (insertPayeeRule)
 import Db.Setup (expectRight)
 import Db.Transaction (listAllTransactions)
 import Domain.ApiToken (TokenScope (..))
+import Domain.Gen ()
 import Domain.Id (CategoryId (CategoryId), IdKey (idKeyInt64))
 import Domain.Import.Rules (PayeeMatchMode (MatchContains), PayeeRuleAction (ActionCategory), PayeeRuleDraft (..))
 import Domain.Types (AccountType (Checking), dayToYearMonth, yearMonthToText)
@@ -50,9 +52,26 @@ import Network.HTTP.Types
 import Network.Wai (Application, Request, defaultRequest, requestHeaders, requestMethod, requestHeaderHost)
 import Network.Wai.Test (SRequest (SRequest), SResponse (simpleBody, simpleHeaders, simpleStatus), runSession, setPath, srequest)
 import Test.Hspec
+import Test.QuickCheck hiding (label)
 
 spec :: Spec
 spec = describe "Api.V1 (/api/v1/* plugin surface, Track 9 Step API-2)" $ do
+  describe "DTO codecs: decodeJSON . encodeJSON == Right (AUDIT-43)" $ do
+    it "AccountDto" $ codecRoundTrips $
+      AccountDto <$> arbitrary <*> genText <*> genText <*> arbitrary <*> arbitrary <*> arbitrary <*> genMaybe genInstant <*> arbitrary
+    it "TransactionDto" $ codecRoundTrips $
+      TransactionDto <$> arbitrary <*> arbitrary <*> arbitrary <*> genText <*> genText <*> genText <*> arbitrary
+        <*> listOf (TransactionLineDto <$> arbitrary <*> arbitrary) <*> arbitrary
+    it "CreateTransactionRequest" $ codecRoundTrips $
+      CreateTransactionRequest <$> arbitrary <*> arbitrary <*> genText <*> genText <*> genMaybe genText <*> arbitrary
+        <*> genMaybe (listOf (NewTransactionLineDto <$> arbitrary <*> arbitrary)) <*> arbitrary <*> genMaybe genText
+    it "ExternalBankTxDto" $ codecRoundTrips $
+      ExternalBankTxDto <$> genMaybe genText <*> arbitrary <*> arbitrary <*> arbitrary <*> genText <*> genMaybe genText <*> genMaybe genText
+    it "MoveMoneyRequest" $ codecRoundTrips $
+      MoveMoneyRequest <$> genText <*> arbitrary <*> arbitrary
+    it "MonthlyBudgetDto" $ codecRoundTrips $
+      MonthlyBudgetDto <$> genText <*> arbitrary <*> listOf genCategoryBudget
+
   describe "Bearer auth" $ do
     it "rejects a request with no Authorization header at all with 401" $
       withFixture $ \app _ _ _ _ -> do
@@ -536,6 +555,29 @@ externalTxOf accId day payee amountCents =
 -- implementation logic into the assertion").
 monthPathOf :: Day -> BS.ByteString
 monthPathOf = TextEncoding.encodeUtf8 . yearMonthToText . dayToYearMonth
+
+-- * DTO codec round trips (AUDIT-43)
+
+-- | Ids and cents are drawn from the whole 'Int64' range on purpose:
+-- JSON numbers have no fixed width, so a codec that detoured through
+-- 'Double' would only ever corrupt values above 2^53.
+codecRoundTrips :: (Eq a, Show a, HasCodec a) => Gen a -> Property
+codecRoundTrips gen = forAll (scale (min 12) gen) $ \dto ->
+  eitherDecodeJSONViaCodec (encodeJSONViaCodec dto) === Right dto
+
+genCategoryBudget :: Gen CategoryBudgetDto
+genCategoryBudget =
+  CategoryBudgetDto <$> arbitrary <*> genText <*> arbitrary <*> arbitrary <*> arbitrary <*> arbitrary <*> arbitrary
+    <*> genMaybe (GoalDto <$> genText <*> arbitrary <*> genMaybe genText <*> arbitrary)
+
+genText :: Gen Text
+genText = Text.pack . getUnicodeString <$> arbitrary
+
+genMaybe :: Gen a -> Gen (Maybe a)
+genMaybe g = oneof [pure Nothing, Just <$> g]
+
+genInstant :: Gen UTCTime
+genInstant = UTCTime <$> arbitrary <*> (secondsToDiffTime <$> choose (0, 86399))
 
 -- * HTTP plumbing (mirrors "Api.SecuritySpec"'s own raw
 -- 'Network.Wai.Test' request-building, which needs the same level of

@@ -1,8 +1,8 @@
 -- | Connection pool around SQLite (see DECISIONS.md §7).
 --
--- Every other @Db.*@ module works with a plain 'Connection', never with
+-- Every other @Db.*@ module works with a single 'DbConn', never with
 -- the 'Pool' itself — that keeps repository functions and tests
--- pool-independent (a test just opens its own @:memory:@ 'Connection'
+-- pool-independent (a test just opens its own @:memory:@ connection
 -- and calls 'Db.Migrations.runMigrations' + the repository functions
 -- directly, no pool needed). The pool is purely infrastructure for the
 -- (later) Api layer: each request borrows one 'Connection', uses it, and
@@ -22,9 +22,11 @@ import Control.Exception.Safe (tryAny)
 import Control.Monad (when)
 import Data.Pool (Pool, defaultPoolConfig, destroyAllResources, newPool, setNumStripes, withResource)
 import Data.Text (Text)
-import Database.SQLite.Simple (Connection, Only, close, execute_, open, query_)
+import Database.SQLite.Simple (Connection, Only, close, open)
 import Db.Backup (BackupError, createTimestampedBackup, onlineStepPages, onlineYieldMicros)
+import Db.Handle (DbConn, tracedDbConn, wrapDbConn)
 import Db.Migrations (hasPendingUpgrade, runMigrations)
+import Db.Sql (sqlExecute_, sqlQuery_)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.FilePath (takeDirectory)
 import System.IO (hPutStrLn, stderr)
@@ -62,21 +64,22 @@ import System.IO (hPutStrLn, stderr)
 -- concurrency benefit to striping here to lose.
 -- | @sqlTraceMs@ is the opt-in @BUCKTRACKER_SQL_TRACE_MS@ threshold
 -- (profiling-and-benchmarks spec §2.3) — this is the one place that
--- decides it's enabled at all; the caller is responsible for also
--- threading it into 'Db.Handle.wrapDbPool' so 'Db.Sql.traceSlowQuery'
--- actually sees it on borrowed connections.
+-- decides it's enabled at all, and it applies to this function's own
+-- setup and migration statements as well; the caller is responsible for
+-- also threading it into 'Db.Handle.wrapDbPool' so borrowed connections
+-- honour it too.
 createPool :: FilePath -> Maybe Int -> IO (Pool Connection)
 createPool dbPath sqlTraceMs = do
   maybe (pure ()) announceSqlTrace sqlTraceMs
   createDirectoryIfMissing True (takeDirectory dbPath)
-  pool <- newPool (setNumStripes (Just 1) (defaultPoolConfig (openConfigured dbPath) close 60 4))
-  withResource pool setUpOnce `onException` closePool pool
+  pool <- newPool (setNumStripes (Just 1) (defaultPoolConfig (openConfigured sqlTraceMs dbPath) close 60 4))
+  withResource pool (setUpOnce . tracedDbConn sqlTraceMs) `onException` closePool pool
   pure pool
   where
     announceSqlTrace ms = hPutStrLn stderr ("bucktracker: SQL trace enabled (statements >= " <> show ms <> "ms)")
     setUpOnce conn = do
-      _ <- query_ conn "PRAGMA journal_mode = WAL" :: IO [Only Text]
-      execute_ conn "PRAGMA wal_autocheckpoint = 1000"
+      _ <- sqlQuery_ conn "PRAGMA journal_mode = WAL" :: IO [Only Text]
+      sqlExecute_ conn "PRAGMA wal_autocheckpoint = 1000"
       when (dbPath /= ":memory:") $ do
         pending <- hasPendingUpgrade conn
         when pending $ do
@@ -101,18 +104,19 @@ instance Exception PreMigrationBackupFailed
 -- failure partway through this setup (an unlikely but not impossible
 -- @PRAGMA@ failure) still closes the half-configured connection
 -- instead of leaking it.
-openConfigured :: FilePath -> IO Connection
-openConfigured dbPath = bracketOnError (open dbPath) close $ \conn -> do
-  execute_ conn "PRAGMA busy_timeout = 5000"
-  execute_ conn "PRAGMA foreign_keys = ON"
-  execute_ conn "PRAGMA synchronous = NORMAL"
-  execute_ conn "PRAGMA temp_store = MEMORY"
+openConfigured :: Maybe Int -> FilePath -> IO Connection
+openConfigured sqlTraceMs dbPath = bracketOnError (open dbPath) close $ \rawConn -> do
+  let conn = tracedDbConn sqlTraceMs rawConn
+  sqlExecute_ conn "PRAGMA busy_timeout = 5000"
+  sqlExecute_ conn "PRAGMA foreign_keys = ON"
+  sqlExecute_ conn "PRAGMA synchronous = NORMAL"
+  sqlExecute_ conn "PRAGMA temp_store = MEMORY"
   -- 16 MiB page cache per connection (Track 8): the squashed schema's
   -- covering indexes (e.g. 'idx_transaction_lines_tx_covering') only
   -- pay off if their pages tend to stay resident between requests,
   -- rather than getting evicted under SQLite's small ~2 MiB default.
-  execute_ conn "PRAGMA cache_size = -16000"
-  pure conn
+  sqlExecute_ conn "PRAGMA cache_size = -16000"
+  pure rawConn
 
 withConnection :: Pool Connection -> (Connection -> IO a) -> IO a
 withConnection = withResource
@@ -127,7 +131,10 @@ withConnection = withResource
 -- file-backed db (needed as soon as multiple pool connections must see
 -- the same data, since @:memory:@ is its own empty db per connection)
 -- needs every connection closed before its temp file gets removed —
--- otherwise that blocks on Windows on a still-open handle.
+-- otherwise that blocks on Windows on a still-open handle. The two
+-- statements here are the only ones 'BUCKTRACKER_SQL_TRACE_MS' doesn't
+-- cover: a 'Pool' doesn't know its threshold, and shutdown housekeeping
+-- is not what anyone traces a request for.
 closePool :: Pool Connection -> IO ()
 closePool pool = do
   -- 'PRAGMA optimize' first (Track 8): refreshes 'sqlite_stat1' index
@@ -136,8 +143,8 @@ closePool pool = do
   -- accurate query planner instead of none at all (SQLite never runs
   -- `ANALYZE` on its own). Best-effort, same as the checkpoint below —
   -- a failure here must never block shutdown.
-  _ <- tryAny (withResource pool (`execute_` "PRAGMA optimize"))
-  _ <- tryAny (withResource pool (`execute_` "PRAGMA wal_checkpoint(TRUNCATE)"))
+  _ <- tryAny (withResource pool (\conn -> sqlExecute_ (wrapDbConn conn) "PRAGMA optimize"))
+  _ <- tryAny (withResource pool (\conn -> sqlExecute_ (wrapDbConn conn) "PRAGMA wal_checkpoint(TRUNCATE)"))
   destroyAllResources pool
 
 -- | Why 'openExistingForMaintenance' refused to open @dbPath@.
@@ -168,17 +175,20 @@ data MaintenanceMode = MaintenanceReadOnly | MaintenanceReadWrite
 -- 'MaintenanceReadOnly', so even a programming mistake elsewhere in the
 -- maintenance path can't accidentally write through this connection.
 -- A single, unpooled connection — these commands run once and exit.
-openExistingForMaintenance :: MaintenanceMode -> FilePath -> (Connection -> IO a) -> IO (Either MaintenanceOpenError a)
-openExistingForMaintenance mode dbPath action = do
+-- @sqlTraceMs@ is the same threshold 'createPool' takes: a slow restore
+-- or erase is worth tracing just as much as a slow request.
+openExistingForMaintenance :: Maybe Int -> MaintenanceMode -> FilePath -> (DbConn -> IO a) -> IO (Either MaintenanceOpenError a)
+openExistingForMaintenance sqlTraceMs mode dbPath action = do
   exists <- doesFileExist dbPath
   if not exists
     then pure (Left (MissingDatabaseFile dbPath))
-    else Right <$> bracket (openMaintenanceConnection mode dbPath) close action
+    else Right <$> bracket (openMaintenanceConnection sqlTraceMs mode dbPath) close (action . tracedDbConn sqlTraceMs)
 
-openMaintenanceConnection :: MaintenanceMode -> FilePath -> IO Connection
-openMaintenanceConnection mode dbPath = bracketOnError (open dbPath) close $ \conn -> do
-  execute_ conn "PRAGMA busy_timeout = 5000"
-  execute_ conn "PRAGMA foreign_keys = ON"
-  execute_ conn "PRAGMA temp_store = MEMORY"
-  when (mode == MaintenanceReadOnly) (execute_ conn "PRAGMA query_only = ON")
-  pure conn
+openMaintenanceConnection :: Maybe Int -> MaintenanceMode -> FilePath -> IO Connection
+openMaintenanceConnection sqlTraceMs mode dbPath = bracketOnError (open dbPath) close $ \rawConn -> do
+  let conn = tracedDbConn sqlTraceMs rawConn
+  sqlExecute_ conn "PRAGMA busy_timeout = 5000"
+  sqlExecute_ conn "PRAGMA foreign_keys = ON"
+  sqlExecute_ conn "PRAGMA temp_store = MEMORY"
+  when (mode == MaintenanceReadOnly) (sqlExecute_ conn "PRAGMA query_only = ON")
+  pure rawConn

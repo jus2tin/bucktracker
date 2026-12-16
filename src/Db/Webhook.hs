@@ -14,19 +14,12 @@ import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import Data.Time (UTCTime, getCurrentTime)
-import Database.SQLite.Simple
-  ( FromRow (..)
-  , Only (Only)
-  , Query
-  , execute
-  , field
-  , lastInsertRowId
-  , query_
-  )
+import Database.SQLite.Simple (FromRow (..), Only (Only), Query, field)
 import Control.Monad.IO.Class (liftIO)
 
 import Db.Field ()
-import Db.Handle (DbConn, unwrapDbConn)
+import Db.Handle (DbConn)
+import Db.Sql (sqlExecute, sqlLastInsertRowId, sqlQuery_)
 import Db.Tx (withWriteTxE, writeTxConn)
 import Domain.Error (DomainError)
 import Domain.Id (WebhookId (WebhookId))
@@ -79,7 +72,7 @@ webhookSelectColumns = "SELECT id, name, target_url, secret_hex, event_types, is
 -- @\/settings\/webhooks@ list.
 listWebhooks :: DbConn -> IO [Webhook]
 listWebhooks dbConn = do
-  rows <- query_ (unwrapDbConn dbConn) (webhookSelectColumns <> " ORDER BY id")
+  rows <- sqlQuery_ dbConn (webhookSelectColumns <> " ORDER BY id")
   pure (map assembleWebhook rows)
 
 -- | Every *enabled* webhook subscribed to @eventType@ — the one lookup
@@ -90,7 +83,7 @@ listWebhooks dbConn = do
 -- of rows, so there's no SQL-side filter worth writing.
 listEnabledWebhooksForEvent :: DbConn -> WebhookEventType -> IO [Webhook]
 listEnabledWebhooksForEvent dbConn eventType = do
-  rows <- query_ (unwrapDbConn dbConn) (webhookSelectColumns <> " WHERE is_enabled = 1 ORDER BY id")
+  rows <- sqlQuery_ dbConn (webhookSelectColumns <> " WHERE is_enabled = 1 ORDER BY id")
   pure (filter (\w -> eventType `Set.member` w.eventTypes) (map assembleWebhook rows))
 
 -- | Validates @name@ (migration @0002@'s own @<= 80@-char
@@ -105,15 +98,15 @@ insertWebhook dbConn rawNm rawUrl rawEventTypes rawSecret =
   case validated of
     Left err -> pure (Left err)
     Right (validName, validUrl, validEventTypes, validSecret) ->
-      withWriteTxE (unwrapDbConn dbConn) $ \tx -> liftIO $ do
+      withWriteTxE dbConn $ \tx -> liftIO $ do
         now <- getCurrentTime
         let conn = writeTxConn tx
-        execute
+        sqlExecute
           conn
           "INSERT INTO webhooks (name, target_url, secret_hex, event_types, is_enabled, created_at) \
           \VALUES (?, ?, ?, ?, 1, ?)"
           (validName, validUrl, validSecret, webhookEventTypesToText validEventTypes, now)
-        rowId <- lastInsertRowId conn
+        rowId <- sqlLastInsertRowId conn
         pure
           ( unsafeReconstructWebhook
               WebhookFields
@@ -137,7 +130,7 @@ insertWebhook dbConn rawNm rawUrl rawEventTypes rawSecret =
 -- | Flips @is_enabled@ — the @\/settings\/webhooks\/:id\/toggle@ action.
 setWebhookEnabled :: DbConn -> WebhookId -> Bool -> IO ()
 setWebhookEnabled dbConn wid enabled =
-  execute (unwrapDbConn dbConn) "UPDATE webhooks SET is_enabled = ? WHERE id = ?" (enabled, wid)
+  sqlExecute dbConn "UPDATE webhooks SET is_enabled = ? WHERE id = ?" (enabled, wid)
 
 -- | Unlike 'Db.ApiToken.revokeApiToken' (soft-revoke, kept for audit),
 -- a webhook registration carries no history worth keeping once removed
@@ -145,4 +138,4 @@ setWebhookEnabled dbConn wid enabled =
 -- outright.
 deleteWebhook :: DbConn -> WebhookId -> IO ()
 deleteWebhook dbConn wid =
-  execute (unwrapDbConn dbConn) "DELETE FROM webhooks WHERE id = ?" (Only wid)
+  sqlExecute dbConn "DELETE FROM webhooks WHERE id = ?" (Only wid)

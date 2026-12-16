@@ -495,7 +495,7 @@ checkConservation settings accounts categories assignments txs
     budgetsWithDeltas = rolloverMonthsWithDeltas policyFor accounts categoryIdList allMonths assignments txs
     budgets = map fst budgetsWithDeltas
     monthDeltaTotals = [mconcat (Map.elems d) | (_, d) <- budgetsWithDeltas]
-    cumulativeDeltas = scanl1 (<>) monthDeltaTotals
+    cumulativeDeltas = drop 1 (scanl (<>) zeroCents monthDeltaTotals)
 
     txsThrough m = filter ((<= m) . dayToYearMonth . (.date)) txs
 

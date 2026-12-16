@@ -10,6 +10,7 @@ import qualified Data.Text as Text
 import Data.Text.Encoding (encodeUtf8)
 import Data.Time (getCurrentTime)
 import Database.SQLite.Simple (Connection, Only (Only), execute, execute_, open, query_)
+import Db.Handle (wrapDbConn)
 import Db.Migrations (InvalidMigrationEncoding, LegacyPreSquashDatabase, applyMigration, hasPendingUpgrade, runMigrations)
 import Db.Setup (withTestDb)
 import Paths_bucktracker (getDataDir)
@@ -37,7 +38,7 @@ spec = do
         length rows `shouldBe` expected
 
       it "is idempotent: running it a second time changes nothing and doesn't fail" $ \conn -> do
-        runMigrations conn -- withTestDb already ran it once; this is the second time
+        runMigrations (wrapDbConn conn) -- withTestDb already ran it once; this is the second time
         expected <- expectedMigrationCount
         rows <- query_ conn "SELECT filename FROM schema_migrations" :: IO [Only String]
         length rows `shouldBe` expected
@@ -46,21 +47,21 @@ spec = do
     it "applies a file containing multi-byte UTF-8 content (e.g. an accented character) without failing" $ do
       conn <- openWithMigrationsTable
       (dir, fileName) <- tempMigrationFile (encodeUtf8 (Text.pack "-- caf\233, \167\n"))
-      applyMigration conn dir fileName `shouldReturn` ()
+      applyMigration (wrapDbConn conn) dir fileName `shouldReturn` ()
 
     it "rejects a file that isn't valid UTF-8 with InvalidMigrationEncoding, instead of silently mis-decoding it" $ do
       conn <- openWithMigrationsTable
       (dir, fileName) <- tempMigrationFile (BS.pack [0xFF, 0xFE, 0x00])
-      result <- try (applyMigration conn dir fileName) :: IO (Either InvalidMigrationEncoding ())
+      result <- try (applyMigration (wrapDbConn conn) dir fileName) :: IO (Either InvalidMigrationEncoding ())
       result `shouldSatisfy` isLeftEncodingError
 
   describe "hasPendingUpgrade (Track B §3.2: the pre-migration auto-backup trigger)" $ do
     it "is False on a brand-new database with no schema_migrations rows at all (the fresh-DB trap)" $ do
       conn <- open ":memory:"
-      hasPendingUpgrade conn `shouldReturn` False
+      hasPendingUpgrade (wrapDbConn conn) `shouldReturn` False
 
     it "is False once every migration file is already applied" $
-      withTestDb (\conn -> hasPendingUpgrade conn `shouldReturn` False)
+      withTestDb (\conn -> hasPendingUpgrade (wrapDbConn conn) `shouldReturn` False)
 
     it "is True once some migration has run but the real migration file isn't recorded as applied yet" $ do
       conn <- openWithMigrationsTable
@@ -71,7 +72,7 @@ spec = do
       -- mistaken for the fresh-DB case above) while still leaving the
       -- one real migration file unrecorded, i.e. genuinely pending.
       execute conn "INSERT INTO schema_migrations (filename, applied_at) VALUES (?, ?)" ("0000_placeholder.sql" :: Text.Text, now)
-      hasPendingUpgrade conn `shouldReturn` True
+      hasPendingUpgrade (wrapDbConn conn) `shouldReturn` True
 
   describe "runMigrations rejects a legacy pre-squash database (Track 8)" $ do
     it "throws LegacyPreSquashDatabase when schema_migrations already names a pre-squash 0002..0012 filename" $ do
@@ -79,7 +80,7 @@ spec = do
       execute_ conn "CREATE TABLE schema_migrations (filename TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
       now <- getCurrentTime
       execute conn "INSERT INTO schema_migrations (filename, applied_at) VALUES (?, ?)" ("0005_schema_check_constraints.sql" :: Text.Text, now)
-      result <- try (runMigrations conn) :: IO (Either LegacyPreSquashDatabase ())
+      result <- try (runMigrations (wrapDbConn conn)) :: IO (Either LegacyPreSquashDatabase ())
       result `shouldSatisfy` isLeftLegacy
 
     it "AUDIT T8-01: does not reject a later track's own 0002_*.sql as legacy just because its numeric prefix overlaps" $ do
@@ -91,7 +92,7 @@ spec = do
         conn
         "INSERT INTO schema_migrations (filename, applied_at) VALUES (?, ?)"
         ("0002_api_tokens_and_webhooks.sql" :: Text.Text, now)
-      result <- try (runMigrations conn) :: IO (Either LegacyPreSquashDatabase ())
+      result <- try (runMigrations (wrapDbConn conn)) :: IO (Either LegacyPreSquashDatabase ())
       result `shouldSatisfy` isRight
 
   describe "applyMigration (AUDIT SET4-02: PRAGMA foreign_keys is always restored, even when a rebuild migration fails)" $
@@ -101,7 +102,7 @@ spec = do
       execute_ conn "CREATE TABLE schema_migrations (filename TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
       (dir, fileName) <-
         tempMigrationFile (encodeUtf8 (Text.pack "-- REQUIRES-FOREIGN-KEYS-OFF\nSELECT * FROM this_table_does_not_exist;"))
-      result <- try (applyMigration conn dir fileName) :: IO (Either SomeException ())
+      result <- try (applyMigration (wrapDbConn conn) dir fileName) :: IO (Either SomeException ())
       case result of
         Left _  -> pure ()
         Right _ -> expectationFailure "expected the deliberately-broken migration to throw"

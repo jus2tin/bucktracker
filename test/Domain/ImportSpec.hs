@@ -5,6 +5,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.ByteString.Lazy.Char8 as LBS8
 import Data.List (find, nub)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
@@ -24,6 +25,7 @@ import Domain.Import.Csv
   ( CsvPreset (..)
   , detectCsvPreset
   , parseCsvDate
+  , parseCsvRows
   , parseGenericCsv
   , parseYnabCsv
   )
@@ -44,8 +46,42 @@ ingCsvPath = "test/fixtures/eu-banks/ing_nl_sample.csv"
 ynabCsvPath = "test/fixtures/eu-banks/ynab_register_sample.csv"
 rabobankCamt053Path = "test/fixtures/eu-banks/rabobank_sample.camt053.xml"
 
+-- | What 'parseCsvRows' must agree with: the same tokenizer, written
+-- one character at a time over 'String' (how it was implemented before
+-- AUDIT-43) — too slow for a real upload, but simple enough to be
+-- obviously right about every quote\/CR\/delimiter corner case.
+referenceCsvRows :: Char -> Text -> [[Text]]
+referenceCsvRows delim input = outside "" [] (Text.unpack (fromMaybe input (Text.stripPrefix "\xFEFF" input)))
+  where
+    outside "" [] [] = []
+    outside field row [] = [endRow field row]
+    outside field row (c : cs)
+      | c == '"', null field = inside field row cs
+      | c == delim = outside "" (endField field : row) cs
+      | c == '\r' = outside field row cs
+      | c == '\n' = endRow field row : outside "" [] cs
+      | otherwise = outside (c : field) row cs
+    inside "" [] [] = []
+    inside field row [] = [endRow field row]
+    inside field row ('"' : '"' : cs) = inside ('"' : field) row cs
+    inside field row ('"' : cs) = outside field row cs
+    inside field row (c : cs) = inside (c : field) row cs
+    endField = Text.pack . reverse
+    endRow field row = reverse (endField field : row)
+
+-- | Mostly the characters a CSV tokenizer branches on, so short inputs
+-- already hit doubled quotes, reopened quotes and lone CRs.
+genCsvText :: Gen Text
+genCsvText = Text.pack <$> listOf (frequency [(6, elements ",;\r\n\""), (3, elements "ab "), (1, elements "\xFEFF\233\128512")])
+
 spec :: Spec
 spec = do
+  describe "parseCsvRows (AUDIT-43: tokenizes Text slices, not characters)" $
+    it "agrees with a character-by-character reference on any input, for either delimiter" $
+      withMaxSuccess 2000 $ forAllShrink genCsvText (map Text.pack . shrink . Text.unpack) $ \input ->
+        forAll (elements ",;") $ \delim ->
+          parseCsvRows delim input === referenceCsvRows delim input
+
   describe "parseCamt053 (golden fixture: abn_amro_sample.camt053.xml)" $ do
     it "parses all 7 entries, with the statement's own IBAN and OPBD/CLBD balances" $ do
       bytes <- LBS.readFile camt053Path

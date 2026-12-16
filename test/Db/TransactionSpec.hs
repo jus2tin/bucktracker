@@ -698,7 +698,7 @@ walConcurrencySpec =
               backupLoop :: Int -> IO ()
               backupLoop n = replicateM_ n $
                 withConnection pool $ \conn ->
-                  void (createTimestampedBackup conn offlineStepPages offlineYieldMicros (dir </> "test.db") "concurrency-test" 5)
+                  void (createTimestampedBackup (wrapDbConn conn) offlineStepPages offlineYieldMicros (dir </> "test.db") "concurrency-test" 5)
 
           let commitOneRow :: Int -> CommitRowInput
               commitOneRow n =
@@ -749,7 +749,7 @@ walConcurrencySpec =
             (concurrently_ (void (editLoop seedTx 10)) (reconcileLoop 10))
             (concurrently_ (concurrently_ (commitLoop 10) (classifyLoop 10)) (backupLoop 5))
 
-          integrityResult <- withConnection pool checkIntegrity
+          integrityResult <- withConnection pool (checkIntegrity . wrapDbConn)
           integrityResult `shouldBe` Right ()
 
           finalRows <- withConnection pool (\conn -> listTransactionsForAccount (wrapDbConn conn) importAcc.id)
@@ -812,7 +812,7 @@ coverOverspentConcurrencySpec =
 
           concurrently_ (coverLoop 10) (otherAssignLoop 10)
 
-          integrityResult <- withConnection pool checkIntegrity
+          integrityResult <- withConnection pool (checkIntegrity . wrapDbConn)
           integrityResult `shouldBe` Right ()
 
           finalAvailable <- withConnection pool $ \conn -> do

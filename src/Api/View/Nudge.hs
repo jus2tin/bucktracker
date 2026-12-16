@@ -11,10 +11,10 @@ module Api.View.Nudge
     -- * Contextual Overspending Nudge (Track UX Step UX-4)
   , overspendingNudgeBanner
   , coverDrawer
+  , coverSources
   ) where
 
 import Control.Monad (unless)
-import Data.List (find)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Lucid
@@ -25,6 +25,7 @@ import Domain.Money (centsToEuroText)
 import Api.View.Common (categoryIdText)
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
 import Domain.Category (Category, isArchivedCategory)
+import Domain.Id (findWithDefaultId, fromListId)
 import Domain.Types (Cents, CategoryId, YearMonth, negateCents, yearMonthToText, zeroCents)
 
 -- * Payday Allocation CTA (Track UX Step UX-3)
@@ -71,10 +72,11 @@ paydayCtaBanner rta ym =
 overspendingNudgeBanner :: CsrfToken -> YearMonth -> Text -> [Category] -> MonthlyBudget -> [(Category, Cents)] -> Html ()
 overspendingNudgeBanner csrf ym returnTo categories mb = mapM_ oneBanner
   where
+    sources = coverSources categories mb.categoryMonths
     oneBanner (cat, avail) =
       div_ [class_ "banner warning", role_ "status"] $ do
         p_ (toHtml (cat.name <> " is overspent by " <> centsToEuroText (negateCents avail)))
-        coverDrawer False csrf ym returnTo categories mb.readyToAssign mb.categoryMonths cat.id (negateCents avail)
+        coverDrawer False csrf ym returnTo mb.readyToAssign sources cat.id (negateCents avail)
 
 -- | "Cover from another category" (Track UX Step UX-4): a native
 -- @popover="auto"@ (MOD-4b §3.2, replacing the old collapsed
@@ -83,7 +85,7 @@ overspendingNudgeBanner csrf ym returnTo categories mb = mapM_ oneBanner
 -- column it's anchored to just by opening. Opens onto a small form
 -- posting straight to @POST \/budget\/move@ — pre-filled with @amt@
 -- (the exact shortfall) and @targetCid@, offering every source
--- 'moveFromOptions' lists. @returnTo@, when non-empty, becomes the
+-- 'moveFromOptions' lists out of the page's shared 'coverSources'. @returnTo@, when non-empty, becomes the
 -- hidden @moveReturnTo@ field ('Api.Budget.moveMoneyHandler''s
 -- allowlisted redirect target); left empty for the \/budget page's
 -- own inline trigger, which just wants @#budget-content@ re-rendered
@@ -110,15 +112,15 @@ overspendingNudgeBanner csrf ym returnTo categories mb = mapM_ oneBanner
 -- @moveReturnTo@ is that allowlisted target) or lands on a full
 -- \/budget page — never an HTMX swap into a target\/page that was
 -- never there.
-coverDrawer :: Bool -> CsrfToken -> YearMonth -> Text -> [Category] -> Cents -> [CategoryMonth] -> CategoryId -> Cents -> Html ()
-coverDrawer useHx csrf ym returnTo categories rta categoryMonths targetCid amt = do
+coverDrawer :: Bool -> CsrfToken -> YearMonth -> Text -> Cents -> [(Category, Cents)] -> CategoryId -> Cents -> Html ()
+coverDrawer useHx csrf ym returnTo rta sources targetCid amt = do
   button_ [type_ "button", class_ "secondary outline btn-sm", popovertarget_ popoverId] "Cover from another category"
   div_ [id_ popoverId, popover_ "auto", class_ "cover-popover"] $
     csrfForm_ csrf formAttrs $ do
       input_ [type_ "hidden", name_ "moveToCategoryId", value_ (categoryIdText targetCid)]
       input_ [type_ "hidden", name_ "moveMonth", value_ (yearMonthToText ym)]
       unless (Text.null returnTo) (input_ [type_ "hidden", name_ "moveReturnTo", value_ returnTo])
-      select_ [name_ "moveFrom"] (moveFromOptions rta categories categoryMonths targetCid)
+      select_ [name_ "moveFrom"] (moveFromOptions rta sources targetCid)
       input_ [type_ "text", name_ "moveAmount", value_ (centsToEuroText amt)]
       button_ [type_ "submit", class_ "btn-sm"] "Move"
   where
@@ -127,26 +129,32 @@ coverDrawer useHx csrf ym returnTo categories rta categoryMonths targetCid amt =
       | useHx = [method_ "post", action_ "/budget/move", hxPost_ "/budget/move", hxTarget_ "#budget-content", hxSwap_ "morph:outerHTML"]
       | otherwise = [method_ "post", action_ "/budget/move"]
 
--- | Every "move money from" choice 'coverDrawer' offers: Ready to
--- Assign itself, plus every active category (other than the target)
--- that currently has a positive 'available' balance to give up —
--- never the target category itself (see 'Domain.Budget.planMoveMoney',
--- which rejects that as 'Domain.Error.MoveRequiresDistinctCategories').
-moveFromOptions :: Cents -> [Category] -> [CategoryMonth] -> CategoryId -> Html ()
-moveFromOptions rta categories categoryMonths targetCid = do
-  option_ [value_ "rta"] (toHtml ("Ready to Assign (" <> centsToEuroText rta <> ")"))
-  mapM_ categoryOption eligible
+-- | Every active category that currently has a positive 'available'
+-- balance to give up, with that balance. The same for every drawer on
+-- a page, so a page builds it once and hands it to each 'coverDrawer'
+-- (AUDIT-43) instead of every overspent row working it out again.
+coverSources :: [Category] -> [CategoryMonth] -> [(Category, Cents)]
+coverSources categories categoryMonths =
+  [ (cat, avail)
+  | cat <- categories
+  , not (isArchivedCategory cat)
+  , let avail = findWithDefaultId zeroCents cat.id availableById
+  , avail > zeroCents
+  ]
   where
-    eligible =
-      [ cat
-      | cat <- categories
-      , cat.id /= targetCid
-      , not (isArchivedCategory cat)
-      , availableFor cat.id > zeroCents
-      ]
-    availableFor cid = maybe zeroCents available (find ((== cid) . (.categoryId)) categoryMonths)
-    categoryOption :: Category -> Html ()
-    categoryOption cat =
+    availableById = fromListId [(cm.categoryId, available cm) | cm <- categoryMonths]
+
+-- | Every "move money from" choice 'coverDrawer' offers: Ready to
+-- Assign itself, plus every one of 'coverSources' other than the target
+-- category itself (see 'Domain.Budget.planMoveMoney', which rejects
+-- that as 'Domain.Error.MoveRequiresDistinctCategories').
+moveFromOptions :: Cents -> [(Category, Cents)] -> CategoryId -> Html ()
+moveFromOptions rta sources targetCid = do
+  option_ [value_ "rta"] (toHtml ("Ready to Assign (" <> centsToEuroText rta <> ")"))
+  mapM_ sourceOption (filter ((/= targetCid) . (.id) . fst) sources)
+  where
+    sourceOption :: (Category, Cents) -> Html ()
+    sourceOption (cat, avail) =
       option_
         [value_ ("category:" <> categoryIdText cat.id)]
-        (toHtml (cat.name <> " (" <> centsToEuroText (availableFor cat.id) <> " available)"))
+        (toHtml (cat.name <> " (" <> centsToEuroText avail <> " available)"))

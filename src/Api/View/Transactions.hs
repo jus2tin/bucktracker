@@ -20,12 +20,15 @@ module Api.View.Transactions
   , deleteButton
   , categorizationText
   , isLockedTransaction
+  , reconciledTransfers
   ) where
 
 import Control.Monad (unless, when)
 import Data.List.NonEmpty (NonEmpty ((:|)), toList)
 import Data.Map.Strict (Map)
 import Data.Maybe (catMaybes, fromMaybe)
+import Data.Set (Set)
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
@@ -68,6 +71,7 @@ import Domain.Types
   , Cents
   , CategoryId
   , TransactionStatus (Reconciled, Uncleared)
+  , TransferId
   , YearMonth
   , transactionStatusToText
   , yearMonthToText
@@ -110,12 +114,12 @@ filterQuerySuffix filters =
 encodeQueryValue :: Text -> Text
 encodeQueryValue = TextEncoding.decodeUtf8 . urlEncode True . TextEncoding.encodeUtf8
 
--- | @allTxsInMonth@ is the sibling-lookup context 'isLockedTransaction'
--- checks for a reconciled transfer's *other* leg — deliberately never
+-- | @allTxsInMonth@ is where 'reconciledTransfers' looks for a
+-- reconciled transfer's *other* leg — deliberately never
 -- narrowed by any filter itself (unlike @resultPage.items@, the rows
 -- actually rendered): a transfer's two legs share the same date, so
 -- both are always in the same month, but filtering to one account
--- would otherwise drop the very row 'isLockedTransaction' needs to see
+-- would otherwise drop the very row 'reconciledTransfers' needs to see
 -- to catch a part-reconciled transfer (AUDIT-02.4). For a month-scoped
 -- view ('TransactionFilter.monthScope' is @Just@) this is that one
 -- month's transactions; for a global search (@monthScope == Nothing@,
@@ -305,10 +309,11 @@ triageBar unclearedCount overspentCount rta ym
 triagePill :: Text -> Text -> Text -> Html ()
 triagePill modifier href label = a_ [class_ ("triage-pill " <> modifier), href_ href] (toHtml label)
 
--- | Builds @accountNameMap@\/@categoryNameMap@ exactly once per render
--- (MOD-3), not once per row: 'transactionRow''s own name lookups used
--- to rebuild both from the full @accounts@\/@categories@ list on every
--- single call.
+-- | Builds @accountNameMap@\/@categoryNameMap@ and 'reconciledTransfers'
+-- exactly once per render (MOD-3, AUDIT-43), not once per row: a global
+-- search passes the whole ledger as @allTxsInMonth@, and rescanning
+-- that for every row (three times over) made a single page of results
+-- cost millions of steps.
 transactionsTable :: CsrfToken -> [Account] -> [Category] -> [Transaction] -> [Transaction] -> Html ()
 transactionsTable csrf accounts categories allTxsInMonth transactions =
   tableWrapper "Transactions register" $
@@ -322,14 +327,14 @@ transactionsTable csrf accounts categories allTxsInMonth transactions =
           th_ [class_ "amount"] "Amount"
           th_ "Status"
           th_ [class_ "actions-col"] ""
-      tbody_ (mapM_ (transactionRow csrf accMap catMap accounts categories allTxsInMonth) transactions)
+      tbody_ (mapM_ (transactionRow csrf accMap catMap accounts categories (reconciledTransfers allTxsInMonth)) transactions)
   where
     accMap = accountNameMap accounts
     catMap = categoryNameMap categories
 
 transactionRow
-  :: CsrfToken -> Map AccountId Text -> Map CategoryId Text -> [Account] -> [Category] -> [Transaction] -> Transaction -> Html ()
-transactionRow csrf accMap catMap accounts categories allTxsInMonth tx = do
+  :: CsrfToken -> Map AccountId Text -> Map CategoryId Text -> [Account] -> [Category] -> Set TransferId -> Transaction -> Html ()
+transactionRow csrf accMap catMap accounts categories reconciled tx = do
   tr_ [class_ "tx-row"] $ do
     td_ (toHtml (dayText tx.date))
     td_ (toHtml (lookupNameOrDash accMap tx.accountId))
@@ -340,9 +345,9 @@ transactionRow csrf accMap catMap accounts categories allTxsInMonth tx = do
     td_ [class_ "actions-cell"] $
       div_ [class_ "row-actions"] $ do
         clearButton csrf tx
-        editToggle allTxsInMonth tx
-        deleteButton csrf allTxsInMonth tx
-  unless (isLockedTransaction allTxsInMonth tx) $
+        editToggle locked tx
+        deleteButton csrf locked tx
+  unless locked $
     tr_ [class_ "tx-edit-row"] $
       td_ [colspan_ "7"] $
         div_ [class_ "edit-panel"] $
@@ -350,6 +355,8 @@ transactionRow csrf accMap catMap accounts categories allTxsInMonth tx = do
             Inflow amt -> editInflowForm csrf accounts tx amt
             TransferLeg _ counterpartAcc amt -> editTransferForm csrf accounts tx counterpartAcc amt
             Categorized ls -> editSpendingForm csrf accounts categories tx ls
+  where
+    locked = isLockedTransaction reconciled tx
 
 -- | The status column's badge — the lowercase 'transactionStatusToText'
 -- string, wrapped so it can be styled, but never changed as text
@@ -385,19 +392,21 @@ clearButton csrf tx
 -- already enforce that server-side (deleting or replacing one leg
 -- always touches both), so this just keeps the register from offering
 -- a control that can only ever fail.
-isLockedTransaction :: [Transaction] -> Transaction -> Bool
-isLockedTransaction allTxsInMonth tx
-  | tx.status == Reconciled = True
-  | otherwise = case tx.categorization of
-      TransferLeg transferId _ _ -> any (isReconciledSiblingOf transferId tx) allTxsInMonth
-      _ -> False
-  where
-    isReconciledSiblingOf transferId this other =
-      other.id /= this.id
-        && other.status == Reconciled
-        && case other.categorization of
-             TransferLeg otherTransferId _ _ -> otherTransferId == transferId
-             _ -> False
+--
+-- @reconciled@ is 'reconciledTransfers' of the surrounding ledger. It
+-- doesn't say *which* leg is reconciled, and needn't: either one locks
+-- the whole transfer.
+isLockedTransaction :: Set TransferId -> Transaction -> Bool
+isLockedTransaction reconciled tx =
+  tx.status == Reconciled || case tx.categorization of
+    TransferLeg transferId _ _ -> transferId `Set.member` reconciled
+    _ -> False
+
+-- | Every transfer with at least one 'Reconciled' leg — built once, so
+-- 'isLockedTransaction' is a set lookup per row instead of a search
+-- through the ledger for that row's sibling.
+reconciledTransfers :: [Transaction] -> Set TransferId
+reconciledTransfers txs = Set.fromList [tid | tx <- txs, tx.status == Reconciled, TransferLeg tid _ _ <- [tx.categorization]]
 
 -- | A per-row @\<details\>@ (containing only its @\<summary\>@ — the
 -- actual edit form lives in the companion @tr.tx-edit-row@ 'transactionRow'
@@ -409,9 +418,9 @@ isLockedTransaction allTxsInMonth tx
 -- Step 4. Nothing renders here once 'isLockedTransaction': there's
 -- nothing a submit could do but fail server-side anyway (see
 -- 'Db.updateInflow' and friends).
-editToggle :: [Transaction] -> Transaction -> Html ()
-editToggle allTxsInMonth tx
-  | isLockedTransaction allTxsInMonth tx = mempty
+editToggle :: Bool -> Transaction -> Html ()
+editToggle locked tx
+  | locked = mempty
   | otherwise =
       details_ [id_ ("edit-details-" <> transactionIdText tx.id), class_ "edit-toggle"] $
         summary_ [role_ "button", class_ "secondary outline btn-sm"] "Edit"
@@ -420,9 +429,9 @@ editToggle allTxsInMonth tx
 -- 'Db.deleteTransaction' is the real enforcement
 -- ('CannotModifyReconciledTransaction'), this is just not offering a
 -- control that can only ever fail.
-deleteButton :: CsrfToken -> [Transaction] -> Transaction -> Html ()
-deleteButton csrf allTxsInMonth tx
-  | isLockedTransaction allTxsInMonth tx = mempty
+deleteButton :: CsrfToken -> Bool -> Transaction -> Html ()
+deleteButton csrf locked tx
+  | locked = mempty
   | otherwise =
       let routePath = "/transactions/" <> transactionIdText tx.id <> "/delete"
       in csrfForm_ csrf [method_ "post", action_ routePath] $

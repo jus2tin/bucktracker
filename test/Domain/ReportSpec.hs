@@ -49,22 +49,22 @@ spec = do
         let positiveRows = filter ((> zeroCents) . snd) (rows :: [(Int, Cents)])
             totalAmt = mconcat (map snd positiveRows)
         in totalAmt > zeroCents ==>
-             sum (map (basisPointsValue . snd) (allocateBasisPoints totalAmt positiveRows)) === 10000
+             sum (map (basisPointsValue . snd) (allocateBasisPoints positiveRows)) === 10000
 
-    it "every row gets zeroBp when the total is zero" $
-      allocateBasisPoints zeroCents [(1 :: Int, cents 100), (2, cents 200)]
+    it "every row gets zeroBp when the rows add up to zero" $
+      allocateBasisPoints [(1 :: Int, zeroCents), (2, zeroCents)]
         `shouldBe` [(1, zeroBp), (2, zeroBp)]
 
     it "a single row gets the full 10000 bp" $
-      map (basisPointsValue . snd) (allocateBasisPoints (cents 100) [(1 :: Int, cents 100)]) `shouldBe` [10000]
+      map (basisPointsValue . snd) (allocateBasisPoints [(1 :: Int, cents 100)]) `shouldBe` [10000]
 
     it "splits 100 into three equal thirds as 3334/3333/3333 (deterministic tie-break: earlier rows win the leftover bp)" $
-      map (basisPointsValue . snd) (allocateBasisPoints (cents 300) [(1 :: Int, cents 100), (2, cents 100), (3, cents 100)])
+      map (basisPointsValue . snd) (allocateBasisPoints [(1 :: Int, cents 100), (2, cents 100), (3, cents 100)])
         `shouldBe` [3334, 3333, 3333]
 
   describe "buildNetWorthSeries" $ do
     it "R-1: net worth at every month equals the sum of every account's balance through that month" $
-      forAll genMultiMonthWorld $ \w ->
+      forAllShrink genMultiMonthWorld shrink $ \w ->
         let points = buildNetWorthSeries w.mmwAccounts w.mmwMonths w.mmwTransactions
             balanceThrough aid month =
               mconcat [ transactionAmount tx | tx <- w.mmwTransactions, tx.accountId == aid, dayToYearMonth tx.date <= month ]
@@ -74,12 +74,12 @@ spec = do
              ]
 
     it "R-1: on-budget cash + tracking assets + tracking liabilities equals net worth" $
-      forAll genMultiMonthWorld $ \w ->
+      forAllShrink genMultiMonthWorld shrink $ \w ->
         let points = buildNetWorthSeries w.mmwAccounts w.mmwMonths w.mmwTransactions
         in conjoin [ pt.onBudgetCash <> pt.trackingAssets <> pt.trackingLiabilities === pt.netWorth | pt <- points ]
 
     it "R-2: total assets are never negative, total debts never positive, and they sum to net worth" $
-      forAll genMultiMonthWorld $ \w ->
+      forAllShrink genMultiMonthWorld shrink $ \w ->
         let points = buildNetWorthSeries w.mmwAccounts w.mmwMonths w.mmwTransactions
         in conjoin
              [ (pt.totalAssets >= zeroCents)
@@ -89,7 +89,7 @@ spec = do
              ]
 
     it "the first point in the window has no monthly change; a later point has netWorth - prev" $
-      forAll genMultiMonthWorld $ \w ->
+      forAllShrink genMultiMonthWorld shrink $ \w ->
         let points = buildNetWorthSeries w.mmwAccounts w.mmwMonths w.mmwTransactions
         in case points of
              []         -> counterexample "mmwMonths is never empty (genMultiMonthWorld generates >= 2)" False
@@ -176,14 +176,14 @@ spec = do
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "R-4 (integration): category shares sum to exactly 10000 bp whenever total net spending is positive" $
-      forAll genWorld $ \w ->
+      forAllShrink genWorld shrink $ \w ->
         let breakdown = buildSpendingBreakdown w.wAccounts w.wCategories [testGroup] w.wMonth w.wTransactions
             allCats = concatMap (.categories) breakdown
             totalNet = mconcat [cs.netSpent | cs <- allCats, cs.netSpent > zeroCents]
         in totalNet > zeroCents ==> sum (map (basisPointsValue . (.shareBp)) allCats) === 10000
 
     it "R-4 (integration): group shares sum to exactly 10000 bp whenever total net spending is positive" $
-      forAll genWorld $ \w ->
+      forAllShrink genWorld shrink $ \w ->
         let breakdown = buildSpendingBreakdown w.wAccounts w.wCategories [testGroup] w.wMonth w.wTransactions
             totalNet = mconcat [g.netSpent | g <- breakdown, g.netSpent > zeroCents]
         in totalNet > zeroCents ==> sum (map (basisPointsValue . (.shareBp)) breakdown) === 10000
@@ -222,7 +222,7 @@ spec = do
         Left _          -> expectationFailure "mkYearMonth 2026 11 should succeed"
 
     it "R-5: month-over-month change in on-budget cash equals that month's net cash flow" $
-      forAll genMultiMonthWorld $ \w ->
+      forAllShrink genMultiMonthWorld shrink $ \w ->
         let nwPoints = buildNetWorthSeries w.mmwAccounts w.mmwMonths w.mmwTransactions
             cfPoints = buildCashFlowSeries IncludeOpeningBalances w.mmwAccounts w.mmwMonths w.mmwTransactions
             cashSeries = map (.onBudgetCash) nwPoints
@@ -232,7 +232,7 @@ spec = do
 
   describe "R-3: transfer neutrality" $
     it "adding a valid same-status transfer leaves net worth, cash flow, and category spending unchanged" $
-      forAll genWorld $ \w ->
+      forAllShrink genWorld shrink $ \w ->
         let sameStatusPairs =
               [ (a, b) | a <- w.wAccounts, b <- w.wAccounts, a.id /= b.id, isOnBudget a == isOnBudget b ]
         in not (null sameStatusPairs) ==>

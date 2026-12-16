@@ -58,14 +58,15 @@ import Db.Category
   , listCategoryGroupsTx
   )
 import Db.Goal (loadCategoryGoalsTx)
-import Db.Handle (DbConn, unwrapDbConn, wrapDbConn)
+import Db.Handle (DbConn)
 import Db.Recurring (listRecurringRulesTx)
 import Db.Settings (getUserSettingsTx)
 import Db.Transaction (listAllTransactionsTx)
 import Db.Tx (ReadTx, readTxConn, withReadTx, withWriteTxE, writeTxAsReadTx, writeTxConn)
 import Domain.Account (Account)
 import Domain.Budget
-  ( CategoryMonth (..)
+  ( Assignment
+  , CategoryMonth (..)
   , CopyAssignmentMode
   , CoverOverspentPlan (..)
   , MonthlyBudget (..)
@@ -92,7 +93,9 @@ import Infra.Trace (withSpanIO)
 -- rollover-folded 'MonthlyBudget' history through @ym@ (every month
 -- with any assignment\/transaction activity, ascending — see
 -- 'Domain.Budget.rolloverMonths', DECISIONS.md §8 H-5), the raw
--- transactions that fed it, and the user's rollover-policy defaults —
+-- assignments and transactions that fed it (so a caller needing either
+-- doesn't read a whole table a second time, AUDIT-43), and the user's
+-- rollover-policy defaults —
 -- all read off one consistent point-in-time view of the ledger.
 data BudgetHistorySnapshot = BudgetHistorySnapshot
   { settings     :: UserSettings
@@ -100,13 +103,14 @@ data BudgetHistorySnapshot = BudgetHistorySnapshot
   , groups       :: [CategoryGroup]
   , categories   :: [Category]
   , budgets      :: [MonthlyBudget]
+  , assignments  :: [Assignment]
   , transactions :: [Transaction]
   }
   deriving stock (Eq, Show)
 
 loadBudgetHistorySnapshot :: DbConn -> YearMonth -> IO BudgetHistorySnapshot
 loadBudgetHistorySnapshot conn ym =
-  withSpanIO "snapshot:budget-history" (withReadTx (unwrapDbConn conn) (`loadBudgetHistorySnapshotTx` ym))
+  withSpanIO "snapshot:budget-history" (withReadTx conn (`loadBudgetHistorySnapshotTx` ym))
 
 -- | 'loadBudgetHistorySnapshot''s body, without its own 'withReadTx'
 -- (MOD-2): for a caller ('loadBudgetPageSnapshotTx', 'archiveCategoryIfClean',
@@ -135,6 +139,7 @@ loadBudgetHistorySnapshotTx tx ym = do
       , groups = groups
       , categories = categories
       , budgets = budgets
+      , assignments = assignments
       , transactions = txs
       }
 
@@ -154,7 +159,7 @@ data BudgetPageSnapshot = BudgetPageSnapshot
 
 loadBudgetPageSnapshot :: DbConn -> YearMonth -> IO BudgetPageSnapshot
 loadBudgetPageSnapshot conn ym =
-  withSpanIO "snapshot:budget-page" (withReadTx (unwrapDbConn conn) (`loadBudgetPageSnapshotTx` ym))
+  withSpanIO "snapshot:budget-page" (withReadTx conn (`loadBudgetPageSnapshotTx` ym))
 
 loadBudgetPageSnapshotTx :: ReadTx -> YearMonth -> IO BudgetPageSnapshot
 loadBudgetPageSnapshotTx tx ym = do
@@ -182,8 +187,8 @@ loadBudgetPageSnapshotTx tx ym = do
 -- a no-op on an unknown 'Domain.Types.AccountId' too, without a
 -- separate check.
 archiveCategoryIfClean :: DbConn -> YearMonth -> CategoryId -> IO (Either DomainError ())
-archiveCategoryIfClean dbConn ym cid = withWriteTxE (unwrapDbConn dbConn) $ \tx -> do
-  let conn = wrapDbConn (writeTxConn tx)
+archiveCategoryIfClean dbConn ym cid = withWriteTxE dbConn $ \tx -> do
+  let conn = writeTxConn tx
   history <- liftIO (loadBudgetHistorySnapshotTx (writeTxAsReadTx tx) ym)
   let fromNowOn = filter ((>= ym) . (.month)) history.budgets
       balanceIn mb = maybe zeroCents available (find ((== cid) . (.categoryId)) mb.categoryMonths)
@@ -197,8 +202,8 @@ archiveCategoryIfClean dbConn ym cid = withWriteTxE (unwrapDbConn dbConn) $ \tx 
 -- 'Db.Tx.withReadTx' — 'Domain.Report''s builders then fold these four
 -- lists however each chart needs, entirely in pure code.
 loadReportsSnapshot :: DbConn -> IO ([Account], [CategoryGroup], [Category], [Transaction])
-loadReportsSnapshot dbConn = withReadTx (unwrapDbConn dbConn) $ \tx -> do
-  let conn = wrapDbConn (readTxConn tx)
+loadReportsSnapshot dbConn = withReadTx dbConn $ \tx -> do
+  let conn = readTxConn tx
   accounts <- listAccounts conn
   groups <- listCategoryGroups conn
   categories <- listCategories conn
@@ -214,7 +219,7 @@ loadReportsSnapshot dbConn = withReadTx (unwrapDbConn dbConn) $ \tx -> do
 -- the write now share one 'withWriteTxE'. Returns the number of
 -- categories copied into.
 applyCopyPreviousMonth :: DbConn -> YearMonth -> CopyAssignmentMode -> IO (Either DomainError Int)
-applyCopyPreviousMonth dbConn ym mode = withWriteTxE (unwrapDbConn dbConn) $ \tx -> do
+applyCopyPreviousMonth dbConn ym mode = withWriteTxE dbConn $ \tx -> do
   categories <- liftIO (listCategoriesTx (writeTxAsReadTx tx))
   assignments <- liftIO (listAllAssignmentsTx (writeTxAsReadTx tx))
   let toCopy = Map.toList (copyAssignmentsFromPreviousMonth mode ym categories assignments)
@@ -229,7 +234,7 @@ applyCopyPreviousMonth dbConn ym mode = withWriteTxE (unwrapDbConn dbConn) $ \tx
 -- 'Api.Budget.coverOverspentHandler' can still report
 -- 'CoverOverspentPlan.uncovered' in its PRG flash message.
 applyCoverOverspent :: DbConn -> YearMonth -> IO (Either DomainError CoverOverspentPlan)
-applyCoverOverspent dbConn ym = withWriteTxE (unwrapDbConn dbConn) $ \tx -> do
+applyCoverOverspent dbConn ym = withWriteTxE dbConn $ \tx -> do
   history <- liftIO (loadBudgetHistorySnapshotTx (writeTxAsReadTx tx) ym)
   let plan = coverOverspentPlan history.categories (budgetFor ym history.budgets)
   _ <- setAssignmentsBatchIfActiveTx tx ym (Map.toList plan.assignments)
@@ -241,7 +246,7 @@ applyCoverOverspent dbConn ym = withWriteTxE (unwrapDbConn dbConn) $ \tx -> do
 -- read off the same 'Db.Tx.WriteTx' the resulting batch is then written
 -- on. Returns the number of categories funded.
 applyFundUnderfunded :: DbConn -> YearMonth -> IO (Either DomainError Int)
-applyFundUnderfunded dbConn ym = withWriteTxE (unwrapDbConn dbConn) $ \tx -> do
+applyFundUnderfunded dbConn ym = withWriteTxE dbConn $ \tx -> do
   history <- liftIO (loadBudgetHistorySnapshotTx (writeTxAsReadTx tx) ym)
   goals <- liftIO (loadCategoryGoalsTx (writeTxAsReadTx tx))
   rules <- liftIO (listRecurringRulesTx (writeTxAsReadTx tx))

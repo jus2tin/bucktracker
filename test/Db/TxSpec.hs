@@ -4,6 +4,7 @@ import Control.Exception (Exception, SomeException, throwIO, try)
 import Control.Monad.Except (ExceptT (..))
 import Data.Text (Text)
 import Database.SQLite.Simple (Connection, Only (Only), execute, execute_, query_)
+import Db.Handle (wrapDbConn)
 import Db.Setup (withTestDb)
 import Db.Tx (withImmediateTransaction, withImmediateTransactionE, withReadSnapshot)
 import Test.Hspec
@@ -16,13 +17,13 @@ spec = around withTestDb $
   describe "Db.Tx" $ do
     describe "withImmediateTransaction" $ do
       it "commits every write once the action completes normally" $ \conn -> do
-        withImmediateTransaction conn (insertAccount conn "Checking")
+        withImmediateTransaction (wrapDbConn conn) (insertAccount conn "Checking")
         names <- accountNames conn
         names `shouldBe` ["Checking"]
 
       it "rolls back every write so far if the action throws, and re-throws" $ \conn -> do
         result <-
-          try (withImmediateTransaction conn (insertAccount conn "Checking" >> throwIO (Boom "nope")))
+          try (withImmediateTransaction (wrapDbConn conn) (insertAccount conn "Checking" >> throwIO (Boom "nope")))
             :: IO (Either Boom ())
         case result of
           Left (Boom _) -> pure ()
@@ -32,16 +33,16 @@ spec = around withTestDb $
 
       it "leaves the connection usable for a later transaction after a rollback" $ \conn -> do
         _ <-
-          try (withImmediateTransaction conn (insertAccount conn "Checking" >> throwIO (Boom "nope")))
+          try (withImmediateTransaction (wrapDbConn conn) (insertAccount conn "Checking" >> throwIO (Boom "nope")))
             :: IO (Either Boom ())
-        withImmediateTransaction conn (insertAccount conn "Savings")
+        withImmediateTransaction (wrapDbConn conn) (insertAccount conn "Savings")
         names <- accountNames conn
         names `shouldBe` ["Savings"]
 
       it "rolls back if COMMIT itself fails (AUDIT-21: a deferred foreign-key violation), leaving the connection usable afterward" $ \conn -> do
         result <-
           try
-            ( withImmediateTransaction conn $ do
+            ( withImmediateTransaction (wrapDbConn conn) $ do
                 execute_ conn "PRAGMA defer_foreign_keys = ON"
                 insertAccount conn "Checking"
                 insertGhostTransaction conn
@@ -53,20 +54,20 @@ spec = around withTestDb $
         names <- accountNames conn
         names `shouldBe` []
         -- the connection is left clean, not stuck mid-transaction:
-        withImmediateTransaction conn (insertAccount conn "Savings")
+        withImmediateTransaction (wrapDbConn conn) (insertAccount conn "Savings")
         names2 <- accountNames conn
         names2 `shouldBe` ["Savings"]
 
     describe "withImmediateTransactionE" $ do
       it "commits every write when the action returns Right" $ \conn -> do
-        result <- withImmediateTransactionE conn (ExceptT (Right <$> insertAccount conn "Checking")) :: IO (Either Text ())
+        result <- withImmediateTransactionE (wrapDbConn conn) (ExceptT (Right <$> insertAccount conn "Checking")) :: IO (Either Text ())
         result `shouldBe` Right ()
         names <- accountNames conn
         names `shouldBe` ["Checking"]
 
       it "rolls back every write so far when the action returns Left, without throwing" $ \conn -> do
         result <-
-          withImmediateTransactionE conn (ExceptT (insertAccount conn "Checking" >> pure (Left "nope")))
+          withImmediateTransactionE (wrapDbConn conn) (ExceptT (insertAccount conn "Checking" >> pure (Left "nope")))
             :: IO (Either Text ())
         result `shouldBe` Left "nope"
         names <- accountNames conn
@@ -74,16 +75,16 @@ spec = around withTestDb $
 
       it "leaves the connection usable for a later transaction after a Left rollback" $ \conn -> do
         _ <-
-          withImmediateTransactionE conn (ExceptT (insertAccount conn "Checking" >> pure (Left "nope")))
+          withImmediateTransactionE (wrapDbConn conn) (ExceptT (insertAccount conn "Checking" >> pure (Left "nope")))
             :: IO (Either Text ())
-        withImmediateTransaction conn (insertAccount conn "Savings")
+        withImmediateTransaction (wrapDbConn conn) (insertAccount conn "Savings")
         names <- accountNames conn
         names `shouldBe` ["Savings"]
 
     describe "withReadSnapshot" $
       it "returns whatever the read action produces, without writing anything itself" $ \conn -> do
         insertAccount conn "Checking"
-        names <- withReadSnapshot conn (accountNames conn)
+        names <- withReadSnapshot (wrapDbConn conn) (accountNames conn)
         names `shouldBe` ["Checking"]
 
 insertAccount :: Connection -> Text -> IO ()

@@ -154,7 +154,6 @@ parseYearMonth t = case Text.splitOn "-" t of
 -- numbers of months should.
 newtype Months = Months Int
   deriving stock (Eq, Ord, Show)
-  deriving (Num) via Int
   deriving (Semigroup, Monoid, Group, Abelian) via (Sum Int)
 
 -- | Shifts @ym@'s packed representation by @n@ months, widened into

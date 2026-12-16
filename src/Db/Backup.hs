@@ -15,7 +15,6 @@
 module Db.Backup
   ( BackupError (..)
   , backupTo
-  , backupToConn
   , onlineStepPages
   , onlineYieldMicros
   , offlineStepPages
@@ -40,9 +39,10 @@ import Data.Ord (Down (Down))
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (defaultTimeLocale, formatTime, getCurrentTime)
-import Database.SQLite.Simple (Connection, Only (Only), close, connectionHandle, open, query_)
+import Database.SQLite.Simple (Only (Only), close, connectionHandle, open)
 import qualified Database.SQLite3 as Raw
-import Db.Handle (DbConn, DbPool, unwrapDbConn, withDbConn)
+import Db.Handle (DbConn, DbPool, unwrapDbConn, withDbConn, wrapDbConn)
+import Db.Sql (sqlQuery_)
 import System.Directory
   ( canonicalizePath
   , createDirectoryIfMissing
@@ -93,7 +93,7 @@ data BackupError
 -- either absent/unchanged or a fully-verified backup, never a
 -- half-written one. Refuses outright to "back up" a database onto
 -- itself.
-backupTo :: Connection -> Int -> Int -> FilePath -> FilePath -> IO (Either BackupError ())
+backupTo :: DbConn -> Int -> Int -> FilePath -> FilePath -> IO (Either BackupError ())
 backupTo conn stepPages yieldMicros sourceDbPath destPath = runExceptT $ do
   selfOverwrite <- liftIO (isSelfOverwrite sourceDbPath destPath)
   when selfOverwrite (throwError BackupDestinationMatchesSource)
@@ -109,19 +109,13 @@ backupTo conn stepPages yieldMicros sourceDbPath destPath = runExceptT $ do
       case stepResult of
         Left err -> cleanupAndThrow tmpPath err
         Right () -> do
-          verified <- liftIO (bracket (open tmpPath) close checkIntegrity)
+          verified <- liftIO (bracket (open tmpPath) close (checkIntegrity . wrapDbConn))
           case verified of
             Left reasons -> cleanupAndThrow tmpPath (BackupIntegrityFailed reasons)
             Right () -> liftIO (renameFile tmpPath destPath)
     cleanupAndThrow tmpPath err = do
       liftIO (ignoringExceptions (removeFile tmpPath))
       throwError err
-
--- | 'backupTo', through the opaque 'DbConn' boundary instead of a raw
--- 'Database.SQLite.Simple.Connection' — "Api.Export"'s own
--- @GET \/export\/snapshot.db@ calls this one, never 'backupTo' itself.
-backupToConn :: DbConn -> Int -> Int -> FilePath -> FilePath -> IO (Either BackupError ())
-backupToConn dbConn = backupTo (unwrapDbConn dbConn)
 
 -- | 'backupTo''s @stepPages@\/@yieldMicros@ while the Warp server (and
 -- its concurrent HTMX writers) is up: 'mkSerializedBackupAction''s own
@@ -182,10 +176,10 @@ isSelfOverwrite sourceDbPath destPath
 -- 'Raw.Database' (the online backup API needs that, not a sqlite-simple
 -- 'Connection') and steps the backup to completion, @stepPages@ pages
 -- at a time with a @yieldMicros@ pause after each successful step.
-runRawBackup :: Connection -> Int -> Int -> FilePath -> IO (Either BackupError ())
+runRawBackup :: DbConn -> Int -> Int -> FilePath -> IO (Either BackupError ())
 runRawBackup conn stepPages yieldMicros tmpPath =
   bracket (Raw.open (Text.pack tmpPath)) Raw.close $ \dest ->
-    bracket (Raw.backupInit dest "main" (connectionHandle conn) "main") Raw.backupFinish $ \backup ->
+    bracket (Raw.backupInit dest "main" (connectionHandle (unwrapDbConn conn)) "main") Raw.backupFinish $ \backup ->
       stepLoop backup stepPages yieldMicros 0
 
 stepLoop :: Raw.Backup -> Int -> Int -> Int -> IO (Either BackupError ())
@@ -215,9 +209,9 @@ maxRetries = 100
 
 -- | 'Right' iff @PRAGMA integrity_check@ reports exactly @"ok"@;
 -- otherwise every problem line it reported.
-checkIntegrity :: Connection -> IO (Either [Text] ())
+checkIntegrity :: DbConn -> IO (Either [Text] ())
 checkIntegrity conn = do
-  rows <- query_ conn "PRAGMA integrity_check(10)" :: IO [Only Text]
+  rows <- sqlQuery_ conn "PRAGMA integrity_check(10)" :: IO [Only Text]
   case rows of
     [Only "ok"] -> pure (Right ())
     _ -> pure (Left [r | Only r <- rows])
@@ -228,7 +222,7 @@ checkIntegrity conn = do
 -- backups started within the same second never overwrite each other),
 -- pruning every older @\<prefix\>-*.db@ snapshot beyond the newest
 -- @keepCount@ once the new one is verified.
-createTimestampedBackup :: Connection -> Int -> Int -> FilePath -> Text -> Int -> IO (Either BackupError FilePath)
+createTimestampedBackup :: DbConn -> Int -> Int -> FilePath -> Text -> Int -> IO (Either BackupError FilePath)
 createTimestampedBackup conn stepPages yieldMicros sourceDbPath prefix keepCount = do
   now <- getCurrentTime
   let backupsDir = takeDirectory sourceDbPath </> "backups"
@@ -301,7 +295,7 @@ mkSerializedBackupAction pool dbPath = do
     withMVar lock $ \() ->
       withDbConn pool $ \dbConn ->
         either (Left . backupErrorText) Right
-          <$> createTimestampedBackup (unwrapDbConn dbConn) onlineStepPages onlineYieldMicros dbPath "bucktracker" 20
+          <$> createTimestampedBackup dbConn onlineStepPages onlineYieldMicros dbPath "bucktracker" 20
 
 -- | A plain, user-safe rendering of a 'BackupError' — never the raw
 -- exception text a failed 'Raw.backupStep' might carry.

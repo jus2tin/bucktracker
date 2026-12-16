@@ -1,18 +1,12 @@
-{-# LANGUAGE TypeFamilies #-}
-{-# LANGUAGE UndecidableInstances #-}
-
 -- | Track C's bank-statement importer: @GET \/import@ (upload form),
 -- @POST \/import\/preview@ (parse + classify, never writes), and
 -- @POST \/import\/commit@ (the only write — a single
 -- 'Db.Import.commitImportBatch' transaction, AUDIT-10). Typed Servant
 -- routes (MOD-3b), running in 'AppM' and sharing
 -- 'Api.View.Common.pageOrFragmentWithStrip' like every other page —
--- @\/import\/preview@\/@\/import\/commit@'s multipart bodies go through
--- 'VaultMultipart' below instead of @servant-multipart@ (the spec's
--- explicit alternative), which still passes through every request via
--- 'Api.Middleware.securityMiddleware' exactly as before, since that
--- wraps the whole Servant 'Network.Wai.Application' in "Api", not just
--- some of its routes. All Lucid rendering lives in 'Api.View.Import'
+-- @\/import\/preview@\/@\/import\/commit@ read their form body, already
+-- parsed by 'Api.Middleware.securityMiddleware', out of the request's
+-- 'Vault' ('requireMultipart'). All Lucid rendering lives in 'Api.View.Import'
 -- (AUDIT-28); commit-row parsing\/validation lives in 'Api.Import.Form'.
 --
 -- Stateless like every other page here: nothing about a preview is
@@ -35,45 +29,31 @@
 module Api.Import
   ( ImportApi
   , importServer
-  , VaultMultipart
-  , MultipartVaultKey (..)
+  , requireMultipart
   ) where
 
 import Control.Monad (when)
 import Control.Monad.Except (ExceptT, runExceptT)
 import Control.Monad.IO.Class (liftIO)
+import Control.Monad.Reader (asks)
 import Control.Monad.Trans (lift)
-import Control.Exception.Safe (tryAny)
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.ByteString.Lazy.Char8 as LBS8
 import Data.List (nub)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import qualified Data.Vault.Lazy as Vault
-import GHC.TypeLits (KnownNat, Nat, natVal)
 import Lucid (Html, renderBS)
 import Network.HTTP.Types (hContentType)
-import Network.Wai (Request, vault)
-import Network.Wai.Parse
-  ( File
-  , FileInfo (fileContent)
-  , Param
-  , ParseRequestBodyOptions
-  , defaultParseRequestBodyOptions
-  , lbsBackEnd
-  , parseRequestBodyEx
-  , setMaxRequestFileSize
-  , setMaxRequestNumFiles
-  )
+import Network.Wai.Parse (File, FileInfo (fileContent), Param)
 import Servant hiding (Param)
 import Servant.HTML.Lucid (HTML)
-import Servant.Server.Internal (DelayedIO, addBodyCheck, delayedFailFatal, withRequest)
 
 import Api.Assets (AssetManifest)
 import Api.Error (domainErrorText)
 import Api.Form (hoistMaybe, parsePositiveAccountId)
 import Api.Import.Form (invalidRowsMessage, lookupAccount, lookupParam, parseIntParam, resolveCommitBatch)
-import Api.Monad (AppM, askAssetManifest, askCsrfToken, askWebhookDispatcher, localToday, withConn)
+import Api.Monad (AppEnv (appMultipartVaultKey), AppM, askAssetManifest, askCsrfToken, askWebhookDispatcher, localToday, withConn)
+import Api.Multipart (MultipartCaps (..), ParsedMultipart, lookupMultipart)
 import Api.Nudge (overspendingBannerFor)
 import Api.View.Nudge (paydayCtaIfPositive)
 import Api.View.Import (payeeRulesSection, previewTable, uploadForm, wrapPage)
@@ -113,8 +93,8 @@ import Infra.Webhook (WebhookDispatcher (dispatchWebhookEvent))
 
 type ImportApi =
   "import" :> Get '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "import" :> "preview" :> VaultMultipart 1 10 :> Post '[HTML] (Html ())
-    :<|> Header "HX-Request" Text :> "import" :> "commit" :> VaultMultipart 0 10 :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> "import" :> "preview" :> Vault :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> "import" :> "commit" :> Vault :> Post '[HTML] (Html ())
     :<|> "import" :> "rules" :> Capture "id" PayeeRuleId :> "archive" :> Post '[HTML] (Html ())
     :<|> "import" :> "rules" :> Capture "id" PayeeRuleId :> "unarchive" :> Post '[HTML] (Html ())
     :<|> "import" :> "rules" :> Capture "id" PayeeRuleId :> "delete" :> Post '[HTML] (Html ())
@@ -128,79 +108,19 @@ importServer =
     :<|> unarchivePayeeRuleHandler
     :<|> deletePayeeRuleHandler
 
--- * The 'VaultMultipart' combinator
---
--- A small, clean 'HasServer' combinator (MOD-3b) reading
--- 'Api.Monad.appMultipartVaultKey'\'s cached parse back out of the WAI
--- 'Request'\'s 'Vault.Vault' when 'Api.Middleware.checkFinalCsrf'
--- already put one there (AUDIT-24: the non-JS, no-@X-CSRF-Token@ path
--- already had to parse this exact body in full just to find its
--- @_csrf@ field), otherwise parsing it fresh — either way enforcing
--- @maxFiles@\/@maxFileSizeMiB@'s own cap even against an already-cached
--- parse (AUDIT-12\/AUDIT-24: @\/import\/commit@'s own 0-file cap must
--- still reject a file part that only reached it through the CSRF
--- middleware's own, more permissive cached parse). The actual
--- 'Vault.Key' value is a runtime 'AppEnv' field generated once at boot
--- (@app\/Main.hs@), not a type, so it travels through this combinator
--- via Servant's 'Context' instead — 'MultipartVaultKey' is the
--- 'Context' entry "Api" wraps it in.
-data VaultMultipart (maxFiles :: Nat) (maxFileSizeMiB :: Nat)
-
--- | The 'Context' entry carrying 'Api.Monad.appMultipartVaultKey' down
--- to every 'VaultMultipart' route — see its own Haddock.
-newtype MultipartVaultKey = MultipartVaultKey (Vault.Key ([Param], [File LBS.ByteString]))
-
-instance
-  ( HasServer api context
-  , HasContextEntry context MultipartVaultKey
-  , KnownNat maxFiles
-  , KnownNat maxFileSizeMiB
-  )
-  => HasServer (VaultMultipart maxFiles maxFileSizeMiB :> api) context
+-- | The upload 'Api.Middleware' parsed for this request, or a plain
+-- @400@ when it was malformed or exceeds @caps@ — the one way a handler
+-- gets at it, shared with "Api.Export".
+requireMultipart :: MultipartCaps -> Vault -> AppM ParsedMultipart
+requireMultipart caps requestVault = do
+  key <- asks (.appMultipartVaultKey)
+  maybe (throwError unreadable) pure (lookupMultipart key caps requestVault)
   where
-  type ServerT (VaultMultipart maxFiles maxFileSizeMiB :> api) m =
-    ([Param], [File LBS.ByteString]) -> ServerT api m
-
-  route Proxy context subserver =
-    route (Proxy :: Proxy api) context (addBodyCheck subserver ctCheck bodyCheck)
-    where
-      MultipartVaultKey vaultKey = getContextEntry context
-      maxFilesInt = fromInteger (natVal (Proxy :: Proxy maxFiles))
-      maxFileBytes = fromInteger (natVal (Proxy :: Proxy maxFileSizeMiB)) * 1024 * 1024
-      opts = setMaxRequestNumFiles maxFilesInt (setMaxRequestFileSize maxFileBytes defaultParseRequestBodyOptions)
-
-      ctCheck :: DelayedIO ()
-      ctCheck = pure ()
-
-      bodyCheck :: () -> DelayedIO ([Param], [File LBS.ByteString])
-      bodyCheck () = withRequest $ \req -> do
-        parsed <- liftIO (extractMultipart vaultKey opts req)
-        case parsed of
-          Just result@(_, files)
-            | length files <= maxFilesInt
-            , all (\(_, f) -> LBS.length (fileContent f) <= maxFileBytes) files ->
-                pure result
-          _ ->
-            delayedFailFatal
-              err400
-                { errBody = "Could not read this upload; it may be malformed or too large."
-                , errHeaders = [(hContentType, "text/plain; charset=utf-8")]
-                }
-
-  hoistServerWithContext Proxy pc nt s =
-    hoistServerWithContext (Proxy :: Proxy api) pc nt . s
-
--- | Reads the CSRF middleware's own cached parse out of the vault when
--- it's there, otherwise parses fresh under @opts@ — wrapped in
--- 'tryAny' so a malformed multipart boundary\/header surfaces as a
--- caught 'Nothing' ('Servant.Server.Internal.delayedFailFatal'\'s own
--- @400@), never an unhandled @500@ (AUDIT-12; mirrors the @try@
--- 'Api.Middleware.checkFinalCsrf' already had around its own parse).
-extractMultipart
-  :: Vault.Key ([Param], [File LBS.ByteString]) -> ParseRequestBodyOptions -> Request -> IO (Maybe ([Param], [File LBS.ByteString]))
-extractMultipart key opts req = case Vault.lookup key (vault req) of
-  Just cached -> pure (Just cached)
-  Nothing -> either (const Nothing) Just <$> tryAny (parseRequestBodyEx opts lbsBackEnd req)
+    unreadable =
+      err400
+        { errBody = "Could not read this upload; it may be malformed or too large."
+        , errHeaders = [(hContentType, "text/plain; charset=utf-8")]
+        }
 
 -- * GET /import
 
@@ -320,8 +240,9 @@ ibanConflict acc stmt = case stmt.format of
 
 -- * POST /import/preview
 
-importPreviewHandler :: Maybe Text -> ([Param], [File LBS.ByteString]) -> AppM (Html ())
-importPreviewHandler hx multipart = do
+importPreviewHandler :: Maybe Text -> Vault -> AppM (Html ())
+importPreviewHandler hx requestVault = do
+  multipart <- requireMultipart MultipartCaps {maxFiles = 1, maxFileBytes = 10 * 1024 * 1024} requestVault
   csrf <- askCsrfToken
   manifest <- askAssetManifest
   either id id <$> runExceptT (previewSteps manifest csrf hx multipart)
@@ -330,7 +251,7 @@ importPreviewHandler hx multipart = do
 -- module header. Never writes anything (the module header's own
 -- "stateless... preview, never writes"), so @stripItems@ fetched once
 -- up front stays accurate for every branch here.
-previewSteps :: AssetManifest -> CsrfToken -> Maybe Text -> ([Param], [File LBS.ByteString]) -> ExceptT (Html ()) AppM (Html ())
+previewSteps :: AssetManifest -> CsrfToken -> Maybe Text -> ParsedMultipart -> ExceptT (Html ()) AppM (Html ())
 previewSteps manifest csrf hx (params, files) = do
   result <- lift (withConn (runPreviewSteps manifest csrf hx params files))
   either throwError pure result
@@ -368,8 +289,9 @@ runPreviewSteps manifest csrf hx params files conn = runExceptT $ do
 
 -- * POST /import/commit
 
-importCommitHandler :: Maybe Text -> ([Param], [File LBS.ByteString]) -> AppM (Html ())
-importCommitHandler hx multipart = do
+importCommitHandler :: Maybe Text -> Vault -> AppM (Html ())
+importCommitHandler hx requestVault = do
+  multipart <- requireMultipart MultipartCaps {maxFiles = 0, maxFileBytes = 0} requestVault
   csrf <- askCsrfToken
   manifest <- askAssetManifest
   dispatcher <- askWebhookDispatcher
@@ -399,7 +321,7 @@ importCommitHandler hx multipart = do
 -- already need, MOD-3b — matching 'Api.Transactions') after
 -- 'commitImportBatch' actually runs, since that's the one path here
 -- that changes account balances.
-commitSteps :: AssetManifest -> CsrfToken -> WebhookDispatcher -> Maybe Text -> ([Param], [File LBS.ByteString]) -> ExceptT (Int, Html ()) AppM (Html ())
+commitSteps :: AssetManifest -> CsrfToken -> WebhookDispatcher -> Maybe Text -> ParsedMultipart -> ExceptT (Int, Html ()) AppM (Html ())
 commitSteps manifest csrf dispatcher hx (params, _files) = do
   result <- lift (withConn (runCommitSteps manifest csrf dispatcher hx params))
   either throwError pure result

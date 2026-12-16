@@ -259,9 +259,8 @@ buildSpendingBreakdown accounts categories groups month' txs = sortOn (Down . (.
     hasActivity (_, gross, refunds, _) = gross /= zeroCents || refunds /= zeroCents
     activeCategoryRows = filter hasActivity categoryRows
 
-    totalCategorySpend = mconcat [net | (_, _, _, net) <- activeCategoryRows, net > zeroCents]
     categoryBp = Map.fromList
-      ( allocateBasisPoints totalCategorySpend
+      ( allocateBasisPoints
           [(cat.id, net) | (cat, _, _, net) <- activeCategoryRows, net > zeroCents]
       )
 
@@ -278,9 +277,8 @@ buildSpendingBreakdown accounts categories groups month' txs = sortOn (Down . (.
 
     groupNetSpent gid = netSpentOf zeroCents (mconcat [gross <> refunds | (cat, gross, refunds, _) <- categoryRows, cat.groupId == gid])
 
-    totalGroupSpend = mconcat [net | g <- groups, let net = groupNetSpent g.id, net > zeroCents]
     groupBp = Map.fromList
-      ( allocateBasisPoints totalGroupSpend
+      ( allocateBasisPoints
           [(g.id, net) | g <- groups, let net = groupNetSpent g.id, net > zeroCents]
       )
 

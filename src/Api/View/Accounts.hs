@@ -11,22 +11,23 @@ import Api.Html (errorBanner, hxPostForm_, successBanner)
 import Api.Middleware (CsrfToken)
 import Domain.Money (centsToEuroText)
 import Api.View.Common (accountIdText, archiveToggleButton, reconcileForm, tableWrapper)
-import Domain.Account (Account, isArchived)
-import Domain.Budget (accountBalance, clearedBalance)
-import Domain.Transaction (Transaction)
-import Domain.Types (AccountType (CreditCard), accountTypeToText, ibanToText)
+import Domain.Account (Account, AccountStripItem (..), isArchived)
+import Domain.Id (fromListId, lookupId)
+import Domain.Types (AccountType (CreditCard), Cents, accountTypeToText, ibanToText, zeroCents)
 
 -- | The page\/fragment body for @\/accounts@ — see
 -- 'Api.Accounts.renderFragment'. @canBackUp@ (DECOUPLE-02) hides
 -- 'backupButton' entirely when 'Api.Monad.appCreateBackup' is
 -- 'Nothing' — this backend has no file-level local backup of its own.
-accountsContent :: CsrfToken -> Maybe Text -> Maybe Text -> Bool -> [Account] -> [Transaction] -> Html ()
-accountsContent csrf err successMsg canBackUp accounts txs = div_ [id_ "accounts-content"] $ do
+-- @stripItems@ are the balances the page's own accounts strip already
+-- shows, so the table below never re-sums the ledger (AUDIT-43).
+accountsContent :: CsrfToken -> Maybe Text -> Maybe Text -> Bool -> [Account] -> [AccountStripItem] -> Html ()
+accountsContent csrf err successMsg canBackUp accounts stripItems = div_ [id_ "accounts-content"] $ do
   errorBanner err
   successBanner successMsg
   newAccountForm csrf
   onboardingBanner accounts
-  accountsTable csrf accounts txs
+  accountsTable csrf accounts stripItems
   if canBackUp then backupButton csrf else mempty
 
 -- | Shown instead of a bare, empty table the very first time Bucktracker
@@ -62,8 +63,8 @@ accountTypeLabel :: AccountType -> Text
 accountTypeLabel CreditCard = "Credit Card"
 accountTypeLabel ty         = accountTypeToText ty
 
-accountsTable :: CsrfToken -> [Account] -> [Transaction] -> Html ()
-accountsTable csrf accounts txs =
+accountsTable :: CsrfToken -> [Account] -> [AccountStripItem] -> Html ()
+accountsTable csrf accounts stripItems =
   tableWrapper "Accounts table" $
     table_ $ do
       thead_ $
@@ -75,17 +76,24 @@ accountsTable csrf accounts txs =
           th_ "IBAN"
           th_ ""
           th_ ""
-      tbody_ (mapM_ (accountRow csrf txs) accounts)
+      tbody_ (mapM_ row accounts)
+  where
+    stripById = fromListId [(item.account.id, item) | item <- stripItems]
+    -- The strip leaves out exactly one kind of account: an archived one
+    -- whose balance is zero.
+    row acc = case lookupId acc.id stripById of
+      Just item -> accountRow csrf item.balance item.clearedBalance acc
+      Nothing -> accountRow csrf zeroCents zeroCents acc
 
-accountRow :: CsrfToken -> [Transaction] -> Account -> Html ()
-accountRow csrf txs acc = tr_ $ do
+accountRow :: CsrfToken -> Cents -> Cents -> Account -> Html ()
+accountRow csrf balance cleared acc = tr_ $ do
   td_ (a_ [href_ ("/transactions?account=" <> accountIdText acc.id)] (toHtml acc.name))
   td_ (toHtml (accountTypeToText acc.accountType))
-  td_ [class_ "amount"] (toHtml (centsToEuroText (accountBalance acc.id txs)))
+  td_ [class_ "amount"] (toHtml (centsToEuroText balance))
   td_ (toHtml (statusText (isArchived acc)))
   td_ (ibanCell csrf acc)
   td_ (archiveToggleButton csrf ("/accounts/" <> accountIdText acc.id) "#accounts-content" (isArchived acc) "Archive this account?")
-  td_ (reconcileCell csrf txs acc)
+  td_ (reconcileCell csrf cleared acc)
   where
     statusText archived = if archived then "Archived" else "Active" :: Text
 
@@ -115,7 +123,7 @@ ibanCell csrf acc =
 -- submission) — 'Api.View.Common.stripChip' reuses the same
 -- 'reconcileForm' targeting @#accounts-strip@ instead, with
 -- @returnTo="accounts-strip"@.
-reconcileCell :: CsrfToken -> [Transaction] -> Account -> Html ()
-reconcileCell csrf txs acc
+reconcileCell :: CsrfToken -> Cents -> Account -> Html ()
+reconcileCell csrf cleared acc
   | isArchived acc = mempty
-  | otherwise = reconcileForm csrf "#accounts-content" "" (clearedBalance acc.id txs) acc
+  | otherwise = reconcileForm csrf "#accounts-content" "" cleared acc

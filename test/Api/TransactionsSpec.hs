@@ -1,6 +1,7 @@
 module Api.TransactionsSpec (spec) where
 
 import Api.Setup (bodyContains, bodyContainsCI, expectJsonEnvelope, getAcceptJson, localToday, postHtmlFormAcceptJson, postHtmlFormHx, withTestApp)
+import Api.View.Transactions (isLockedTransaction, reconciledTransfers)
 import Data.Bifunctor (bimap)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
@@ -8,12 +9,16 @@ import qualified Data.ByteString.Lazy as LBS
 import qualified Data.Text.Encoding.Error as TextEncodingError
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
-import Data.Time (showGregorian)
+import Data.Time (fromGregorian, showGregorian)
 import Network.HTTP.Types (hContentType, methodPost, status200, status303, status422)
 import Network.HTTP.Types.URI (renderSimpleQuery)
 import Network.Wai.Test (SResponse (simpleBody, simpleStatus))
+import Domain.Gen ()
+import Domain.Transaction (Categorization (TransferLeg), TransactionFields (..), unsafeReconstructTransaction)
+import Domain.Types (AccountId (AccountId), TransactionId (TransactionId), TransactionStatus (Reconciled), TransferId (TransferId), cents)
 import Test.Hspec
 import Test.Hspec.Wai
+import Test.QuickCheck (property, (===))
 
 -- | A mutation (create/edit/delete/clear) always re-renders the
 -- default view — today's month, no account filter (see Api.Transactions
@@ -38,7 +43,25 @@ postHtmlFormHxWithCurrentUrl currentUrl path formParams =
     body = LBS.fromStrict (renderSimpleQuery False (map (bimap BS8.pack BS8.pack) formParams))
 
 spec :: Spec
-spec = withTestApp $ do
+spec = lockRuleSpec >> routesSpec
+
+-- | The lock rule itself, without a running app around it.
+lockRuleSpec :: Spec
+lockRuleSpec = describe "isLockedTransaction / reconciledTransfers (AUDIT-43)" $
+  it "locks a transfer leg iff either of its own two legs is Reconciled, whatever the rest of the ledger holds" $
+    property $ \statusA statusB otherStatus ->
+      let leg txId tid status = unsafeReconstructTransaction
+            TransactionFields
+              { id = TransactionId txId, accountId = AccountId txId, date = fromGregorian 2026 1 1, payee = "Transfer"
+              , status, categorization = TransferLeg (TransferId tid) (AccountId (txId + 1)) (cents 100), importHash = Nothing
+              }
+          ledger = [leg 1 1 statusA, leg 2 1 statusB, leg 3 2 otherStatus, leg 4 2 otherStatus]
+          eitherReconciled = Reconciled `elem` [statusA, statusB]
+       in map (isLockedTransaction (reconciledTransfers ledger)) ledger
+            === [eitherReconciled, eitherReconciled, otherStatus == Reconciled, otherStatus == Reconciled]
+
+routesSpec :: Spec
+routesSpec = withTestApp $ do
   describe "GET /transactions" $ do
     it "shows an empty register as long as there are no transactions" $
       get "/transactions" `shouldRespondWith` 200

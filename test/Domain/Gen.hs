@@ -23,17 +23,20 @@ module Domain.Gen
   ) where
 
 import Control.Monad (replicateM, zipWithM)
-import Data.Either (fromRight)
+import Data.Either (fromRight, rights)
 import Data.List.NonEmpty (NonEmpty (..))
+import Data.Maybe (isJust, isNothing, mapMaybe)
 import qualified Data.Text as Text
 import Data.Time (Day, UTCTime (UTCTime), fromGregorian, gregorianMonthLength)
-import Domain.Account (Account, AccountFields (..), AccountKind (..), StripAccumulator (..), mkAccount, unsafeReconstructAccount)
+import Data.Traversable (mapAccumL)
+import Domain.Account (Account, AccountFields (..), AccountKind (..), StripAccumulator (..), isArchived, isOnBudget, mkAccount, unsafeReconstructAccount)
 import Domain.Budget (Assignment (..), CategoryMonth (..))
 import Domain.Calendar (Months (..))
-import Domain.Category (Category, CategoryFields (..), mkCategory, unsafeReconstructCategory)
+import Domain.Category (Category, CategoryFields (..), isArchivedCategory, mkCategory, unsafeReconstructCategory)
+import Domain.Error (DomainError)
 import Domain.Id (IdMap, MonoidalMap, fromListId, fromListMM)
 import Domain.Import.Rules (PayeeMatchMode (..))
-import Domain.Percentage (BasisPoints, mkRawBasisPoints)
+import Domain.Percentage (BasisPoints, basisPointsValue, mkRawBasisPoints)
 import Domain.Report (SignSplit (..))
 import Domain.Settings
   ( AccentPalette
@@ -57,7 +60,8 @@ import Domain.Transaction
   , unsafeReconstructTransaction
   )
 import Domain.Types
-import Test.QuickCheck
+import Domain.Validation (Validation (..))
+import Test.QuickCheck hiding (Failure, Success)
 
 -- * Basic types
 
@@ -66,24 +70,6 @@ import Test.QuickCheck
 -- 'zeroCents' and the +/-1 cent boundary come up regularly rather than
 -- only by chance in a uniform range — exactly the values most likely to
 -- trip up an off-by-one in rounding/rollover arithmetic.
--- | Replaces a 'Transaction''s id, keeping every other field — used to
--- assign unique, ascending ids across a generated 'World'/
--- 'MultiMonthWorld' after the fact (the raw constructor and its fields
--- are hidden, so this goes through 'unsafeReconstructTransaction'
--- rather than record-update syntax).
-renumberTx :: TransactionId -> Transaction -> Transaction
-renumberTx tid tx =
-  unsafeReconstructTransaction
-    TransactionFields
-      { id = tid
-      , accountId = tx.accountId
-      , date = tx.date
-      , payee = tx.payee
-      , status = tx.status
-      , categorization = tx.categorization
-      , importHash = tx.importHash
-      }
-
 genCents :: Gen Cents
 genCents =
   frequency
@@ -95,6 +81,7 @@ genCents =
 
 instance Arbitrary Cents where
   arbitrary = genCents
+  shrink c = cents <$> shrink (centsValue c)
 
 -- | AUDIT-37: the shared orphan 'Arbitrary' instances
 -- 'quickcheck-classes-base'\'s 'semigroupLaws'\/'monoidLaws' need (its
@@ -106,12 +93,19 @@ instance Arbitrary Cents where
 -- 'Data.Int.Int64' wraparound that would falsely falsify a law.
 instance Arbitrary Months where
   arbitrary = Months <$> choose (-120, 120)
+  shrink (Months n) = Months <$> shrink n
 
 -- | Bounded well away from 'Data.Int.Int64' wraparound, via the
 -- exported 'mkRawBasisPoints' escape hatch rather than the
 -- deliberately unexported raw constructor.
 instance Arbitrary BasisPoints where
   arbitrary = mkRawBasisPoints <$> choose (-100000000, 100000000)
+  shrink bp = mkRawBasisPoints <$> shrink (basisPointsValue bp)
+
+instance (Arbitrary e, Arbitrary a) => Arbitrary (Validation e a) where
+  arbitrary = oneof [Failure <$> arbitrary, Success <$> arbitrary]
+  shrink (Failure e) = Failure <$> shrink e
+  shrink (Success a) = Success <$> shrink a
 
 instance Arbitrary StripAccumulator where
   arbitrary = StripAccumulator <$> genCents <*> genCents <*> (getNonNegative <$> arbitrary)
@@ -133,6 +127,7 @@ genPositiveCents = do
 
 instance Arbitrary PositiveCents where
   arbitrary = genPositiveCents
+  shrink p = rights (map mkPositiveCents (shrink (positiveCentsToCents p)))
 
 -- | AUDIT-40: 'quickcheck-classes-base''s 'semigroupLaws'\/'monoidLaws'
 -- need an ambient 'Arbitrary' for whichever concrete 'IdMap'\/
@@ -176,8 +171,14 @@ genYearMonth = do
     Right ym -> pure ym
     Left _   -> genYearMonth -- unreachable: m is already in [1,12]
 
+-- | Shrinks towards @2000-01@, the earliest month 'genYearMonth' itself
+-- produces — never to an earlier one, which would be no simpler.
 instance Arbitrary YearMonth where
   arbitrary = genYearMonth
+  shrink ym =
+    filter (< ym) . rights $
+      [mkYearMonth (2000 + y) ym.month | y <- shrink (ym.year - 2000), y >= 0]
+        ++ [mkYearMonth ym.year (1 + m) | m <- shrink (ym.month - 1), m >= 0]
 
 -- | Samples the whole real length of @ym@'s month (28/29/30/31, via
 -- 'gregorianMonthLength') rather than a fixed, always-safe @1..28@ — so
@@ -233,6 +234,7 @@ instance Arbitrary DefaultLanding where
 
 instance Arbitrary OverspendPolicy where
   arbitrary = elements [minBound .. maxBound]
+  shrink policy = filter (< policy) [minBound .. maxBound]
 
 -- | 'CapCarryAt''s payload is always non-negative (unlike 'genCents'):
 -- a negatively-capped value could never itself come back out of
@@ -249,8 +251,14 @@ instance Arbitrary SurplusPolicy where
       , pure SweepToRta
       , unsafeCapCarryAt . cents <$> choose (0, 100000000)
       ]
+  shrink policy = filter (< policy) (KeepInCategory : SweepToRta : smallerCaps)
     where
-      unsafeCapCarryAt c = fromRight (unsafeCapCarryAt zeroCents) (mkSurplusPolicy "cap_carry_at" (Just c))
+      smallerCaps = case policy of
+        CapCarryAt cap -> map unsafeCapCarryAt (filter (>= zeroCents) (shrink cap))
+        _ -> []
+
+unsafeCapCarryAt :: Cents -> SurplusPolicy
+unsafeCapCarryAt c = fromRight (unsafeCapCarryAt zeroCents) (mkSurplusPolicy "cap_carry_at" (Just c))
 
 -- | Any combination of the two, including every mix of a "Red Arrow
 -- Right" overspend policy with a capped\/swept surplus policy (Step
@@ -258,6 +266,9 @@ instance Arbitrary SurplusPolicy where
 -- exercised, not just the pre-SET-2 default).
 instance Arbitrary CategoryRolloverPolicy where
   arbitrary = CategoryRolloverPolicy <$> arbitrary <*> arbitrary
+  shrink p =
+    [p {overspend = o} | o <- shrink p.overspend]
+      ++ [p {surplus = s} | s <- shrink p.surplus]
 
 instance Arbitrary TransactionLine where
   arbitrary = TransactionLine <$> arbitrary <*> arbitrary
@@ -354,12 +365,86 @@ genOverflowDigits = do
   n <- choose (20, 40)
   Text.pack <$> replicateM n (elements ['0' .. '9'])
 
+-- | An 'Account'\/'Category' list every generated ledger shares: 1-3
+-- active cash accounts, 0-2 active credit cards (each with its own,
+-- active payment category), sometimes one archived cash account, and
+-- 0-2 tracking accounts; 1-4 active spending categories, the payment
+-- categories, and sometimes one archived category.
+--
+-- The archived ones take part in transactions and assignments like any
+-- other: archiving hides an entity, it never rewrites its history, so
+-- every ledger-wide law has to keep holding with them around.
+genEntities :: Gen ([Account], [Category])
+genEntities = do
+  nSpending <- choose (1, 4)
+  nCards <- frequency [(1, pure 0), (2, pure 1), (1, pure 2)]
+  hasArchivedCategory <- arbitrary
+  let groupId = CategoryGroupId 1
+      paymentIds = take nCards [nSpending + 1 ..]
+      nActive = nSpending + nCards
+  active <- traverse (`genCategory` groupId) [1 .. nActive]
+  archived <- traverse (`genArchivedCategory` groupId) [nActive + 1 | hasArchivedCategory]
+  categories <- traverse genOverrides (active ++ archived)
+
+  nCash <- choose (1, 3)
+  nTracking <- choose (0, 2)
+  hasArchivedAccount <- arbitrary
+  cashKinds <- vectorOf nCash genCashKind
+  archivedKinds <- vectorOf (if hasArchivedAccount then 1 else 0) genCashKind
+  let cardKinds = map (CreditCardAccount . CategoryId . fromIntegral) paymentIds
+      onBudgetKinds = cashKinds ++ cardKinds
+      nOnBudget = length onBudgetKinds
+      nArchived = length archivedKinds
+  onBudget <- zipWithM genAccount [1 ..] onBudgetKinds
+  archivedAccounts <- zipWithM genArchivedAccount [nOnBudget + 1 ..] archivedKinds
+  tracking <- traverse (`genAccount` TrackingAccount) (take nTracking [nOnBudget + nArchived + 1 ..])
+  pure (onBudget ++ archivedAccounts ++ tracking, categories)
+  where
+    genCashKind = elements [CheckingAccount, SavingsAccount, CashAccount]
+
+-- | Gives a category its own arbitrary rollover overrides (or none).
+genOverrides :: Category -> Gen Category
+genOverrides cat = withOverrides cat <$> arbitrary <*> arbitrary
+
+withOverrides :: Category -> Maybe OverspendPolicy -> Maybe SurplusPolicy -> Category
+withOverrides cat overspendOverride surplusOverride =
+  unsafeReconstructCategory
+    CategoryFields
+      { id = cat.id
+      , groupId = cat.groupId
+      , name = cat.name
+      , archivedAt = cat.archivedAt
+      , sortOrder = cat.sortOrder
+      , overspendOverride = overspendOverride
+      , surplusOverride = surplusOverride
+      }
+
+-- | A transaction that doesn't have its ids yet. Generating these, and
+-- only handing out ids in 'numberEntries' once the whole ledger is
+-- known, is what makes every id in it unique by construction — two
+-- transfers sharing a 'TransferId' used to collapse into one
+-- four-legged transfer, and a pair built with two equal
+-- 'TransactionId's is one 'mkTransferPair' refuses to build at all.
+data Entry
+  = Single (TransactionId -> Transaction)
+  | Pair (TransferId -> TransactionId -> TransactionId -> Either DomainError (Transaction, Transaction))
+
+-- | Numbers transactions and transfers @1, 2, 3, ...@, in list order.
+numberEntries :: [Entry] -> [Transaction]
+numberEntries = concat . snd . mapAccumL number (1, 1)
+  where
+    number (nextTx, nextTransfer) entry = case entry of
+      Single mk -> ((nextTx + 1, nextTransfer), [mk (TransactionId nextTx)])
+      Pair mk -> case mk (TransferId nextTransfer) (TransactionId nextTx) (TransactionId (nextTx + 1)) of
+        Right (legA, legB) -> ((nextTx + 2, nextTransfer + 1), [legA, legB])
+        Left _ -> ((nextTx, nextTransfer), []) -- unreachable: distinct accounts and ids, positive amount ("Domain.GenSpec" checks that pairs really do come out)
+
 genLine :: [Category] -> Gen TransactionLine
 genLine categories = do
   cat <- elements categories
   TransactionLine cat.id <$> genCents
 
-genCategorizedTx :: YearMonth -> [Account] -> [Category] -> Gen Transaction
+genCategorizedTx :: YearMonth -> [Account] -> [Category] -> Gen Entry
 genCategorizedTx month onBudgetAccs categories = do
   acc <- elements onBudgetAccs
   day <- genDayIn month
@@ -367,40 +452,71 @@ genCategorizedTx month onBudgetAccs categories = do
   firstLine <- genLine categories
   extraCount <- choose (0, 2)
   extraLines <- vectorOf extraCount (genLine categories)
-  pure (mkSpendingTransaction (TransactionId 0) acc.id day "Groceries" status
-          (firstLine :| extraLines) Nothing)
+  pure (Single (\tid -> mkSpendingTransaction tid acc.id day "Groceries" status (firstLine :| extraLines) Nothing))
 
-genInflowTx :: YearMonth -> [Account] -> Gen Transaction
+-- | A purchase on one of @cards@: always a strictly negative line, so
+-- it really does ask for a reservation
+-- ('Domain.Budget.rolloverMonthsWithDeltas') — 'genCategorizedTx' picks
+-- cards too, but its lines are as often a refund.
+genCardPurchase :: YearMonth -> [Account] -> [Category] -> Gen Entry
+genCardPurchase month cards categories = do
+  card <- elements cards
+  day <- genDayIn month
+  status <- arbitrary
+  cat <- elements categories
+  amt <- genPositiveCents
+  let line = TransactionLine cat.id (negateCents (positiveCentsToCents amt))
+  pure (Single (\tid -> mkSpendingTransaction tid card.id day "Webshop" status (line :| []) Nothing))
+
+genInflowTx :: YearMonth -> [Account] -> Gen Entry
 genInflowTx month accounts = do
   acc <- elements accounts
   day <- genDayIn month
   status <- arbitrary
   amt <- genCents
-  pure (mkInflowTransaction (TransactionId 0) acc.id day "Income" status amt Nothing)
+  pure (Single (\tid -> mkInflowTransaction tid acc.id day "Income" status amt Nothing))
 
-genDistinctPair :: [Account] -> Gen (Account, Account)
-genDistinctPair accs = do
-  a <- elements accs
-  b <- elements accs
-  if a.id == b.id then genDistinctPair accs else pure (a, b)
-
--- | Both legs of a transfer, always between two *different* on-budget
--- accounts (see DECISIONS.md §3 for why a mixed on-budget/tracking
--- transfer is deliberately not generated here) and a strictly positive
--- amount (AUDIT-08: 'mkTransferPair' rejects zero/negative amounts).
-genTransferTxs :: YearMonth -> [Account] -> Gen [Transaction]
-genTransferTxs month onBudgetAccs = do
-  (fromAcc, toAcc) <- genDistinctPair onBudgetAccs
-  day <- genDayIn month
-  status <- arbitrary
-  amt <- cents <$> choose (1, 100000000)
-  case mkTransferPair (TransferId 0) (TransactionId 0, fromAcc.id) (TransactionId 0, toAcc.id)
-         day status amt of
-    Right (legA, legB) -> pure [legA, legB]
-    Left _             -> pure [] -- unreachable: fromAcc /= toAcc and amt > 0 are both guaranteed
+-- | A transfer between two *different* accounts out of @candidates@
+-- (see DECISIONS.md §3 for why a mixed on-budget/tracking transfer is
+-- deliberately not generated here), into @targets@ — all of them for
+-- an ordinary transfer, just the cards for a payoff. Nothing when no
+-- distinct pair exists.
+genTransfer :: YearMonth -> [Account] -> [Account] -> [Gen Entry]
+genTransfer month sources targets =
+  [ do
+      (fromAcc, toAcc) <- elements pairs
+      day <- genDayIn month
+      status <- arbitrary
+      amt <- positiveCentsToCents <$> genPositiveCents
+      pure (Pair (\tid outId inId -> mkTransferPair tid (outId, fromAcc) (inId, toAcc) day status amt))
+  | not (null pairs)
+  ]
+  where
+    pairs = [(a.id, b.id) | a <- sources, b <- targets, a.id /= b.id]
 
 genAssignmentFor :: YearMonth -> Category -> Gen Assignment
 genAssignmentFor month cat = Assignment cat.id month <$> genCents
+
+-- | Up to @n@ of whatever @gens@ offers (nothing if it's empty).
+upTo :: Int -> [Gen a] -> Gen [a]
+upTo _ [] = pure []
+upTo n gens = choose (0, n) >>= \k -> vectorOf k (oneof gens)
+
+-- | One month's worth of assignments/transactions, shared by 'genWorld'
+-- and 'genMultiMonthWorld'; @busy@ bounds how many of each kind.
+genMonthActivity :: Int -> [Account] -> [Category] -> YearMonth -> Gen ([Assignment], [Entry])
+genMonthActivity busy accounts categories month = do
+  assignments <- traverse (genAssignmentFor month) categories
+  categorized <- upTo busy [genCategorizedTx month onBudget categories]
+  purchases <- upTo busy [genCardPurchase month cards categories | not (null cards)]
+  inflows <- upTo busy [genInflowTx month accounts]
+  transfers <- upTo busy (genTransfer month onBudget onBudget)
+  payoffs <- upTo busy (genTransfer month cash cards)
+  pure (assignments, concat [categorized, purchases, inflows, transfers, payoffs])
+  where
+    onBudget = filter isOnBudget accounts
+    cards = filter (isJust . (.paymentCategoryId)) onBudget
+    cash = filter (isNothing . (.paymentCategoryId)) onBudget
 
 -- * A complete, internally consistent ledger
 
@@ -420,43 +536,22 @@ data World = World
 genWorld :: Gen World
 genWorld = do
   month <- genYearMonth
-
-  nOnBudget <- choose (1, 3)
-  nTracking <- choose (0, 2)
-  onBudgetTypes <- vectorOf nOnBudget (elements [CheckingAccount, SavingsAccount, CashAccount])
-  onBudgetAccs <- zipWithM genAccount [1 ..] onBudgetTypes
-  trackingAccs <- traverse (`genAccount` TrackingAccount) [nOnBudget + 1 .. nOnBudget + nTracking]
-  let accounts = onBudgetAccs ++ trackingAccs
-
-  nCategories <- choose (1, 4)
-  let groupId = CategoryGroupId 1
-  categories <- traverse (`genCategory` groupId) [1 .. nCategories]
-
-  assignments <- traverse (genAssignmentFor month) categories
-
-  nCategorized <- choose (0, 5)
-  categorizedTxs <- vectorOf nCategorized (genCategorizedTx month onBudgetAccs categories)
-
-  nInflows <- choose (0, 4)
-  inflowTxs <- vectorOf nInflows (genInflowTx month accounts)
-
-  transferTxs <-
-    if length onBudgetAccs >= 2
-      then do
-        nTransfers <- choose (0, 3)
-        concat <$> vectorOf nTransfers (genTransferTxs month onBudgetAccs)
-      else pure []
-
-  let rawTxs = categorizedTxs ++ inflowTxs ++ transferTxs
-      numberedTxs = zipWith (renumberTx . TransactionId) [1 ..] rawTxs
-
+  (accounts, categories) <- genEntities
+  (assignments, entries) <- genMonthActivity 4 accounts categories month
   pure World
     { wAccounts = accounts
     , wCategories = categories
     , wMonth = month
     , wAssignments = assignments
-    , wTransactions = numberedTxs
+    , wTransactions = numberEntries entries
     }
+
+instance Arbitrary World where
+  arbitrary = genWorld
+  shrink w =
+    [ w {wAccounts = p.accounts, wCategories = p.categories, wAssignments = p.assignments, wTransactions = p.transactions}
+    | p <- shrinkParts (Parts w.wAccounts w.wCategories w.wAssignments w.wTransactions)
+    ]
 
 -- * A ledger spanning several consecutive months
 
@@ -485,29 +580,32 @@ genMultiMonthWorld = do
   nMonths <- choose (2, 4)
   gapSteps <- vectorOf (nMonths - 1) (choose (1, 3))
   let months = scanl (flip advanceMonths) startMonth gapSteps
-
-  nOnBudget <- choose (1, 3)
-  nTracking <- choose (0, 2)
-  onBudgetTypes <- vectorOf nOnBudget (elements [CheckingAccount, SavingsAccount, CashAccount])
-  onBudgetAccs <- zipWithM genAccount [1 ..] onBudgetTypes
-  trackingAccs <- traverse (`genAccount` TrackingAccount) [nOnBudget + 1 .. nOnBudget + nTracking]
-  let accounts = onBudgetAccs ++ trackingAccs
-
-  nCategories <- choose (1, 4)
-  let groupId = CategoryGroupId 1
-  categories <- traverse (`genCategory` groupId) [1 .. nCategories]
-
-  perMonth <- traverse (genMonthActivity accounts onBudgetAccs categories) months
-  let rawTxs = concatMap snd perMonth
-      numberedTxs = zipWith (renumberTx . TransactionId) [1 ..] rawTxs
-
+  (accounts, categories) <- genEntities
+  perMonth <- traverse (genMonthActivity 2 accounts categories) months
   pure MultiMonthWorld
     { mmwAccounts = accounts
     , mmwCategories = categories
     , mmwMonths = months
     , mmwAssignments = concatMap fst perMonth
-    , mmwTransactions = numberedTxs
+    , mmwTransactions = numberEntries (concatMap snd perMonth)
     }
+
+-- | Dropping a whole month (and everything dated in it) comes first:
+-- it's the single biggest simplification available.
+instance Arbitrary MultiMonthWorld where
+  arbitrary = genMultiMonthWorld
+  shrink w =
+    [ w
+        { mmwMonths = filter (/= m) w.mmwMonths
+        , mmwAssignments = filter ((/= m) . (.month)) w.mmwAssignments
+        , mmwTransactions = filter ((/= m) . dayToYearMonth . (.date)) w.mmwTransactions
+        }
+    | length w.mmwMonths > 1
+    , m <- w.mmwMonths
+    ]
+      ++ [ w {mmwAccounts = p.accounts, mmwCategories = p.categories, mmwAssignments = p.assignments, mmwTransactions = p.transactions}
+         | p <- shrinkParts (Parts w.mmwAccounts w.mmwCategories w.mmwAssignments w.mmwTransactions)
+         ]
 
 -- | Applies 'Domain.Types.nextYearMonth' @n@ times — total, unlike
 -- indexing @n@ steps into the infinite @iterate nextYearMonth@ list
@@ -515,24 +613,92 @@ genMultiMonthWorld = do
 advanceMonths :: Int -> YearMonth -> YearMonth
 advanceMonths n = foldr (.) id (replicate n nextYearMonth)
 
--- | One month's worth of assignments/transactions for 'genMultiMonthWorld'
--- — the same per-month generation 'genWorld' does, factored out so it
--- can run once per month instead of just once.
-genMonthActivity :: [Account] -> [Account] -> [Category] -> YearMonth -> Gen ([Assignment], [Transaction])
-genMonthActivity accounts onBudgetAccs categories month = do
-  assignments <- traverse (genAssignmentFor month) categories
+-- * Shrinking a ledger
 
-  nCategorized <- choose (0, 3)
-  categorizedTxs <- vectorOf nCategorized (genCategorizedTx month onBudgetAccs categories)
+-- | What 'World' and 'MultiMonthWorld' have in common, so both shrink
+-- the same way.
+data Parts = Parts
+  { accounts     :: [Account]
+  , categories   :: [Category]
+  , assignments  :: [Assignment]
+  , transactions :: [Transaction]
+  }
 
-  nInflows <- choose (0, 3)
-  inflowTxs <- vectorOf nInflows (genInflowTx month accounts)
+-- | Every step leaves the ledger consistent: an account or category
+-- only goes together with everything that mentions it, and a transfer
+-- only goes as a whole. At least one account and one category always
+-- remain active, and a card keeps its payment category, since
+-- properties are entitled to assume both. Biggest steps first.
+shrinkParts :: Parts -> [Parts]
+shrinkParts p =
+  [withoutAccount a | a <- p.accounts, any (isPlainCash a.id) p.accounts]
+    ++ [withoutCategory c | c <- p.categories, c.id `notElem` paymentIds, any (isPlainActive c.id) p.categories]
+    ++ [p {transactions = concat units} | units <- shrinkList (const []) (transferUnits p.transactions)]
+    ++ [p {assignments = as} | as <- shrinkList shrinkAssignment p.assignments]
+    ++ [p {categories = cs} | cs <- shrinkEach shrinkOverrides p.categories]
+    ++ [p {transactions = ts} | ts <- shrinkEach shrinkAmounts p.transactions]
+  where
+    paymentIds = mapMaybe (.paymentCategoryId) p.accounts
+    isPlainCash gone a = a.id /= gone && isOnBudget a && not (isArchived a) && isNothing a.paymentCategoryId
+    isPlainActive gone c = c.id /= gone && not (isArchivedCategory c) && c.id `notElem` paymentIds
 
-  transferTxs <-
-    if length onBudgetAccs >= 2
-      then do
-        nTransfers <- choose (0, 2)
-        concat <$> vectorOf nTransfers (genTransferTxs month onBudgetAccs)
-      else pure []
+    withoutAccount a =
+      p { accounts = filter ((/= a.id) . (.id)) p.accounts
+        , transactions = filter (not . touches a.id) p.transactions
+        }
+    touches aid tx = tx.accountId == aid || case tx.categorization of
+      TransferLeg _ other _ -> other == aid
+      _ -> False
 
-  pure (assignments, categorizedTxs ++ inflowTxs ++ transferTxs)
+    withoutCategory c =
+      p { categories = filter ((/= c.id) . (.id)) p.categories
+        , assignments = filter ((/= c.id) . (.categoryId)) p.assignments
+        , transactions = filter (not . spendsOn c.id) p.transactions
+        }
+    spendsOn cid tx = case tx.categorization of
+      Categorized ls -> any ((== cid) . (.categoryId)) ls
+      _ -> False
+
+    shrinkAssignment a = [Assignment a.categoryId a.month amt | amt <- shrink a.amount]
+
+    shrinkOverrides c =
+      [withOverrides c Nothing c.surplusOverride | isJust c.overspendOverride]
+        ++ [withOverrides c c.overspendOverride Nothing | isJust c.surplusOverride]
+
+    -- Never a transfer leg: its amount is only meaningful together
+    -- with the other leg's.
+    shrinkAmounts tx = case tx.categorization of
+      Categorized (l :| ls) ->
+        [withCategorization tx (Categorized (l :| ls')) | ls' <- shrinkList shrinkLine ls]
+          ++ [withCategorization tx (Categorized (l' :| ls)) | l' <- shrinkLine l]
+      Inflow amt -> [withCategorization tx (Inflow amt') | amt' <- shrink amt]
+      TransferLeg {} -> []
+    shrinkLine l = [TransactionLine l.categoryId amt | amt <- shrink l.amount]
+
+-- | Simplifies exactly one element, never removes any.
+shrinkEach :: (a -> [a]) -> [a] -> [[a]]
+shrinkEach _ [] = []
+shrinkEach f (x : xs) = [x' : xs | x' <- f x] ++ [x : xs' | xs' <- shrinkEach f xs]
+
+-- | The ledger split into what may be removed independently: a transfer's
+-- two (always adjacent, see 'numberEntries') legs count as one unit.
+transferUnits :: [Transaction] -> [[Transaction]]
+transferUnits (a : b : rest)
+  | TransferLeg tidA _ _ <- a.categorization
+  , TransferLeg tidB _ _ <- b.categorization
+  , tidA == tidB = [a, b] : transferUnits rest
+transferUnits (tx : rest) = [tx] : transferUnits rest
+transferUnits [] = []
+
+withCategorization :: Transaction -> Categorization -> Transaction
+withCategorization tx newCategorization =
+  unsafeReconstructTransaction
+    TransactionFields
+      { id = tx.id
+      , accountId = tx.accountId
+      , date = tx.date
+      , payee = tx.payee
+      , status = tx.status
+      , categorization = newCategorization
+      , importHash = tx.importHash
+      }

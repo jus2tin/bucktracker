@@ -9,11 +9,9 @@
 -- exactly, inside one atomic transaction.
 module Db.Archive
   ( exportLedgerArchive
-  , exportLedgerArchiveConn
   , RestoreMode (..)
   , RestoreError (..)
   , restoreLedgerArchive
-  , restoreLedgerArchiveConn
   ) where
 
 import Control.Exception.Safe (try)
@@ -24,7 +22,7 @@ import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map.Strict as Map
 import Data.Time (UTCTime)
-import Database.SQLite.Simple (Connection, Only (Only), execute, query_, (:.) (..))
+import Database.SQLite.Simple (Only (Only), (:.) (..))
 
 import qualified Db.Account as Account
 import qualified Db.Assignment as Assignment
@@ -33,11 +31,12 @@ import qualified Db.Category as Category
 import Db.Field ()
 import qualified Db.Forecast as Forecast
 import qualified Db.Goal as Goal
-import Db.Handle (DbConn, unwrapDbConn, wrapDbConn)
+import Db.Handle (DbConn)
 import qualified Db.Maintenance as Maintenance
 import qualified Db.PayeeRule as PayeeRule
 import qualified Db.Recurring as Recurring
 import qualified Db.Settings as Settings
+import Db.Sql (sqlExecute, sqlQuery_)
 import qualified Db.Transaction as Transaction
 import qualified Db.Transaction.Write as TransactionWrite
 import Db.Tx (WriteTx, readTxConn, withReadTx, withWriteTxE, writeTxConn)
@@ -81,10 +80,10 @@ import Domain.Types (CategoryId, TransferId, centsValue, positiveCentsToCents)
 -- wants the baseline scenario first, but not stable across a restore
 -- unless the baseline scenario already happened to be first in the
 -- archive's own list.
-exportLedgerArchive :: Connection -> UTCTime -> IO ArchiveEnvelope
+exportLedgerArchive :: DbConn -> UTCTime -> IO ArchiveEnvelope
 exportLedgerArchive conn exportedAt = do
   ledger' <- withReadTx conn $ \tx -> do
-    let txConn = wrapDbConn (readTxConn tx)
+    let txConn = readTxConn tx
     accounts' <- Account.listAccounts txConn
     groups' <- Category.listCategoryGroups txConn
     cats' <- Category.listCategories txConn
@@ -109,15 +108,6 @@ exportLedgerArchive conn exportedAt = do
         , forecastScenarios = sortOn (.id) scenarios
         }
   pure (buildArchiveEnvelope exportedAt ledger')
-
--- | 'exportLedgerArchive', through the opaque 'DbConn' boundary
--- (Storage Decoupling Level 1) instead of a raw 'Database.SQLite.Simple.Connection'
--- — "Api.Export" calls this one, never 'exportLedgerArchive' itself,
--- so it never has to import @Database.SQLite.Simple@ or
--- 'Db.Handle.unwrapDbConn' at all.
-exportLedgerArchiveConn :: DbConn -> UTCTime -> IO ArchiveEnvelope
-exportLedgerArchiveConn dbConn = exportLedgerArchive (unwrapDbConn dbConn)
-
 
 -- * Restore
 
@@ -158,7 +148,7 @@ data RestoreError
 -- as a separate check beforehand: two concurrent restores could
 -- otherwise both pass a standalone emptiness check before either had
 -- written a row (AUDIT T71-03).
-restoreLedgerArchive :: Connection -> FilePath -> RestoreMode -> ArchiveEnvelope -> IO (Either RestoreError ())
+restoreLedgerArchive :: DbConn -> FilePath -> RestoreMode -> ArchiveEnvelope -> IO (Either RestoreError ())
 restoreLedgerArchive conn dbPath mode envelope
   | not (verifyPayloadSha256 envelope) = pure (Left RestoreHashMismatch)
   | otherwise = case validateAndVerifyArchive envelope.ledger of
@@ -194,19 +184,13 @@ restoreLedgerArchive conn dbPath mode envelope
         ReplaceWithBackup -> pure ()
       liftIO (insertVerifiedLedger tx envelope.exportedAt ledger')
 
--- | 'restoreLedgerArchive', through the opaque 'DbConn' boundary
--- instead of a raw 'Database.SQLite.Simple.Connection' — "Api.Export"'s
--- own @POST \/export\/restore-json@ calls this one.
-restoreLedgerArchiveConn :: DbConn -> FilePath -> RestoreMode -> ArchiveEnvelope -> IO (Either RestoreError ())
-restoreLedgerArchiveConn dbConn = restoreLedgerArchive (unwrapDbConn dbConn)
-
 -- | 'True' iff every ledger table 'exportLedgerArchive' reads is empty
 -- — a single scalar aggregate query, so there is nothing to parse
 -- besides the one row @COUNT(*)@ (with no grouping) always returns.
-isLedgerEmpty :: Connection -> IO Bool
+isLedgerEmpty :: DbConn -> IO Bool
 isLedgerEmpty conn = do
   rows <-
-    query_
+    sqlQuery_
       conn
       "SELECT (SELECT COUNT(*) FROM accounts) + (SELECT COUNT(*) FROM category_groups) + \
         \(SELECT COUNT(*) FROM categories) + (SELECT COUNT(*) FROM transactions) + \
@@ -255,14 +239,14 @@ insertVerifiedLedger tx asOf ledger' = do
     -- existing upsert-oriented write path to delegate to.
     insertAssignment :: Assignment -> IO ()
     insertAssignment a =
-      execute
+      sqlExecute
         conn
         "INSERT INTO assignments (category_id, year, month, amount) VALUES (?, ?, ?, ?)"
         (a.categoryId, a.month.year, a.month.month, a.amount)
 
     insertCategoryGoal :: (CategoryId, CategoryGoal) -> IO ()
     insertCategoryGoal (cid, goal) =
-      execute
+      sqlExecute
         conn
         "INSERT INTO category_goals (category_id, goal_kind, target_cents, target_year, target_month) VALUES (?, ?, ?, ?, ?)"
         ( (cid, goalKind goal, centsValue (positiveCentsToCents (goalTarget goal)))
@@ -278,7 +262,7 @@ insertVerifiedLedger tx asOf ledger' = do
 
     insertUserSettings :: UserSettings -> IO ()
     insertUserSettings s =
-      execute
+      sqlExecute
         conn
         "INSERT INTO user_settings \
           \(id, theme_mode, accent_palette, ui_density, number_locale, default_landing, \

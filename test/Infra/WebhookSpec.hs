@@ -6,6 +6,7 @@
 -- full — never a real HTTP call.
 module Infra.WebhookSpec (spec) where
 
+import Data.Either (fromRight)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM (atomically)
 import Control.Concurrent.STM.TBQueue (lengthTBQueue)
@@ -44,11 +45,8 @@ import Infra.Webhook
   , withDrainingWorker
   )
 
-unsafeFromRight :: Show e => Either e a -> a
-unsafeFromRight = either (error . show) id
-
 january2026 :: YearMonth
-january2026 = unsafeFromRight (mkYearMonth 2026 1)
+january2026 = fromRight january2026 (mkYearMonth 2026 1)
 
 testWebhook :: Webhook
 testWebhook =

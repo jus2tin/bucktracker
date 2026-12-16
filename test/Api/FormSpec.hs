@@ -24,6 +24,7 @@ import Api.Form
 import Api.Transactions.Form (NewInflowForm (..), NewSpendingForm (..), NewTransferForm (..))
 import Domain.Gen (genYearMonth)
 import Domain.Settings (AccentPalette, DefaultLanding, NumberLocale, ThemeMode, UiDensity)
+import Domain.Transaction.Filter (StatusFilter)
 import Domain.Types
 import Test.Hspec
 import Test.QuickCheck
@@ -80,6 +81,8 @@ spec = do
     it "ForecastEventId" $ property $ forAll genPositiveInt64 $ roundTrips . ForecastEventId
     it "PayeeRuleId" $ property $ forAll genPositiveInt64 $ roundTrips . PayeeRuleId
     it "WebhookId" $ property $ forAll genPositiveInt64 $ roundTrips . WebhookId
+    it "ApiTokenId" $ property $ forAll genPositiveInt64 $ roundTrips . ApiTokenId
+    it "StatusFilter" $ property $ forAll (elements [minBound .. maxBound]) $ \s -> roundTrips (s :: StatusFilter)
     it "YearMonth" $ property $ forAll genYearMonth roundTrips
     it "ThemeMode" $ property $ \m -> roundTrips (m :: ThemeMode)
     it "AccentPalette" $ property $ \p -> roundTrips (p :: AccentPalette)
@@ -111,6 +114,12 @@ spec = do
       property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid id" :: Either Text PayeeRuleId)
     it "WebhookId rejects garbage" $
       property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid id" :: Either Text WebhookId)
+    it "ApiTokenId rejects garbage" $
+      property $ forAll garbageUrlPieces $ \t -> parseUrlPiece t == (Left "invalid id" :: Either Text ApiTokenId)
+    it "StatusFilter rejects anything but its own four spellings" $
+      property $ forAll (oneof [garbageUrlPieces, Text.pack <$> arbitrary, elements ["Cleared", " cleared", "any"]]) $ \t ->
+        t `notElem` ["", "uncleared", "cleared", "reconciled"] ==>
+          parseUrlPiece t == (Left "invalid status filter" :: Either Text StatusFilter)
     it "YearMonth rejects garbage" $
       property $ forAll garbageUrlPieces $ \t -> isLeft (parseUrlPiece t :: Either Text YearMonth)
     it "YearMonth rejects a non-YYYY-MM string" $

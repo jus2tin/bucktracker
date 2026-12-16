@@ -12,7 +12,7 @@ import Domain.Gen (World (..), genAccount, genDayIn, genWorld, genYearMonth)
 import Domain.Percentage (BasisPoints, mkRawBasisPoints, zeroBp)
 import Domain.Projection
 import Domain.Recurring (RecurringRuleDraft (..), RecurringSchedule (ScheduleMonthly), clampDayInMonth, mkRecurringRule)
-import Domain.Settings (OverspendPolicy (..), SurplusPolicy (KeepInCategory, SweepToRta), UserSettings (..), defaultUserSettings, mkSurplusPolicy)
+import Domain.Settings (OverspendPolicy (..), SurplusPolicy (SweepToRta), UserSettings (..), defaultUserSettings)
 import Domain.Transaction (Transaction, TransactionLine (..), mkInflowTransaction, mkSpendingTransaction)
 import Domain.Types
 import Test.Hspec
@@ -334,7 +334,7 @@ invariantSpec = describe "QuickCheck invariants (track-f-projections-spec.md §6
 
 f1Prop :: Property
 f1Prop =
-  forAll genWorld $ \w ->
+  forAllShrink genWorld shrink $ \w ->
     forAll (choose (1, 6)) $ \h ->
       forAll (listOf (genSimpleForecastEvent (ScenarioId 1) w.wAccounts w.wCategories)) $ \events ->
         let today = fromGregorian (fromIntegral w.wMonth.year) w.wMonth.month 1
@@ -342,49 +342,11 @@ f1Prop =
             world = projectScenario (const defaultCategoryRolloverPolicy) today (MonthlyRunway h) w.wAccounts w.wCategories w.wAssignments w.wTransactions [] scenario
         in all (\pm -> pm.netWorth == mconcat (Map.elems pm.accountBalances) && pm.interestEarned == zeroCents) world.months
 
--- | An arbitrary per-category rollover-policy override: 'Nothing' means
--- "fall back to 'UserSettings'", mirroring how a real 'Domain.Category.Category'
--- usually has no override at all.
-genOverspendOverride :: Gen (Maybe OverspendPolicy)
-genOverspendOverride = oneof [pure Nothing, Just <$> elements [minBound .. maxBound]]
-
-genSurplusOverride :: Gen (Maybe SurplusPolicy)
-genSurplusOverride = oneof [pure Nothing, Just <$> genSurplusPolicy]
-
-genSurplusPolicy :: Gen SurplusPolicy
-genSurplusPolicy = do
-  cap <- choose (0, 10000000)
-  oneof
-    [ pure KeepInCategory
-    , pure SweepToRta
-    , case mkSurplusPolicy "cap_carry_at" (Just (cents cap)) of
-        Right p -> pure p
-        Left _  -> pure KeepInCategory -- unreachable: cap is always >= 0
-    ]
-
 genUserSettings :: Gen UserSettings
 genUserSettings = do
-  overspend <- elements [minBound .. maxBound]
-  surplus <- genSurplusPolicy
+  overspend <- arbitrary
+  surplus <- arbitrary
   pure defaultUserSettings { defaultOverspendPolicy = overspend, defaultSurplusPolicy = surplus }
-
--- | Re-applies an arbitrary override pair onto @cat@ via
--- 'unsafeReconstructCategory' — 'Domain.Gen.genCategory' never sets
--- one (every generated category starts override-free), so this is the
--- only way an F-2 case exercises a category whose own policy actually
--- differs from its 'UserSettings' default.
-withOverrides :: (Maybe OverspendPolicy, Maybe SurplusPolicy) -> Category -> Category
-withOverrides (overspendOverride, surplusOverride) cat =
-  unsafeReconstructCategory
-    CategoryFields
-      { id = cat.id
-      , groupId = cat.groupId
-      , name = cat.name
-      , archivedAt = cat.archivedAt
-      , sortOrder = cat.sortOrder
-      , overspendOverride = overspendOverride
-      , surplusOverride = surplusOverride
-      }
 
 -- | F-2 (post-AUDIT-41): resolving 'projectScenario''s @policyFor@ the
 -- exact same way a real caller must (@\\cid -> maybe
@@ -392,21 +354,19 @@ withOverrides (overspendOverride, surplusOverride) cat =
 -- 'Api.Forecast.renderPage'\/'Api.Mcp.toolSimulateForecast') must stay
 -- byte-identical to feeding that very same @policyFor@ straight into
 -- 'Domain.Budget.rolloverMonthsWith' — for arbitrary 'UserSettings' and
--- arbitrary per-category overrides, not just the all-default case the
+-- the world's own arbitrary per-category overrides, not just the all-default case the
 -- pre-fix property only ever exercised.
 f2Prop :: Property
 f2Prop =
-  forAll genWorld $ \w ->
+  forAllShrink genWorld shrink $ \w ->
     forAll (choose (1, 6)) $ \h ->
     forAll genUserSettings $ \settings ->
-    forAll (vectorOf (length w.wCategories) ((,) <$> genOverspendOverride <*> genSurplusOverride)) $ \overridePairs ->
-      let categories' = zipWith withOverrides overridePairs w.wCategories
-          categoriesById = Map.fromList [(c.id, c) | c <- categories']
+      let categoriesById = Map.fromList [(c.id, c) | c <- w.wCategories]
           policyFor cid = maybe defaultCategoryRolloverPolicy (effectivePolicy settings) (Map.lookup cid categoriesById)
           today = fromGregorian (fromIntegral w.wMonth.year) w.wMonth.month 1
           scenario = blankScenario []
-          world = projectScenario policyFor today (MonthlyRunway h) w.wAccounts categories' w.wAssignments w.wTransactions [] scenario
-          categoryIds = map (.id) categories'
+          world = projectScenario policyFor today (MonthlyRunway h) w.wAccounts w.wCategories w.wAssignments w.wTransactions [] scenario
+          categoryIds = map (.id) w.wCategories
           projMonths = map (.month) world.months
           lastProjMonth = fromMaybe (dayToYearMonth today) (listToMaybe (reverse projMonths))
           budgetRange = monthsThrough lastProjMonth w.wAssignments w.wTransactions

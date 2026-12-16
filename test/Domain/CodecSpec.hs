@@ -16,6 +16,7 @@ import Domain.Goal (GoalKind)
 import Domain.Import.Rules (PayeeMatchMode)
 import Domain.Projection (ForecastCadence)
 import Domain.Settings (AccentPalette, DefaultLanding, NumberLocale, OverspendPolicy, ThemeMode, UiDensity)
+import Domain.Transaction.Filter (StatusFilter)
 import Domain.Types (AccountType, RecurringCadence, TransactionStatus)
 import Domain.Webhook (WebhookEventType)
 
@@ -35,3 +36,4 @@ spec = do
   textEnumLaws (Proxy @PayeeMatchMode)
   textEnumLaws (Proxy @TokenScope)
   textEnumLaws (Proxy @WebhookEventType)
+  textEnumLaws (Proxy @StatusFilter)

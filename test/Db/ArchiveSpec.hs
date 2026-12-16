@@ -76,46 +76,46 @@ spec = do
     describe "Db.Archive.exportLedgerArchive / restoreLedgerArchive" $ do
       it "round-trips a seeded ledger into a fresh, empty database (IntoEmpty)" $ \conn -> do
         seedLedger conn
-        envelope <- exportLedgerArchive conn asOf
+        envelope <- exportLedgerArchive (wrapDbConn conn) asOf
         length envelope.ledger.accounts `shouldBe` 1
         length envelope.ledger.transactions `shouldBe` 1
         withTestDb $ \targetConn -> do
-          result <- restoreLedgerArchive targetConn ":memory:" IntoEmpty envelope
+          result <- restoreLedgerArchive (wrapDbConn targetConn) ":memory:" IntoEmpty envelope
           result `shouldBe` Right ()
-          reExported <- exportLedgerArchive targetConn asOf
+          reExported <- exportLedgerArchive (wrapDbConn targetConn) asOf
           reExported.ledger `shouldBe` envelope.ledger
 
       it "rejects IntoEmpty against a target that already has ledger data" $ \conn -> do
         seedLedger conn
-        envelope <- exportLedgerArchive conn asOf
+        envelope <- exportLedgerArchive (wrapDbConn conn) asOf
         withTestDb $ \targetConn -> do
           seedLedger targetConn -- target is non-empty
-          result <- restoreLedgerArchive targetConn ":memory:" IntoEmpty envelope
+          result <- restoreLedgerArchive (wrapDbConn targetConn) ":memory:" IntoEmpty envelope
           result `shouldBe` Left RestoreTargetNotEmpty
 
       it "rejects an archive whose payload hash has been tampered with" $ \conn -> do
         seedLedger conn
-        envelope <- exportLedgerArchive conn asOf
+        envelope <- exportLedgerArchive (wrapDbConn conn) asOf
         let tampered = envelope {payloadSha256 = envelope.payloadSha256 <> "0"}
         withTestDb $ \targetConn -> do
-          result <- restoreLedgerArchive targetConn ":memory:" IntoEmpty tampered
+          result <- restoreLedgerArchive (wrapDbConn targetConn) ":memory:" IntoEmpty tampered
           result `shouldBe` Left RestoreHashMismatch
 
       it "ReplaceWithBackup backs up the old data before replacing it with the imported archive" $ \sourceConn -> do
         seedLedger sourceConn
-        importedEnvelope <- exportLedgerArchive sourceConn asOf
+        importedEnvelope <- exportLedgerArchive (wrapDbConn sourceConn) asOf
         withSystemTempDirectory "bucktracker-archive-restore-test" $ \tmpDir -> do
           let dbPath = tmpDir </> "target.db"
           bracket (open dbPath) close $ \targetConn -> do
             execute_ targetConn "PRAGMA foreign_keys = ON"
-            runMigrations targetConn
+            runMigrations (wrapDbConn targetConn)
             -- Pre-existing data on the *target*, distinct from what's
             -- being imported -- this is what the pre-restore backup
             -- must preserve.
             _ <- insertAccount (wrapDbConn targetConn) "Old Savings" Checking "" >>= expectRight
-            result <- restoreLedgerArchive targetConn dbPath ReplaceWithBackup importedEnvelope
+            result <- restoreLedgerArchive (wrapDbConn targetConn) dbPath ReplaceWithBackup importedEnvelope
             result `shouldBe` Right ()
-            reExported <- exportLedgerArchive targetConn asOf
+            reExported <- exportLedgerArchive (wrapDbConn targetConn) asOf
             reExported.ledger `shouldBe` importedEnvelope.ledger
           let backupsDir = tmpDir </> "backups"
           backupExists <- doesDirectoryExist backupsDir
@@ -128,31 +128,31 @@ spec = do
 
       it "ReplaceWithBackup erases a target containing a CreditCard account without a foreign-key violation (T71-01)" $ \sourceConn -> do
         seedLedger sourceConn
-        importedEnvelope <- exportLedgerArchive sourceConn asOf
+        importedEnvelope <- exportLedgerArchive (wrapDbConn sourceConn) asOf
         withSystemTempDirectory "bucktracker-archive-restore-cc-test" $ \tmpDir -> do
           let dbPath = tmpDir </> "target.db"
           bracket (open dbPath) close $ \targetConn -> do
             execute_ targetConn "PRAGMA foreign_keys = ON"
-            runMigrations targetConn
+            runMigrations (wrapDbConn targetConn)
             card <- insertAccount (wrapDbConn targetConn) "Old Visa" CreditCard "" >>= expectRight
             _tx <- insertInflow (wrapDbConn targetConn) card.id (fromGregorian 2026 1 5) "Old purchase" Cleared (cents 5000) Nothing >>= expectRight
-            result <- restoreLedgerArchive targetConn dbPath ReplaceWithBackup importedEnvelope
+            result <- restoreLedgerArchive (wrapDbConn targetConn) dbPath ReplaceWithBackup importedEnvelope
             result `shouldBe` Right ()
-            reExported <- exportLedgerArchive targetConn asOf
+            reExported <- exportLedgerArchive (wrapDbConn targetConn) asOf
             reExported.ledger `shouldBe` importedEnvelope.ledger
 
       it "preserves an archived forecast scenario's archived status across export and restore (T71-03)" $ \conn -> do
         seedLedger conn
         sid <- Forecast.insertScenario (wrapDbConn conn) "Old Plan" >>= expectRight
         execute conn "UPDATE forecast_scenarios SET archived_at = ? WHERE id = ?" (asOf, sid)
-        envelope <- exportLedgerArchive conn asOf
+        envelope <- exportLedgerArchive (wrapDbConn conn) asOf
         case envelope.ledger.forecastScenarios of
           [scenario] -> scenario.archivedAt `shouldBe` Just asOf
           _ -> expectationFailure "expected exactly one forecast scenario"
         withTestDb $ \targetConn -> do
-          result <- restoreLedgerArchive targetConn ":memory:" IntoEmpty envelope
+          result <- restoreLedgerArchive (wrapDbConn targetConn) ":memory:" IntoEmpty envelope
           result `shouldBe` Right ()
-          reExported <- exportLedgerArchive targetConn asOf
+          reExported <- exportLedgerArchive (wrapDbConn targetConn) asOf
           reExported.ledger `shouldBe` envelope.ledger
 
   -- | AUDIT-41 (ARCH-1): "Domain.ArchiveSpec"'s own ARCH-1 property only
@@ -179,12 +179,12 @@ spec = do
               Right verified ->
                 withTestDb $ \targetConn -> do
                   let envelope = buildArchiveEnvelope asOf (verifiedLedger verified)
-                  result <- restoreLedgerArchive targetConn ":memory:" IntoEmpty envelope
+                  result <- restoreLedgerArchive (wrapDbConn targetConn) ":memory:" IntoEmpty envelope
                   case result of
                     Left err -> pure (counterexample ("restore failed: " ++ show err) False)
                     Right () -> do
-                      reExported <- exportLedgerArchive targetConn asOf
-                      integrity <- checkIntegrity targetConn
+                      reExported <- exportLedgerArchive (wrapDbConn targetConn) asOf
+                      integrity <- checkIntegrity (wrapDbConn targetConn)
                       fkViolations <- query_ targetConn "PRAGMA foreign_key_check" :: IO [(Text, Int, Text, Int)]
                       let expected = verifiedLedger verified
                           actual = reExported.ledger
@@ -214,7 +214,7 @@ spec = do
       it "erases ledger data without a foreign-key violation when a CreditCard account's payment category still has rows" $ \conn -> do
         card <- insertAccount (wrapDbConn conn) "ICS Visa" CreditCard "" >>= expectRight
         _tx <- insertInflow (wrapDbConn conn) card.id (fromGregorian 2026 1 5) sentinelPayee Cleared (cents 10000) Nothing >>= expectRight
-        eraseAllLedgerData conn
+        eraseAllLedgerData (wrapDbConn conn)
         rows <- query_ conn "SELECT COUNT(*) FROM accounts"
         rows `shouldBe` [Only (0 :: Int)]
 
@@ -222,27 +222,27 @@ spec = do
     describe "Db.Maintenance.eraseAllLedgerData PRAGMA isolation (AUDIT-42)" $ do
       it "leaves secure_delete OFF on the connection it hands back to the pool" $ \conn -> do
         seedLedger conn
-        eraseAllLedgerData conn
+        eraseAllLedgerData (wrapDbConn conn)
         rows <- query_ conn "PRAGMA secure_delete"
         rows `shouldBe` [Only (0 :: Int)]
 
       it "restores secure_delete even when the erase itself fails" $ \conn -> do
         execute_ conn "DROP TABLE webhooks"
-        eraseAllLedgerData conn `shouldThrow` anyException
+        eraseAllLedgerData (wrapDbConn conn) `shouldThrow` anyException
         rows <- query_ conn "PRAGMA secure_delete"
         rows `shouldBe` [Only (0 :: Int)]
 
   describe "a concurrent reader blocking the WAL checkpoint (AUDIT-42)" $ do
     it "makes eraseAllLedgerData fail with WalCheckpointBusy instead of claiming a clean wipe" $
       withBlockedCheckpoint $ \_ conn -> do
-        eraseAllLedgerData conn `shouldThrow` (\WalCheckpointBusy -> True)
+        eraseAllLedgerData (wrapDbConn conn) `shouldThrow` (\WalCheckpointBusy -> True)
         rows <- query_ conn "PRAGMA secure_delete"
         rows `shouldBe` [Only (0 :: Int)]
 
     it "never strands a ReplaceWithBackup restore halfway: the archive's rows still land" $
       withBlockedCheckpoint $ \dbPath conn -> do
-        envelope <- exportLedgerArchive conn asOf
-        restoreLedgerArchive conn dbPath ReplaceWithBackup envelope `shouldReturn` Right ()
+        envelope <- exportLedgerArchive (wrapDbConn conn) asOf
+        restoreLedgerArchive (wrapDbConn conn) dbPath ReplaceWithBackup envelope `shouldReturn` Right ()
         rows <- query_ conn "SELECT COUNT(*) FROM transactions"
         rows `shouldBe` [Only (1 :: Int)]
 
@@ -252,7 +252,7 @@ spec = do
         let dbPath = tmpDir </> "forensic.db"
         bracket (open dbPath) close $ \conn -> do
           execute_ conn "PRAGMA foreign_keys = ON"
-          runMigrations conn
+          runMigrations (wrapDbConn conn)
           let dbConn = wrapDbConn conn
           acc <- insertAccount dbConn "Sentinel Checking" Checking sentinelIban >>= expectRight
           _tx <- insertInflow dbConn acc.id (fromGregorian 2026 1 5) sentinelPayee Cleared (cents 10000) Nothing >>= expectRight
@@ -264,7 +264,7 @@ spec = do
         beforeBytes <- BS.readFile dbPath
         BS.isInfixOf (encodeUtf8 sentinelPayee) beforeBytes `shouldBe` True
 
-        bracket (open dbPath) close eraseAllLedgerData
+        bracket (open dbPath) close (eraseAllLedgerData . wrapDbConn)
 
         afterBytes <- BS.readFile dbPath
         BS.isInfixOf (encodeUtf8 sentinelIban) afterBytes `shouldBe` False
@@ -285,7 +285,7 @@ withBlockedCheckpoint action =
     bracket (open dbPath) close $ \conn -> do
       _ <- query_ conn "PRAGMA journal_mode = WAL" :: IO [Only Text]
       execute_ conn "PRAGMA foreign_keys = ON"
-      runMigrations conn
+      runMigrations (wrapDbConn conn)
       seedLedger conn
       bracket (open dbPath) close $ \reader -> do
         execute_ reader "BEGIN DEFERRED"

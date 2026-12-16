@@ -30,7 +30,7 @@ openTestConnection :: IO Connection
 openTestConnection = do
   conn <- open ":memory:"
   execute_ conn "PRAGMA foreign_keys = ON"
-  runMigrations conn
+  runMigrations (wrapDbConn conn)
   pure conn
 
 -- | Unwraps an @Either e a@ without a partial pattern (@Right x <-@) in

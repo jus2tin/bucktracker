@@ -57,16 +57,17 @@ import Network.Wai
   , vault
   )
 import Network.Wai.Parse
-  ( File
-  , Param
-  , ParseRequestBodyOptions
+  ( ParseRequestBodyOptions
   , defaultParseRequestBodyOptions
   , lbsBackEnd
   , parseRequestBodyEx
   , setMaxRequestFileSize
   , setMaxRequestNumFiles
+  , setMaxRequestParmsSize
   )
 import qualified Web.Cookie as Cookie
+
+import Api.Multipart (ParsedMultipart)
 
 -- | 256-bit per-boot secret (64 lowercase hex characters from two v4
 -- UUIDs). Deliberately omits a stock 'Show' instance so the token
@@ -89,15 +90,15 @@ generateCsrfToken = do
 
 -- | What the middleware stack needs to know: which port is "ours" for
 -- the @Host@\/@Origin@ allowlists, the one boot secret every CSRF
--- check compares against, and the 'Vault.Key' 'checkFinalCsrf' caches
--- its own one-shot multipart parse under (AUDIT-24) — generated once
+-- check compares against, and the 'Vault.Key' a request's
+-- one multipart parse is handed to its handler under (AUDIT-24) — generated once
 -- at startup (@app\/Main.hs@) via 'Vault.newKey', threaded through
 -- 'Api.Monad.AppEnv' rather than an @unsafePerformIO@ top-level
 -- constant, so allocating it stays ordinary, pure-looking 'IO'.
 data SecurityConfig = SecurityConfig
   { secPort              :: Int
   , secCsrfToken         :: CsrfToken
-  , secMultipartVaultKey :: Vault.Key ([Param], [File LBS.ByteString])
+  , secMultipartVaultKey :: Vault.Key ParsedMultipart
   }
 
 -- | Composed outer-to-inner exactly per Track B §2.3: response headers
@@ -172,16 +173,27 @@ csrfAndBodyLimitMiddleware cfg app req respond
           csrfResult <- csrfCheck bodyBytes
           case csrfResult of
             Left msg -> respond (forbiddenResponse msg)
-            Right maybeMultipart -> do
+            Right csrfParse -> do
               req' <- replayBody bodyBytes req
-              app (cacheMultipart maybeMultipart req') respond
+              multipart <- maybe (parseForUpload bodyBytes) (pure . Just) csrfParse
+              app (cacheMultipart multipart req') respond
 
-    -- | AUDIT-24: when 'checkFinalCsrf' already had to parse this
-    -- request's multipart body in full (the non-JS, no-@X-CSRF-Token@
-    -- path) just to find its @_csrf@ field, stashes that same parse
-    -- result in the request's 'Vault.Vault' so "Api.Import" can read
-    -- it back in O(1) instead of parsing the (up to 10 MiB) body a
-    -- second time.
+    -- | AUDIT-43: an upload route finds its form in the request's
+    -- 'Vault.Vault' whichever way the CSRF check went. The multipart
+    -- @_csrf@-field path already had to parse the (up to 10 MiB) body
+    -- in full (AUDIT-24), and that parse is reused; otherwise it
+    -- happens here — and only for a request that passed CSRF. 'Nothing'
+    -- (a malformed body, AUDIT-12) becomes the handler's own @400@.
+    --
+    -- Not limited to @multipart\/form-data@: @\/import\/commit@ carries
+    -- no file, so its form posts @application\/x-www-form-urlencoded@,
+    -- which the same parser handles.
+    parseForUpload bodyBytes
+      | isUploadPath (pathInfo req) = do
+          parseReq <- replayBody bodyBytes req
+          either (const Nothing) Just <$> tryAny (parseRequestBodyEx uploadParseOptions lbsBackEnd parseReq)
+      | otherwise = pure Nothing
+
     cacheMultipart Nothing req' = req'
     cacheMultipart (Just parsed) req' = req' {vault = Vault.insert cfg.secMultipartVaultKey parsed (vault req')}
 
@@ -191,6 +203,11 @@ isSafeMethod m = m == methodGet || m == methodHead
 isApiV1Path :: [Text] -> Bool
 isApiV1Path ("api" : "v1" : _) = True
 isApiV1Path _ = False
+
+-- | The routes whose handler reads its form through
+-- 'Api.Multipart.lookupMultipart'.
+isUploadPath :: [Text] -> Bool
+isUploadPath path = path `elem` [["import", "preview"], ["import", "commit"], ["export", "restore-json"]]
 
 -- | Layer C1: verified before a single body byte is read.
 checkPreBodyCsrf :: SecurityConfig -> Request -> Either BS.ByteString ()
@@ -285,7 +302,7 @@ replayBody bodyBytes req = do
 -- @X-CSRF-Token@-header and @application\/x-www-form-urlencoded@
 -- paths (neither ever parses multipart), 'Just' for the multipart
 -- path, win or lose.
-checkFinalCsrf :: SecurityConfig -> Request -> BS.ByteString -> IO (Either BS.ByteString (Maybe ([Param], [File LBS.ByteString])))
+checkFinalCsrf :: SecurityConfig -> Request -> BS.ByteString -> IO (Either BS.ByteString (Maybe ParsedMultipart))
 checkFinalCsrf cfg req bodyBytes = case lookup "X-CSRF-Token" (requestHeaders req) of
   Just v
     | constTimeEq v expected -> pure (Right Nothing)
@@ -311,7 +328,7 @@ checkFinalCsrf cfg req bodyBytes = case lookup "X-CSRF-Token" (requestHeaders re
           -- AUDIT-12: a malformed multipart boundary/header can make
           -- parseRequestBodyEx throw; without this, that turns into an
           -- unhandled 500 instead of the 403 a bad request deserves.
-          parsed <- tryAny (parseRequestBodyEx csrfMultipartParseOptions lbsBackEnd parseReq)
+          parsed <- tryAny (parseRequestBodyEx uploadParseOptions lbsBackEnd parseReq)
           pure $ case parsed of
             Left _ -> Left csrfError
             Right result@(params, _files)
@@ -327,8 +344,9 @@ isMultipartFormData :: Maybe BS.ByteString -> Bool
 isMultipartFormData Nothing = False
 isMultipartFormData (Just ct) = "multipart/form-data" `BS.isPrefixOf` lowerBS (trimSpaces ct)
 
--- | AUDIT-12: this parse only ever needs to find a @_csrf@ text field
--- — never the file itself — but still caps file size\/count
+-- | The one set of limits every upload is parsed under; each handler
+-- then applies its own, tighter caps ('Api.Multipart.lookupMultipart').
+-- Caps file size\/count
 -- explicitly rather than relying on @wai-extra@'s own defaults, which
 -- aren't guaranteed to match (or be tighter than)
 -- 'maxBodyBytesForPath'\'s own limits. One file, at most 10 MiB:
@@ -336,8 +354,17 @@ isMultipartFormData (Just ct) = "multipart/form-data" `BS.isPrefixOf` lowerBS (t
 -- (@\/import\/preview@); @\/import\/commit@ never sends a file at all,
 -- so this is already more permissive than it needs to be for that
 -- route, never less.
-csrfMultipartParseOptions :: ParseRequestBodyOptions
-csrfMultipartParseOptions = setMaxRequestNumFiles 1 (setMaxRequestFileSize (10 * 1024 * 1024) defaultParseRequestBodyOptions)
+--
+-- The parameter limit has to be raised from @wai-extra@'s 64 KiB
+-- default (AUDIT-43): every row of a statement travels to
+-- @\/import\/commit@ as form fields, so a few hundred rows already hit
+-- it, long before that route's own 2 MiB body cap.
+uploadParseOptions :: ParseRequestBodyOptions
+uploadParseOptions =
+  setMaxRequestNumFiles 1
+    . setMaxRequestFileSize (10 * 1024 * 1024)
+    . setMaxRequestParmsSize (2 * 1024 * 1024)
+    $ defaultParseRequestBodyOptions
 
 -- | Layer C2 (safe methods): refreshes @bt_csrf@ on every @GET@\/@HEAD@
 -- outside @\/static\/*@ unless a valid cookie is already present, so a

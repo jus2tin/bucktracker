@@ -3,19 +3,23 @@
 -- 1): @Api.*@ never imports @Database.SQLite.Simple@ at all, only ever
 -- threading a 'DbPool'\/'DbConn' it got from here through to @Db.*@.
 --
--- 'unwrapDbConn' is the one function that turns a 'DbConn' back into a
--- real 'Connection' — @Db.*@-internal only, never imported by @Api.*@
--- (that import boundary is what keeps this decoupling real instead of
--- cosmetic; Level 2's @LedgerStore@ is what finally lets a backend swap
--- in something that isn't SQLite at all). 'wrapDbPool'\/'wrapDbConn' are
--- for the handful of @Db.*@\/@app\/Main.hs@\/test-setup call sites that
--- still construct a raw 'Connection' directly (migrations, backups, the
--- pool's own setup) and need to hand the result across this boundary.
+-- @Db.*@ itself works with a 'DbConn' throughout too (AUDIT-43), down to
+-- the transaction tokens of "Db.Tx": a 'DbConn' carries the SQL trace
+-- threshold, and passing a bare 'Connection' around is exactly how most
+-- statements used to lose it. 'unwrapDbConn' is therefore left to
+-- "Db.Exec" (which runs the statements) and to the two places that need
+-- SQLite's own C-level handle ("Db.Backup", "Db.Migrations") — never
+-- imported by @Api.*@ (that import boundary is what keeps this
+-- decoupling real instead of cosmetic; Level 2's @LedgerStore@ is what
+-- finally lets a backend swap in something that isn't SQLite at all).
+-- 'tracedDbConn' is for "Db.Pool", which opens the raw connections;
+-- 'wrapDbConn' is its threshold-less form.
 module Db.Handle
   ( DbPool
   , DbConn
   , wrapDbPool
   , wrapDbConn
+  , tracedDbConn
   , unwrapDbConn
   , withDbConn
   , dbConnSqlTraceMs
@@ -34,24 +38,27 @@ data DbPool = DbPool (Maybe Int) (Pool Connection)
 
 -- | Opaque: see the module header. Never pattern-matched outside this
 -- module; 'unwrapDbConn' is the sole, @Db.*@-internal escape hatch.
--- 'wrapDbConn''s callers (re-wrapping a 'Connection' that's already
--- inside an open 'Db.Tx.ReadTx'\/'Db.Tx.WriteTx', not a fresh pool
--- borrow) always get 'Nothing' here — harmless, since none of them go
--- on to call anything that reads 'dbConnSqlTraceMs'.
 data DbConn = DbConn (Maybe Int) Connection
 
 wrapDbPool :: Maybe Int -> Pool Connection -> DbPool
 wrapDbPool = DbPool
 
+-- | A connection whose statements are never traced: test fixtures, and
+-- the staging copy a backup opens only to verify it.
 wrapDbConn :: Connection -> DbConn
-wrapDbConn = DbConn Nothing
+wrapDbConn = tracedDbConn Nothing
+
+-- | A freshly opened connection plus the @BUCKTRACKER_SQL_TRACE_MS@
+-- threshold everything run on it must honour. Takes the threshold
+-- explicitly so that a caller that does know it can't forget to pass it.
+tracedDbConn :: Maybe Int -> Connection -> DbConn
+tracedDbConn = DbConn
 
 unwrapDbConn :: DbConn -> Connection
 unwrapDbConn (DbConn _ conn) = conn
 
 -- | The @BUCKTRACKER_SQL_TRACE_MS@ threshold this 'DbConn' was borrowed
--- with — 'Db.Sql.queryScalar''s callers pass this straight through to
--- 'Db.Sql.traceSlowQuery'.
+-- with, read by "Db.Exec" for every statement it runs.
 dbConnSqlTraceMs :: DbConn -> Maybe Int
 dbConnSqlTraceMs (DbConn traceMs _) = traceMs
 

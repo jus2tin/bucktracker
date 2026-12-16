@@ -29,6 +29,7 @@ import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (Day)
+import Domain.Codec (TextEnum (..), textEnumFromText)
 import Domain.Transaction
   ( Categorization (Categorized)
   , Transaction
@@ -53,7 +54,10 @@ import Domain.Types
 -- fourth, nonexistent status" both expressible as @Nothing@\/an
 -- unreachable pattern.
 data StatusFilter = AnyStatus | OnlyUncleared | OnlyCleared | OnlyReconciled
-  deriving stock (Eq, Show)
+  deriving stock (Eq, Show, Enum, Bounded)
+
+instance TextEnum StatusFilter where
+  textEnumToText = statusFilterToText
 
 -- | The @?status=@ query-string spelling, also used to re-serialize an
 -- active status filter into a link's query string (month-nav,
@@ -68,10 +72,7 @@ statusFilterToText OnlyReconciled = "reconciled"
 -- (no filter) rather than rejecting the whole request — the same
 -- leniency every other query-string facet here has.
 statusFilterFromText :: Text -> StatusFilter
-statusFilterFromText "uncleared"  = OnlyUncleared
-statusFilterFromText "cleared"    = OnlyCleared
-statusFilterFromText "reconciled" = OnlyReconciled
-statusFilterFromText _            = AnyStatus
+statusFilterFromText = fromMaybe AnyStatus . textEnumFromText
 
 -- | Every active search\/filter\/pagination facet @\/transactions@
 -- supports (Track G Step G-1) bundled into one value — so a mutation's
@@ -190,8 +191,18 @@ data FilteredPage a = FilteredPage
 -- runs over the whole in-memory transaction snapshot instead of a
 -- second, parallel SQL @WHERE@ clause (so the two can never drift,
 -- @docs\/phases\/track-g-daily-driver-polish-spec.md@ §2.1).
+--
+-- Meant to be applied to @flt@ once and the result to every
+-- transaction: 'matchesQuery' prepares the search text only once that
+-- way, not again for each of a whole ledger's rows (AUDIT-43).
 matchesFilter :: TransactionFilter -> Transaction -> Bool
-matchesFilter flt tx =
+matchesFilter flt =
+  let payeeMatches = matchesQuery flt.queryText
+   in \tx -> matchesFields flt tx && payeeMatches tx.payee
+
+-- | Every criterion of 'matchesFilter' except the search text.
+matchesFields :: TransactionFilter -> Transaction -> Bool
+matchesFields flt tx =
   maybe True (== tx.accountId) flt.accountId
     && maybe True (hasCategoryLine tx) flt.categoryId
     && matchesStatus flt.status tx.status
@@ -200,7 +211,6 @@ matchesFilter flt tx =
     && maybe True ((magnitude >=) . centsValue) flt.minCents
     && maybe True ((magnitude <=) . centsValue) flt.maxCents
     && maybe True (== dayToYearMonth tx.date) flt.monthScope
-    && matchesQuery flt.queryText tx.payee
   where
     -- AUDIT-20-style: 'Prelude.abs' on 'Data.Int.Int64' wraps at
     -- 'minBound', the same long-documented edge case
@@ -222,12 +232,12 @@ matchesStatus OnlyReconciled st = st == Reconciled
 -- otherwise a case-insensitive substring search against the trimmed
 -- query text.
 matchesQuery :: Maybe Text -> Text -> Bool
-matchesQuery Nothing _ = True
-matchesQuery (Just q) payee
-  | Text.null trimmed = True
-  | otherwise = Text.toLower trimmed `Text.isInfixOf` Text.toLower payee
+matchesQuery Nothing = const True
+matchesQuery (Just q)
+  | Text.null needle = const True
+  | otherwise = Text.isInfixOf needle . Text.toLower
   where
-    trimmed = Text.strip q
+    needle = Text.toLower (Text.strip q)
 
 -- | Slices an already-filtered list into one page: @page@\/@pageSize@
 -- are clamped first (never negative, @pageSize@ within @[1,200]@,

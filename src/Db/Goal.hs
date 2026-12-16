@@ -15,10 +15,11 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
-import Database.SQLite.Simple (FromRow (..), Only (Only), execute, field, query, query_)
+import Database.SQLite.Simple (FromRow (..), Only (Only), field)
 import Db.Field ()
-import Db.Handle (DbConn, unwrapDbConn)
+import Db.Handle (DbConn)
 import qualified Db.Sql as Sql
+import Db.Sql (sqlExecute, sqlQuery, sqlQuery_)
 import Db.Tx (ReadTx, withImmediateTransactionE)
 import Domain.Error (DomainError)
 import Domain.Goal
@@ -66,8 +67,8 @@ assembleCategoryGoal raw =
 loadCategoryGoals :: DbConn -> IO (Map CategoryId CategoryGoal)
 loadCategoryGoals dbConn = do
   rows <-
-    query_
-      (unwrapDbConn dbConn)
+    sqlQuery_
+      dbConn
       "SELECT category_id, goal_kind, target_cents, target_year, target_month FROM category_goals"
   Map.fromList <$> traverse assembleCategoryGoal rows
 
@@ -86,8 +87,8 @@ loadCategoryGoalsTx tx = do
 getCategoryGoal :: DbConn -> CategoryId -> IO (Maybe CategoryGoal)
 getCategoryGoal dbConn cid = do
   rows <-
-    query
-      (unwrapDbConn dbConn)
+    sqlQuery
+      dbConn
       "SELECT category_id, goal_kind, target_cents, target_year, target_month FROM category_goals WHERE category_id = ?"
       (Only cid)
   fmap snd <$> traverse assembleCategoryGoal (listToMaybe rows)
@@ -100,18 +101,18 @@ getCategoryGoal dbConn cid = do
 -- concurrent archive can never land in the gap between this check and
 -- the write that follows it.
 requireActiveCategory :: DbConn -> CategoryId -> ExceptT DomainError IO ()
-requireActiveCategory dbConn = Sql.requireActiveCategory (unwrapDbConn dbConn)
+requireActiveCategory = Sql.requireActiveCategory
 
 -- | "Upsert": sets (or overwrites) @cid@'s goal, atomically (AUDIT-22
 -- style) rejecting a target category that doesn't exist or is already
 -- archived — never a raw @FOREIGN KEY@\/@500@, mirrors
 -- 'Db.Recurring.insertRecurringRule''s own active-category guard.
 setCategoryGoal :: DbConn -> CategoryId -> CategoryGoal -> IO (Either DomainError ())
-setCategoryGoal dbConn cid goal = withImmediateTransactionE (unwrapDbConn dbConn) $ do
+setCategoryGoal dbConn cid goal = withImmediateTransactionE dbConn $ do
   requireActiveCategory dbConn cid
   liftIO $
-    execute
-      (unwrapDbConn dbConn)
+    sqlExecute
+      dbConn
       "INSERT INTO category_goals (category_id, goal_kind, target_cents, target_year, target_month) \
         \VALUES (?, ?, ?, ?, ?) \
         \ON CONFLICT (category_id) DO UPDATE SET \
@@ -125,4 +126,4 @@ setCategoryGoal dbConn cid goal = withImmediateTransactionE (unwrapDbConn dbConn
 -- | A no-op if @cid@ has no goal — same idempotent-delete convention as
 -- every archive\/unarchive write in this codebase.
 deleteCategoryGoal :: DbConn -> CategoryId -> IO ()
-deleteCategoryGoal dbConn cid = execute (unwrapDbConn dbConn) "DELETE FROM category_goals WHERE category_id = ?" (Only cid)
+deleteCategoryGoal dbConn cid = sqlExecute dbConn "DELETE FROM category_goals WHERE category_id = ?" (Only cid)

@@ -15,7 +15,7 @@ module Domain.ArchiveSpec (spec, genLedger) where
 
 import Control.Monad (zipWithM)
 import qualified Data.Aeson as Aeson
-import Data.Either (isLeft)
+import Data.Either (fromRight, isLeft)
 import Data.List (find)
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import qualified Data.List.NonEmpty as NE
@@ -59,14 +59,11 @@ import Test.Hspec
 import Test.QuickCheck
 
 -- * A complete archive world generator, layered on top of
--- 'Domain.Gen.genMultiMonthWorld' (already a correct, Invariant-1-
--- satisfying ledger): one optional 'CreditCard' account with its own
--- dedicated, deliberately untouched payment category (so the Track 6
--- Step SET-4 generalized conservation law still holds -- a card with
--- zero activity contributes 'zeroCents' on both sides of it), plus a
--- 'UserSettings', a handful of 'CategoryGoal's, 'RecurringRule's,
--- 'PayeeRule's and 'ForecastScenario's, every one wired to reference
--- only ids that actually exist in this same world.
+-- 'Domain.Gen.genMultiMonthWorld' (already a correct ledger, active
+-- credit cards and archived entities included): adds a 'UserSettings',
+-- a handful of 'CategoryGoal's, 'RecurringRule's, 'PayeeRule's and
+-- 'ForecastScenario's, every one wired to reference only ids that
+-- actually exist in this same world.
 
 genUserSettings :: Gen UserSettings
 genUserSettings =
@@ -218,32 +215,10 @@ genLedger :: Gen LedgerArchiveV1
 genLedger = do
   mmw <- genMultiMonthWorld
   settings <- genUserSettings
-  baseGroup <- genGroup 1
-  includeCard <- arbitrary
-  let baseAccounts = mmw.mmwAccounts
-      baseCategories = mmw.mmwCategories
-      nextAccId = length baseAccounts + 1
-      nextCatId = length baseCategories + 1
-
-  (accounts, groups, categories) <-
-    if includeCard
-      then do
-        cardCat <- genCategory nextCatId (CategoryGroupId 2)
-        cardGroup <- genGroup 2
-        let cardAcc =
-              unsafeReconstructAccount
-                AccountFields
-                  { id = AccountId (fromIntegral nextAccId)
-                  , name = Text.pack ("Card " ++ show nextAccId)
-                  , kind = CreditCardAccount cardCat.id
-                  , archivedAt = Nothing
-                  , iban = Nothing
-                  , lastReconciledAt = Nothing
-                  }
-        pure (baseAccounts ++ [cardAcc], [baseGroup, cardGroup], baseCategories ++ [cardCat])
-      else pure (baseAccounts, [baseGroup], baseCategories)
-
-  let catIds = map (.id) categories
+  group <- genGroup 1
+  let accounts = mmw.mmwAccounts
+      categories = mmw.mmwCategories
+      catIds = map (.id) categories
       accIds = map (.id) accounts
 
   goalCatIds <- sublistOf catIds
@@ -270,65 +245,24 @@ genLedger = do
     LedgerArchiveV1
       { settings = Just settings
       , accounts = accounts
-      , categoryGroups = groups
+      , categoryGroups = [group]
       , categories = categories
       , categoryGoals = goals
       , assignments = mmw.mmwAssignments
-      , transactions = renumberTransfers mmw.mmwTransactions
+      , transactions = mmw.mmwTransactions
       , recurringRules = rules
       , payeeRules = payeeRules
       , forecastScenarios = scenarios
       }
 
--- | 'Domain.Gen.genTransferTxs' always tags every leg it builds with
--- the same literal @'TransferId' 0@ (fine for 'Domain.Budget''s own
--- tests, which never look at the id itself) — but
--- 'Domain.Archive.validateAndVerifyArchive' requires every
--- 'TransferId' to have exactly 2 legs globally, so every transfer pair
--- in a 'Domain.Gen.MultiMonthWorld' needs its own fresh, distinct one.
--- Transfer legs always arrive adjacent, two at a time, in the order
--- 'Domain.Gen.genMultiMonthWorld' built them, so a left-to-right walk
--- pairing up consecutive 'TransferLeg' transactions is enough.
-renumberTransfers :: [Transaction] -> [Transaction]
-renumberTransfers = go (1 :: Int)
-  where
-    go _ [] = []
-    go n (tx : rest)
-      | isTransferLeg tx =
-          case rest of
-            (tx2 : rest2) -> retagTransferId n tx : retagTransferId n tx2 : go (n + 1) rest2
-            []             -> [tx] -- unreachable: every transfer has exactly 2 legs
-      | otherwise = tx : go n rest
-
-    isTransferLeg tx = case tx.categorization of
-      TransferLeg {} -> True
-      _              -> False
-
-    retagTransferId n tx = case tx.categorization of
-      TransferLeg _ otherAcc amt ->
-        unsafeReconstructTransaction
-          TransactionFields
-            { id = tx.id
-            , accountId = tx.accountId
-            , date = tx.date
-            , payee = tx.payee
-            , status = tx.status
-            , categorization = TransferLeg (TransferId (fromIntegral n)) otherAcc amt
-            , importHash = tx.importHash
-            }
-      _ -> tx
-
 -- * Fixed fixtures for the negative cases
 
-unsafeFromRight :: Show e => Either e a -> a
-unsafeFromRight = either (error . show) id
-
 fixedGroup :: CategoryGroup
-fixedGroup = unsafeFromRight (mkCategoryGroup (CategoryGroupId 1) "Group")
+fixedGroup = fromRight fixedGroup (mkCategoryGroup (CategoryGroupId 1) "Group")
 
 fixedAccountA, fixedAccountB :: Account
-fixedAccountA = unsafeFromRight (mkAccount (AccountId 1) "Checking" CheckingAccount "")
-fixedAccountB = unsafeFromRight (mkAccount (AccountId 2) "Savings" SavingsAccount "")
+fixedAccountA = fromRight fixedAccountA (mkAccount (AccountId 1) "Checking" CheckingAccount "")
+fixedAccountB = fromRight fixedAccountB (mkAccount (AccountId 2) "Savings" SavingsAccount "")
 
 emptyLedger :: LedgerArchiveV1
 emptyLedger =
@@ -388,10 +322,10 @@ cardManualAssignmentWorld :: CardManualAssignmentWorld
 cardManualAssignmentWorld =
   CardManualAssignmentWorld checking' card' groceries' payment' m1 m2 assigns' purchaseTx' checkingLeg' cardLeg'
   where
-    checking' = unsafeFromRight (mkAccount (AccountId 1) "Checking" CheckingAccount "")
-    groceries' = unsafeFromRight (mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries")
-    payment' = unsafeFromRight (mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment")
-    m1 = unsafeFromRight (mkYearMonth 2026 6)
+    checking' = fromRight checking' (mkAccount (AccountId 1) "Checking" CheckingAccount "")
+    groceries' = fromRight groceries' (mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries")
+    payment' = fromRight payment' (mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment")
+    m1 = fromRight m1 (mkYearMonth 2026 6)
     m2 = nextYearMonth m1
     card' =
       unsafeReconstructAccount
@@ -409,8 +343,9 @@ cardManualAssignmentWorld =
       [ Assignment groceries'.id m1 (cents 10000)
       , Assignment payment'.id m1 (cents 5000) -- the manual assignment directly onto the payment category
       ]
-    (checkingLeg', cardLeg') =
-      unsafeFromRight (mkTransferPair (TransferId 1) (TransactionId 2, checking'.id) (TransactionId 3, card'.id) (fromGregorian 2026 7 5) Cleared (cents 3000))
+    (checkingLeg', cardLeg') = legs'
+    legs' =
+      fromRight legs' (mkTransferPair (TransferId 1) (TransactionId 2, checking'.id) (TransactionId 3, card'.id) (fromGregorian 2026 7 5) Cleared (cents 3000))
 
 cardManualAssignmentLedger :: LedgerArchiveV1
 cardManualAssignmentLedger =
@@ -443,24 +378,28 @@ rawForecastEvent aid action startDate endDate =
     ForecastEventFields
       { id = ForecastEventId 1
       , scenarioId = ScenarioId 1
-      , name = unsafeFromRight (mkNonEmptyName "forecast event" "Event")
+      , name = eventName
       , accountId = aid
       , action = action
-      , amount = unsafeFromRight (mkPositiveCents (cents 1000))
+      , amount = eventAmount
       , cadence = ForecastMonthly
       , startDate = startDate
       , endDate = endDate
-      , expectedDay = unsafeFromRight (mkDayOfMonth 1)
+      , expectedDay = firstOfMonth
       }
+  where
+    eventName = fromRight eventName (mkNonEmptyName "forecast event" "Event")
+    eventAmount = fromRight eventAmount (mkPositiveCents (cents 1000))
+    firstOfMonth = fromRight firstOfMonth (mkDayOfMonth 1)
 
 scenarioWith :: [ForecastEvent] -> ForecastScenario
 scenarioWith evs = ForecastScenario (ScenarioId 1) "S" True False evs Map.empty Map.empty Nothing
 
 fixedTrackingAccount :: Account
-fixedTrackingAccount = unsafeFromRight (mkAccount (AccountId 3) "Investments" TrackingAccount "")
+fixedTrackingAccount = fromRight fixedTrackingAccount (mkAccount (AccountId 3) "Investments" TrackingAccount "")
 
 fixedCategoryA :: Category
-fixedCategoryA = unsafeFromRight (mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries")
+fixedCategoryA = fromRight fixedCategoryA (mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries")
 
 archiveHolesSpec :: Spec
 archiveHolesSpec = describe "AUDIT-41: validateAndVerifyArchive closes all 7 verifier/codec holes" $ do
@@ -491,8 +430,9 @@ archiveHolesSpec = describe "AUDIT-41: validateAndVerifyArchive closes all 7 ver
     validateAndVerifyArchive ledger `shouldSatisfy` isLeft
 
   it "(5) rejects an otherwise-valid 2-leg transfer pair sharing TransferId 0" $ do
-    let (legA, legB) =
-          unsafeFromRight (mkTransferPair (TransferId 0) (TransactionId 1, fixedAccountA.id) (TransactionId 2, fixedAccountB.id) (fromGregorian 2026 1 1) Cleared (cents 500))
+    let (legA, legB) = legs
+        legs =
+          fromRight legs (mkTransferPair (TransferId 0) (TransactionId 1, fixedAccountA.id) (TransactionId 2, fixedAccountB.id) (fromGregorian 2026 1 1) Cleared (cents 500))
         ledger = emptyLedger {accounts = [fixedAccountA, fixedAccountB], transactions = [legA, legB]}
     validateAndVerifyArchive ledger `shouldSatisfy` isLeft
 
@@ -569,7 +509,7 @@ spec = describe "Domain.Archive" $ do
       validateAndVerifyArchive emptyLedger `shouldSatisfy` isRightArchive
 
     it "rejects a category whose groupId does not resolve inside the archive" $ do
-      let danglingCat = unsafeFromRight (mkCategory (CategoryId 1) (CategoryGroupId 99) "Cat")
+      let danglingCat = fromRight danglingCat (mkCategory (CategoryId 1) (CategoryGroupId 99) "Cat")
           ledger = emptyLedger {categoryGroups = [fixedGroup], categories = [danglingCat]}
       case validateAndVerifyArchive ledger of
         Left errs -> NE.toList errs `shouldSatisfy` any isUnknownReference
@@ -615,7 +555,7 @@ spec = describe "Domain.Archive" $ do
     it "rejects a transfer whose two legs each give the wrong counterAccountId (T71-03)" $ do
       let accC = fixedAccountA
           accS = fixedAccountB
-          accOther = unsafeFromRight (mkAccount (AccountId 3) "Other" CheckingAccount "")
+          accOther = fromRight accOther (mkAccount (AccountId 3) "Other" CheckingAccount "")
           legA =
             unsafeReconstructTransaction
               TransactionFields
@@ -644,8 +584,8 @@ spec = describe "Domain.Archive" $ do
         Right _   -> expectationFailure "expected mismatched counterAccountId to be rejected"
 
     it "rejects two assignments for the same (categoryId, month) pair (T71-03)" $ do
-      let groceries = unsafeFromRight (mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries")
-          month1 = unsafeFromRight (mkYearMonth 2026 6)
+      let groceries = fromRight groceries (mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries")
+          month1 = fromRight month1 (mkYearMonth 2026 6)
           ledger =
             emptyLedger
               { categoryGroups = [fixedGroup]

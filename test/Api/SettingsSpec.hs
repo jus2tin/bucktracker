@@ -6,6 +6,7 @@
 -- @landing@ value.
 module Api.SettingsSpec (spec) where
 
+import Control.Monad (forM_)
 import Api.Setup (bodyContains, bodyContainsCI, localThisMonth, postHtmlFormHx, withTestApp)
 import qualified Data.Text as Text
 import Domain.Types (yearMonthToText)
@@ -159,6 +160,13 @@ spec = withTestApp $ do
       response <- postHtmlForm "/settings/tokens" [("tokenName", "Bad\tname"), ("scopes", "read:ledger")]
       liftIO (bodyContains "token contains invalid characters." response `shouldBe` True)
       liftIO (bodyContains "Token created" response `shouldBe` False)
+
+  describe "POST /settings/tokens/:id/revoke" $
+    it "AUDIT-43: rejects a zero, negative or non-numeric token id at the route itself" $
+      forM_ ["0", "-1", "abc", "9223372036854775808"] $ \badId -> do
+        response <- postHtmlForm ("/settings/tokens/" <> badId <> "/revoke") []
+        liftIO (simpleStatus response `shouldBe` status400)
+        liftIO (bodyContains "Token revoked" response `shouldBe` False)
 
   describe "SET1-02: a leftover surplusCap must not block switching away from cap_carry_at" $
     it "keep_in_category with a stale non-empty surplusCap still saves cleanly and clears the cap" $ do
