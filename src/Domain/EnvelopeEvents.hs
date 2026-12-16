@@ -64,7 +64,9 @@ envelopeEvents
   -> [Transaction]
   -- ^ The register /after/ the change.
   -> [MonthlyBudget]
-  -- ^ Already folded from that same register.
+  -- ^ Already folded from that same register. Refolded here if it stops
+  -- before a month the change touched (one it emptied, say): 'budgetFor'
+  -- would read every envelope in the missing month as zero (AUDIT-44-F1).
   -> LedgerChange
   -> [WebhookEvent]
 envelopeEvents settings accounts categories goals assignments txsAfter budgetsAfter change =
@@ -81,7 +83,7 @@ envelopeEvents settings accounts categories goals assignments txsAfter budgetsAf
 
     eventsIn (ym, cids) = overspentEvents ++ lowEvents
       where
-        budget = budgetFor ym budgetsAfter
+        budget = budgetFor ym budgetsNow
         overspentEvents =
           [ CategoryOverspentEvent ym cat.id cat.name (negateCents balance) budget.readyToAssign
           | (cat, balance) <- overspentAmong (Set.toAscList cids) categories budget
@@ -102,9 +104,13 @@ envelopeEvents settings accounts categories goals assignments txsAfter budgetsAf
 
     balanceBefore ym cid = balanceOf cid (budgetFor ym budgetsBefore)
 
-    budgetsBefore = case Map.lookupMax touched of
-      Nothing -> []
-      Just (lastMonth, _) -> budgetHistory settings accounts categories lastMonth assignments txsBefore
+    lastTouched = fst <$> Map.lookupMax touched
+    foldThrough lastMonth = budgetHistory settings accounts categories lastMonth assignments
+
+    budgetsNow = case lastTouched of
+      Just lastMonth | all ((< lastMonth) . (.month)) budgetsAfter -> foldThrough lastMonth txsAfter
+      _ -> budgetsAfter
+    budgetsBefore = foldMap (`foldThrough` txsBefore) lastTouched
     txsBefore = change.removed ++ filter (\tx -> Set.notMember tx.id addedIds) txsAfter
     addedIds = Set.fromList (map (.id) change.added)
 

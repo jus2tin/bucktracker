@@ -24,7 +24,7 @@ import Data.Text.Encoding (encodeUtf8)
 import Data.Time (Day, addGregorianMonthsClip, fromGregorian)
 import Db.Account (insertAccount)
 import Db.Assignment (listAllAssignments, setAssignment)
-import Db.Category (insertCategory, insertCategoryGroup)
+import Db.Category (insertCategory, insertCategoryGroup, setCategoryRolloverPolicy)
 import Db.Goal (setCategoryGoal)
 import Db.Handle (DbPool, withDbConn)
 import Db.PayeeRule (insertPayeeRule)
@@ -35,6 +35,7 @@ import Domain.Category (Category)
 import Domain.Goal (GoalKind (TargetBalance), mkCategoryGoal)
 import Domain.Id (IdKey (idKeyInt64))
 import Domain.Import.Rules (PayeeMatchMode (MatchContains), PayeeRuleAction (ActionCategory, ActionInflow), PayeeRuleDraft (..))
+import Domain.Settings (OverspendPolicy (CarryCategoryDebt))
 import Domain.Transaction (Transaction, TransactionLine (..))
 import Domain.Types (AccountId, AccountType (Checking, Tracking), CategoryId, TransactionId, TransactionStatus (Uncleared), YearMonth, cents, centsValue, dayToYearMonth)
 import Domain.Webhook (WebhookEvent (..))
@@ -295,6 +296,27 @@ spec = describe "Four-surface parity (AUDIT-44)" $ do
       editSpending w txId (spendingFields w w.groceries.id (addGregorianMonthsClip 1 day) 500)
       lowEvents w `shouldReturn` []
 
+  describe "an edit that empties a month later than the viewed one (AUDIT-44-F1)" $ do
+    let april = addGregorianMonthsClip 1 day
+        aprilMonth = dayToYearMonth april
+        editViewingMarch w txId fields =
+          w.formFrom "http://localhost:8080/transactions?month=2026-03" ("/transactions/" <> showBytes (idKeyInt64 txId) <> "/edit-spending") fields >>= expectOk
+
+    it "raises nothing when that month stays healthy" $ withGoal 5000 $ \w -> do
+      withDbConn w.pool $ \conn -> setAssignment conn w.groceries.id ym (cents 1500)
+      txId <- seedSpendingOn april w w.groceries.id (-100)
+      editViewingMarch w txId (spendingFields w w.groceries.id day 100)
+      readIORef w.events `shouldReturn` []
+
+    it "reports the carried debt that a refund no longer covers" $ withWorld $ \w -> do
+      withDbConn w.pool $ \conn -> do
+        setAssignment conn w.groceries.id ym (cents 0)
+        setCategoryRolloverPolicy conn w.groceries.id (Just CarryCategoryDebt) Nothing
+      _ <- seedSpending w w.groceries.id (-2000)
+      refund <- seedSpendingOn april w w.groceries.id 2500
+      editViewingMarch w refund (spendingFields w w.leisure.id day (-2500))
+      readIORef w.events `shouldReturn` [CategoryOverspentEvent aprilMonth w.groceries.id "Groceries" (cents 2000) (cents 0)]
+
   describe "where moved money comes from" $ do
     let move w source = w.json "/api/v1/budget/2026-03/move" (toJSON (MoveMoneyRequest source (idKeyInt64 w.leisure.id) 300))
         cover w source =
@@ -343,8 +365,11 @@ lowAt w balance = EnvelopeLowEvent ym w.groceries.id "Groceries" (cents balance)
 -- | Written straight to the database, so it raises no event itself.
 -- Signed: negative is an expense, positive a refund.
 seedSpending :: World -> CategoryId -> Int64 -> IO TransactionId
-seedSpending w cid signedCents = do
-  tx <- expectRight =<< withDbConn w.pool (\conn -> insertSpending conn w.account day shop Uncleared (TransactionLine cid (cents signedCents) :| []) Nothing)
+seedSpending = seedSpendingOn day
+
+seedSpendingOn :: Day -> World -> CategoryId -> Int64 -> IO TransactionId
+seedSpendingOn onDay w cid signedCents = do
+  tx <- expectRight =<< withDbConn w.pool (\conn -> insertSpending conn w.account onDay shop Uncleared (TransactionLine cid (cents signedCents) :| []) Nothing)
   pure tx.id
 
 addRule :: World -> Text -> PayeeRuleAction -> IO ()

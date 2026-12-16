@@ -307,7 +307,10 @@ inflowOutcome env isNews tx = do
 
 spendingOutcome :: LedgerEnv -> NonEmpty TransactionLine -> Transaction -> LedgerChange -> IO SpendingOutcome
 spendingOutcome env splitLines tx change = do
-  snapshot <- loadBudgetHistorySnapshot env.conn env.viewedMonth
+  -- An edit can empty the ledger's last month. Money still rolls over
+  -- into it, so its envelopes have to be in the snapshot too (AUDIT-44-F1).
+  let horizon = foldl' max env.viewedMonth (map (dayToYearMonth . (.date)) change.removed)
+  snapshot <- loadBudgetHistorySnapshot env.conn horizon
   announceEnvelopes env snapshot change
   let budget = budgetFor (dayToYearMonth tx.date) snapshot.budgets
   pure
