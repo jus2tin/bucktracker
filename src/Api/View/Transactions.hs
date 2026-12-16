@@ -125,7 +125,7 @@ encodeQueryValue = TextEncoding.decodeUtf8 . urlEncode True . TextEncoding.encod
 -- month's transactions; for a global search (@monthScope == Nothing@,
 -- Track G Step G-1) it's instead *every* transaction, so a reconciled
 -- sibling outside the viewed month is still caught —
--- 'Api.Transactions.renderFragmentWithCta' is what decides which.
+-- 'Api.Transactions.renderRegisterFrom' is what decides which.
 data TransactionsPageView = TransactionsPageView
   { csrf           :: CsrfToken
   , err            :: Maybe Text

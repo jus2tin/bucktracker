@@ -11,6 +11,7 @@ module Domain.Budget
   , rolloverCategoryMonthWith
   , defaultCategoryRolloverPolicy
   , effectivePolicy
+  , rolloverPolicyIn
   , carriedDebtTotal
   , nextCarriedIn
   , categoryActivity
@@ -28,26 +29,34 @@ module Domain.Budget
   , rolloverMonthsWith
   , rolloverMonthsWithDeltas
   , monthsThrough
+  , budgetHistory
   , budgetFor
+  , overspentAmong
   , CopyAssignmentMode (..)
   , copyAssignmentsFromPreviousMonth
   , CoverOverspentPlan (..)
   , coverOverspentPlan
   , MoveSource (..)
+  , parseMoveSource
+  , parseMoveSourceOrId
   , planMoveMoney
   ) where
 
-import Data.List (find, sortOn)
+import Control.Applicative ((<|>))
+import Data.List (find, nub, sortOn)
 import Data.List.NonEmpty (toList)
 import Data.Map.Strict (Map)
 import Data.Maybe (fromMaybe)
+import Data.Text (Text)
+import qualified Data.Text as Text
 import qualified Data.Map.Strict as Map
 import Data.Traversable (mapAccumL)
 import Domain.Account (Account, AccountKind (CreditCardAccount), isArchived, isOnBudget)
 import Domain.Algebra (jordanSplit)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (MoveRequiresDistinctCategories))
-import Domain.Id (IdMap, emptyIdMap, findWithDefaultId, fromListId, fromListIdSet, memberIdSet)
+import Domain.Id (IdMap, emptyIdMap, findWithDefaultId, fromListId, fromListIdSet, lookupId, memberIdSet, mkPositiveId)
+import Domain.Parse (parseStrictInt64)
 import Domain.Settings
   ( CategoryRolloverPolicy (..)
   , OverspendPolicy (CarryCategoryDebt, StrictRtaReset)
@@ -135,6 +144,16 @@ effectivePolicy settings cat =
     { overspend = fromMaybe settings.defaultOverspendPolicy cat.overspendOverride
     , surplus   = fromMaybe settings.defaultSurplusPolicy cat.surplusOverride
     }
+
+-- | 'effectivePolicy' by id, in the shape 'rolloverMonthsWith' wants:
+-- the budget history, the webhooks diffing it and the forecast have to
+-- roll a month over identically, so they share this one lookup. Apply it
+-- to the settings and categories once; that builds the index every later
+-- lookup reuses.
+rolloverPolicyIn :: UserSettings -> [Category] -> CategoryId -> CategoryRolloverPolicy
+rolloverPolicyIn settings categories = \cid -> maybe defaultCategoryRolloverPolicy (effectivePolicy settings) (lookupId cid index)
+  where
+    index = fromListId [(c.id, c) | c <- categories] :: IdMap CategoryId Category
 
 -- | The exact Jordan-split transition function (Step SET-2 §3.2): a
 -- non-negative balance's surplus either stays in the category
@@ -631,6 +650,38 @@ monthsThrough viewedMonth assignments txs = takeWhile (<= end) (iterate nextYear
     start = foldl' min viewedMonth activityMonths
     end = foldl' max viewedMonth activityMonths
 
+-- | The whole budget history through @viewedMonth@, under the user's own
+-- rollover policies. Pure so that 'Domain.EnvelopeEvents.envelopeEvents'
+-- can fold a hypothetical register (the one from before a write) by the
+-- exact same rules as 'Db.Budget.loadBudgetHistorySnapshot' folds the
+-- stored one.
+budgetHistory :: UserSettings -> [Account] -> [Category] -> YearMonth -> [Assignment] -> [Transaction] -> [MonthlyBudget]
+budgetHistory settings accounts categories viewedMonth assignments txs =
+  rolloverMonthsWith
+    (rolloverPolicyIn settings categories)
+    accounts
+    (map (.id) categories)
+    (monthsThrough viewedMonth assignments txs)
+    assignments
+    txs
+
+-- | Which of @cids@ are active and now have a negative 'available'
+-- balance in @budget@, worst shortfall first. Shared by the overspending
+-- nudge and the webhooks, so a banner and an alert about the same write
+-- can't name different envelopes. Duplicates in @cids@ are fine: a split
+-- may use one category twice.
+overspentAmong :: [CategoryId] -> [Category] -> MonthlyBudget -> [(Category, Cents)]
+overspentAmong cids categories budget =
+  sortOn
+    snd
+    [ (cat, available cm)
+    | cid <- nub cids
+    , cat <- filter ((== cid) . (.id)) categories
+    , not (isArchivedCategory cat)
+    , cm <- filter ((== cid) . (.categoryId)) budget.categoryMonths
+    , available cm < zeroCents
+    ]
+
 -- | The 'MonthlyBudget' for @viewedMonth@ out of what 'rolloverMonths'
 -- folded. The 'Nothing' branch is unreachable: 'monthsThrough' always
 -- includes @viewedMonth@, so 'rolloverMonths' always produces a
@@ -744,6 +795,21 @@ data MoveSource
   = MoveFromReadyToAssign
   | MoveFromCategory CategoryId
   deriving stock (Eq, Show)
+
+-- | The written form of a 'MoveSource' on every surface: @"rta"@, or
+-- @"category:\<id\>"@.
+parseMoveSource :: Text -> Maybe MoveSource
+parseMoveSource "rta" = Just MoveFromReadyToAssign
+parseMoveSource t = Text.stripPrefix "category:" t >>= parseSourceCategory
+
+-- | 'parseMoveSource', also accepting a bare category id. Only for
+-- @\/api\/v1@ and @--mcp@, which took nothing else before they shared
+-- this grammar with the HTML form, and whose clients still send it.
+parseMoveSourceOrId :: Text -> Maybe MoveSource
+parseMoveSourceOrId t = parseMoveSource t <|> parseSourceCategory t
+
+parseSourceCategory :: Text -> Maybe MoveSource
+parseSourceCategory t = MoveFromCategory <$> (parseStrictInt64 1 maxBound t >>= mkPositiveId)
 
 -- | The pure plan behind one "move money" action: which
 -- @(CategoryId, newAssignedAmount)@ pairs 'Db.Assignment.moveAssignment'

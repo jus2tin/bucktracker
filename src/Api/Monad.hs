@@ -32,7 +32,8 @@ module Api.Monad
   , askDbPath
   , askAssetManifest
   , askWebhookDispatcher
-  , emitWebhookEvent
+  , askLedgerEnv
+  , ledger
   , db
   , dbE
   , withConnEnv
@@ -44,6 +45,7 @@ module Api.Monad
 import Api.Assets (AssetManifest)
 import Api.Middleware (CsrfToken)
 import Api.Multipart (ParsedMultipart)
+import App.LedgerService (LedgerEnv (LedgerEnv))
 import Control.Monad.Except (ExceptT, MonadError, runExceptT, throwError)
 import Control.Monad.IO.Class (MonadIO, liftIO)
 import Control.Monad.Reader (MonadReader, ReaderT, ask, asks, runReaderT)
@@ -54,8 +56,7 @@ import qualified Data.Vault.Lazy as Vault
 import Db.Handle (DbConn, DbPool, withDbConn)
 import Domain.Error (DomainError)
 import Domain.Types (YearMonth, dayToYearMonth, parseYearMonth)
-import Domain.Webhook (WebhookEvent)
-import Infra.Webhook (WebhookDispatcher (dispatchWebhookEvent))
+import Infra.Webhook (WebhookDispatcher)
 import Servant (Handler, ServerError)
 
 data AppEnv = AppEnv
@@ -103,7 +104,7 @@ data AppEnv = AppEnv
     -- ^ Track 9 Step API-3: the non-blocking front end of
     -- 'Infra.Webhook.withWebhookWorker''s delivery queue, wired up
     -- once in @app\/Main.hs@ (or 'Infra.Webhook.noopWebhookDispatcher'
-    -- in test fixtures) — see 'emitWebhookEvent'.
+    -- in test fixtures) — see 'askLedgerEnv'.
   }
 
 newtype AppM a = AppM (ReaderT AppEnv Handler a)
@@ -189,19 +190,24 @@ askAssetManifest :: (MonadReader env m, HasAppEnv env) => m AssetManifest
 askAssetManifest = asks ((.appAssetManifest) . getAppEnv)
 
 -- | The current boot's webhook dispatcher — see 'appWebhookDispatcher'.
--- Most callers want 'emitWebhookEvent' instead of this directly.
+-- Commands get it through 'askLedgerEnv'.
 askWebhookDispatcher :: (MonadReader env m, HasAppEnv env) => m WebhookDispatcher
 askWebhookDispatcher = asks ((.appWebhookDispatcher) . getAppEnv)
 
--- | Hands @event@ to the active 'WebhookDispatcher' — a non-blocking
--- enqueue (see "Infra.Webhook"'s module header), so this is safe to
--- call right after a write commits, from 'AppM', 'ConnM', or 'ActionM'
--- alike, with no risk of slowing down or failing the HTTP response
--- that raised it.
-emitWebhookEvent :: (MonadReader env m, HasAppEnv env, MonadIO m) => WebhookEvent -> m ()
-emitWebhookEvent event = do
-  dispatcher <- askWebhookDispatcher
-  liftIO (dispatcher.dispatchWebhookEvent event)
+-- | This request's 'LedgerEnv', on its one checked-out connection.
+-- @viewedMonth@ is the month the response renders.
+askLedgerEnv :: MonadReader ConnEnv m => YearMonth -> m LedgerEnv
+askLedgerEnv viewedMonth = LedgerEnv <$> askDbConn <*> askWebhookDispatcher <*> pure viewedMonth
+
+-- | 'dbE' for an "App.LedgerService" command.
+ledger
+  :: (MonadIO m, MonadReader ConnEnv m, MonadError AppError m)
+  => YearMonth
+  -> (LedgerEnv -> ExceptT DomainError IO a)
+  -> m a
+ledger viewedMonth command = do
+  env <- askLedgerEnv viewedMonth
+  either (throwError . ErrDomain) pure =<< liftIO (runExceptT (command env))
 
 -- | The connection checked out for this request — see 'connDb'. Stays
 -- concrete to 'ConnEnv' (AUDIT-39), the one environment that actually

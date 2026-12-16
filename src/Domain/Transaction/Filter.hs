@@ -1,7 +1,7 @@
 -- | Pure transaction search, filtering and pagination (Track G Step
 -- G-1, @docs\/phases\/track-g-daily-driver-polish-spec.md@ §2) over an
 -- already-loaded transaction list — never a second database read of
--- its own: 'Api.Transactions.renderFragmentWithCta' runs 'matchesFilter'
+-- its own: 'App.LedgerService.registerPage' runs 'matchesFilter'
 -- and 'paginateMatches' purely, in memory, over the one
 -- 'Db.Budget.loadBudgetHistory' snapshot it already needs, so the
 -- register's search facets can never drift from a parallel SQL
@@ -187,7 +187,7 @@ data FilteredPage a = FilteredPage
   deriving stock (Eq, Show)
 
 -- | Whether @tx@ belongs in the register given every active facet of
--- @flt@ — the one predicate 'Api.Transactions.renderFragmentWithCta'
+-- @flt@ — the one predicate 'App.LedgerService.registerPage'
 -- runs over the whole in-memory transaction snapshot instead of a
 -- second, parallel SQL @WHERE@ clause (so the two can never drift,
 -- @docs\/phases\/track-g-daily-driver-polish-spec.md@ §2.1).

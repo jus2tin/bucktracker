@@ -15,11 +15,15 @@ import Api.Auth.Token (createApiToken)
 import Api.Setup (localToday, withRawTestAppAndPool)
 import Api.V1.Dto
 import Autodocodec (HasCodec, eitherDecodeJSONViaCodec, encodeJSONViaCodec)
-import Control.Monad (forM_, void)
-import Data.Aeson (Value, eitherDecode, encode)
+import Control.Monad (foldM, forM_, void)
+import Data.Aeson (Value (Array, Bool, Object, String), eitherDecode, encode, object, toJSON, (.=))
+import qualified Data.Aeson.Key as Key
+import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LBS
+import Data.Foldable (toList)
 import Data.Int (Int64)
+import Data.Proxy (Proxy (Proxy))
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -52,7 +56,7 @@ import Network.HTTP.Types
 import Network.Wai (Application, Request, defaultRequest, requestHeaders, requestMethod, requestHeaderHost)
 import Network.Wai.Test (SRequest (SRequest), SResponse (simpleBody, simpleHeaders, simpleStatus), runSession, setPath, srequest)
 import Test.Hspec
-import Test.QuickCheck hiding (label)
+import Test.QuickCheck hiding (elements, label)
 
 spec :: Spec
 spec = describe "Api.V1 (/api/v1/* plugin surface, Track 9 Step API-2)" $ do
@@ -359,7 +363,50 @@ spec = describe "Api.V1 (/api/v1/* plugin surface, Track 9 Step API-2)" $ do
         ReportsSummaryDto {netWorth = nw} <- expectRight (eitherDecode (simpleBody resp))
         length nw `shouldBe` 12
 
-  describe "GET /api/v1/openapi.json" $
+  describe "GET /api/v1/openapi.json" $ do
+    it "AUDIT-44: declares Bearer auth, and requires it on every operation" $
+      withOpenApi $ \doc -> do
+        at ["components", "securitySchemes", "BearerAuth", "type"] doc `shouldBe` Just "http"
+        at ["components", "securitySchemes", "BearerAuth", "scheme"] doc `shouldBe` Just "bearer"
+        length (operations doc) `shouldBe` 7
+        forM_ (operations doc) $ \(name, operation) ->
+          (name, at ["security"] operation) `shouldBe` (name, Just (toJSON [object ["BearerAuth" .= ([] :: [Text])]]))
+
+    it "AUDIT-44: gives every POST a required body schema, and examples its own codec accepts" $
+      withOpenApi $ \doc -> do
+        let body path = at ["paths", path, "post", "requestBody"] doc
+            media path = at ["content", "application/json"] =<< body path
+            fieldsOf path = keysOf <$> (at ["schema", "properties"] =<< media path)
+        forM_ ["/api/v1/transactions", "/api/v1/import/sync", "/api/v1/budget/{month}/move"] $ \path ->
+          (at ["required"] =<< body path) `shouldBe` Just (Bool True)
+        fieldsOf "/api/v1/transactions"
+          `shouldBe` Just (Set.fromList ["accountId", "date", "payee", "kind", "status", "amountCents", "lines", "toAccountId", "idempotencyKey"])
+        fieldsOf "/api/v1/budget/{month}/move" `shouldBe` Just (Set.fromList ["from", "toCategoryId", "amountCents"])
+        (at ["schema", "type"] =<< media "/api/v1/import/sync") `shouldBe` Just "array"
+        length (examplesOf (media "/api/v1/transactions")) `shouldBe` 4
+        mapM_ (acceptedBy (Proxy @CreateTransactionRequest)) (examplesOf (media "/api/v1/transactions"))
+        length (examplesOf (media "/api/v1/import/sync")) `shouldBe` 1
+        mapM_ (acceptedBy (Proxy @[ExternalBankTxDto])) (examplesOf (media "/api/v1/import/sync"))
+        length (examplesOf (media "/api/v1/budget/{month}/move")) `shouldBe` 2
+        mapM_ (acceptedBy (Proxy @MoveMoneyRequest)) (examplesOf (media "/api/v1/budget/{month}/move"))
+
+    it "AUDIT-44: documents the sign of a line amount, and leaves no schema reference dangling" $
+      withOpenApi $ \doc -> do
+        let description = textOf =<< at ["components", "schemas", "NewTransactionLine", "properties", "amountCents", "description"] doc
+        description `shouldSatisfy` maybe False (\d -> all (`Text.isInfixOf` d) ["negative", "expense", "positive", "refund"])
+        let schemaNames = maybe Set.empty keysOf (at ["components", "schemas"] doc)
+        Set.fromList (references doc) `shouldSatisfy` (`Set.isSubsetOf` Set.map ("#/components/schemas/" <>) schemaNames)
+
+    it "AUDIT-44: lists the query and path parameters" $
+      withOpenApi $ \doc -> do
+        let parameters path method = maybe [] elements (at ["paths", path, method, "parameters"] doc)
+            summary p = (textOf =<< at ["name"] p, textOf =<< at ["in"] p)
+        map summary (parameters "/api/v1/transactions" "get")
+          `shouldMatchList` [(Just name, Just "query") | name <- ["month", "account", "category", "status", "q", "page", "pageSize"]]
+        forM_ [("/api/v1/budget/{month}", "get"), ("/api/v1/budget/{month}/move", "post")] $ \(path, method) -> do
+          map summary (parameters path method) `shouldBe` [(Just "month", Just "path")]
+          map (at ["required"]) (parameters path method) `shouldBe` [Just (Bool True)]
+
     it "is public (no Bearer needed), valid JSON, and lists every curated /api/v1/* path" $
       withFixture $ \app _accId _catId _readTok _writeTok -> do
         resp <- get1 app "/api/v1/openapi.json" []
@@ -383,6 +430,52 @@ containsEveryPath v = mapM_ checkPath paths
     checkPath p
       | TextEncoding.encodeUtf8 p `BS.isInfixOf` rendered = pure ()
       | otherwise = expectationFailure ("openapi.json is missing path " <> show p)
+
+-- * Digging through the decoded OpenAPI document
+
+withOpenApi :: (Value -> IO ()) -> IO ()
+withOpenApi check = withFixture $ \app _ _ _ _ -> do
+  resp <- get1 app "/api/v1/openapi.json" []
+  check =<< expectRight (eitherDecode (simpleBody resp))
+
+at :: [Text] -> Value -> Maybe Value
+at path v = foldM step v path
+  where
+    step (Object o) key = KeyMap.lookup (Key.fromText key) o
+    step _ _ = Nothing
+
+keysOf :: Value -> Set.Set Text
+keysOf (Object o) = Set.fromList (map Key.toText (KeyMap.keys o))
+keysOf _ = Set.empty
+
+elements :: Value -> [Value]
+elements (Array xs) = toList xs
+elements (Object o) = KeyMap.elems o
+elements _ = []
+
+textOf :: Value -> Maybe Text
+textOf (String t) = Just t
+textOf _ = Nothing
+
+-- | Every @(path, method)@ operation in the document.
+operations :: Value -> [((Text, Text), Value)]
+operations doc =
+  [ ((path, method), operation)
+  | path <- maybe [] (Set.toList . keysOf) (at ["paths"] doc)
+  , method <- ["get", "post"]
+  , Just operation <- [at ["paths", path, method] doc]
+  ]
+
+examplesOf :: Maybe Value -> [Value]
+examplesOf media = [v | Just examples <- [at ["examples"] =<< media], e <- elements examples, Just v <- [at ["value"] e]]
+
+references :: Value -> [Text]
+references v = [r | Just (String r) <- [at ["$ref"] v]] ++ concatMap references (elements v)
+
+acceptedBy :: forall a. HasCodec a => Proxy a -> Value -> Expectation
+acceptedBy _ documented = case eitherDecodeJSONViaCodec (encode documented) :: Either String a of
+  Right _ -> pure ()
+  Left err -> expectationFailure ("a documented example does not decode: " <> err)
 
 -- * Fixture
 

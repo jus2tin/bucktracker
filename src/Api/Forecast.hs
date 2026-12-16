@@ -48,10 +48,9 @@ import Api.Monad (AppError (..), AppM, ConnM, askAssetManifest, askCsrfToken, db
 import Domain.Money (parsePercentToBasisPoints, parsePositiveEuros)
 import Api.View.Common (pageOrFragmentWithStrip)
 import Api.View.Forecast (ForecastPageView (..), forecastContent)
-import qualified Data.Map.Strict as Map
+import App.LedgerService (simulateForecastWithSettings)
 import qualified Db.Forecast as Db
 import Domain.Account (buildAccountsStrip)
-import Domain.Budget (defaultCategoryRolloverPolicy, effectivePolicy)
 import Domain.Parse (parseIsoDashedDate, parseStrictInt)
 import Domain.Projection
   ( ForecastAction (..)
@@ -61,7 +60,6 @@ import Domain.Projection
   , ForecastScenario (..)
   , compareScenarios
   , forecastCadenceFromText
-  , projectScenario
   )
 import Domain.Percentage (BasisPoints)
 import Domain.Report (buildNetWorthSeries)
@@ -216,9 +214,7 @@ renderPage hx today scenarioParam compareParam horizonParam err = do
       scenarios = snap.scenarios
       (horizon, horizonText) = parseHorizonParam horizonParam
       stripItems = buildAccountsStrip snap.accounts snap.transactions
-      categoriesById = Map.fromList [(c.id, c) | c <- snap.categories]
-      policyFor cid = maybe defaultCategoryRolloverPolicy (effectivePolicy settings) (Map.lookup cid categoriesById)
-      project = projectScenario policyFor today horizon snap.accounts snap.categories snap.assignments snap.transactions snap.rules
+      project = simulateForecastWithSettings today horizon snap
   case resolveScenario scenarioParam baseId scenarios of
     Nothing ->
       pure (pageOrFragmentWithStrip manifest csrf settings hx "Forecast" stripItems (errorBanner (Just "No forecast scenario available.")))

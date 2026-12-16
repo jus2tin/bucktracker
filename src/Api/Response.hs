@@ -35,7 +35,7 @@
 -- rather than a sibling of it — handled generically below, straight off
 -- 'strip'\/'flash', without ever calling 'renderMainHtml' at all;
 -- 'HxQuickAdd' is the global @+Transaction@ quick-add dialog's own
--- panel ('Api.Transactions.renderQuickAddPanelWithCta') — the one mode
+-- panel ('Api.Transactions.quickAddPageFrom') — the one mode
 -- a page's own 'renderMainHtml' instance has to branch on itself (see
 -- 'Api.Transactions'\'s own 'RenderHtmlPage' instance).
 module Api.Response

@@ -10,6 +10,7 @@ module Api.Error
   ( domainErrorText
   , appErrorText
   , filterRangeErrorText
+  , moveSourceErrorText
   ) where
 
 import Data.Text (Text)
@@ -35,6 +36,11 @@ appErrorText (ErrDomain err) = domainErrorText err
 filterRangeErrorText :: InvalidFilterRange -> Text
 filterRangeErrorText DateRangeReversed = "dateFrom must not be after dateTo."
 filterRangeErrorText AmountRangeReversed = "minCents must not be greater than maxCents."
+
+-- | Shared by the two surfaces that take a move's source as JSON
+-- (@\/api\/v1\/budget\/{month}\/move@ and @cover_overspent_envelope@).
+moveSourceErrorText :: Text
+moveSourceErrorText = "Invalid \"from\": expected \"rta\" or \"category:<id>\"."
 
 -- | See the module header.
 domainErrorText :: DomainError -> Text

@@ -26,6 +26,8 @@ module Api.Budget
   , budgetServer
   ) where
 
+import Control.Monad.Except (runExceptT)
+import Control.Monad.IO.Class (liftIO)
 import Data.Aeson (toJSON)
 import qualified Data.Map.Strict as Map
 import Data.Bifunctor (first)
@@ -39,7 +41,7 @@ import Servant.HTML.Lucid (HTML)
 
 import Api.Error (appErrorText, domainErrorText)
 import Api.Form (hoistEither, hoistMaybe, parsePositiveCategoryGroupId, parsePositiveCategoryId, parseSurplusPolicyFields)
-import Api.Monad (AppError (..), AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
+import Api.Monad (AppError (..), AppM, ConnM, askAssetManifest, askCsrfToken, askLedgerEnv, db, dbE, ledger, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
 import Api.Response
   ( FlashBanner (FlashError, FlashSuccess)
   , PageOutcome
@@ -53,6 +55,7 @@ import Api.Response
 import Api.V1.Dto (toMonthlyBudgetDto)
 import Domain.Money (centsToEuroText, parsePositiveEuros, parseSignedEuros)
 import Api.View.Budget (BudgetPageView (..), budgetContent)
+import qualified App.LedgerService as LedgerService
 import qualified Db.Assignment as Db
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
@@ -64,9 +67,10 @@ import Domain.Budget
   , CopyAssignmentMode (FillEmptyOnly, OverwriteAllActive)
   , CoverOverspentPlan (..)
   , MonthlyBudget (..)
-  , MoveSource (..)
+  , MoveSource
   , budgetFor
   , carriedDebtTotal
+  , parseMoveSource
   , savingsGroupParity
   )
 import Domain.Category (Category, CategoryGroup, ReorderDirection (MoveDown, MoveUp), isArchivedGroup)
@@ -551,7 +555,7 @@ copyPreviousHandler hx form = do
     pure (Just ("Copied " <> Text.pack (show n) <> " categories from last month."))
 
 -- | "Cover Overspent from Ready to Assign" (Track G Step G-3):
--- 'Domain.Budget.coverOverspentPlan' picks which active, currently
+-- 'App.LedgerService.coverOverspent' picks which active, currently
 -- overspent categories qualify and how much each gets, bounded by
 -- Ready to Assign (purely); 'Db.Assignment.setAssignmentsBatchIfActive'
 -- writes all of them in one atomic batch, same as 'copyPreviousHandler'.
@@ -561,7 +565,7 @@ coverOverspentHandler :: Maybe Text -> MonthContextForm -> AppM (PageOutcome Bud
 coverOverspentHandler hx form = do
   ym <- resolveViewedMonth (Just form.returnMonth)
   runConnMutation (renderOutcome hx ym) $ do
-    plan <- dbE (`Db.applyCoverOverspent` ym)
+    plan <- ledger ym (`LedgerService.coverOverspent` ym)
     pure (Just (coverOverspentMessage plan))
 
 -- | The success banner 'coverOverspentHandler' shows: how many
@@ -605,13 +609,6 @@ fundUnderfundedHandler hx form = do
     n <- dbE (`Db.applyFundUnderfunded` ym)
     pure (Just ("Funded " <> Text.pack (show n) <> " underfunded goals."))
 
--- | @"rta"@ -> straight out of Ready to Assign; @"category:<id>"@ ->
--- out of that category's own current-month assignment — see
--- 'Domain.Budget.MoveSource'.
-parseMoveSource :: Text -> Maybe MoveSource
-parseMoveSource "rta" = Just MoveFromReadyToAssign
-parseMoveSource t = MoveFromCategory <$> (Text.stripPrefix "category:" t >>= parsePositiveCategoryId)
-
 -- | Parses\/validates every field of a 'MoveMoneyForm' in one place
 -- (Track UX Step UX-4) — a plain 'Either' chain, same shape as
 -- 'Api.Recurring.parseRecurringForm', since 'moveMoneyHandler' needs
@@ -632,8 +629,7 @@ redirectTo :: Text -> ServerError
 redirectTo location = err303 {errHeaders = [("Location", TextEncoding.encodeUtf8 location)]}
 
 -- | "Cover from another category" \/ "Move to category"
--- (Track UX Step UX-4, 'Domain.Budget.planMoveMoney'\/
--- 'Db.Assignment.moveAssignment'). Unlike every other mutation on this
+-- (Track UX Step UX-4, 'App.LedgerService.moveBudgetMoney'). Unlike every other mutation on this
 -- page, a successful move's re-render depends on @moveReturnTo@
 -- (allowlisted to exactly @Just "/transactions"@, the one other page
 -- this drawer can be opened from — anything else, including
@@ -659,7 +655,8 @@ moveMoneyHandler hx form = do
     runMove ym = case validateMoveForm form of
       Left msg -> Left <$> renderFragment hx ym (Just (FlashError msg))
       Right (source, targetCid, posAmt) -> do
-        result <- db (\conn -> Db.moveAssignment conn ym source targetCid posAmt)
+        env <- askLedgerEnv ym
+        result <- liftIO (runExceptT (LedgerService.moveBudgetMoney env ym source targetCid posAmt))
         case result of
           Left domainErr -> Left <$> renderFragment hx ym (Just (FlashError (domainErrorText domainErr)))
           Right ()

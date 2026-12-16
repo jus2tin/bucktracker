@@ -53,6 +53,7 @@ module Api.V1.Dto
     -- the exact same data can never drift apart.
   , toAccountDto
   , toTransactionDto
+  , toTransactionsPageDto
   , toCategoryBudgetDto
   , toGoalDto
   , toMonthlyBudgetDto
@@ -65,7 +66,9 @@ import Autodocodec
   ( Autodocodec (..)
   , HasCodec (..)
   , object
+  , optionalField
   , optionalField'
+  , requiredField
   , requiredField'
   , (.=)
   )
@@ -85,6 +88,7 @@ import Domain.Id (CategoryId, IdKey (idKeyInt64), IdMap, lookupId)
 import Domain.Percentage (basisPointsValue)
 import Domain.Report (CashFlowMonth (..), CategorySpending (..), NetWorthPoint (..))
 import Domain.Transaction (Categorization (Categorized, Inflow, TransferLeg), Transaction, TransactionLine (..), transactionAmount)
+import Domain.Transaction.Filter (FilteredPage (..))
 import Domain.Types
   ( YearMonth
   , accountTypeToText
@@ -207,7 +211,7 @@ instance HasCodec TransactionLineDto where
     object "TransactionLine" $
       TransactionLineDto
         <$> requiredField' "categoryId" .= (.categoryId)
-        <*> requiredField' "amountCents" .= (.amountCents)
+        <*> requiredField "amountCents" "Signed, in whole cents: negative is an expense, positive a refund into the category." .= (.amountCents)
 
 data TransactionDto = TransactionDto
   { id                :: Int64
@@ -233,7 +237,7 @@ instance HasCodec TransactionDto where
         <*> requiredField' "payee" .= (.payee)
         <*> requiredField' "status" .= (.status)
         <*> requiredField' "kind" .= (.kind)
-        <*> requiredField' "amountCents" .= (.amountCents)
+        <*> requiredField "amountCents" "Signed change to the account's balance, in whole cents. For spending, the sum of its lines." .= (.amountCents)
         <*> requiredField' "lines" .= (.lines)
         <*> optionalField' "transferAccountId" .= (.transferAccountId)
 
@@ -266,8 +270,8 @@ instance HasCodec NewTransactionLineDto where
   codec =
     object "NewTransactionLine" $
       NewTransactionLineDto
-        <$> requiredField' "categoryId" .= (.categoryId)
-        <*> requiredField' "amountCents" .= (.amountCents)
+        <$> requiredField "categoryId" "An active category." .= (.categoryId)
+        <*> requiredField "amountCents" "Signed and never zero, in whole cents: negative is an expense, positive a refund into the category." .= (.amountCents)
 
 -- | @POST \/api\/v1\/transactions@'s request body — a tagged union
 -- flattened into one record (@kind@ picks which of
@@ -293,15 +297,15 @@ instance HasCodec CreateTransactionRequest where
   codec =
     object "CreateTransactionRequest" $
       CreateTransactionRequest
-        <$> requiredField' "accountId" .= (.accountId)
-        <*> requiredField' "date" .= (.date)
-        <*> requiredField' "payee" .= (.payee)
-        <*> requiredField' "kind" .= (.kind)
-        <*> optionalField' "status" .= (.status)
-        <*> optionalField' "amountCents" .= (.amountCents)
-        <*> optionalField' "lines" .= (.lines)
-        <*> optionalField' "toAccountId" .= (.toAccountId)
-        <*> optionalField' "idempotencyKey" .= (.idempotencyKey)
+        <$> requiredField "accountId" "The account to post to. For a transfer, the one the money leaves." .= (.accountId)
+        <*> requiredField "date" "YYYY-MM-DD, with a year from 1900 through 2200." .= (.date)
+        <*> requiredField "payee" "Free text of at most 160 characters." .= (.payee)
+        <*> requiredField "kind" "\"spending\" (needs lines), \"inflow\" (needs amountCents) or \"transfer\" (needs amountCents and toAccountId)." .= (.kind)
+        <*> optionalField "status" "\"uncleared\" (the default) or \"cleared\"." .= (.status)
+        <*> optionalField "amountCents" "In whole cents, never zero. For an inflow: positive is money coming in, negative corrects an earlier inflow. For a transfer: always positive. Ignored for spending, whose amounts are on its lines." .= (.amountCents)
+        <*> optionalField "lines" "One line per category, for spending only." .= (.lines)
+        <*> optionalField "toAccountId" "The account the money arrives in, for a transfer only." .= (.toAccountId)
+        <*> optionalField "idempotencyKey" "Any text unique to this transaction. Repeating a request with the same key returns the transaction already created instead of adding another." .= (.idempotencyKey)
 
 -- * Budget moves (@POST \/api\/v1\/budget\/:month\/move@)
 
@@ -317,9 +321,9 @@ instance HasCodec MoveMoneyRequest where
   codec =
     object "MoveMoneyRequest" $
       MoveMoneyRequest
-        <$> requiredField' "from" .= (.from)
-        <*> requiredField' "toCategoryId" .= (.toCategoryId)
-        <*> requiredField' "amountCents" .= (.amountCents)
+        <$> requiredField "from" "Where the money comes from: \"rta\" for Ready to Assign, or \"category:<id>\". A bare category id is accepted as well." .= (.from)
+        <*> requiredField "toCategoryId" "The category that receives the money." .= (.toCategoryId)
+        <*> requiredField "amountCents" "In whole cents, always positive." .= (.amountCents)
 
 newtype AckDto = AckDto
   { ok :: Bool
@@ -348,13 +352,13 @@ instance HasCodec ExternalBankTxDto where
   codec =
     object "ExternalBankTx" $
       ExternalBankTxDto
-        <$> optionalField' "iban" .= (.iban)
-        <*> optionalField' "accountId" .= (.accountId)
-        <*> requiredField' "bookingDate" .= (.bookingDate)
-        <*> requiredField' "amountCents" .= (.amountCents)
-        <*> requiredField' "payee" .= (.payee)
-        <*> optionalField' "remittance" .= (.remittance)
-        <*> optionalField' "bankRef" .= (.bankRef)
+        <$> optionalField "iban" "IBAN of your own account. Used when accountId is absent." .= (.iban)
+        <*> optionalField "accountId" "The account to post to. Takes precedence over iban." .= (.accountId)
+        <*> requiredField "bookingDate" "YYYY-MM-DD, with a year from 1900 through 2200." .= (.bookingDate)
+        <*> requiredField "amountCents" "Signed and never zero, in whole cents: negative left the account, positive arrived in it." .= (.amountCents)
+        <*> requiredField "payee" "Matched against the payee rules to choose a category." .= (.payee)
+        <*> optionalField "remittance" "The bank's description. Part of how duplicates are recognized." .= (.remittance)
+        <*> optionalField "bankRef" "The bank's own reference. Part of how duplicates are recognized." .= (.bankRef)
 
 data ImportSyncResponse = ImportSyncResponse
   { imported           :: Int64
@@ -481,6 +485,16 @@ toTransactionDto tx =
       Categorized ls -> ("spending", [TransactionLineDto (idKeyInt64 l.categoryId) (centsValue l.amount) | l <- NonEmpty.toList ls], Nothing)
       Inflow _ -> ("inflow", [], Nothing)
       TransferLeg _ otherAcc _ -> ("transfer", [], Just (idKeyInt64 otherAcc))
+
+-- | One page of the register, for every surface that answers in JSON.
+toTransactionsPageDto :: FilteredPage Transaction -> TransactionsPageDto
+toTransactionsPageDto paged =
+  TransactionsPageDto
+    { items = map toTransactionDto paged.items
+    , totalMatches = fromIntegral paged.totalMatches
+    , page = fromIntegral paged.currentPage
+    , totalPages = fromIntegral paged.totalPages
+    }
 
 -- | 'Nothing' for a 'CategoryMonth' whose own category id no longer
 -- resolves in @catIndex@ (a category deleted from under historical

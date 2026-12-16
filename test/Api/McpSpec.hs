@@ -39,6 +39,7 @@ import Domain.Transaction (TransactionLine (TransactionLine))
 import Domain.Types (AccountId, AccountType (Checking), CategoryId, TransactionStatus (Uncleared), cents, negateCents, yearMonthToText)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
+import Infra.Webhook (noopWebhookDispatcher)
 import Test.Hspec
 
 -- | Seeds one on-budget checking account and one category (under a
@@ -65,7 +66,7 @@ toolCallReq :: Int -> Text -> Value -> Value
 toolCallReq rid name args = requestObj rid "tools/call" (object ["name" .= name, "arguments" .= args])
 
 sendLine :: DbPool -> McpWriteMode -> Value -> IO (Maybe LBS.ByteString)
-sendLine pool mode req = handleRpcLine mode pool (LBS.toStrict (Aeson.encode req))
+sendLine pool mode req = handleRpcLine mode noopWebhookDispatcher pool (LBS.toStrict (Aeson.encode req))
 
 call :: DbPool -> McpWriteMode -> Value -> IO Aeson.Object
 call pool mode req = do
@@ -164,7 +165,7 @@ spec = describe "Api.Mcp (bucktracker-exe --mcp, Track 9 Step API-4)" $ do
 
     it "malformed JSON yields a -32700 Parse error" $
       withFixture $ \(pool, _, _) -> do
-        mResp <- handleRpcLine McpReadOnly pool "{not valid json"
+        mResp <- handleRpcLine McpReadOnly noopWebhookDispatcher pool "{not valid json"
         case mResp >>= Aeson.decode of
           Just (Aeson.Object o) -> errorCodeOf o `shouldBe` Just (-32700)
           other -> expectationFailure ("expected a decodable error response, got " <> show other)

@@ -121,7 +121,6 @@ library:
   - condition: flag(release)
     ghc-options:
     - -O2
-    - -split-sections
 
 executables:
   bucktracker-exe:

@@ -4,8 +4,9 @@
 -- statement counts as slow, so each one a code path runs must show up.
 module Db.SqlTraceSpec (spec) where
 
+import Api.Setup (postFormAs, withTracedTestApp)
 import Control.Exception (bracket, finally)
-import Control.Monad (void)
+import Control.Monad (forM_, void)
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -21,8 +22,10 @@ import Db.Pool (MaintenanceMode (MaintenanceReadOnly), closePool, createPool, op
 import Db.Setup (expectRight)
 import Db.Transaction (insertSpending)
 import Domain.Transaction (TransactionLine (..))
-import Domain.Types (AccountType (Checking), TransactionStatus (Cleared), cents, dayToYearMonth)
+import Domain.Types (AccountType (Checking), TransactionStatus (Cleared, Uncleared), cents, dayToYearMonth)
 import GHC.IO.Handle (hDuplicate, hDuplicateTo)
+import Network.HTTP.Types (status200)
+import Network.Wai.Test (SResponse (simpleStatus))
 import System.FilePath ((</>))
 import System.IO (IOMode (WriteMode), hClose, hFlush, stderr, withFile)
 import System.IO.Temp (withSystemTempDirectory)
@@ -61,6 +64,36 @@ spec = describe "SQL tracing at a 0 ms threshold" $ do
       _ <- quietly (dir </> "check.log") (openExistingForMaintenance (Just 0) MaintenanceReadOnly dbPath checkIntegrity)
       checked <- Text.readFile (dir </> "check.log")
       mapM_ (shouldMention checked) ["PRAGMA query_only", "PRAGMA integrity_check"]
+
+  -- Every read of @assignments@ is one whole-ledger snapshot, so this
+  -- counts snapshots without depending on how a handler gets at them.
+  describe "one mutating request loads the ledger at most once (AUDIT-44)" $ do
+    let spending = [("accountId", "1"), ("date", "2026-03-04"), ("payee", "Shop"), ("lineCategoryId", "1"), ("lineAmount", "1.00")]
+        inflow = [("accountId", "1"), ("date", "2026-03-04"), ("payee", "Salary"), ("amount", "5.00")]
+        quickAdd = ("quickAddSource", "quick-add")
+        importRow =
+          [("targetAccountId", "1"), ("rowCount", "1"), ("row0_selected", "on"), ("row0_date", "2026-03-04")]
+            ++ [("row0_amount", "-1.00"), ("row0_payee", "Shop"), ("row0_hash", "h"), ("row0_action", "category:1")]
+    forM_
+      [ ("/transactions/spending", spending)
+      , ("/transactions/spending", quickAdd : spending)
+      , ("/transactions/inflow", inflow)
+      , ("/transactions/inflow", quickAdd : inflow)
+      , ("/transactions/1/edit-spending", spending)
+      , ("/transactions/1/delete", [])
+      , ("/import/commit", importRow)
+      ]
+      $ \(path, fields) ->
+        it (show path <> (if quickAdd `elem` fields then " from the quick-add dialog" else "")) $
+          withTracedTestApp $ \(csrf, app, pool) ->
+            withSystemTempDirectory "bucktracker-sql-trace" $ \dir -> do
+              _ <- quietly (dir </> "prepare.log") $ withDbConn pool $ \conn -> do
+                (accountId, categoryId) <- seed conn
+                insertSpending conn accountId day "Shop" Uncleared (TransactionLine categoryId (cents (-100)) :| []) Nothing >>= expectRight
+              resp <- quietly (dir </> "trace.log") (postFormAs csrf app path fields)
+              simpleStatus resp `shouldBe` status200
+              trace <- Text.readFile (dir </> "trace.log")
+              Text.count "FROM assignments" trace `shouldBe` 1
 
   it "reports nothing at all when the threshold is unset" $ do
     trace <- tracingWith Nothing (\conn -> pure (void (loadBudgetPageSnapshot conn (dayToYearMonth day))))

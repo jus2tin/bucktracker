@@ -4,8 +4,8 @@
 -- (@docs\/phases\/track-api-json-plugins-spec.md@ §3) — thin HTTP
 -- translation only (CLAUDE.md "Architecture"): every handler below
 -- runs 'Api.Auth.Token.requireScope' first, then reads\/writes through
--- the same "Db.*" modules the HTML\/HTMX pages already use (never a
--- second, parallel query), and converts the result through
+-- the same "App.LedgerService" commands and "Db.*" reads the HTML\/HTMX
+-- pages already use (never a second, parallel query), and converts the result through
 -- "Api.V1.Dto"'s plain DTOs. 'openApiDocument' assembles
 -- @\/api\/v1\/openapi.json@ once, as a pure top-level value, straight
 -- from each response DTO's own 'Autodocodec.HasCodec' instance — so
@@ -15,9 +15,10 @@ module Api.V1
   , v1Server
   ) where
 
+import Autodocodec (HasCodec, toJSONViaCodec)
 import Autodocodec.OpenAPI (declareNamedSchemaViaCodec)
 import Control.Monad (zipWithM)
-import Control.Monad.Except (throwError)
+import Control.Monad.Except (ExceptT, runExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.List (find)
 import Data.List.NonEmpty (nonEmpty)
@@ -25,44 +26,57 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, mapMaybe)
 import Data.OpenApi
   ( Components (..)
+  , Definitions
+  , Example (..)
+  , HttpSchemeType (HttpSchemeBearer)
   , Info (..)
   , MediaTypeObject (..)
   , NamedSchema (..)
   , OpenApi (..)
+  , OpenApiType (OpenApiInteger, OpenApiString)
   , Operation (..)
+  , Param (..)
+  , ParamLocation (ParamPath, ParamQuery)
   , PathItem (..)
   , Referenced (Inline)
+  , RequestBody (..)
   , Response (..)
   , Responses (..)
+  , Schema (..)
+  , SecurityDefinitions (SecurityDefinitions)
+  , SecurityRequirement (SecurityRequirement)
+  , SecurityScheme (..)
+  , SecuritySchemeType (SecuritySchemeHttp)
   )
-import Data.OpenApi.Declare (runDeclare)
+import Data.OpenApi.Declare (Declare, runDeclare)
 import Data.Proxy (Proxy (Proxy))
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Text.Encoding (encodeUtf8)
+import Data.Time (fromGregorian)
+import GHC.Exts (fromList)
 import Network.HTTP.Media ((//))
 import Servant (Capture, Get, Header, JSON, Post, QueryParam, ReqBody, ServerT, err422, (:<|>) (..), (:>))
 
 import Api.Auth.Token (V1M, hoistDomainError, jsonError, requireScope, runV1)
-import Api.Error (domainErrorText, filterRangeErrorText)
-import Api.Monad (AppM, askDbConn, db, emitWebhookEvent, localToday, resolveViewedMonth)
-import Api.Nudge (overspentAmong)
+import Api.Error (domainErrorText, filterRangeErrorText, moveSourceErrorText)
+import Api.Monad (AppM, askDbConn, askLedgerEnv, db, localToday, resolveViewedMonth)
 import Api.V1.Dto
+import App.LedgerService (ImportCounts (..), InflowOutcome (..), LedgerEnv, SpendingOutcome (..))
+import qualified App.LedgerService as LedgerService
 import qualified Db.Account as Db
-import qualified Db.Assignment as Db
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
-import qualified Db.Import as Db
 import qualified Db.PayeeRule as Db
 import qualified Db.Transaction as Db
 import Domain.Account (Account, buildAccountsStrip, isArchived, normalizeIban)
 import Domain.ApiToken (TokenScope (..))
-import Domain.Budget (MonthlyBudget (readyToAssign), MoveSource (MoveFromCategory, MoveFromReadyToAssign), budgetFor)
+import Domain.Budget (budgetFor, parseMoveSourceOrId)
 import Domain.Category (isArchivedCategory)
+import Domain.Error (DomainError)
 import Domain.Id (AccountId, CategoryId, fromListId, fromListIdSet, mkPositiveId)
 import Domain.Import (CommitAction (CommitCategory, CommitInflow, CommitTransfer), CommitRowInput (..), apiSyncHash, sha256Hex)
 import Domain.Import.Rules (PayeeRuleAction (ActionCategory, ActionInflow, ActionTransfer), findMatchingRule)
-import Domain.Parse (parseStrictInt64)
 import Domain.Report
   ( GroupSpending (..)
   , OpeningBalancePolicy (IncludeOpeningBalances)
@@ -71,7 +85,7 @@ import Domain.Report
   , buildSpendingBreakdown
   )
 import Domain.Transaction (TransactionLine (..))
-import Domain.Transaction.Filter (FilteredPage (..), StatusFilter (AnyStatus), TransactionFilter (..), defaultTransactionFilter, matchesFilter, normalizeQueryText, paginateMatches, resolveMonthScope, statusFilterFromText, validateFilterRanges)
+import Domain.Transaction.Filter (StatusFilter (AnyStatus), TransactionFilter (..), defaultTransactionFilter, normalizeQueryText, statusFilterFromText)
 import Domain.Types
   ( ImportHash (ImportHash)
   , TransactionStatus (Cleared, Uncleared)
@@ -80,11 +94,9 @@ import Domain.Types
   , dayToYearMonth
   , ibanToText
   , mkPositiveCents
-  , negateCents
   , prevYearMonth
   )
 import Domain.Validation (validateDayBounds, validatePayee)
-import Domain.Webhook (WebhookEvent (CategoryOverspentEvent, ImportSyncCompletedEvent, InflowReceivedEvent))
 
 -- * Routes
 
@@ -201,18 +213,8 @@ listTransactionsHandler authHeader monthParam accountParam categoryParam statusP
           }
   -- AUDIT-42: the same month-scope rule @\/transactions@ itself has, so
   -- a @?q=@ without an explicit @?month=@ searches every month.
-  flt <-
-    either (throwError . jsonError err422 . filterRangeErrorText) pure $
-      validateFilterRanges unscoped {monthScope = resolveMonthScope monthParam ym unscoped}
-  txs <- db Db.listAllTransactions
-  let paged = paginateMatches flt.page flt.pageSize (filter (matchesFilter flt) txs)
-  pure
-    TransactionsPageDto
-      { items = map toTransactionDto paged.items
-      , totalMatches = fromIntegral paged.totalMatches
-      , page = fromIntegral paged.currentPage
-      , totalPages = fromIntegral paged.totalPages
-      }
+  result <- db (\conn -> LedgerService.queryRegister conn monthParam ym unscoped)
+  either (throwError . jsonError err422 . filterRangeErrorText) (pure . toTransactionsPageDto) result
 
 createTransactionHandler :: Maybe Text -> CreateTransactionRequest -> AppM TransactionDto
 createTransactionHandler authHeader req = runV1 $ do
@@ -233,7 +235,7 @@ createTransactionHandler authHeader req = runV1 $ do
     Just h -> liftIO (Db.getTransactionByImportHash conn accId h)
   case existing of
     Just tx -> pure (toTransactionDto tx)
-    Nothing -> createNew conn accId status payee importHash
+    Nothing -> createNew accId status payee importHash
   where
     resolveStatus Nothing = pure Uncleared
     resolveStatus (Just "uncleared") = pure Uncleared
@@ -249,41 +251,33 @@ createTransactionHandler authHeader req = runV1 $ do
       | amountCents == 0 = throwError (jsonError err422 "amountCents must not be zero.")
       | otherwise = pure (cents amountCents)
 
-    createNew conn accId status payee importHash = case req.kind of
+    run :: (LedgerEnv -> ExceptT DomainError IO a) -> V1M a
+    run = runCommand (dayToYearMonth req.date)
+
+    createNew accId status payee importHash = case req.kind of
       "inflow" -> do
         amt <- requireNonZero =<< requireField req.amountCents "amountCents is required for an inflow."
-        tx <- hoistDomainError =<< liftIO (Db.insertInflow conn accId req.date payee status amt importHash)
-        -- Track 9 Step API-3 (§4): strictly after the insert commits.
-        let ym = dayToYearMonth req.date
-        history <- db (`Db.loadBudgetHistorySnapshot` ym)
-        emitWebhookEvent (InflowReceivedEvent req.date accId amt (budgetFor ym history.budgets).readyToAssign)
-        pure (toTransactionDto tx)
+        outcome <- run (\env -> LedgerService.recordInflow env accId req.date payee status amt importHash)
+        pure (toTransactionDto outcome.transaction)
       "spending" -> do
         linesList <- requireField req.lines "lines is required for a spending transaction."
         mapM_ (requireNonZero . (.amountCents)) linesList
         domainLines <- requireField (traverse toDomainLine linesList) "Invalid categoryId in lines."
         nel <- requireField (nonEmpty domainLines) "A spending transaction needs at least one line."
-        tx <- hoistDomainError =<< liftIO (Db.insertSpending conn accId req.date payee status nel importHash)
-        -- Track 9 Step API-3 (§4): strictly after the insert commits.
-        let ym = dayToYearMonth req.date
-            touchedCids = fmap (.categoryId) domainLines
-        history <- db (`Db.loadBudgetHistorySnapshot` ym)
-        categories <- db Db.listCategories
-        let budget = budgetFor ym history.budgets
-        mapM_
-          ( \(cat, shortfall) ->
-              emitWebhookEvent (CategoryOverspentEvent ym cat.id cat.name (negateCents shortfall) budget.readyToAssign)
-          )
-          (overspentAmong touchedCids categories budget)
-        pure (toTransactionDto tx)
+        outcome <- run (\env -> LedgerService.recordSpending env accId req.date payee status nel importHash)
+        pure (toTransactionDto outcome.transaction)
       "transfer" -> do
         toAcc <- requireField (req.toAccountId >>= mkPositiveId) "Invalid toAccountId."
         amt <- requireField req.amountCents "amountCents is required for a transfer."
-        (fromTx, _toTx) <-
-          hoistDomainError
-            =<< liftIO (Db.insertTransferWithHashes conn (accId, toAcc) req.date status (cents amt) (importHash, Nothing))
+        (fromTx, _toTx) <- run (\env -> LedgerService.recordTransfer env (accId, toAcc) req.date status (cents amt) (importHash, Nothing))
         pure (toTransactionDto fromTx)
       _ -> throwError (jsonError err422 "Invalid kind: expected \"inflow\", \"spending\" or \"transfer\".")
+
+-- | One "App.LedgerService" command, on this request's connection.
+runCommand :: YearMonth -> (LedgerEnv -> ExceptT DomainError IO a) -> V1M a
+runCommand viewedMonth command = do
+  env <- askLedgerEnv viewedMonth
+  hoistDomainError =<< liftIO (runExceptT (command env))
 
 -- * Import sync
 
@@ -306,19 +300,12 @@ importSyncHandler authHeader rows = runV1 $ do
       matched = mapMaybe resolveOne validRows
       unmatchedCount = length rows - length matched
       grouped = Map.toList (Map.fromListWith (flip (++)) [(accId, [row]) | (accId, row) <- matched])
-  conn <- askDbConn
-  outcomes <- mapM (\(accId, rowsForAccount) -> hoistDomainError =<< liftIO (Db.commitImportBatchWithStatus conn Uncleared accId rowsForAccount)) grouped
-  -- Track 9 Step API-3 (§4): strictly after each account's own commit —
-  -- one event per touched account, carrying that account's own
-  -- imported\/skipped counts.
-  mapM_
-    (\((accId, _), (imported, skipped)) -> emitWebhookEvent (ImportSyncCompletedEvent accId imported skipped))
-    (zip grouped outcomes)
-  let (importedTotal, skippedTotal) = foldl' (\(i, s) (imp, skip) -> (i + imp, s + skip)) (0 :: Int, 0 :: Int) outcomes
+  viewedMonth <- dayToYearMonth <$> localToday
+  outcomes <- runCommand viewedMonth (`LedgerService.syncExternalImport` grouped)
   pure
     ImportSyncResponse
-      { imported = fromIntegral importedTotal
-      , skippedDuplicates = fromIntegral skippedTotal
+      { imported = fromIntegral (sum (map (.imported) outcomes))
+      , skippedDuplicates = fromIntegral (sum (map (.skipped) outcomes))
       , unmatchedForReview = fromIntegral unmatchedCount
       }
   where
@@ -375,21 +362,14 @@ resolveAccount accounts dto = case dto.accountId of
 moveMoneyHandler :: YearMonth -> Maybe Text -> MoveMoneyRequest -> AppM AckDto
 moveMoneyHandler ym authHeader req = runV1 $ do
   _ <- requireScope authHeader ScopeWriteBudget
-  source <- case req.from of
-    "rta" -> pure MoveFromReadyToAssign
-    other ->
-      maybe
-        (throwError (jsonError err422 "Invalid \"from\": expected \"rta\" or a positive category id."))
-        (pure . MoveFromCategory)
-        (parseStrictInt64 1 maxBound other >>= mkPositiveId)
+  source <- maybe (throwError (jsonError err422 moveSourceErrorText)) pure (parseMoveSourceOrId req.from)
   toCid <- maybe (throwError (jsonError err422 "Invalid toCategoryId.")) pure (mkPositiveId req.toCategoryId)
   amt <-
     either
       (const (throwError (jsonError err422 "amountCents must be positive.")))
       pure
       (mkPositiveCents (cents req.amountCents))
-  conn <- askDbConn
-  _ <- hoistDomainError =<< liftIO (Db.moveAssignment conn ym source toCid amt)
+  runCommand ym (\env -> LedgerService.moveBudgetMoney env ym source toCid amt)
   pure (AckDto True)
 
 -- * Reports
@@ -414,75 +394,144 @@ reportsSummaryHandler authHeader = runV1 $ do
 -- * OpenAPI document
 
 -- | @\/api\/v1\/openapi.json@'s own body (§3's "self-documenting"
--- requirement) — a pure top-level value: every response schema comes
--- straight from its DTO's own 'Autodocodec.HasCodec' instance via
--- 'declareNamedSchemaViaCodec', so a future DTO field change can never
--- leave this document stale. No request-body\/parameter schemas are
--- declared (the curated endpoint table in Haddock above is the
--- authoritative reference for those) — keeping this to what a caller
--- actually needs to parse a response, the acceptance criterion this
--- satisfies (§6).
+-- requirement) — a pure top-level value: every request and response
+-- schema comes straight from its DTO's own 'Autodocodec.HasCodec'
+-- instance via 'declareNamedSchemaViaCodec', field descriptions
+-- included, so a DTO change can never leave this document stale. The
+-- examples are encoded from real DTO values for the same reason.
+-- Parameters are the one hand-written part (AUDIT-44): keep them in step
+-- with 'V1Api'.
 openApiDocument :: OpenApi
 openApiDocument =
   mempty
     { _openApiInfo = mempty {_infoTitle = "Bucktracker Plugin API", _infoVersion = "1.0.0"}
     , _openApiPaths = paths
-    , _openApiComponents = mempty {_componentsSchemas = definitions}
+    , _openApiComponents = mempty {_componentsSchemas = definitions, _componentsSecuritySchemes = SecurityDefinitions [(bearerAuth, bearerScheme)]}
     }
   where
-    ( definitions
-      , ( accountsSchema
-          , budgetSchema
-          , txPageSchema
-          , txSchema
-          , importSchema
-          , ackSchema
-          , reportsSchema
-          )
-      ) =
-        runDeclare
-          ( (,,,,,,)
-              <$> declareNamedSchemaViaCodec (Proxy @AccountsResponseDto)
-              <*> declareNamedSchemaViaCodec (Proxy @MonthlyBudgetDto)
-              <*> declareNamedSchemaViaCodec (Proxy @TransactionsPageDto)
-              <*> declareNamedSchemaViaCodec (Proxy @TransactionDto)
-              <*> declareNamedSchemaViaCodec (Proxy @ImportSyncResponse)
-              <*> declareNamedSchemaViaCodec (Proxy @AckDto)
-              <*> declareNamedSchemaViaCodec (Proxy @ReportsSummaryDto)
-          )
-          mempty
+    (definitions, paths) = runDeclare declarePaths mempty
 
-    paths =
-      [ ("/api/v1/accounts", pathGet (jsonOp "List accounts" accountsSchema))
-      , ("/api/v1/budget/{month}", pathGet (jsonOp "Monthly budget" budgetSchema))
-      ,
-        ( "/api/v1/transactions"
-        , (pathGet (jsonOp "List transactions" txPageSchema)) {_pathItemPost = Just (jsonOp "Create transaction" txSchema)}
-        )
-      , ("/api/v1/import/sync", pathPost (jsonOp "Bank auto-sync import" importSchema))
-      , ("/api/v1/budget/{month}/move", pathPost (jsonOp "Move money" ackSchema))
-      , ("/api/v1/reports/summary", pathGet (jsonOp "Reports summary" reportsSchema))
+    declarePaths = do
+      accounts <- operation "List accounts" (Proxy @AccountsResponseDto)
+      budget <- operation "Monthly budget" (Proxy @MonthlyBudgetDto)
+      transactions <- operation "List transactions" (Proxy @TransactionsPageDto)
+      createTransaction <-
+        operation "Create transaction" (Proxy @TransactionDto)
+          >>= accepting (Proxy @CreateTransactionRequest) transactionExamples
+      importSync <-
+        operation "Bank auto-sync import" (Proxy @ImportSyncResponse)
+          >>= accepting (Proxy @[ExternalBankTxDto]) importExamples
+      move <- operation "Move money" (Proxy @AckDto) >>= accepting (Proxy @MoveMoneyRequest) moveExamples
+      reports <- operation "Reports summary" (Proxy @ReportsSummaryDto)
+      pure
+        [ ("/api/v1/accounts", mempty {_pathItemGet = Just accounts})
+        , ("/api/v1/budget/{month}", mempty {_pathItemGet = Just budget {_operationParameters = [monthInPath]}})
+        ,
+          ( "/api/v1/transactions"
+          , mempty
+              { _pathItemGet = Just transactions {_operationParameters = registerParameters}
+              , _pathItemPost = Just createTransaction
+              }
+          )
+        , ("/api/v1/import/sync", mempty {_pathItemPost = Just importSync})
+        , ("/api/v1/budget/{month}/move", mempty {_pathItemPost = Just move {_operationParameters = [monthInPath]}})
+        , ("/api/v1/reports/summary", mempty {_pathItemGet = Just reports})
+        ]
+
+    operation :: HasCodec a => Text -> Proxy a -> Declare (Definitions Schema) Operation
+    operation summary response = do
+      schema <- declareNamedSchemaViaCodec response
+      pure
+        mempty
+          { _operationSummary = Just summary
+          , _operationSecurity = [SecurityRequirement [(bearerAuth, [])]]
+          , _operationResponses =
+              mempty
+                { _responsesResponses =
+                    [(200, Inline mempty {_responseDescription = "OK", _responseContent = [(json, media schema)]})]
+                }
+          }
+
+    accepting :: HasCodec a => Proxy a -> [(Text, a)] -> Operation -> Declare (Definitions Schema) Operation
+    accepting request examples op = do
+      schema <- declareNamedSchemaViaCodec request
+      let body = (media schema) {_mediaTypeObjectExamples = fromList [(name, Inline (exampleOf value)) | (name, value) <- examples]}
+      pure op {_operationRequestBody = Just (Inline mempty {_requestBodyRequired = Just True, _requestBodyContent = [(json, body)]})}
+
+    exampleOf value = Example {_exampleSummary = Nothing, _exampleDescription = Nothing, _exampleValue = Just (toJSONViaCodec value), _exampleExternalValue = Nothing}
+    media schema = mempty {_mediaTypeObjectSchema = Just (Inline (_namedSchemaSchema schema))}
+    json = "application" // "json"
+
+    bearerAuth = "BearerAuth"
+    bearerScheme =
+      SecurityScheme
+        { _securitySchemeType = SecuritySchemeHttp (HttpSchemeBearer Nothing)
+        , _securitySchemeDescription = Just "A bt_pat_ access token, created under Settings > API tokens. Each operation needs the matching scope."
+        }
+
+    monthInPath =
+      Inline (parameter ParamPath "month" OpenApiString "The budget month, as YYYY-MM.") {_paramRequired = Just True}
+
+    registerParameters =
+      [ Inline (parameter ParamQuery "month" OpenApiString "YYYY-MM. Without it: every month when q is given, otherwise the current one.")
+      , Inline (parameter ParamQuery "account" OpenApiInteger "Only this account id.")
+      , Inline (parameter ParamQuery "category" OpenApiInteger "Only transactions with a line in this category id.")
+      , Inline (parameter ParamQuery "status" OpenApiString "uncleared, cleared or reconciled. Any other value means all.")
+      , Inline (parameter ParamQuery "q" OpenApiString "Part of the payee, ignoring case.")
+      , Inline (parameter ParamQuery "page" OpenApiInteger "Counted from 1, which is the default.")
+      , Inline (parameter ParamQuery "pageSize" OpenApiInteger "From 1 through 200; 100 by default.")
       ]
 
-    pathGet op = mempty {_pathItemGet = Just op}
-    pathPost op = mempty {_pathItemPost = Just op}
-
-    jsonOp summary namedSchema =
+    parameter location name valueType description =
       mempty
-        { _operationSummary = Just summary
-        , _operationResponses =
-            mempty
-              { _responsesResponses =
-                  [
-                    ( 200
-                    , Inline
-                        ( mempty
-                            { _responseDescription = "OK"
-                            , _responseContent =
-                                [("application" // "json", mempty {_mediaTypeObjectSchema = Just (Inline (_namedSchemaSchema namedSchema))})]
-                            }
-                        )
-                    )
-                  ]
-              }
+        { _paramName = name
+        , _paramIn = location
+        , _paramDescription = Just description
+        , _paramSchema = Just (Inline mempty {_schemaType = Just valueType})
         }
+
+    transactionExamples =
+      [ ("expense", spending "Corner Shop" (-1250))
+      , ("refund", spending "Corner Shop refund" 500)
+      , ("inflow", request "Salary" "inflow" (Just 250000) Nothing Nothing)
+      , ("transfer", request "To savings" "transfer" (Just 10000) Nothing (Just 2))
+      ]
+      where
+        spending payee amount =
+          request payee "spending" Nothing (Just [NewTransactionLineDto {categoryId = 3, amountCents = amount}]) Nothing
+        request payee kind amountCents splitLines toAccountId =
+          CreateTransactionRequest
+            { accountId = 1
+            , date = exampleDay
+            , payee
+            , kind
+            , status = Nothing
+            , amountCents
+            , lines = splitLines
+            , toAccountId
+            , idempotencyKey = Nothing
+            }
+
+    importExamples =
+      [
+        ( "oneExpense"
+        ,
+          [ ExternalBankTxDto
+              { iban = Nothing
+              , accountId = Just 1
+              , bookingDate = exampleDay
+              , amountCents = -1250
+              , payee = "Corner Shop"
+              , remittance = Just "Card payment"
+              , bankRef = Nothing
+              }
+          ]
+        )
+      ]
+
+    moveExamples =
+      [ ("fromReadyToAssign", MoveMoneyRequest {from = "rta", toCategoryId = 3, amountCents = 2000})
+      , ("fromCategory", MoveMoneyRequest {from = "category:4", toCategoryId = 3, amountCents = 2000})
+      ]
+
+    exampleDay = fromGregorian 2026 1 15

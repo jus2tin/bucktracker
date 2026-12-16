@@ -72,17 +72,13 @@ import Domain.Budget
   , MonthlyBudget (..)
   , available
   , budgetFor
+  , budgetHistory
   , copyAssignmentsFromPreviousMonth
   , coverOverspentPlan
-  , defaultCategoryRolloverPolicy
-  , effectivePolicy
-  , monthsThrough
-  , rolloverMonthsWith
   )
 import Domain.Category (Category, CategoryGroup)
 import Domain.Error (DomainError (..))
 import Domain.Goal (CategoryGoal, fundUnderfundedGoals)
-import Domain.Id (IdMap, fromListId, lookupId)
 import Domain.Recurring (RecurringRule)
 import Domain.Settings (UserSettings)
 import Domain.Transaction (Transaction)
@@ -127,18 +123,13 @@ loadBudgetHistorySnapshotTx tx ym = do
   assignments <- listAllAssignmentsTx tx
   txs <- listAllTransactionsTx tx
   settings <- getUserSettingsTx tx
-  let categoryIdx = fromListId [(c.id, c) | c <- categories] :: IdMap CategoryId Category
-      categoryIds = map (.id) categories
-      months = monthsThrough ym assignments txs
-      policyFor qcid = maybe defaultCategoryRolloverPolicy (effectivePolicy settings) (lookupId qcid categoryIdx)
-      budgets = rolloverMonthsWith policyFor accounts categoryIds months assignments txs
   pure
     BudgetHistorySnapshot
       { settings = settings
       , accounts = accounts
       , groups = groups
       , categories = categories
-      , budgets = budgets
+      , budgets = budgetHistory settings accounts categories ym assignments txs
       , assignments = assignments
       , transactions = txs
       }

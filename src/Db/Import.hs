@@ -155,7 +155,8 @@ preparePreview dbConn aid rows = withReadTx dbConn $ \tx -> do
 -- @POST \/api\/v1\/import\/sync@ auto-sync endpoint's own 'Uncleared'
 -- variant.
 commitImportBatch :: DbConn -> AccountId -> [CommitRowInput] -> IO (Either DomainError (Int, Int))
-commitImportBatch dbConn = commitImportBatchWithStatus dbConn Cleared
+commitImportBatch dbConn targetAccountId rows =
+  fmap ((\n -> (n, length rows - n)) . length) <$> commitImportBatchWithStatus dbConn Cleared targetAccountId rows
 
 -- | Like 'commitImportBatch', parameterized over the status every
 -- committed row gets (AUDIT T9-API2): a human-reviewed manual import
@@ -164,7 +165,11 @@ commitImportBatch dbConn = commitImportBatchWithStatus dbConn Cleared
 -- an API-sync row has had no human confirmation at all yet, so it must
 -- still surface in the register's own "N uncleared" triage pill for
 -- review, exactly like a manual quick-entry.
-commitImportBatchWithStatus :: DbConn -> TransactionStatus -> AccountId -> [CommitRowInput] -> IO (Either DomainError (Int, Int))
+--
+-- Returns the rows actually booked, in order, rather than a count
+-- (AUDIT-44): only this transaction knows which ones were duplicates, and
+-- a webhook for one of those would report old money as new.
+commitImportBatchWithStatus :: DbConn -> TransactionStatus -> AccountId -> [CommitRowInput] -> IO (Either DomainError [CommitRowInput])
 commitImportBatchWithStatus dbConn status targetAccountId rows =
   withSpanIO "import:commit-batch" $
     withWriteTxE dbConn $ \tx -> do
@@ -172,8 +177,8 @@ commitImportBatchWithStatus dbConn status targetAccountId rows =
       categories <- liftIO (listCategories (writeTxConn tx))
       let activeCategoryIds = fromListIdSet [c.id | c <- categories, not (isArchivedCategory c)]
       existingHashes <- liftIO (fetchExistingHashes (writeTxConn tx) targetAccountId)
-      (imported, _) <- foldM (commitOneRow status tx targetAcc activeCategoryIds) (0, existingHashes) rows
-      pure (imported, length rows - imported)
+      (booked, _) <- foldM (commitOneRow status tx targetAcc activeCategoryIds) ([], existingHashes) rows
+      pure (reverse booked)
 
 fetchExistingHashes :: DbConn -> AccountId -> IO (Set.Set ImportHash)
 fetchExistingHashes conn aid = do
@@ -183,7 +188,7 @@ fetchExistingHashes conn aid = do
   pure (Set.fromList [h | Only h <- rows])
 
 -- | Folded (via 'foldM') over 'commitImportBatch''s @rows@, threading
--- the running imported count and 'ImportHash' set through — the
+-- the rows booked so far (newest first) and the 'ImportHash' set through — the
 -- 'Domain.Error.ArchivedCategory' check for 'CommitCategory' is now a
 -- pure 'memberIdSet' probe against the once-fetched active set
 -- (MOD-2), rather than 'commitImportBatch''s old per-row,
@@ -224,11 +229,11 @@ commitOneRow
   -> WriteTx
   -> Account
   -> IdSet CategoryId
-  -> (Int, Set.Set ImportHash)
+  -> ([CommitRowInput], Set.Set ImportHash)
   -> CommitRowInput
-  -> ExceptT DomainError IO (Int, Set.Set ImportHash)
-commitOneRow status tx targetAcc activeCategoryIds (imported, hashes) row
-  | Set.member row.criHash hashes = pure (imported, hashes)
+  -> ExceptT DomainError IO ([CommitRowInput], Set.Set ImportHash)
+commitOneRow status tx targetAcc activeCategoryIds (booked, hashes) row
+  | Set.member row.criHash hashes = pure (booked, hashes)
   | otherwise = do
       result <- case row.criAction of
         CommitInflow -> do
@@ -237,7 +242,7 @@ commitOneRow status tx targetAcc activeCategoryIds (imported, hashes) row
               ( Transaction.insertInflowRowsTx
                   tx targetAcc.id row.criDay row.criPayee status row.criAmount (Just row.criHash)
               )
-          pure (imported + 1, Set.insert row.criHash hashes)
+          pure (row : booked, Set.insert row.criHash hashes)
         CommitCategory cid -> do
           unless (isOnBudget targetAcc) (throwError CategorizedTransactionRequiresOnBudgetAccount)
           unless (memberIdSet cid activeCategoryIds) (throwError ArchivedCategory)
@@ -247,12 +252,12 @@ commitOneRow status tx targetAcc activeCategoryIds (imported, hashes) row
                   tx targetAcc.id row.criDay row.criPayee status (TransactionLine cid row.criAmount :| [])
                   (Just row.criHash)
               )
-          pure (imported + 1, Set.insert row.criHash hashes)
+          pure (row : booked, Set.insert row.criHash hashes)
         CommitTransfer _otherAccountId (Just existingLegId) -> do
           changed <-
             liftIO (Transaction.attachImportHash (writeTxConn tx) targetAcc.id existingLegId row.criHash)
           pure
-            ( if changed then imported + 1 else imported
+            ( if changed then row : booked else booked
             , if changed then Set.insert row.criHash hashes else hashes
             )
         CommitTransfer otherAccountId Nothing ->
@@ -275,6 +280,6 @@ commitOneRow status tx targetAcc activeCategoryIds (imported, hashes) row
                    ( Transaction.insertTransferWithHashesInTx
                        (writeTxConn tx) (fromAccountId, toAccountId) row.criDay status transferAmount legHashes
                    )
-               pure (imported + 1, Set.insert row.criHash hashes)
+               pure (row : booked, Set.insert row.criHash hashes)
       when row.criSaveRule (liftIO (PayeeRule.upsertPayeeRuleForPayeeTx (writeTxConn tx) row.criPayee (commitActionToRuleAction row.criAction)))
       pure result

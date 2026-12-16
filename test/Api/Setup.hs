@@ -35,6 +35,12 @@ module Api.Setup
   ( withTestApp
   , withRawTestApp
   , withRawTestAppAndPool
+  , withRawTestAppAndSpy
+  , withTracedTestApp
+  , spyWebhookDispatcher
+  , postFormAs
+  , postFormFrom
+  , postJsonAs
   , postHtmlFormHx
   , getAcceptJson
   , postHtmlFormAcceptJson
@@ -59,6 +65,8 @@ import Data.Bifunctor (bimap)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as LBS
+import Data.IORef (IORef, atomicModifyIORef', newIORef)
+import Data.Text (Text)
 import Data.Time (Day)
 import qualified Data.Text.Encoding as TextEncoding
 import qualified Data.Text.Encoding.Error as TextEncodingError
@@ -68,11 +76,12 @@ import Db.Backup (mkSerializedBackupAction)
 import Db.Handle (DbPool, wrapDbPool)
 import Db.Pool (closePool, createPool)
 import Domain.Types (YearMonth, dayToYearMonth)
-import Infra.Webhook (noopWebhookDispatcher)
-import Network.HTTP.Types (Status, hAccept, hContentType, hCookie, methodGet, methodPost)
+import Domain.Webhook (WebhookEvent)
+import Infra.Webhook (WebhookDispatcher (WebhookDispatcher), noopWebhookDispatcher)
+import Network.HTTP.Types (Header, Status, hAccept, hAuthorization, hContentType, hCookie, methodGet, methodPost)
 import Network.HTTP.Types.URI (renderSimpleQuery)
-import Network.Wai (Application, Middleware, requestHeaderHost, requestHeaders)
-import Network.Wai.Test (SResponse (simpleBody, simpleHeaders, simpleStatus))
+import Network.Wai (Application, Middleware, defaultRequest, requestHeaderHost, requestHeaders, requestMethod)
+import Network.Wai.Test (SRequest (SRequest), SResponse (simpleBody, simpleHeaders, simpleStatus), runSession, setPath, srequest)
 import Paths_bucktracker (getDataDir)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -112,15 +121,35 @@ withRawTestApp action = withRawTestAppAndPool $ \(csrf, app, _dbPool) -> action 
 -- (only ever visible once, at creation, and "Api.V1Spec" needs a fixed
 -- one to send as a @Bearer@ header up front).
 withRawTestAppAndPool :: ((CsrfToken, Application, DbPool) -> IO ()) -> IO ()
-withRawTestAppAndPool action =
+withRawTestAppAndPool = withHarness Nothing noopWebhookDispatcher
+
+-- | Like 'withRawTestAppAndPool', plus every 'WebhookEvent' the app
+-- raised so far, oldest first (AUDIT-44). With the no-op dispatcher a
+-- surface that forgets to raise an event looks exactly like one that
+-- does, which is how four of them drifted apart unnoticed.
+withRawTestAppAndSpy :: ((CsrfToken, Application, DbPool, IORef [WebhookEvent]) -> IO ()) -> IO ()
+withRawTestAppAndSpy action = do
+  events <- newIORef []
+  withHarness Nothing (spyWebhookDispatcher events) $ \(csrf, app, pool) -> action (csrf, app, pool, events)
+
+spyWebhookDispatcher :: IORef [WebhookEvent] -> WebhookDispatcher
+spyWebhookDispatcher events = WebhookDispatcher (\event -> atomicModifyIORef' events (\seen -> (seen ++ [event], ())))
+
+-- | Like 'withRawTestAppAndPool', with every SQL statement traced to
+-- stderr, for a spec that counts what one request reads.
+withTracedTestApp :: ((CsrfToken, Application, DbPool) -> IO ()) -> IO ()
+withTracedTestApp = withHarness (Just 0) noopWebhookDispatcher
+
+withHarness :: Maybe Int -> WebhookDispatcher -> ((CsrfToken, Application, DbPool) -> IO ()) -> IO ()
+withHarness traceMs dispatcher action =
   withSystemTempDirectory "bucktracker-api-test" $ \dir ->
     bracket (createPool (dir </> "test.db") Nothing) closePool $ \pool -> do
       staticDir <- (</> "static") <$> getDataDir
       csrfToken <- generateCsrfToken
       multipartVaultKey <- Vault.newKey
-      let dbPool = wrapDbPool Nothing pool
+      let dbPool = wrapDbPool traceMs pool
       createBackup <- mkSerializedBackupAction dbPool (dir </> "test.db")
-      let env = AppEnv dbPool staticDir (dir </> "test.db") testPort csrfToken multipartVaultKey (Just createBackup) emptyAssetManifest noopWebhookDispatcher
+      let env = AppEnv dbPool staticDir (dir </> "test.db") testPort csrfToken multipartVaultKey (Just createBackup) emptyAssetManifest dispatcher
       action (csrfToken, application env, dbPool)
 
 -- | See the module header.
@@ -148,6 +177,28 @@ defaultLocalBrowserHeaders csrf app req = app (addDefaults req)
     addIfAbsent (k, v) hdrs
       | any ((== k) . fst) hdrs = hdrs
       | otherwise = (k, v) : hdrs
+
+-- | An HTMX form post from a same-origin browser tab, against an
+-- 'Application' from one of the @withRawTestApp*@ harnesses.
+postFormAs :: CsrfToken -> Application -> BS.ByteString -> [(BS.ByteString, BS.ByteString)] -> IO SResponse
+postFormAs csrf app = postFormFrom csrf app "http://localhost:8080/"
+
+-- | 'postFormAs' from the page at this URL, which is what a handler
+-- re-renders afterwards.
+postFormFrom :: CsrfToken -> Application -> BS.ByteString -> BS.ByteString -> [(BS.ByteString, BS.ByteString)] -> IO SResponse
+postFormFrom csrf app currentUrl path fields =
+  post (defaultLocalBrowserHeaders csrf app) path [(hContentType, "application/x-www-form-urlencoded"), ("HX-Request", "true"), ("HX-Current-URL", currentUrl)] $
+    LBS.fromStrict (renderSimpleQuery False fields)
+
+-- | A plugin's @\/api\/v1@ post, authenticated by its raw bearer token.
+postJsonAs :: Aeson.ToJSON a => Text -> Application -> BS.ByteString -> a -> IO SResponse
+postJsonAs token app path =
+  post app path [(hContentType, "application/json"), (hAuthorization, "Bearer " <> TextEncoding.encodeUtf8 token)] . Aeson.encode
+
+post :: Application -> BS.ByteString -> [Header] -> LBS.ByteString -> IO SResponse
+post app path headers body = runSession (srequest (SRequest req body)) app
+  where
+    req = (setPath defaultRequest path) {requestMethod = methodPost, requestHeaders = headers, requestHeaderHost = Just "localhost:8080"}
 
 -- | Like 'Test.Hspec.Wai.postHtmlForm', but also sends
 -- @HX-Request: true@ — simulates a real HTMX-driven POST, as opposed

@@ -82,6 +82,7 @@ library
       Api.View.Settings
       Api.View.Transactions
       Api.View.Transactions.Forms
+      App.LedgerService
       Cli
       Config
       Db.Account
@@ -124,6 +125,7 @@ library
       Domain.Calendar
       Domain.Category
       Domain.Codec
+      Domain.EnvelopeEvents
       Domain.Error
       Domain.Export
       Domain.Goal
@@ -209,7 +211,7 @@ library
     , xml-conduit
   default-language: GHC2024
   if flag(release)
-    ghc-options: -O2 -split-sections
+    ghc-options: -O2
 
 executable bucktracker-exe
   main-is: Main.hs
@@ -265,6 +267,7 @@ test-suite bucktracker-test
       Api.McpSpec
       Api.MonadSpec
       Api.MoneySpec
+      Api.ParitySpec
       Api.RecurringSpec
       Api.ReportsSpec
       Api.SecuritySpec
@@ -302,6 +305,7 @@ test-suite bucktracker-test
       Domain.CalendarSpec
       Domain.CategorySpec
       Domain.CodecSpec
+      Domain.EnvelopeEventsSpec
       Domain.ExportSpec
       Domain.Gen
       Domain.GenSpec
