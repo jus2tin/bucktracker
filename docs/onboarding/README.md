@@ -1059,21 +1059,38 @@ you're most likely to bump into early. That's the whole goal.
 - **Track 8 — Canonical SQLite v1 Schema Squash (`migrations/0001_initial.sql`):**
   folded `0001..0012` into one `STRICT` / `WITHOUT ROWID` / native-`CHECK`
   baseline schema aligned 1:1 with `Domain.Codec.TextEnum`, added
-  `LegacyPreSquashDatabase` exact-filename guard (`T8-01`), `PRAGMA cache_size = -16000`
-  + `PRAGMA optimize`, `--reset-db --yes-i-am-sure`, and verified zero
-  `USE TEMP B-TREE` / covering-index plans (`1,407` passing tests; ready
-  for real personal ledger import).
+  `PRAGMA cache_size = -16000` + `PRAGMA optimize`, `--reset-db --yes-i-am-sure`,
+  and verified zero `USE TEMP B-TREE` / covering-index plans (`1,407`
+  passing tests; ready for real personal ledger import).
 
 - **Track 9 — Content-Negotiated JSON, `/api/v1` Plugin API, Signed Webhooks & `--mcp`:**
   shipped `PageResponse a` (`ToHtml` + `ToJSON` omitting `csrf`, `422` `UVerb`
-  over `AppError`), scoped `bt_pat_` Bearer PATs, OpenAPI 3.1, `/api/v1/*`,
+  over `AppError`), scoped `bt_pat_` Bearer PATs, OpenAPI 3.0, `/api/v1/*`,
   `/settings/tokens`, `bucktracker-exe --mcp` (stdio JSON-RPC with
   `--allow-writes` gate), and outgoing HMAC-SHA256 signed webhooks
   (`Domain.Webhook`, `Db.Webhook`, `Infra.Webhook` bounded `TBQueue` +
   `withAsync` worker with `redirectCount = 0` SSRF protection, and
-  `/settings/webhooks`, `1,528` passing tests).
+  `/settings/webhooks`, `1,528` passing tests; followed by `AccountKind`
+  plain-ADT refactor to `1,535` tests).
+
+- **Hardening Wave 5 (`AUDIT-41`–`AUDIT-44` Complete; `AUDIT-45`–`AUDIT-48` In Progress):**
+  aligned `/forecast` & MCP rollover policies, closed 7 Archive verifier
+  holes + SQLite `ARCH-1` `ioProperty`, made `--mcp` / `/api/v1` / IBAN /
+  maintenance / webhooks crash-proof, closed all QuickCheck law gaps +
+  upgraded `Domain.Gen` + universal `Db.Exec` SQL tracing + hot-path perf
+  (`parseCsvRows` & `?q=Transfer`), and unified all four write/query surfaces
+  behind `App.LedgerService` + pure `Domain.EnvelopeEvents` with verified
+  1-snapshot writes, `EnvelopeLowEvent`, and complete OpenAPI 3.0 (`1,717`
+  passing tests, `0` HLint hints).
 
 **Planned next, in order:**
+
+- **Hardening Wave 5 Remaining (`AUDIT-45`–`AUDIT-48`):** unified
+  `Db.Error.CorruptDatabaseRow` + total HTTP status mapping (`404`/`409`/`422`),
+  view Poka-Yoke (`PostWriteNudge`, `GroupRole`, full `nl-NL` locale,
+  Lighthouse A11y `96 -> 100`), full `ReadTx`/`WriteTx` capability lockdown,
+  and sealed domain scalars + stateful SQLite QuickCheck fuzzing. Spec:
+  [`hardening-wave-5-audit-41-48-spec.md`](../phases/hardening-wave-5-audit-41-48-spec.md).
 
 - **Storage Decoupling Level 2 (`DECOUPLE-04`..`DECOUPLE-08` — Postgres
   & Multi-User Seam):** replace direct `Db.*` calls in `Api.*` with a
