@@ -12,16 +12,20 @@ module Db.Transaction.Query
   ) where
 
 import Data.Time (fromGregorian)
-import Database.SQLite.Simple (Connection, Only (Only), query, query_)
+import Database.SQLite.Simple (Only (Only))
 import Db.Field ()
+import Db.Handle (DbConn)
+import Db.Sql (sqlQuery, sqlQuery_)
 import Db.Transaction.Row (allRowsToTransactions, rowToTransaction, rowsToTransactions, transactionColumnsSelect)
 import Domain.Transaction (Categorization (TransferLeg), Transaction)
 import Domain.Types (AccountId, ImportHash, TransactionId, YearMonth, nextYearMonth)
 
-getTransaction :: Connection -> TransactionId -> IO (Maybe Transaction)
+
+
+getTransaction :: DbConn -> TransactionId -> IO (Maybe Transaction)
 getTransaction conn txId' = do
   rows <-
-    query
+    sqlQuery
       conn
       ("SELECT " <> transactionColumnsSelect <> " FROM transactions WHERE id = ?")
       (Only txId')
@@ -34,10 +38,10 @@ getTransaction conn txId' = do
 -- import_hash)@ index (migration @0001_initial.sql@) scopes a hash to
 -- one account, so this takes @accId@ too rather than searching every
 -- account's rows for it.
-getTransactionByImportHash :: Connection -> AccountId -> ImportHash -> IO (Maybe Transaction)
+getTransactionByImportHash :: DbConn -> AccountId -> ImportHash -> IO (Maybe Transaction)
 getTransactionByImportHash conn accId importHash = do
   rows <-
-    query
+    sqlQuery
       conn
       ("SELECT " <> transactionColumnsSelect <> " FROM transactions WHERE account_id = ? AND import_hash = ?")
       (accId, importHash)
@@ -49,10 +53,10 @@ getTransactionByImportHash conn accId importHash = do
 -- @transaction_lines@ lookup inside 'rowsToTransactions' — kept as the
 -- single source of truth for "which transactions does this listing
 -- cover" so the two queries can never drift apart.
-listTransactionsForAccount :: Connection -> AccountId -> IO [Transaction]
+listTransactionsForAccount :: DbConn -> AccountId -> IO [Transaction]
 listTransactionsForAccount conn accId = do
   rows <-
-    query
+    sqlQuery
       conn
       ("SELECT " <> transactionColumnsSelect <> " FROM transactions WHERE " <> predicateClause <> " ORDER BY date, id")
       (Only accId)
@@ -65,10 +69,10 @@ listTransactionsForAccount conn accId = do
 -- delivers rows, the actual rollover calculation stays in Domain.Budget
 -- — see CLAUDE.md "Architecture"). See 'listTransactionsForAccount' on
 -- why @predicateClause@ is shared with 'rowsToTransactions'.
-listTransactionsInMonth :: Connection -> YearMonth -> IO [Transaction]
+listTransactionsInMonth :: DbConn -> YearMonth -> IO [Transaction]
 listTransactionsInMonth conn ym = do
   rows <-
-    query
+    sqlQuery
       conn
       ("SELECT " <> transactionColumnsSelect <> " FROM transactions WHERE " <> predicateClause <> " ORDER BY date, id")
       (firstDay, firstDayNextMonth)
@@ -90,9 +94,9 @@ listTransactionsInMonth conn ym = do
 -- to one account/month; this one really does need every transaction's
 -- lines, with no @WHERE ... IN (SELECT id FROM transactions WHERE 1 = 1)@
 -- subquery standing in for "no scoping at all").
-listAllTransactions :: Connection -> IO [Transaction]
+listAllTransactions :: DbConn -> IO [Transaction]
 listAllTransactions conn = do
-  rows <- query_ conn ("SELECT " <> transactionColumnsSelect <> " FROM transactions ORDER BY date, id")
+  rows <- sqlQuery_ conn ("SELECT " <> transactionColumnsSelect <> " FROM transactions ORDER BY date, id")
   allRowsToTransactions conn rows
 
 -- | For a 'TransferLeg', every *other* row still sharing the same
@@ -103,11 +107,11 @@ listAllTransactions conn = do
 -- lock status; 'Db.Transaction.Edit.updateTransfer': its independent
 -- 'Domain.Types.TransactionStatus'). Always @[]@ for
 -- 'Domain.Transaction.Inflow'\/'Domain.Transaction.Categorized'.
-transferSiblingsOf :: Connection -> Transaction -> IO [Transaction]
+transferSiblingsOf :: DbConn -> Transaction -> IO [Transaction]
 transferSiblingsOf conn tx = case tx.categorization of
   TransferLeg transferId _ _ -> do
     rows <-
-      query
+      sqlQuery
         conn
         ("SELECT " <> transactionColumnsSelect <> " FROM transactions WHERE transfer_id = ? AND id != ?")
         (transferId, tx.id)

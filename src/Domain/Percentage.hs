@@ -76,21 +76,26 @@ clampToInt64 n
   | otherwise = fromInteger n
 
 -- | Deterministic largest-remainder allocation (R-4): every row with a
--- non-negative amount gets a share of @total@ in basis points, and
--- those shares sum to *exactly* @10000@ whenever @total > 0@ — no
+-- non-negative amount gets its share of the rows' own total in basis
+-- points, and those shares sum to *exactly* @10000@ whenever that total
+-- is positive — no
 -- floating-point rounding drift, ever. Works by taking each row's
 -- @floor@ share first, then handing the single extra basis point each
 -- rounding-down step cost to the rows that lost the most of it (largest
 -- remainder first, ties broken by the row's position in @rows@ so the
--- result never depends on sort stability elsewhere). Any row not in
--- @rows@, or @total <= 0@, implicitly gets 'zeroBp' — callers look that
--- up via the returned association list.
-allocateBasisPoints :: Cents -> [(k, Cents)] -> [(k, BasisPoints)]
+-- result never depends on sort stability elsewhere). Rows that don't
+-- add up to anything positive all get 'zeroBp'.
+--
+-- The total is derived here rather than passed in: the @10000@ law only
+-- holds when it is the sum of exactly these rows, so a caller must not
+-- be able to supply any other one.
+allocateBasisPoints :: [(k, Cents)] -> [(k, BasisPoints)]
 {-# INLINABLE allocateBasisPoints #-}
-allocateBasisPoints total rows
-  | total <= zeroCents || null rows = [(k, zeroBp) | (k, _) <- rows]
+allocateBasisPoints rows
+  | total <= zeroCents = [(k, zeroBp) | (k, _) <- rows]
   | otherwise = [(k, bpFor idx base) | (idx, k, base, _) <- shares]
   where
+    total = foldMap snd rows
     totalI = toInteger (centsValue total)
     -- Each row's (index, key, floor share, remainder) travels together
     -- from the start (AUDIT-30), so 'bpFor' never needs to re-look the

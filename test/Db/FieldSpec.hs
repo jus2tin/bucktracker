@@ -155,6 +155,9 @@ spec = do
     it "RecurringRuleId round-trips through an INTEGER column" $
       property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (RecurringRuleId i))
 
+    it "ApiTokenId round-trips through an INTEGER column" $
+      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (ApiTokenId i))
+
     it "WebhookId round-trips through an INTEGER column" $
       property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (WebhookId i))
 

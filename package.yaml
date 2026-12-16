@@ -180,6 +180,7 @@ tests:
     - containers
     - mtl
     - vault
+    - autodocodec # Api.V1Spec: round-tripping every /api/v1 DTO through its own codec
     - aeson      # Api.ExportSpec: decoding GET /export/ledger.json's body back for round-trip assertions
     - optparse-applicative # CliSpec: execParserPure against Cli.cliParserInfo
     - servant-server  # Api.MonadSpec: runHandler, to unwrap AppM/Handler down to IO for ActionM/runConnMutation tests

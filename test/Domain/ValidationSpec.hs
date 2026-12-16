@@ -1,11 +1,15 @@
 module Domain.ValidationSpec (spec) where
 
+import Data.Proxy (Proxy (Proxy))
 import qualified Data.Text as Text
 import Data.Time (fromGregorian)
 import Domain.Error (DomainError (DateOutOfRange, EmptyName, InvalidCharacters, NameTooLong))
+import Domain.Gen ()
 import Domain.Validation (Validation (..), nonEmptyName, validateDayBounds, validatePayee)
 import Test.Hspec
 import Test.QuickCheck hiding (Failure, Success)
+import Test.QuickCheck.Classes.Base (applicativeLaws, functorLaws)
+import Test.Laws (testLaws)
 
 spec :: Spec
 spec = do
@@ -50,26 +54,14 @@ spec = do
     it "accepts a payee exactly 160 characters long" $
       validatePayee (Text.replicate 160 "x") `shouldBe` Right (Text.replicate 160 "x")
 
-  describe "Validation (AUDIT-40)" $ do
-    it "combines two Failures via their Semigroup, in left-to-right order, instead of short-circuiting on the first" $
-      ((\_ _ -> ()) <$> Failure ["left"] <*> Failure ["right"]) `shouldBe` Failure ["left", "right" :: String]
+  -- AUDIT-43: the laws alone would still hold for an 'Applicative'
+  -- that stops at its first 'Failure', so the accumulation property
+  -- below is what actually pins the one thing 'Validation' exists for.
+  testLaws (functorLaws (Proxy @(Validation [Int])))
+  testLaws (applicativeLaws (Proxy @(Validation [Int])))
 
-    it "a single Failure wins over a Success on either side (<*>), unaccumulated" $ do
-      ((\_ _ -> ()) <$> Failure ["only"] <*> Success (1 :: Int)) `shouldBe` Failure ["only" :: String]
-      ((\_ _ -> ()) <$> Success (1 :: Int) <*> Failure ["only"]) `shouldBe` Failure ["only" :: String]
-
-    it "Success <*> Success applies the function, never touching the Semigroup" $
-      (Success (+ 1) <*> Success (41 :: Int) :: Validation [String] Int) `shouldBe` Success 42
-
-    it "accumulates every Failure across a longer applicative chain, not just the first and last" $
-      ( (\_ _ _ -> ())
-          <$> Failure ["a"]
-          <*> Failure ["b"]
-          <*> Failure ["c" :: String]
-      )
-        `shouldBe` Failure ["a", "b", "c"]
-
-    it "property: accumulates both sides' errors regardless of which Failures are present" $
+  describe "Validation (AUDIT-40)" $
+    it "accumulates both sides' errors left to right, whichever Failures are present" $
       property $ \(xs :: [Int]) (ys :: [Int]) ->
         let combine = (\_ _ -> ()) <$> asValidation xs <*> asValidation ys
          in case (xs, ys) of

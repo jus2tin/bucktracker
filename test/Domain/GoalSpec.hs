@@ -6,7 +6,7 @@ import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import Data.Time (UTCTime (UTCTime), fromGregorian)
 import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..), budgetBalancesAccounts, buildCategoryMonth, readyToAssign)
-import Domain.Category (Category, CategoryFields (..), unsafeReconstructCategory)
+import Domain.Category (Category, CategoryFields (..), isArchivedCategory, unsafeReconstructCategory)
 import Domain.Error (DomainError (GoalTargetMustBePositive, InvalidGoalTargetMonth))
 import Domain.Gen (World (..), genPositiveCents, genWorld)
 import Domain.Goal
@@ -145,7 +145,7 @@ spec = do
 
   describe "fundUnderfundedGoals (GOAL-1: idempotent, zeroes underfunded, skips archived, preserves invariant 1)" $ do
     it "every category a goal names is fully funded (goalUnderfunded <= 0) once the plan is applied" $
-      forAll genWorld $ \w ->
+      forAllShrink genWorld shrink $ \w ->
         forAll (goalsFor w.wCategories w.wMonth) $ \goals ->
           let mb = worldBudget w
               plan = fundUnderfundedGoals w.wMonth w.wCategories goals mb.categoryMonths []
@@ -158,7 +158,7 @@ spec = do
                ]
 
     it "is idempotent: applying the plan and asking again always returns Map.empty" $
-      forAll genWorld $ \w ->
+      forAllShrink genWorld shrink $ \w ->
         forAll (goalsFor w.wCategories w.wMonth) $ \goals ->
           let mb = worldBudget w
               plan = fundUnderfundedGoals w.wMonth w.wCategories goals mb.categoryMonths []
@@ -167,7 +167,7 @@ spec = do
           in fundUnderfundedGoals w.wMonth w.wCategories goals mb'.categoryMonths [] === Map.empty
 
     it "never touches an archived category even if it still carries a goal" $
-      forAll genWorld $ \w ->
+      forAllShrink genWorld shrink $ \w ->
         not (null w.wCategories) ==>
           forAll (elements w.wCategories) $ \cat ->
             forAll genPositiveCents $ \t ->
@@ -178,7 +178,7 @@ spec = do
               in property (Map.notMember cat.id plan)
 
     it "keeps invariant 1 (budgetBalancesAccounts) once the plan is merged into this month's assignments" $
-      forAll genWorld $ \w ->
+      forAllShrink genWorld shrink $ \w ->
         forAll (goalsFor w.wCategories w.wMonth) $ \goals ->
           let mb = worldBudget w
               plan = fundUnderfundedGoals w.wMonth w.wCategories goals mb.categoryMonths []
@@ -202,11 +202,12 @@ genGoalFor ym = do
     advanceMonths :: Int -> YearMonth -> YearMonth
     advanceMonths n = foldr (.) id (replicate n nextYearMonth)
 
--- | Every one of @categories@ carries its own, independently generated
--- goal — the GOAL-1 properties above all want a goal on every category
--- in the world, not just a sparse subset.
+-- | Every active one of @categories@ carries its own, independently
+-- generated goal — the GOAL-1 properties above all want a goal on every
+-- category a plan may fund, not just a sparse subset (archived ones are
+-- never funded, which has its own property above).
 goalsFor :: [Category] -> YearMonth -> Gen (Map CategoryId CategoryGoal)
-goalsFor categories ym = Map.fromList <$> traverse (\c -> (,) c.id <$> genGoalFor ym) categories
+goalsFor categories ym = Map.fromList <$> traverse (\c -> (,) c.id <$> genGoalFor ym) (filter (not . isArchivedCategory) categories)
 
 testCategory :: CategoryId -> Category
 testCategory cid =

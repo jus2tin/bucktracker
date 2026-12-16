@@ -23,18 +23,14 @@ import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Data.Text.Encoding (decodeUtf8')
 import Data.Time (getCurrentTime)
-import Database.SQLite.Simple
-  ( Connection
-  , Only (Only)
-  , connectionHandle
-  , execute
-  , execute_
-  , query_
-  )
+import Database.SQLite.Simple (Only (Only), Query (Query), connectionHandle)
 import qualified Database.SQLite3 as Raw
 import System.Directory (listDirectory)
 import System.FilePath (takeExtension, (</>))
 
+import Db.Exec (traceSlowQuery)
+import Db.Handle (DbConn, dbConnSqlTraceMs, unwrapDbConn)
+import Db.Sql (sqlExecute, sqlExecute_, sqlQuery_)
 import Db.Tx (withImmediateTransaction)
 import Paths_bucktracker (getDataDir)
 
@@ -46,7 +42,7 @@ import Paths_bucktracker (getDataDir)
 -- Fails with a 'Database.SQLite.Simple.SQLError' if a migration is
 -- broken — deliberately no attempt at recovery; a broken schema should
 -- make the app stop outright, not start up half-working.
-runMigrations :: Connection -> IO ()
+runMigrations :: DbConn -> IO ()
 runMigrations conn = do
   ensureMigrationsTable conn
   applied <- appliedMigrations conn
@@ -69,7 +65,7 @@ runMigrations conn = do
 -- (which writes a header to a brand-new file) before this ever runs, so
 -- a size check alone would wrongly treat every fresh database as
 -- needing an upgrade backup.
-hasPendingUpgrade :: Connection -> IO Bool
+hasPendingUpgrade :: DbConn -> IO Bool
 hasPendingUpgrade conn = do
   ensureMigrationsTable conn
   applied <- appliedMigrations conn
@@ -80,17 +76,17 @@ hasPendingUpgrade conn = do
       allFiles <- sort . filter (\f -> takeExtension f == ".sql") <$> listDirectory migrationsDir
       pure (any (`Set.notMember` applied) allFiles)
 
-ensureMigrationsTable :: Connection -> IO ()
+ensureMigrationsTable :: DbConn -> IO ()
 ensureMigrationsTable conn =
-  execute_
+  sqlExecute_
     conn
     "CREATE TABLE IF NOT EXISTS schema_migrations \
     \(filename TEXT PRIMARY KEY CHECK (length(filename) > 0), applied_at TEXT NOT NULL) \
     \STRICT, WITHOUT ROWID"
 
-appliedMigrations :: Connection -> IO (Set.Set FilePath)
+appliedMigrations :: DbConn -> IO (Set.Set FilePath)
 appliedMigrations conn = do
-  rows <- query_ conn "SELECT filename FROM schema_migrations" :: IO [Only Text.Text]
+  rows <- sqlQuery_ conn "SELECT filename FROM schema_migrations" :: IO [Only Text.Text]
   pure (Set.fromList [Text.unpack fileName | Only fileName <- rows])
 
 -- | Thrown by 'runMigrations' when @schema_migrations@ already carries
@@ -201,25 +197,28 @@ instance Exception ForeignKeyViolationAfterMigration
 -- everything the caller does afterward (including, for a caller that
 -- catches the exception and carries on, every future write on that same
 -- connection).
-applyMigration :: Connection -> FilePath -> FilePath -> IO ()
+applyMigration :: DbConn -> FilePath -> FilePath -> IO ()
 applyMigration conn migrationsDir fileName = do
   bytes <- BS.readFile (migrationsDir </> fileName)
   sql <- either (const (throwIO (InvalidMigrationEncoding fileName))) pure (decodeUtf8' bytes)
   let needsFkOff = fkRebuildMarker `Text.isInfixOf` sql
       runBody = do
         withImmediateTransaction conn $ do
-          Raw.exec (connectionHandle conn) sql
+          -- Labelled with the file's name, not its text: the script is
+          -- many statements long, and the name is what identifies it.
+          traceSlowQuery (dbConnSqlTraceMs conn) (Query ("-- migration " <> Text.pack fileName)) $
+            Raw.exec (connectionHandle (unwrapDbConn conn)) sql
           now <- getCurrentTime
-          execute
+          sqlExecute
             conn
             "INSERT INTO schema_migrations (filename, applied_at) VALUES (?, ?)"
             (Text.pack fileName, now)
         when needsFkOff $ do
-          violations <- query_ conn "PRAGMA foreign_key_check" :: IO [(Text.Text, Int, Text.Text, Int)]
+          violations <- sqlQuery_ conn "PRAGMA foreign_key_check" :: IO [(Text.Text, Int, Text.Text, Int)]
           unless (null violations) (throwIO (ForeignKeyViolationAfterMigration fileName))
   if needsFkOff
     then
       finally
-        (execute_ conn "PRAGMA foreign_keys = OFF" >> runBody)
-        (execute_ conn "PRAGMA foreign_keys = ON")
+        (sqlExecute_ conn "PRAGMA foreign_keys = OFF" >> runBody)
+        (sqlExecute_ conn "PRAGMA foreign_keys = ON")
     else runBody

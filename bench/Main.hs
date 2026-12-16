@@ -47,6 +47,7 @@ import Domain.Budget (MonthlyBudget (..), available, budgetFor, carriedDebtTotal
 import Domain.Import (DuplicateStatus (ExactDuplicate, NewEntry, PossibleDuplicate), ImportParseError, ImportedRow (..), ParsedStatement (..))
 import Domain.Import.AbnTab (parseAbnTab)
 import Domain.Import.Camt053 (parseCamt053)
+import Domain.Import.Csv (CsvPreset (PresetGenericEuBank), parseCsv)
 import Domain.Report
   ( CashFlowMonth (..)
   , CategorySpending (..)
@@ -98,6 +99,7 @@ runBenchmarks =
         -- to build these two fixtures from scratch.
         let !camt053Fixture = force (synthCamt053 500)
             !abnTabFixture = force (synthAbnTab 500)
+            !csvFixture = force (synthCsv 5000)
             importRows = either (const []) (.rows) (parseAbnTab abnTabFixture)
             importTargetAccount = firstOnBudget largeWorld
             commitTargetAccount = firstOnBudget commitWorld
@@ -112,6 +114,17 @@ runBenchmarks =
         mediumBudgetResp <- runSession (request (gzipGet "/budget")) mediumApp
         largeBudgetResp <- runSession (request (gzipGet "/budget")) largeApp
         largeReportsResp <- runSession (request (gzipGet "/reports")) largeApp
+        largeSearchResp <- runSession (request (gzipGet "/transactions?q=Bench")) largeApp
+        largeForecastResp <- runSession (request (gzipGet "/forecast?horizon=20y")) largeApp
+        putStrLn ("bench: parsed " <> show (either (const 0) (length . (.rows)) (parseCsv PresetGenericEuBank csvFixture)) <> " synthetic CSV rows")
+        forM_ [("GET /transactions?q=Bench", largeSearchResp), ("GET /forecast?horizon=20y", largeForecastResp)] $ \(label, resp) ->
+          putStrLn
+            ( "bench: " <> label <> " (50k tx, gzip) status="
+                <> show (statusCode (simpleStatus resp))
+                <> " compressed body="
+                <> show (LBS.length (simpleBody resp))
+                <> " bytes"
+            )
         putStrLn ("bench: parsed " <> show (length importRows) <> " synthetic ABN TAB rows for the import benchmarks")
         putStrLn
           ( "bench: GET /budget (15k tx, gzip) status="
@@ -184,6 +197,7 @@ runBenchmarks =
                 , bench "reports (10y): net-worth+spending+cash-flow" (nf digestReports largeWorld)
                 , bench "parseCamt053 (500 entries)" (nf (digestParsed . parseCamt053) camt053Fixture)
                 , bench "parseAbnTab (500 entries)" (nf (digestParsed . parseAbnTab) abnTabFixture)
+                , bench "parseCsv (5000 rows)" (nf (digestParsed . parseCsv PresetGenericEuBank) csvFixture)
                 ]
           , -- A 30% relative-stdev target (tasty-bench's own default is
             -- 5%) -- these end-to-end SQLite+WAI+gzip benchmarks are
@@ -216,6 +230,12 @@ runBenchmarks =
                 [ bench "GET /budget (15k tx)" (nfIO (fmap (LBS.length . simpleBody) (runSession (request (gzipGet "/budget")) mediumApp)))
                 , bench "GET /budget (50k tx)" (nfIO (fmap (LBS.length . simpleBody) (runSession (request (gzipGet "/budget")) largeApp)))
                 , bench "GET /reports (50k tx)" (nfIO (fmap (LBS.length . simpleBody) (runSession (request (gzipGet "/reports")) largeApp)))
+                , bench "GET /transactions?q=Bench (50k tx)" (nfIO (fmap (LBS.length . simpleBody) (runSession (request (gzipGet "/transactions?q=Bench")) largeApp)))
+                , -- Every transfer's payee is the literal "Transfer", so this one's
+                  -- page is all transfer legs: the only search that needs to
+                  -- know, per row, whether the *other* leg is reconciled.
+                  bench "GET /transactions?q=Transfer (50k tx)" (nfIO (fmap (LBS.length . simpleBody) (runSession (request (gzipGet "/transactions?q=Transfer")) largeApp)))
+                , bench "GET /forecast?horizon=20y (50k tx)" (nfIO (fmap (LBS.length . simpleBody) (runSession (request (gzipGet "/forecast?horizon=20y")) largeApp)))
                 ]
           ]
 
@@ -402,6 +422,28 @@ synthCamt053 n = header <> LBS8.concat (map entryXml [1 .. n]) <> footer
         <> "</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>"
     amtXml i = let c = 1000 + (i `mod` 50000) in LBS8.pack (show (c `div` 100) <> "." <> pad2 (c `mod` 100))
     dateXml i = LBS8.pack ("2026-" <> pad2 (1 + (i `div` 28) `mod` 12) <> "-" <> pad2 (1 + i `mod` 28))
+    pad2 x = if x < 10 then "0" <> show x else show x
+
+-- | A synthetic, fully quoted Generic-preset CSV in ING NL's own column
+-- layout (AUDIT-43). Every tenth description embeds both the delimiter
+-- and a doubled quote, so the tokenizer's escape path is measured too,
+-- not only its plain one.
+synthCsv :: Int -> LBS.ByteString
+synthCsv n = LBS8.concat (header : map rowFor [1 .. n])
+  where
+    header = quoted ["Datum", "Naam / Omschrijving", "Rekening", "Tegenrekening", "Code", "Af Bij", "Bedrag (EUR)", "Mededelingen"]
+    quoted cells = LBS8.intercalate ";" ["\"" <> c <> "\"" | c <- cells] <> "\r\n"
+    rowFor i =
+      quoted
+        [ "2026" <> LBS8.pack (pad2 (1 + (i `div` 28) `mod` 12) <> pad2 (1 + i `mod` 28))
+        , "Bench Shop " <> LBS8.pack (show i)
+        , "NL91ABNA0417164300"
+        , "NL20INGB0001234567"
+        , "BA"
+        , if even i then "Bij" else "Af"
+        , LBS8.pack (show (i `mod` 900) <> "," <> pad2 (i `mod` 100))
+        , if i `mod` 10 == 0 then "Order \"\"" <> LBS8.pack (show i) <> "\"\"; express" else "Bench purchase reference " <> LBS8.pack (show i)
+        ]
     pad2 x = if x < 10 then "0" <> show x else show x
 
 -- | A 500-row synthetic ABN AMRO @.TAB@ statement — row shape mirrors

@@ -46,9 +46,8 @@ import Domain.Money (centsToEuroText, parseSignedEuros)
 import Api.View.Accounts (accountsContent)
 import qualified Db.Account as Db
 import qualified Db.Transaction as Db
-import Domain.Account (Account, buildAccountsStrip, parseOptionalIban)
+import Domain.Account (Account, AccountStripItem, buildAccountsStrip, parseOptionalIban)
 import Domain.Error (DomainError (EmptyName))
-import Domain.Transaction (Transaction)
 import Domain.Types (AccountId, accountTypeFromText)
 import System.FilePath (takeFileName)
 import Web.FormUrlEncoded (FromForm)
@@ -68,13 +67,13 @@ type AccountsApi =
 data AccountsPageDto = AccountsPageDto
   { canBackUp :: Bool
   , accounts :: [Account]
-  , txs :: [Transaction]
+  , stripItems :: [AccountStripItem]
   }
 
 instance RenderHtmlPage AccountsPageDto where
   pageTitle _ = "Accounts"
-  renderMainHtml _ csrf flash dto = accountsContent csrf (flashErrorText flash) (flashOkText flash) dto.canBackUp dto.accounts dto.txs
-  pageJson dto = toJSON (AccountsResponseDto (map toAccountDto (buildAccountsStrip dto.accounts dto.txs)))
+  renderMainHtml _ csrf flash dto = accountsContent csrf (flashErrorText flash) (flashOkText flash) dto.canBackUp dto.accounts dto.stripItems
+  pageJson dto = toJSON (AccountsResponseDto (map toAccountDto dto.stripItems))
 
 -- | Field names must match the @name@ attributes of 'newAccountForm'
 -- below — 'FromForm' parses by field name. @accountIban@ is optional
@@ -282,5 +281,5 @@ renderFragment hx returnToSel flash = do
       , flash
       , settings
       , manifest
-      , payload = AccountsPageDto {canBackUp, accounts, txs}
+      , payload = AccountsPageDto {canBackUp, accounts, stripItems}
       }

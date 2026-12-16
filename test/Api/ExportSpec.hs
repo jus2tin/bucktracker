@@ -248,7 +248,7 @@ spec = withTestApp $ do
       archive <- simpleBody <$> get "/export/archive.json"
       -- T72-02: mutate the live DB *after* the archive snapshot was
       -- taken but *before* restoring it, so a no-op handler that never
-      -- actually calls Db.Archive.restoreLedgerArchiveConn would leave
+      -- actually calls Db.Archive.restoreLedgerArchive would leave
       -- "After Export" behind and fail the assertion below — a
       -- genuine restore must roll the database back to exactly what
       -- was in the archive.

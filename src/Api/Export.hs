@@ -39,8 +39,9 @@ import Servant.HTML.Lucid (HTML)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 
-import Api.Import (VaultMultipart)
+import Api.Import (requireMultipart)
 import Api.Import.Form (lookupParam)
+import Api.Multipart (MultipartCaps (..))
 import Api.Monad
   ( AppM
   , ConnM
@@ -117,7 +118,7 @@ type ExportApi =
     :<|> "export" :> "transactions.csv" :> Get '[CsvUtf8] (Headers '[Header "Content-Disposition" Text] Text)
     :<|> "export" :> "budget.csv" :> Get '[CsvUtf8] (Headers '[Header "Content-Disposition" Text] Text)
     :<|> "export" :> "snapshot.db" :> Get '[Sqlite3] (Headers '[Header "Content-Disposition" Text] LBS.ByteString)
-    :<|> "export" :> "restore-json" :> VaultMultipart 1 10 :> Post '[HTML] (Html ())
+    :<|> "export" :> "restore-json" :> Vault :> Post '[HTML] (Html ())
 
 exportServer :: ServerT ExportApi AppM
 exportServer =
@@ -176,13 +177,13 @@ exportLedgerJsonHandler = withConnEnv $ do
 -- | Track 7 Step T7-2's web portability download — the exact same
 -- @docs\/phases\/gdpr-portable-bundle-spec.md@ §2 'ArchiveEnvelope'
 -- the CLI's @--export-archive@ already writes, read off one
--- 'Db.Archive.exportLedgerArchiveConn' snapshot through the opaque
+-- 'Db.Archive.exportLedgerArchive' snapshot through the opaque
 -- 'Db.Handle.DbConn' boundary.
 exportArchiveJsonHandler :: AppM (Headers '[Header "Content-Disposition" Text] ArchiveEnvelope)
 exportArchiveJsonHandler = withConnEnv $ do
   conn <- askDbConn
   now <- liftIO getCurrentTime
-  envelope <- liftIO (Archive.exportLedgerArchiveConn conn now)
+  envelope <- liftIO (Archive.exportLedgerArchive conn now)
   today <- localToday
   pure (addHeader (dateStampedAttachment "bucktracker-archive" "json" today) envelope)
 
@@ -227,7 +228,7 @@ exportBudgetCsvHandler = withConnEnv $ do
 
 -- | A verified, integrity-checked SQLite snapshot of the whole
 -- database (@docs\/phases\/gdpr-portable-bundle-spec.md@ §3.1): steps
--- 'Db.Backup.backupToConn' into a fresh 'withSystemTempDirectory' file
+-- 'Db.Backup.backupTo' into a fresh 'withSystemTempDirectory' file
 -- ('Db.Backup.backupTo' itself already runs @PRAGMA integrity_check(10)@
 -- before it ever renames the copy into place), reads the verified
 -- bytes into memory, then lets 'withSystemTempDirectory' clean up the
@@ -242,7 +243,7 @@ exportSnapshotDbHandler = do
     sourceDbPath <- askDbPath
     liftIO $ withSystemTempDirectory "bucktracker-export-snapshot" $ \dir -> do
       let destPath = dir </> "snapshot.db"
-      backupResult <- Backup.backupToConn conn Backup.onlineStepPages Backup.onlineYieldMicros sourceDbPath destPath
+      backupResult <- Backup.backupTo conn Backup.onlineStepPages Backup.onlineYieldMicros sourceDbPath destPath
       either (pure . Left) (const (Right . LBS.fromStrict <$> BS.readFile destPath)) backupResult
   case outcome of
     Left _ ->
@@ -265,7 +266,7 @@ exportSnapshotDbHandler = do
 -- 'Api.Import.importCommitHandler''s own @(Int, Html ())@-carrying
 -- 'ExceptT' shape (never 'Api.Monad.runConnMutation', whose friendly
 -- error banners always render at @200@). None of those early exits
--- call 'Db.Archive.restoreLedgerArchiveConn' at all, so none of them
+-- call 'Db.Archive.restoreLedgerArchive' at all, so none of them
 -- can themselves have written anything. CSRF is already enforced
 -- upstream by 'Api.Middleware.securityMiddleware' (every @POST@ here
 -- goes through it, same as every other mutating route) — nothing
@@ -275,8 +276,9 @@ exportSnapshotDbHandler = do
 -- CLI's own @--into-empty@ flag does, and a verified
 -- @backups\/pre-restore-*.db@ snapshot taken first is strictly safer
 -- than guessing.
-exportRestoreJsonHandler :: ([Param], [File LBS.ByteString]) -> AppM (Html ())
-exportRestoreJsonHandler (params, files) = do
+exportRestoreJsonHandler :: Vault -> AppM (Html ())
+exportRestoreJsonHandler requestVault = do
+  (params, files) <- requireMultipart MultipartCaps {maxFiles = 1, maxFileBytes = 10 * 1024 * 1024} requestVault
   outcome <- runExceptT (restoreSteps params files)
   case outcome of
     Right html -> pure html
@@ -310,14 +312,14 @@ restoreSteps params files = do
     rejectUnless :: Bool -> Text -> ExceptT (Int, Html ()) AppM ()
     rejectUnless cond msg = if cond then pure () else reject msg
 
--- | The only place 'Db.Archive.restoreLedgerArchiveConn' is ever
+-- | The only place 'Db.Archive.restoreLedgerArchive' is ever
 -- called — always 'Db.Archive.ReplaceWithBackup', see
 -- 'exportRestoreJsonHandler''s own Haddock.
 restoreArchiveAction :: ArchiveEnvelope -> ConnM (Either Archive.RestoreError ())
 restoreArchiveAction envelope = do
   conn <- askDbConn
   dbPath <- askDbPath
-  liftIO (Archive.restoreLedgerArchiveConn conn dbPath Archive.ReplaceWithBackup envelope)
+  liftIO (Archive.restoreLedgerArchive conn dbPath Archive.ReplaceWithBackup envelope)
 
 -- | A plain, user-safe rendering of a 'Db.Archive.RestoreError' — never
 -- the raw constructor\/exception text.

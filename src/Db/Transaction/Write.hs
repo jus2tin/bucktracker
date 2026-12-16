@@ -29,10 +29,11 @@ import Control.Monad.IO.Class (liftIO)
 import Data.List.NonEmpty (NonEmpty, toList)
 import Data.Text (Text)
 import Data.Time (Day, UTCTime, getCurrentTime)
-import Database.SQLite.Simple (Connection, Only (Only), changes, execute, executeMany, lastInsertRowId, (:.) (..))
+import Database.SQLite.Simple (Only (Only), (:.) (..))
 import Db.Account (getAccount)
-import Db.Handle (wrapDbConn)
+import Db.Handle (DbConn)
 import qualified Db.Sql as Sql
+import Db.Sql (sqlChanges, sqlExecute, sqlExecuteMany, sqlLastInsertRowId)
 import Db.Tx (WriteTx, withImmediateTransactionE, writeTxConn)
 import Domain.Account (Account, isArchived, isOnBudget, sameBudgetStatus)
 import Domain.Error (DomainError (..))
@@ -64,7 +65,7 @@ import Domain.Types
 -- (an inflow used to have no account check of its own at all, relying
 -- solely on the Api layer's own pre-fetched, unlocked snapshot).
 insertInflowE
-  :: Connection
+  :: DbConn
   -> AccountId
   -> Day
   -> Text
@@ -77,7 +78,7 @@ insertInflowE conn accId day payee status amount importHash = do
   liftIO (insertInflowRows conn accId day payee status amount importHash)
 
 insertInflow
-  :: Connection
+  :: DbConn
   -> AccountId
   -> Day
   -> Text
@@ -94,7 +95,7 @@ insertInflow conn accId day payee status amount importHash =
 -- inside its own single transaction, so 'insertInflow' itself (which
 -- opens its own) is unusable there.
 insertInflowInTx
-  :: Connection
+  :: DbConn
   -> AccountId
   -> Day
   -> Text
@@ -113,7 +114,7 @@ insertInflowInTx conn accId day payee status amount importHash =
 -- 'withImmediateTransaction'\/'withImmediateTransactionE', same as
 -- 'insertSpendingRows'.
 insertInflowRows
-  :: Connection
+  :: DbConn
   -> AccountId
   -> Day
   -> Text
@@ -122,12 +123,12 @@ insertInflowRows
   -> Maybe ImportHash
   -> IO Transaction
 insertInflowRows conn accId day payee status amount importHash = do
-  execute
+  sqlExecute
     conn
     "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
       \VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)"
     (accId, day, payee, status, "inflow" :: Text, amount, importHash)
-  txId' <- TransactionId <$> lastInsertRowId conn
+  txId' <- TransactionId <$> sqlLastInsertRowId conn
   pure (mkInflowTransaction txId' accId day payee status amount importHash)
 
 -- | Rejects a 'Domain.Transaction.Categorized' transaction on a
@@ -143,7 +144,7 @@ insertInflowRows conn accId day payee status amount importHash = do
 -- could land in the narrow window between a separate check and this
 -- insert.
 insertSpendingE
-  :: Connection
+  :: DbConn
   -> AccountId
   -> Day
   -> Text
@@ -158,7 +159,7 @@ insertSpendingE conn accId day payee status lines' importHash = do
   liftIO (insertSpendingRows conn accId day payee status lines' importHash)
 
 insertSpending
-  :: Connection
+  :: DbConn
   -> AccountId
   -> Day
   -> Text
@@ -176,7 +177,7 @@ insertSpending conn accId day payee status lines' importHash =
 -- nest a second @BEGIN@ inside one already open, so 'insertSpending'
 -- itself is unusable there.
 insertSpendingInTx
-  :: Connection
+  :: DbConn
   -> AccountId
   -> Day
   -> Text
@@ -194,7 +195,7 @@ insertSpendingInTx conn accId day payee status lines' importHash =
 -- and every line is two-or-more statements that should never be left
 -- half-done.
 insertSpendingRows
-  :: Connection
+  :: DbConn
   -> AccountId
   -> Day
   -> Text
@@ -203,13 +204,13 @@ insertSpendingRows
   -> Maybe ImportHash
   -> IO Transaction
 insertSpendingRows conn accId day payee status lines' importHash = do
-  execute
+  sqlExecute
     conn
     "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
       \VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?)"
     (accId, day, payee, status, "categorized" :: Text, importHash)
-  txId' <- TransactionId <$> lastInsertRowId conn
-  executeMany
+  txId' <- TransactionId <$> sqlLastInsertRowId conn
+  sqlExecuteMany
     conn
     "INSERT INTO transaction_lines (transaction_id, category_id, amount) VALUES (?, ?, ?)"
     [(txId', line.categoryId, line.amount) | line <- toList lines']
@@ -227,7 +228,7 @@ insertSpendingRows conn accId day payee status lines' importHash = do
 -- legs' insert all run inside the same 'withImmediateTransactionE'
 -- (Track B §1.2, AUDIT-21/22).
 insertTransferWithHashesE
-  :: Connection
+  :: DbConn
   -> (AccountId, AccountId) -- ^ (from, to)
   -> Day
   -> TransactionStatus
@@ -241,7 +242,7 @@ insertTransferWithHashesE conn (fromAccId, toAccId) day status amount (fromHash,
   liftIO (insertTransferRows conn (fromAccId, toAccId) day (status, status) (fromHash, toHash) amount)
 
 insertTransfer
-  :: Connection
+  :: DbConn
   -> (AccountId, AccountId) -- ^ (from, to)
   -> Day
   -> TransactionStatus
@@ -263,7 +264,7 @@ insertTransfer conn pair@(fromAccId, toAccId) day status amount
 -- via 'attachImportHash', per the spec's "CRITICAL Internal-Transfer
 -- Deduplication Rule" (§4.2).
 insertTransferWithHashes
-  :: Connection
+  :: DbConn
   -> (AccountId, AccountId) -- ^ (from, to)
   -> Day
   -> TransactionStatus
@@ -285,7 +286,7 @@ insertTransferWithHashes conn pair@(fromAccId, toAccId) day status amount hashes
 -- without its own copy of these guards it could otherwise insert a
 -- same-account or non-positive-amount transfer pair.
 insertTransferWithHashesInTx
-  :: Connection
+  :: DbConn
   -> (AccountId, AccountId)
   -> Day
   -> TransactionStatus
@@ -312,13 +313,13 @@ insertTransferWithHashesInTx conn pair@(fromAccId, toAccId) day status amount ha
 -- already-imported one, or mutate a non-transfer transaction. Returns
 -- 'False' (a no-op) when nothing matched, rather than silently
 -- "succeeding" on a request that touched nothing.
-attachImportHash :: Connection -> AccountId -> TransactionId -> ImportHash -> IO Bool
+attachImportHash :: DbConn -> AccountId -> TransactionId -> ImportHash -> IO Bool
 attachImportHash conn aid txId' importHash = do
-  execute
+  sqlExecute
     conn
     "UPDATE transactions SET import_hash = ? WHERE id = ? AND account_id = ? AND kind = 'transfer' AND import_hash IS NULL"
     (importHash, txId', aid)
-  changedRows <- changes conn
+  changedRows <- sqlChanges conn
   pure (changedRows > 0)
 
 -- | No validation of its own — the raw helper behind both
@@ -332,7 +333,7 @@ attachImportHash conn aid txId' importHash = do
 -- each existing leg's own independent status instead of clobbering one
 -- with the other's.
 insertTransferRows
-  :: Connection
+  :: DbConn
   -> (AccountId, AccountId)
   -> Day
   -> (TransactionStatus, TransactionStatus)
@@ -342,9 +343,9 @@ insertTransferRows
 insertTransferRows conn (fromAccId, toAccId) day (fromStatus, toStatus) (fromHash, toHash) =
   insertBothLegs conn fromAccId toAccId day fromStatus toStatus fromHash toHash
 
-requireAccount :: Connection -> AccountId -> ExceptT DomainError IO Account
+requireAccount :: DbConn -> AccountId -> ExceptT DomainError IO Account
 requireAccount conn aid = do
-  maybeAcc <- liftIO (getAccount (wrapDbConn conn) aid)
+  maybeAcc <- liftIO (getAccount conn aid)
   case maybeAcc of
     Nothing -> throwError (UnknownAccountId aid)
     Just acc -> pure acc
@@ -354,7 +355,7 @@ requireAccount conn aid = do
 -- (a fresh transfer\/spending transaction can never target an archived
 -- account). See 'requireActiveAccountUnless' for an edit, which may
 -- need to keep an existing archived account in place.
-requireActiveAccount :: Connection -> AccountId -> ExceptT DomainError IO Account
+requireActiveAccount :: DbConn -> AccountId -> ExceptT DomainError IO Account
 requireActiveAccount conn aid = do
   acc <- requireAccount conn aid
   when (isArchived acc) (throwError ArchivedAccount)
@@ -372,7 +373,7 @@ requireActiveAccount conn aid = do
 -- (AUDIT-03.3) at the Db layer too, now the sole enforcement of it
 -- (AUDIT-39 deleted "Api.Transactions"'s own unlocked, pre-fetched-list
 -- duplicate of this same check).
-requireActiveAccountUnless :: DomainError -> Bool -> Connection -> AccountId -> ExceptT DomainError IO Account
+requireActiveAccountUnless :: DomainError -> Bool -> DbConn -> AccountId -> ExceptT DomainError IO Account
 requireActiveAccountUnless _ True conn aid = requireAccount conn aid
 requireActiveAccountUnless onArchived False conn aid = do
   acc <- requireAccount conn aid
@@ -388,7 +389,7 @@ requireActiveAccountUnless onArchived False conn aid = do
 -- brand new write (a fresh spending transaction can never target an
 -- archived category); see 'requireActiveCategoryUnless' for an edit,
 -- which may need to keep an existing archived category in place.
-requireActiveCategory :: Connection -> CategoryId -> ExceptT DomainError IO ()
+requireActiveCategory :: DbConn -> CategoryId -> ExceptT DomainError IO ()
 requireActiveCategory = Sql.requireActiveCategory
 
 -- | Like 'requireActiveAccountUnless' is to 'requireAccount'\/
@@ -401,7 +402,7 @@ requireActiveCategory = Sql.requireActiveCategory
 -- 'Db.Sql.requireActiveCategory''s single conflated 'ArchivedCategory'.
 -- Matches "Api.Transactions"'s own AUDIT-03.3 rule at the Db layer too,
 -- now the sole enforcement of it.
-requireActiveCategoryUnless :: DomainError -> Bool -> Connection -> CategoryId -> ExceptT DomainError IO ()
+requireActiveCategoryUnless :: DomainError -> Bool -> DbConn -> CategoryId -> ExceptT DomainError IO ()
 requireActiveCategoryUnless _ True _ _ = pure ()
 requireActiveCategoryUnless onArchived False conn cid = do
   exists <- liftIO (Sql.queryExists conn "SELECT 1 FROM categories WHERE id = ?" (Only cid))
@@ -415,7 +416,7 @@ requireActiveCategoryUnless onArchived False conn cid = do
 -- shares when restoring a portable archive (Track 8 @schema-squash-v1@).
 insertTransferRowWithId :: WriteTx -> TransferId -> UTCTime -> IO ()
 insertTransferRowWithId tx tid asOf =
-  execute (writeTxConn tx) "INSERT INTO transfers (id, created_at) VALUES (?, ?)" (tid, asOf)
+  sqlExecute (writeTxConn tx) "INSERT INTO transfers (id, created_at) VALUES (?, ?)" (tid, asOf)
 
 -- | Inserts @t@ (and, for a 'Categorized' transaction, its split lines)
 -- with its own already-known id, instead of letting SQLite allocate a
@@ -426,7 +427,7 @@ insertTransactionWithId :: WriteTx -> Transaction -> IO ()
 insertTransactionWithId tx t = do
   let conn = writeTxConn tx
       (kindText, amt, transferId, counterpartId) = categorizationColumns t.categorization
-  execute
+  sqlExecute
     conn
     "INSERT INTO transactions \
       \(id, account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
@@ -436,7 +437,7 @@ insertTransactionWithId tx t = do
     )
   case t.categorization of
     Categorized ls ->
-      executeMany
+      sqlExecuteMany
         conn
         "INSERT INTO transaction_lines (transaction_id, category_id, amount) VALUES (?, ?, ?)"
         [(t.id, line.categoryId, line.amount) | line <- toList ls]
@@ -452,7 +453,7 @@ categorizationColumns (Inflow amt) = ("inflow", Just amt, Nothing, Nothing)
 categorizationColumns (TransferLeg tid otherAcc amt) = ("transfer", Just amt, Just tid, Just otherAcc)
 
 insertBothLegs
-  :: Connection
+  :: DbConn
   -> AccountId
   -> AccountId
   -> Day
@@ -477,18 +478,18 @@ insertBothLegs conn fromAccId toAccId day fromStatus toStatus fromHash toHash am
         }
     )
 
-allocateTransferId :: Connection -> IO TransferId
+allocateTransferId :: DbConn -> IO TransferId
 allocateTransferId conn = do
   now <- getCurrentTime
-  execute conn "INSERT INTO transfers (created_at) VALUES (?)" (Only now)
-  TransferId <$> lastInsertRowId conn
+  sqlExecute conn "INSERT INTO transfers (created_at) VALUES (?)" (Only now)
+  TransferId <$> sqlLastInsertRowId conn
 
 insertTransferLeg
-  :: Connection -> TransferId -> AccountId -> Day -> TransactionStatus -> Cents -> AccountId -> Maybe ImportHash -> IO TransactionId
+  :: DbConn -> TransferId -> AccountId -> Day -> TransactionStatus -> Cents -> AccountId -> Maybe ImportHash -> IO TransactionId
 insertTransferLeg conn transferId accId day status amount counterpartId importHash = do
-  execute
+  sqlExecute
     conn
     "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
       \VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
     (accId, day, "Transfer" :: Text, status, "transfer" :: Text, amount, transferId, counterpartId, importHash)
-  TransactionId <$> lastInsertRowId conn
+  TransactionId <$> sqlLastInsertRowId conn

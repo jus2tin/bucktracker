@@ -12,19 +12,11 @@ module Db.ApiToken
 import Data.Set (Set)
 import Data.Text (Text)
 import Data.Time (UTCTime, getCurrentTime)
-import Database.SQLite.Simple
-  ( FromRow (..)
-  , Only (Only)
-  , execute
-  , field
-  , lastInsertRowId
-  , query
-  , query_
-  )
+import Database.SQLite.Simple (FromRow (..), Only (Only), field)
 
 import Db.Field ()
-import Db.Handle (DbConn, unwrapDbConn)
-import Db.Sql (archiveById)
+import Db.Handle (DbConn)
+import Db.Sql (archiveById, sqlExecute, sqlLastInsertRowId, sqlQuery, sqlQuery_)
 import Domain.ApiToken
   ( ApiToken
   , ApiTokenFields (..)
@@ -69,15 +61,14 @@ assembleApiToken raw =
 -- @docs\/phases\/track-api-json-plugins-spec.md@ §3.1's "never stores
 -- plaintext" guarantee.
 insertApiToken :: DbConn -> Text -> Set TokenScope -> Text -> IO ApiToken
-insertApiToken dbConn name scopes tokenHash = do
-  let conn = unwrapDbConn dbConn
+insertApiToken conn name scopes tokenHash = do
   now <- getCurrentTime
-  execute
+  sqlExecute
     conn
     "INSERT INTO api_tokens (name, token_sha256, scopes, created_at, last_used_at, revoked_at) \
     \VALUES (?, ?, ?, ?, NULL, NULL)"
     (name, tokenHash, scopesToText scopes, now)
-  rowId <- ApiTokenId <$> lastInsertRowId conn
+  rowId <- ApiTokenId <$> sqlLastInsertRowId conn
   pure
     ( unsafeReconstructApiToken
         ApiTokenFields
@@ -93,15 +84,15 @@ insertApiToken dbConn name scopes tokenHash = do
 listApiTokens :: DbConn -> IO [ApiToken]
 listApiTokens dbConn = do
   rows <-
-    query_
-      (unwrapDbConn dbConn)
+    sqlQuery_
+      dbConn
       "SELECT id, name, scopes, created_at, last_used_at, revoked_at FROM api_tokens ORDER BY id"
   pure (map assembleApiToken rows)
 
 -- | Idempotent (@AND revoked_at IS NULL@) — see 'Db.Sql.archiveById'.
 revokeApiToken :: DbConn -> ApiTokenId -> IO ()
 revokeApiToken dbConn =
-  archiveById (unwrapDbConn dbConn) "UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL"
+  archiveById dbConn "UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL"
 
 -- | The one authentication check every @Authorization: Bearer
 -- bt_pat_...@ request on @\/api\/v1\/*@ goes through (§3.1): hashes
@@ -118,11 +109,10 @@ revokeApiToken dbConn =
 -- the timestamp itself is also part of what's returned, not stale by
 -- one request).
 authenticateToken :: DbConn -> Text -> IO (Maybe ApiToken)
-authenticateToken dbConn rawToken = do
-  let conn = unwrapDbConn dbConn
-      tokenHash = hashToken rawToken
+authenticateToken conn rawToken = do
+  let tokenHash = hashToken rawToken
   rows <-
-    query
+    sqlQuery
       conn
       "SELECT id, name, scopes, created_at, last_used_at, revoked_at FROM api_tokens \
       \WHERE token_sha256 = ? AND revoked_at IS NULL"
@@ -130,6 +120,6 @@ authenticateToken dbConn rawToken = do
   case rows of
     (raw : _) -> do
       now <- getCurrentTime
-      execute conn "UPDATE api_tokens SET last_used_at = ? WHERE id = ?" (now, raw.rawId)
+      sqlExecute conn "UPDATE api_tokens SET last_used_at = ? WHERE id = ?" (now, raw.rawId)
       pure (Just (assembleApiToken raw {rawLastUsedAt = Just now}))
     [] -> pure Nothing

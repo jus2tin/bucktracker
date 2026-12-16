@@ -11,6 +11,7 @@ import Db.Backup (checkIntegrity, createTimestampedBackup, offlineStepPages, off
 import Db.Handle (wrapDbConn)
 import Db.Pool (MaintenanceMode (MaintenanceReadOnly, MaintenanceReadWrite), MaintenanceOpenError (MissingDatabaseFile), closePool, createPool, openExistingForMaintenance, withConnection)
 import Db.Setup (expectRight)
+import Db.Sql (sqlExecute_, sqlQuery_)
 import Domain.Types (AccountType (Checking))
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
 import System.FilePath ((</>))
@@ -114,13 +115,14 @@ spec =
 
         bracket (createPool dbPath Nothing) closePool (\_ -> pure ())
 
-        integrityResult <- openExistingForMaintenance MaintenanceReadOnly dbPath checkIntegrity
+        integrityResult <- openExistingForMaintenance Nothing MaintenanceReadOnly dbPath checkIntegrity
         case integrityResult of
           Right (Right ()) -> pure ()
           other -> expectationFailure ("expected a clean integrity_check, got " <> show other)
 
         backupResult <-
           openExistingForMaintenance
+            Nothing
             MaintenanceReadWrite
             dbPath
             (\conn -> createTimestampedBackup conn offlineStepPages offlineYieldMicros dbPath "manual" 20)
@@ -133,7 +135,7 @@ spec =
         withSystemTempDirectory "bucktracker-pool-test" $ \tmpDir -> do
           let dbPath = tmpDir </> "bucktracker-maintenance-missing-test.db"
 
-          result <- openExistingForMaintenance MaintenanceReadOnly dbPath (\_ -> pure ())
+          result <- openExistingForMaintenance Nothing MaintenanceReadOnly dbPath (\_ -> pure ())
           result `shouldBe` Left (MissingDatabaseFile dbPath)
           exists <- doesFileExist dbPath
           exists `shouldBe` False
@@ -148,9 +150,9 @@ spec =
           bracket (open dbPath) close (`execute_` "CREATE TABLE marker (id INTEGER PRIMARY KEY)")
 
           result <-
-            openExistingForMaintenance MaintenanceReadWrite dbPath $ \conn -> do
-              [Only journalMode] <- query_ conn "PRAGMA journal_mode" :: IO [Only Text]
-              tables <- query_ conn "SELECT name FROM sqlite_master WHERE type = 'table'" :: IO [Only Text]
+            openExistingForMaintenance Nothing MaintenanceReadWrite dbPath $ \conn -> do
+              [Only journalMode] <- sqlQuery_ conn "PRAGMA journal_mode" :: IO [Only Text]
+              tables <- sqlQuery_ conn "SELECT name FROM sqlite_master WHERE type = 'table'" :: IO [Only Text]
               pure (journalMode, tables)
           case result of
             Right (journalMode, tables) -> do
@@ -166,8 +168,8 @@ spec =
             pure ()
 
           result <-
-            openExistingForMaintenance MaintenanceReadOnly dbPath $ \conn ->
-              try (execute_ conn "INSERT INTO accounts (name, type, archived_at) VALUES ('Hack', 'checking', NULL)") :: IO (Either SQLError ())
+            openExistingForMaintenance Nothing MaintenanceReadOnly dbPath $ \conn ->
+              try (sqlExecute_ conn "INSERT INTO accounts (name, type, archived_at) VALUES ('Hack', 'checking', NULL)") :: IO (Either SQLError ())
           case result of
             Right (Left _) -> pure () -- the write was rejected, as expected
             Right (Right ()) -> expectationFailure "expected the write to be rejected under query_only = ON"
@@ -179,11 +181,11 @@ spec =
           bracket (createPool dbPath Nothing) closePool $ \_ -> pure ()
 
           result <-
-            openExistingForMaintenance MaintenanceReadWrite dbPath $ \conn -> do
-              [Only foreignKeys] <- query_ conn "PRAGMA foreign_keys" :: IO [Only Int]
+            openExistingForMaintenance Nothing MaintenanceReadWrite dbPath $ \conn -> do
+              [Only foreignKeys] <- sqlQuery_ conn "PRAGMA foreign_keys" :: IO [Only Int]
               insertResult <-
                 try
-                  ( execute_
+                  ( sqlExecute_
                       conn
                       "INSERT INTO transactions (account_id, date, payee, status, kind, amount) VALUES (999999, '2026-01-01', 'Ghost', 'uncleared', 'inflow', 100)"
                   ) ::
@@ -213,7 +215,7 @@ spec =
               conn
               "INSERT INTO schema_migrations (filename, applied_at) VALUES ('0000_placeholder.sql', datetime('now'))"
 
-          result <- openExistingForMaintenance MaintenanceReadWrite dbPath (\conn -> query_ conn "SELECT filename FROM schema_migrations" :: IO [Only String])
+          result <- openExistingForMaintenance Nothing MaintenanceReadWrite dbPath (\conn -> sqlQuery_ conn "SELECT filename FROM schema_migrations" :: IO [Only String])
           case result of
             Right rows -> length rows `shouldBe` 1 -- still only the placeholder — the real migration was never applied
             Left err -> expectationFailure ("expected Right, got " <> show err)

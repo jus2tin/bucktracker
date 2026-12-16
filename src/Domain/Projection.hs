@@ -54,11 +54,10 @@ module Domain.Projection
   ) where
 
 import Data.Group ((~~))
-import Data.List (minimumBy, sortOn)
+import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, listToMaybe)
-import Data.Ord (comparing)
 import Data.Text (Text)
 import Data.Time (Day, UTCTime)
 import Data.Traversable (mapAccumL)
@@ -675,9 +674,10 @@ projectScenario policyFor today horizon accounts categories assignments txs rule
       | (m, balances, _) <- accountProjRows
       , (aid, bal) <- Map.toAscList balances
       ]
-    lowestBalance
-      | null flattenedBalances = Nothing
-      | otherwise = Just (minimumBy (comparing (\(_, _, c) -> c)) flattenedBalances)
+    -- Strictly lower only, so a tie keeps the earliest month's balance.
+    lowestBalance = foldl' lower Nothing flattenedBalances
+    lower Nothing row = Just row
+    lower (Just best@(_, _, lowest)) row@(_, _, bal) = Just (if bal < lowest then row else best)
 
     endNetWorth = maybe zeroCents (.netWorth) (listToMaybe (reverse projectedMonths))
 

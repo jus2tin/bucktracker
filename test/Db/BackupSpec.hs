@@ -39,7 +39,7 @@ spec = do
         acc <- insertAccount (wrapDbConn conn) "Checking Account" Checking "" >>= expectRight
         withSystemTempDirectory "bucktracker-backup-test" $ \tmpDir -> do
           let destPath = tmpDir </> "backup.db"
-          result <- backupTo conn offlineStepPages offlineYieldMicros ":memory:" destPath
+          result <- backupTo (wrapDbConn conn) offlineStepPages offlineYieldMicros ":memory:" destPath
           result `shouldBe` Right ()
           bracket (open destPath) close $ \destConn -> do
             found <- getAccount (wrapDbConn destConn) acc.id
@@ -48,14 +48,14 @@ spec = do
       it "checkIntegrity reports Right () on a freshly-made backup" $ \conn ->
         withSystemTempDirectory "bucktracker-backup-test" $ \tmpDir -> do
           let destPath = tmpDir </> "backup.db"
-          _ <- backupTo conn offlineStepPages offlineYieldMicros ":memory:" destPath >>= expectRight
+          _ <- backupTo (wrapDbConn conn) offlineStepPages offlineYieldMicros ":memory:" destPath >>= expectRight
           bracket (open destPath) close $ \destConn ->
-            checkIntegrity destConn `shouldReturn` Right ()
+            checkIntegrity (wrapDbConn destConn) `shouldReturn` Right ()
 
       it "automatically creates the destination's parent directory" $ \conn ->
         withSystemTempDirectory "bucktracker-backup-nested-test" $ \tmpDir -> do
           let nestedDestPath = tmpDir </> "nested" </> "backup.db"
-          result <- backupTo conn offlineStepPages offlineYieldMicros ":memory:" nestedDestPath
+          result <- backupTo (wrapDbConn conn) offlineStepPages offlineYieldMicros ":memory:" nestedDestPath
           result `shouldBe` Right ()
           exists <- doesFileExist nestedDestPath
           exists `shouldBe` True
@@ -68,7 +68,7 @@ spec = do
           -- is purely about 'uniqueBackupPath' never handing out the same
           -- name twice.
           results <-
-            mapM (const (createTimestampedBackup conn offlineStepPages offlineYieldMicros sourceDbPath "manual" 10)) [1 :: Int, 2, 3, 4]
+            mapM (const (createTimestampedBackup (wrapDbConn conn) offlineStepPages offlineYieldMicros sourceDbPath "manual" 10)) [1 :: Int, 2, 3, 4]
           paths <- mapM expectRight results
           length (unique paths) `shouldBe` 4 -- every call got its own, distinct file
           existsFlags <- mapM doesFileExist paths
@@ -79,7 +79,7 @@ spec = do
           let sourceDbPath = tmpDir </> "source.db"
               backupsDir = tmpDir </> "backups"
           results <-
-            mapM (const (createTimestampedBackup conn offlineStepPages offlineYieldMicros sourceDbPath "manual" 2)) [1 :: Int, 2, 3, 4]
+            mapM (const (createTimestampedBackup (wrapDbConn conn) offlineStepPages offlineYieldMicros sourceDbPath "manual" 2)) [1 :: Int, 2, 3, 4]
           mapM_ expectRight results
           remaining <- listDirectory backupsDir
           length (filter ("manual-" `isPrefixOf`) remaining) `shouldBe` 2 -- pruned down to keepCount
@@ -89,7 +89,7 @@ spec = do
       withSystemTempDirectory "bucktracker-backup-self-test" $ \tmpDir -> do
         let path = tmpDir </> "self.db"
         bracket (open path) close $ \conn -> do
-          result <- backupTo conn offlineStepPages offlineYieldMicros path path
+          result <- backupTo (wrapDbConn conn) offlineStepPages offlineYieldMicros path path
           result `shouldBe` Left BackupDestinationMatchesSource
 
     -- Only the file name's case is flipped, never the temp directory's:
@@ -105,7 +105,7 @@ spec = do
         let path = tmpDir </> "selfcase.db"
             differentCasePath = tmpDir </> map flipCase "selfcase.db"
         bracket (open path) close $ \conn -> do
-          result <- backupTo conn offlineStepPages offlineYieldMicros path differentCasePath
+          result <- backupTo (wrapDbConn conn) offlineStepPages offlineYieldMicros path differentCasePath
           if isWindows
             then result `shouldBe` Left BackupDestinationMatchesSource
             else do
@@ -125,12 +125,12 @@ spec = do
         -- guarantees distinctness; this proves two real 'backupTo' runs
         -- against the very same destPath both complete as fully-verified
         -- backups, neither ever touching the other's staging file.
-        result1 <- bracket (open ":memory:") close (\c -> backupTo c offlineStepPages offlineYieldMicros ":memory:" destPath)
-        result2 <- bracket (open ":memory:") close (\c -> backupTo c offlineStepPages offlineYieldMicros ":memory:" destPath)
+        result1 <- bracket (open ":memory:") close (\c -> backupTo (wrapDbConn c) offlineStepPages offlineYieldMicros ":memory:" destPath)
+        result2 <- bracket (open ":memory:") close (\c -> backupTo (wrapDbConn c) offlineStepPages offlineYieldMicros ":memory:" destPath)
         result1 `shouldBe` Right ()
         result2 `shouldBe` Right ()
         bracket (open destPath) close $ \destConn ->
-          checkIntegrity destConn `shouldReturn` Right ()
+          checkIntegrity (wrapDbConn destConn) `shouldReturn` Right ()
         -- neither run's staging file is left behind under the old,
         -- fixed "destPath.tmp" name
         doesFileExist (destPath <.> "tmp") `shouldReturn` False

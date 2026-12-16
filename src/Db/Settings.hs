@@ -16,11 +16,11 @@ import Data.Either (fromRight)
 import Data.Int (Int64)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
-import Database.SQLite.Simple (execute, query_, (:.) (..))
+import Database.SQLite.Simple ((:.) (..))
 
 import Db.Field ()
-import Db.Handle (DbConn, unwrapDbConn)
-import Db.Sql (queryRead_)
+import Db.Handle (DbConn)
+import Db.Sql (queryRead_, sqlExecute, sqlQuery_)
 import Db.Tx (ReadTx, withImmediateTransactionE)
 import Domain.Error (DomainError)
 import Domain.Settings
@@ -46,8 +46,8 @@ import Domain.Types (cents)
 getUserSettings :: DbConn -> IO UserSettings
 getUserSettings dbConn = do
   rows <-
-    query_
-      (unwrapDbConn dbConn)
+    sqlQuery_
+      dbConn
       "SELECT theme_mode, accent_palette, ui_density, number_locale, default_landing, \
         \default_overspend_policy, default_surplus_policy, default_surplus_cap_cents \
         \FROM user_settings WHERE id = 1"
@@ -104,11 +104,11 @@ assembleUserSettings ((theme, accent, density, locale, landing) :. (overspend, s
 -- defensively, the same stance 'Db.Field.AsTextEnum'\/'Iban''s
 -- 'FromField' instance already take on the way back out of storage.
 updateUserSettings :: DbConn -> UserSettings -> IO (Either DomainError ())
-updateUserSettings dbConn settings = withImmediateTransactionE conn $ do
+updateUserSettings conn settings = withImmediateTransactionE conn $ do
   validatedSurplus <-
     either throwError pure (mkSurplusPolicy (surplusPolicyTag settings.defaultSurplusPolicy) (surplusPolicyCap settings.defaultSurplusPolicy))
   liftIO $
-    execute
+    sqlExecute
       conn
       "INSERT INTO user_settings \
         \(id, theme_mode, accent_palette, ui_density, number_locale, default_landing, \
@@ -126,5 +126,3 @@ updateUserSettings dbConn settings = withImmediateTransactionE conn $ do
       ( (settings.themeMode, settings.accentPalette, settings.uiDensity, settings.numberLocale)
           :. (settings.defaultLanding, settings.defaultOverspendPolicy, surplusPolicyTag validatedSurplus, surplusPolicyCap validatedSurplus)
       )
-  where
-    conn = unwrapDbConn dbConn

@@ -19,10 +19,10 @@ module Db.Assignment
 import Control.Monad (unless)
 import Control.Monad.Except (ExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
-import Database.SQLite.Simple (Connection, FromRow (..), Only (Only), execute, executeMany, field, query, query_)
+import Database.SQLite.Simple (FromRow (..), Only (Only), field)
 import Db.Field (yearMonthField)
-import Db.Handle (DbConn, unwrapDbConn)
-import Db.Sql (isActiveCategory, queryExists, queryExistsRead)
+import Db.Handle (DbConn)
+import Db.Sql (isActiveCategory, queryExists, queryExistsRead, sqlExecute, sqlExecuteMany, sqlQuery, sqlQuery_)
 import Db.Tx (ReadTx, WriteTx, readTxConn, withImmediateTransactionE, withWriteTxE, writeTxAsReadTx, writeTxConn)
 import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..), MoveSource (..), planMoveMoney)
 import Domain.Error (DomainError (ArchivedCategory, UnknownCategoryId))
@@ -35,11 +35,8 @@ instance FromRow Assignment where
 -- category this month — one row per (category, month), see the
 -- UNIQUE constraint in the migration.
 setAssignment :: DbConn -> CategoryId -> YearMonth -> Cents -> IO ()
-setAssignment dbConn = setAssignmentConn (unwrapDbConn dbConn)
-
-setAssignmentConn :: Connection -> CategoryId -> YearMonth -> Cents -> IO ()
-setAssignmentConn conn cid ym amount =
-  execute
+setAssignment conn cid ym amount =
+  sqlExecute
     conn
     "INSERT INTO assignments (year, month, category_id, amount) VALUES (?, ?, ?, ?) \
       \ON CONFLICT (year, month, category_id) DO UPDATE SET amount = excluded.amount"
@@ -49,7 +46,7 @@ setAssignmentConn conn cid ym amount =
 -- 'Db.Tx.WriteTx' (AUDIT-39) — for 'Db.Budget''s atomic @\/budget@
 -- batch writes.
 setAssignmentTx :: WriteTx -> CategoryId -> YearMonth -> Cents -> IO ()
-setAssignmentTx tx = setAssignmentConn (writeTxConn tx)
+setAssignmentTx tx = setAssignment (writeTxConn tx)
 
 -- | Rejects a target category that doesn't exist at all
 -- ('Domain.Error.UnknownCategoryId', AUDIT-39 — distinct from
@@ -72,17 +69,14 @@ requireActiveCategoryTx tx cid = do
   active <- liftIO (isActiveCategory (writeTxConn tx) cid)
   unless active (throwError ArchivedCategory)
 
--- | 'requireActiveCategoryTx', opening its own 'Db.Tx.WriteTx' on an
--- already-unwrapped 'Connection' — for 'moveAssignment', which isn't
--- itself yet 'Db.Tx.WriteTx'-scoped.
+-- | 'requireActiveCategoryTx' on a plain 'DbConn' — for
+-- 'moveAssignment', which isn't itself yet 'Db.Tx.WriteTx'-scoped.
 requireActiveCategory :: DbConn -> CategoryId -> ExceptT DomainError IO ()
-requireActiveCategory dbConn cid = do
+requireActiveCategory conn cid = do
   exists <- liftIO (queryExists conn "SELECT 1 FROM categories WHERE id = ?" (Only cid))
   unless exists (throwError (UnknownCategoryId cid))
   active <- liftIO (isActiveCategory conn cid)
   unless active (throwError ArchivedCategory)
-  where
-    conn = unwrapDbConn dbConn
 
 -- | Like 'setAssignment', but atomically (AUDIT-22) rejects assigning
 -- to a category that doesn't exist, or that's already archived —
@@ -92,7 +86,7 @@ requireActiveCategory dbConn cid = do
 -- concurrent archive of that category to land in between them.
 setAssignmentIfActive :: DbConn -> CategoryId -> YearMonth -> Cents -> IO (Either DomainError ())
 setAssignmentIfActive dbConn cid ym amount =
-  withWriteTxE (unwrapDbConn dbConn) (\tx -> setAssignmentIfActiveTx tx cid ym amount)
+  withWriteTxE dbConn (\tx -> setAssignmentIfActiveTx tx cid ym amount)
 
 -- | 'setAssignmentIfActive''s body, inside a caller's own already-open
 -- 'Db.Tx.WriteTx' (AUDIT-39) — for 'Db.Budget''s atomic batch writes.
@@ -110,7 +104,7 @@ setAssignmentIfActiveTx tx cid ym amount = do
 -- a partial subset. Returns the number of rows upserted on success.
 setAssignmentsBatchIfActive :: DbConn -> YearMonth -> [(CategoryId, Cents)] -> IO (Either DomainError Int)
 setAssignmentsBatchIfActive dbConn ym assignmentsBatch =
-  withWriteTxE (unwrapDbConn dbConn) (\tx -> setAssignmentsBatchIfActiveTx tx ym assignmentsBatch)
+  withWriteTxE dbConn (\tx -> setAssignmentsBatchIfActiveTx tx ym assignmentsBatch)
 
 -- | 'setAssignmentsBatchIfActive''s body, inside a caller's own
 -- already-open 'Db.Tx.WriteTx' (AUDIT-39) — for 'Db.Budget''s atomic
@@ -124,7 +118,7 @@ setAssignmentsBatchIfActiveTx tx ym assignmentsBatch = do
   liftIO $
     unless
       (null assignmentsBatch)
-      ( executeMany
+      ( sqlExecuteMany
           (writeTxConn tx)
           "INSERT INTO assignments (year, month, category_id, amount) VALUES (?, ?, ?, ?) \
             \ON CONFLICT (year, month, category_id) DO UPDATE SET amount = excluded.amount"
@@ -145,7 +139,7 @@ setAssignmentsBatchIfActiveTx tx ym assignmentsBatch = do
 -- write can reuse that same pure plan instead of duplicating its
 -- arithmetic here.
 moveAssignment :: DbConn -> YearMonth -> MoveSource -> CategoryId -> PositiveCents -> IO (Either DomainError ())
-moveAssignment dbConn ym source targetCid amt = withImmediateTransactionE (unwrapDbConn dbConn) $ do
+moveAssignment dbConn ym source targetCid amt = withImmediateTransactionE dbConn $ do
   requireActiveCategory dbConn targetCid
   case source of
     MoveFromCategory srcCid -> requireActiveCategory dbConn srcCid
@@ -169,8 +163,8 @@ moveAssignment dbConn ym source targetCid amt = withImmediateTransactionE (unwra
 
 listAssignmentsForMonth :: DbConn -> YearMonth -> IO [Assignment]
 listAssignmentsForMonth dbConn ym =
-  query
-    (unwrapDbConn dbConn)
+  sqlQuery
+    dbConn
     "SELECT category_id, year, month, amount FROM assignments WHERE year = ? AND month = ?"
     (ym.year, ym.month)
 
@@ -179,7 +173,7 @@ listAssignmentsForMonth dbConn ym =
 -- Needed to fold the multi-month rollover
 -- ('Domain.Budget.rolloverMonths', DECISIONS.md §8 H-5).
 listAllAssignments :: DbConn -> IO [Assignment]
-listAllAssignments dbConn = listAllAssignmentsConn (unwrapDbConn dbConn)
+listAllAssignments conn = sqlQuery_ conn "SELECT category_id, year, month, amount FROM assignments"
 
 -- | Like 'listAllAssignments', but for a caller
 -- ('Db.Forecast.loadForecastSnapshot', TF1-02) that already holds an
@@ -187,7 +181,4 @@ listAllAssignments dbConn = listAllAssignmentsConn (unwrapDbConn dbConn)
 -- fresh unsnapshotted one — the same reasoning as
 -- 'Db.Recurring.listRecurringRulesTx'.
 listAllAssignmentsTx :: ReadTx -> IO [Assignment]
-listAllAssignmentsTx tx = listAllAssignmentsConn (readTxConn tx)
-
-listAllAssignmentsConn :: Connection -> IO [Assignment]
-listAllAssignmentsConn conn = query_ conn "SELECT category_id, year, month, amount FROM assignments"
+listAllAssignmentsTx tx = listAllAssignments (readTxConn tx)

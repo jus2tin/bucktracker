@@ -23,22 +23,14 @@ import Control.Monad.Except (ExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
-import Database.SQLite.Simple
-  ( FromRow (..)
-  , Only (Only)
-  , execute
-  , field
-  , lastInsertRowId
-  , query
-  , query_
-  )
+import Database.SQLite.Simple (FromRow (..), Only (Only), field)
 import Database.SQLite.Simple.FromField (Field, ResultError (ConversionFailed), fromField, returnError)
 import Database.SQLite.Simple.FromRow (fieldWith)
 import Database.SQLite.Simple.Ok (Ok (Errors, Ok))
 import qualified Db.Category as Category
 import Db.Field ()
-import Db.Handle (DbConn, dbConnSqlTraceMs, unwrapDbConn)
-import Db.Sql (archiveById, queryExistsRead, queryRead, queryRead_, queryScalar, unarchiveById)
+import Db.Handle (DbConn)
+import Db.Sql (archiveById, queryExistsRead, queryRead, queryRead_, queryScalar, sqlExecute, sqlLastInsertRowId, sqlQuery, sqlQuery_, unarchiveById)
 import Db.Tx (ReadTx, WriteTx, withImmediateTransactionE, withWriteTxE, writeTxAsReadTx, writeTxConn)
 import Domain.Account (Account, AccountFields (..), AccountKind (..), accountKindPaymentCategoryId, mkAccountKind, parseOptionalIban, unsafeReconstructAccount)
 import Domain.Error (DomainError (..))
@@ -97,7 +89,7 @@ instance FromRow Account where
 insertAccount :: DbConn -> Text -> AccountType -> Text -> IO (Either DomainError Account)
 insertAccount dbConn name ty rawIban = case (,) <$> nonEmptyName "account" name <*> parseOptionalIban rawIban of
   Left err -> pure (Left err)
-  Right (validName, iban) -> withWriteTxE (unwrapDbConn dbConn) $ \tx -> do
+  Right (validName, iban) -> withWriteTxE dbConn $ \tx -> do
     let conn = writeTxConn tx
     requireIbanUnused tx Nothing iban
     kindResult <- case ty of
@@ -109,11 +101,11 @@ insertAccount dbConn name ty rawIban = case (,) <$> nonEmptyName "account" name 
     case kindResult of
       Left err -> throwError err
       Right kind -> liftIO $ do
-        execute
+        sqlExecute
           conn
           "INSERT INTO accounts (name, type, archived_at, iban, payment_category_id) VALUES (?, ?, NULL, ?, ?)"
           (validName, ty, iban, accountKindPaymentCategoryId kind)
-        rowId <- lastInsertRowId conn
+        rowId <- sqlLastInsertRowId conn
         pure $ unsafeReconstructAccount AccountFields
           { id = AccountId rowId
           , name = validName
@@ -178,7 +170,7 @@ ensureCreditCardPaymentGroup tx = do
 getAccount :: DbConn -> AccountId -> IO (Maybe Account)
 getAccount dbConn aid = do
   rows <-
-    query (unwrapDbConn dbConn)
+    sqlQuery dbConn
       "SELECT id, name, type, archived_at, iban, last_reconciled_at, payment_category_id FROM accounts WHERE id = ?"
       (Only aid)
   pure (listToMaybe rows)
@@ -194,8 +186,8 @@ getAccountTx tx aid = do
 
 listAccounts :: DbConn -> IO [Account]
 listAccounts dbConn =
-  query_
-    (unwrapDbConn dbConn)
+  sqlQuery_
+    dbConn
     "SELECT id, name, type, archived_at, iban, last_reconciled_at, payment_category_id FROM accounts ORDER BY id"
 
 -- | Like 'listAccounts', scoped to an open 'Db.Tx.ReadTx' (AUDIT-39) —
@@ -213,9 +205,9 @@ listAccountsTx tx =
 -- account already owns ('requireIbanUnused', AUDIT-42); re-setting an
 -- account's own current IBAN is fine.
 setAccountIban :: DbConn -> AccountId -> Maybe Iban -> IO (Either DomainError ())
-setAccountIban dbConn aid iban = withWriteTxE (unwrapDbConn dbConn) $ \tx -> do
+setAccountIban dbConn aid iban = withWriteTxE dbConn $ \tx -> do
   requireIbanUnused tx (Just aid) iban
-  liftIO (execute (writeTxConn tx) "UPDATE accounts SET iban = ? WHERE id = ?" (iban, aid))
+  liftIO (sqlExecute (writeTxConn tx) "UPDATE accounts SET iban = ? WHERE id = ?" (iban, aid))
 
 -- | Inserts @acc@ with its *own already-known* id, instead of letting
 -- SQLite allocate a fresh one (AUDIT-40) — the one insert site
@@ -223,7 +215,7 @@ setAccountIban dbConn aid iban = withWriteTxE (unwrapDbConn dbConn) $ \tx -> do
 -- a portable archive (Track 8 @schema-squash-v1@).
 insertAccountWithId :: WriteTx -> Account -> IO ()
 insertAccountWithId tx acc =
-  execute
+  sqlExecute
     (writeTxConn tx)
     "INSERT INTO accounts (id, name, type, archived_at, iban, last_reconciled_at, payment_category_id) \
       \VALUES (?, ?, ?, ?, ?, ?, ?)"
@@ -234,14 +226,14 @@ insertAccountWithId tx acc =
 -- original @archived_at@ timestamp with a later one (DECISIONS.md §11).
 archiveAccount :: DbConn -> AccountId -> IO ()
 archiveAccount dbConn =
-  archiveById (unwrapDbConn dbConn) "UPDATE accounts SET archived_at = ? WHERE id = ? AND archived_at IS NULL"
+  archiveById dbConn "UPDATE accounts SET archived_at = ? WHERE id = ? AND archived_at IS NULL"
 
 -- | The undo for 'archiveAccount' (DECISIONS.md §11, "Archiving is a
 -- one-way trip" — now fixed): also idempotent, and a no-op on an
 -- already-active account.
 unarchiveAccount :: DbConn -> AccountId -> IO ()
 unarchiveAccount dbConn =
-  unarchiveById (unwrapDbConn dbConn) "UPDATE accounts SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL"
+  unarchiveById dbConn "UPDATE accounts SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL"
 
 -- | Like 'archiveAccount', but atomically (AUDIT-22) rejects archiving
 -- an account that still has a non-zero balance, or that still has any
@@ -265,16 +257,14 @@ unarchiveAccount dbConn =
 -- for the Haskell-level definition this mirrors. A no-op (not an
 -- error) on an unknown id, consistent with 'archiveAccount'.
 archiveAccountIfClean :: DbConn -> AccountId -> IO (Either DomainError ())
-archiveAccountIfClean dbConn aid = withImmediateTransactionE (unwrapDbConn dbConn) $ do
-  direct <- liftIO (queryScalar traceMs conn zeroCents directAmountSql (Only aid))
-  fromLines <- liftIO (queryScalar traceMs conn zeroCents lineAmountSql (Only aid))
+archiveAccountIfClean conn aid = withImmediateTransactionE conn $ do
+  direct <- liftIO (queryScalar conn zeroCents directAmountSql (Only aid))
+  fromLines <- liftIO (queryScalar conn zeroCents lineAmountSql (Only aid))
   when (direct <> fromLines /= zeroCents) (throwError AccountHasNonZeroBalance)
-  unreconciled <- liftIO (queryScalar traceMs conn (0 :: Int) unreconciledCountSql (Only aid))
+  unreconciled <- liftIO (queryScalar conn (0 :: Int) unreconciledCountSql (Only aid))
   when (unreconciled > 0) (throwError AccountHasUnreconciledTransactions)
-  liftIO (archiveAccount dbConn aid)
+  liftIO (archiveAccount conn aid)
   where
-    conn = unwrapDbConn dbConn
-    traceMs = dbConnSqlTraceMs dbConn
     directAmountSql =
       "SELECT COALESCE(SUM(amount), 0) FROM transactions \
       \WHERE account_id = ? AND kind IN ('inflow', 'transfer')"

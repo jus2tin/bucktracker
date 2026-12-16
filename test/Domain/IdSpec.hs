@@ -38,6 +38,8 @@ spec = describe "IdKey (Int64 <-> Int bijection)" $ do
   it "ScenarioId" $ property (idKeyIsBijective ScenarioId)
   it "ForecastEventId" $ property (idKeyIsBijective ForecastEventId)
   it "PayeeRuleId" $ property (idKeyIsBijective PayeeRuleId)
+  it "ApiTokenId" $ property (idKeyIsBijective ApiTokenId)
+  it "WebhookId" $ property (idKeyIsBijective WebhookId)
 
   -- AUDIT-40: pointwise 'Semigroup'\/'Monoid' on 'IdMap' (an
   -- 'Data.IntMap.Strict.unionWith' @(<>)@ per entity id) and on the

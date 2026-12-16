@@ -58,6 +58,7 @@ library
       Api.Mcp
       Api.Middleware
       Api.Monad
+      Api.Multipart
       Api.Nudge
       Api.Recurring
       Api.Reports
@@ -90,6 +91,7 @@ library
       Db.Backup
       Db.Budget
       Db.Category
+      Db.Exec
       Db.Export
       Db.Field
       Db.Forecast
@@ -289,6 +291,7 @@ test-suite bucktracker-test
       Db.RecurringSpec
       Db.SettingsSpec
       Db.Setup
+      Db.SqlTraceSpec
       Db.TransactionSpec
       Db.TxSpec
       Db.WebhookSpec
@@ -301,6 +304,7 @@ test-suite bucktracker-test
       Domain.CodecSpec
       Domain.ExportSpec
       Domain.Gen
+      Domain.GenSpec
       Domain.GoalSpec
       Domain.IdSpec
       Domain.ImportSpec
@@ -343,6 +347,7 @@ test-suite bucktracker-test
       QuickCheck
     , aeson
     , async
+    , autodocodec
     , base >=4.7 && <5
     , bucktracker
     , bytestring

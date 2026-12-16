@@ -67,8 +67,7 @@ spec = do
               , importHash = ""
               }
           fields = ledgerRowToFields row
-      fields !! 5 `shouldBe` "'=HYPERLINK(\"https://evil.example\",\"Fake Promo\")"
-      fields !! 6 `shouldBe` "-25.50"
+      take 2 (drop 5 fields) `shouldBe` ["'=HYPERLINK(\"https://evil.example\",\"Fake Promo\")", "-25.50"]
 
   describe "transactionsToLedgerRows" $ do
     let accountNames = fromListId [(AccountId 1, "Checking"), (AccountId 2, "Savings")]

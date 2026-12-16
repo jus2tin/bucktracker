@@ -166,7 +166,7 @@ runMcpServer config writeMode = do
 -- calls.
 runIntegrityCheck :: Config -> IO ()
 runIntegrityCheck config = do
-  outcome <- openExistingForMaintenance MaintenanceReadOnly config.configDbPath checkIntegrity
+  outcome <- openExistingForMaintenance config.configSqlTraceMs MaintenanceReadOnly config.configDbPath checkIntegrity
   case outcome of
     Left err -> reportMaintenanceOpenError err
     Right (Right ()) -> putStrLn "bucktracker: integrity_check OK" >> exitSuccess
@@ -189,6 +189,7 @@ runManualBackup :: Config -> IO ()
 runManualBackup config = do
   outcome <-
     openExistingForMaintenance
+      config.configSqlTraceMs
       MaintenanceReadWrite
       config.configDbPath
       (\conn -> createTimestampedBackup conn offlineStepPages offlineYieldMicros config.configDbPath "manual" 20)
@@ -200,6 +201,7 @@ runBackupTo :: Config -> FilePath -> IO ()
 runBackupTo config dest = do
   outcome <-
     openExistingForMaintenance
+      config.configSqlTraceMs
       MaintenanceReadWrite
       config.configDbPath
       (\conn -> backupTo conn offlineStepPages offlineYieldMicros config.configDbPath dest)
@@ -213,7 +215,7 @@ runBackupTo config dest = do
 -- as plain JSON.
 runExportArchive :: Config -> FilePath -> IO ()
 runExportArchive config outputPath = do
-  outcome <- openExistingForMaintenance MaintenanceReadOnly config.configDbPath $ \conn -> do
+  outcome <- openExistingForMaintenance config.configSqlTraceMs MaintenanceReadOnly config.configDbPath $ \conn -> do
     now <- getCurrentTime
     Archive.exportLedgerArchive conn now
   case outcome of
@@ -239,7 +241,7 @@ runImportArchive config inputPath mode = do
     Left err -> hPutStrLn stderr ("bucktracker: could not parse archive: " <> err) >> exitFailure
     Right envelope -> do
       outcome <-
-        openExistingForMaintenance MaintenanceReadWrite config.configDbPath $ \conn ->
+        openExistingForMaintenance config.configSqlTraceMs MaintenanceReadWrite config.configDbPath $ \conn ->
           Archive.restoreLedgerArchive conn config.configDbPath (toRestoreMode mode) envelope
       case outcome of
         Left err -> reportMaintenanceOpenError err
@@ -258,7 +260,7 @@ toRestoreMode ReplaceWithBackup = Archive.ReplaceWithBackup
 -- left to confirm by the time this runs.
 runEraseLedger :: Config -> IO ()
 runEraseLedger config = do
-  outcome <- openExistingForMaintenance MaintenanceReadWrite config.configDbPath (try . Maintenance.eraseAllLedgerData)
+  outcome <- openExistingForMaintenance config.configSqlTraceMs MaintenanceReadWrite config.configDbPath (try . Maintenance.eraseAllLedgerData)
   case outcome of
     Left err -> reportMaintenanceOpenError err
     Right (Left busy) ->
@@ -296,7 +298,7 @@ runResetDb config = do
   existed <- doesFileExist dbPath
   when existed $ do
     backupResult <-
-      openExistingForMaintenance MaintenanceReadWrite dbPath $ \conn ->
+      openExistingForMaintenance config.configSqlTraceMs MaintenanceReadWrite dbPath $ \conn ->
         createTimestampedBackup conn offlineStepPages offlineYieldMicros dbPath "pre-reset" 20
     case backupResult of
       Left err -> reportMaintenanceOpenError err

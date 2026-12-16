@@ -16,7 +16,7 @@ import Api.Budget (BudgetApi, budgetServer)
 import Api.Categories (CategoriesApi, categoriesServer)
 import Api.Export (ExportApi, exportServer)
 import Api.Forecast (ForecastApi, forecastServer)
-import Api.Import (ImportApi, MultipartVaultKey (..), importServer)
+import Api.Import (ImportApi, importServer)
 import Api.Middleware (SecurityConfig (..), securityMiddleware, staticCacheMiddleware)
 import Api.Monad (AppEnv (appCsrfToken, appMultipartVaultKey, appPort, appStaticDir), AppM, runAppM, withConn)
 import Api.Recurring (RecurringApi, recurringServer)
@@ -105,12 +105,4 @@ application env =
       , secCsrfToken = env.appCsrfToken
       , secMultipartVaultKey = env.appMultipartVaultKey
       }
-    (gzip defaultGzipSettings (serveWithContext rootApi context (hoistServerWithContext rootApi contextProxy (runAppM env) (server env))))
-  where
-    -- | 'Api.Import.VaultMultipart' reads this through 'Servant.Context'
-    -- (MOD-3b) rather than as a type parameter, since the actual
-    -- 'Data.Vault.Lazy.Key' value is only known once, at boot, from
-    -- 'Api.Monad.appMultipartVaultKey' — not something expressible at
-    -- the type level.
-    context = MultipartVaultKey env.appMultipartVaultKey :. EmptyContext
-    contextProxy = Proxy :: Proxy '[MultipartVaultKey]
+    (gzip defaultGzipSettings (serve rootApi (hoistServer rootApi (runAppM env) (server env))))

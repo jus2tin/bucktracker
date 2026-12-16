@@ -33,8 +33,9 @@ import Data.List (find)
 import Data.List.NonEmpty (NonEmpty, toList)
 import Data.Text (Text)
 import Data.Time (Day, getCurrentTime)
-import Database.SQLite.Simple (Connection, Only (Only), execute)
-import Db.Sql (queryExists)
+import Database.SQLite.Simple (Only (Only))
+import Db.Handle (DbConn)
+import Db.Sql (queryExists, sqlExecute)
 import Db.Transaction.Query (getTransaction, listTransactionsForAccount, transferSiblingsOf)
 import Db.Transaction.Write
   ( insertInflowRows
@@ -71,9 +72,9 @@ import Domain.Types
 -- transaction (the @ELSE status@ branch) — reconciling is the
 -- deliberate, account-wide action in 'reconcileAccount', not something
 -- a single click on one row should be able to undo.
-setTransactionCleared :: Connection -> TransactionId -> IO ()
+setTransactionCleared :: DbConn -> TransactionId -> IO ()
 setTransactionCleared conn txId' =
-  execute
+  sqlExecute
     conn
     "UPDATE transactions SET status = CASE status \
       \WHEN 'uncleared' THEN 'cleared' \
@@ -87,9 +88,9 @@ setTransactionCleared conn txId' =
 -- caller has already confirmed 'Domain.Budget.clearedBalance' matches
 -- the bank statement ('Api.Accounts') — this function itself doesn't
 -- check that; it's just the write.
-reconcileAccount :: Connection -> AccountId -> IO ()
+reconcileAccount :: DbConn -> AccountId -> IO ()
 reconcileAccount conn aid =
-  execute
+  sqlExecute
     conn
     "UPDATE transactions SET status = ? WHERE account_id = ? AND status = ?"
     (Reconciled, aid, Cleared)
@@ -113,7 +114,7 @@ reconcileAccount conn aid =
 -- @lastReconciledAt@ (@accounts.last_reconciled_at@) in the same
 -- transaction, so the two never drift apart. Left untouched on a
 -- mismatch.
-reconcileAccountIfMatches :: Connection -> AccountId -> Cents -> IO (Either DomainError (Either Cents ()))
+reconcileAccountIfMatches :: DbConn -> AccountId -> Cents -> IO (Either DomainError (Either Cents ()))
 reconcileAccountIfMatches conn aid statementBalance = withImmediateTransaction conn $ do
   exists <- queryExists conn "SELECT 1 FROM accounts WHERE id = ?" (Only aid)
   if not exists
@@ -125,7 +126,7 @@ reconcileAccountIfMatches conn aid statementBalance = withImmediateTransaction c
         then do
           reconcileAccount conn aid
           now <- getCurrentTime
-          execute conn "UPDATE accounts SET last_reconciled_at = ? WHERE id = ?" (now, aid)
+          sqlExecute conn "UPDATE accounts SET last_reconciled_at = ? WHERE id = ?" (now, aid)
           pure (Right (Right ()))
         else pure (Right (Left cleared))
 
@@ -137,7 +138,7 @@ reconcileAccountIfMatches conn aid statementBalance = withImmediateTransaction c
 -- 'CannotModifyReconciledTransaction': reconciling a transfer is meant
 -- to lock *both* legs, since deleting one leg always deletes the other
 -- too. A no-op on an unknown id, consistent with 'setTransactionCleared'.
-deleteTransaction :: Connection -> TransactionId -> IO (Either DomainError ())
+deleteTransaction :: DbConn -> TransactionId -> IO (Either DomainError ())
 deleteTransaction conn txId' = do
   -- 'withReplaceable' already calls 'deleteRowsFor' itself before
   -- invoking this callback — nothing left for 'deleteTransaction' to
@@ -167,10 +168,10 @@ pureCheck f tx siblings = liftEither (f tx siblings)
 -- carries @ON DELETE CASCADE@ in the squashed schema, so removing that
 -- one row already takes both legs with it — no separate
 -- @DELETE FROM transactions WHERE transfer_id = ?@ needed first.
-deleteRowsFor :: Connection -> Transaction -> IO ()
+deleteRowsFor :: DbConn -> Transaction -> IO ()
 deleteRowsFor conn tx = case tx.categorization of
-  TransferLeg transferId _ _ -> execute conn "DELETE FROM transfers WHERE id = ?" (Only transferId)
-  _ -> execute conn "DELETE FROM transactions WHERE id = ?" (Only tx.id)
+  TransferLeg transferId _ _ -> sqlExecute conn "DELETE FROM transfers WHERE id = ?" (Only transferId)
+  _ -> sqlExecute conn "DELETE FROM transactions WHERE id = ?" (Only tx.id)
 
 -- | Blocks on an already-'Reconciled' transaction, or one whose
 -- transfer sibling leg is already 'Reconciled' (AUDIT-02): without the
@@ -204,10 +205,10 @@ lockCheck tx siblings
 -- its replacement. 'Nothing' means the id doesn't exist: a no-op, not
 -- an error.
 withReplaceable
-  :: Connection
+  :: DbConn
   -> TransactionId
   -> (Transaction -> [Transaction] -> ExceptT DomainError IO ())
-  -> (Transaction -> [Transaction] -> Connection -> ExceptT DomainError IO a)
+  -> (Transaction -> [Transaction] -> DbConn -> ExceptT DomainError IO a)
   -> IO (Either DomainError (Maybe a))
 withReplaceable conn txId' precheck replaceWith = withImmediateTransactionE conn $ do
   maybeTarget <- loadModifiableTarget conn txId'
@@ -223,7 +224,7 @@ withReplaceable conn txId' precheck replaceWith = withImmediateTransactionE conn
 -- flattened out of 'withReplaceable' itself, so the lookup+lock-check
 -- prefix every caller needs isn't nested three deep inside it).
 -- 'Nothing' means the id doesn't exist — a no-op, not an error.
-loadModifiableTarget :: Connection -> TransactionId -> ExceptT DomainError IO (Maybe (Transaction, [Transaction]))
+loadModifiableTarget :: DbConn -> TransactionId -> ExceptT DomainError IO (Maybe (Transaction, [Transaction]))
 loadModifiableTarget conn txId' = do
   maybeTx <- liftIO (getTransaction conn txId')
   case maybeTx of
@@ -270,7 +271,7 @@ expectTransferLeg tx _ = case tx.categorization of
 -- archived account (AUDIT-03.3), but never move onto a *different*,
 -- newly chosen archived one.
 updateInflow
-  :: Connection -> TransactionId -> AccountId -> Day -> Text -> Cents -> IO (Either DomainError (Maybe Transaction))
+  :: DbConn -> TransactionId -> AccountId -> Day -> Text -> Cents -> IO (Either DomainError (Maybe Transaction))
 updateInflow conn txId' accId day payee amount =
   withReplaceable conn txId' precheck $ \tx _siblings conn' ->
     liftIO (insertInflowRows conn' accId day payee tx.status amount (preservedImportHash accId tx))
@@ -291,7 +292,7 @@ updateInflow conn txId' accId day payee amount =
 -- existing archived account (AUDIT-03.3), but never move onto a
 -- *different*, newly chosen archived one (AUDIT-22).
 updateSpending
-  :: Connection
+  :: DbConn
   -> TransactionId
   -> AccountId
   -> Day
@@ -331,7 +332,7 @@ updateSpending conn txId' accId day payee lines' =
 -- (AUDIT-22); an account the transfer already involved may stay
 -- archived.
 updateTransfer
-  :: Connection
+  :: DbConn
   -> TransactionId
   -> (AccountId, AccountId)
   -> Day

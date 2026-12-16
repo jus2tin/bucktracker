@@ -5,6 +5,7 @@
 -- 'WebhookEvent' constructor.
 module Domain.WebhookSpec (spec) where
 
+import Data.Either (fromRight)
 import qualified Data.Aeson as Aeson
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -22,11 +23,8 @@ import Domain.Webhook
   , webhookEventType
   )
 
-unsafeFromRight :: Show e => Either e a -> a
-unsafeFromRight = either (error . show) id
-
 january2026 :: YearMonth
-january2026 = unsafeFromRight (mkYearMonth 2026 1)
+january2026 = fromRight january2026 (mkYearMonth 2026 1)
 
 spec :: Spec
 spec = do

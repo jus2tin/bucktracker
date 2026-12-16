@@ -366,10 +366,13 @@ eventsTable view
               th_ "Ends"
               th_ "Day"
               th_ "Actions"
-          tbody_ (mapM_ (eventRow view) view.viewed.events)
+          tbody_ (mapM_ (eventRow view accMap catMap) view.viewed.events)
+  where
+    accMap = accountNameMap view.accounts
+    catMap = categoryNameMap view.categories
 
-eventRow :: ForecastPageView -> ForecastEvent -> Html ()
-eventRow view ev = tr_ $ do
+eventRow :: ForecastPageView -> Map.Map AccountId Text -> Map.Map CategoryId Text -> ForecastEvent -> Html ()
+eventRow view accMap catMap ev = tr_ $ do
   td_ (toHtml (nonEmptyNameToText ev.name))
   td_ (toHtml (actionSummary accMap catMap ev.action))
   td_ [class_ "amount"] (toHtml (centsToEuroText (positiveCentsToCents ev.amount)))
@@ -378,9 +381,6 @@ eventRow view ev = tr_ $ do
   td_ (toHtml (maybe "—" (Text.pack . show) ev.endDate))
   td_ (toHtml (Text.pack (show (dayOfMonthToInt ev.expectedDay))))
   td_ (deleteEventForm view ev)
-  where
-    accMap = accountNameMap view.accounts
-    catMap = categoryNameMap view.categories
 
 actionSummary :: Map.Map AccountId Text -> Map.Map CategoryId Text -> ForecastAction -> Text
 actionSummary _ _ PlannedInflow = "Inflow"
@@ -480,19 +480,19 @@ ruleOverridesSection view
               th_ [class_ "amount"] "Amount"
               th_ "Status"
               th_ "Override"
-          tbody_ (mapM_ (ruleOverrideRow view) activeRules)
+          tbody_ (mapM_ (ruleOverrideRow view catMap) activeRules)
   where
+    catMap = categoryNameMap view.categories
     activeRules = filter (not . isArchivedRecurringRule) view.rules
 
-ruleOverrideRow :: ForecastPageView -> RecurringRule -> Html ()
-ruleOverrideRow view rule = tr_ $ do
+ruleOverrideRow :: ForecastPageView -> Map.Map CategoryId Text -> RecurringRule -> Html ()
+ruleOverrideRow view catMap rule = tr_ $ do
   td_ (toHtml rule.name)
   td_ (toHtml (lookupNameOrDash catMap rule.categoryId))
   td_ [class_ "amount"] (toHtml (centsToEuroText (positiveCentsToCents rule.amount)))
   td_ (toHtml (overrideStatusText mOverride))
   td_ (ruleOverrideForm view rule mOverride)
   where
-    catMap = categoryNameMap view.categories
     mOverride = Map.lookup rule.id view.viewed.ruleOverrides
 
 overrideStatusText :: Maybe ForecastRuleOverride -> Text

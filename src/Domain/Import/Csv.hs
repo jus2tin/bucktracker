@@ -61,30 +61,50 @@ data CsvPreset = PresetGenericEuBank | PresetYnabRegister
 -- (a deliberate simplification — every golden fixture and every real
 -- bank/YNAB export quotes a field from its first character or not at
 -- all).
+--
+-- Works on whole 'Text' slices ('Text.break' up to the next character
+-- that means anything) instead of unpacking the upload into a 'String'
+-- (AUDIT-43): a typical field is one slice of the input, so it costs
+-- no per-character allocation at all. The returned fields therefore
+-- share the upload's own buffer rather than copying out of it.
 parseCsvRows :: Char -> Text -> [[Text]]
-parseCsvRows delim input = go (Text.unpack (stripBom input)) False [] []
+parseCsvRows delim input = unquoted [] [] (fromMaybe input (Text.stripPrefix "\xFEFF" input))
   where
-    stripBom t = fromMaybe t (Text.stripPrefix "\xFEFF" t)
+    isSpecial c = c == '"' || c == delim || c == '\r' || c == '\n'
 
-    finishField fieldChars = Text.pack (reverse fieldChars)
+    -- Both states carry the current field's slices and the current
+    -- row's fields, each in reverse. 'addSlice' never stores an empty
+    -- slice, so @null slices@ means exactly "this field is still empty"
+    -- — what decides whether a quote opens a quoted field.
+    unquoted slices row t = case Text.uncons rest of
+      Nothing -> atEnd slices' row
+      Just (c, rest')
+        | c == '"' -> if null slices' then quoted slices' row rest' else unquoted ("\"" : slices') row rest'
+        | c == delim -> unquoted [] (joinSlices slices' : row) rest'
+        | c == '\r' -> unquoted slices' row rest'
+        | otherwise -> reverse (joinSlices slices' : row) : unquoted [] [] rest' -- '\n', the only other special character
+      where
+        (plain, rest) = Text.break isSpecial t
+        slices' = addSlice plain slices
 
-    -- | @go remaining inQuotes currentFieldRev currentRowRev@ — both
-    -- accumulators are built up in reverse (prepending is O(1)) and
-    -- reversed only once a field\/row is actually complete.
-    go :: String -> Bool -> String -> [Text] -> [[Text]]
-    go [] _ fieldChars row
-      | null fieldChars && null row = []
-      | otherwise = [reverse (finishField fieldChars : row)]
-    go ('"' : '"' : cs) True fieldChars row = go cs True ('"' : fieldChars) row
-    go ('"' : cs) True fieldChars row = go cs False fieldChars row
-    go (c : cs) True fieldChars row = go cs True (c : fieldChars) row
-    go ('"' : cs) False fieldChars row
-      | null fieldChars = go cs True fieldChars row
-    go (c : cs) False fieldChars row
-      | c == delim = go cs False [] (finishField fieldChars : row)
-      | c == '\r' = go cs False fieldChars row
-      | c == '\n' = reverse (finishField fieldChars : row) : go cs False [] []
-      | otherwise = go cs False (c : fieldChars) row
+    quoted slices row t = case Text.uncons rest of
+      Nothing -> atEnd slices' row
+      Just (_, afterQuote) -> case Text.stripPrefix "\"" afterQuote of
+        Just rest' -> quoted ("\"" : slices') row rest'
+        Nothing -> unquoted slices' row afterQuote
+      where
+        (plain, rest) = Text.break (== '"') t
+        slices' = addSlice plain slices
+
+    atEnd [] [] = []
+    atEnd slices row = [reverse (joinSlices slices : row)]
+
+    addSlice slice slices
+      | Text.null slice = slices
+      | otherwise = slice : slices
+
+    joinSlices [slice] = slice
+    joinSlices slices = Text.concat (reverse slices)
 
 -- | Counts @;@ against @,@ in the document's own first line (up to the
 -- first @\\r@\/@\\n@) and picks whichever is more common — every real

@@ -14,7 +14,7 @@ import qualified Db.Account as Account
 import qualified Db.Assignment as Assignment
 import qualified Db.Category as Category
 import qualified Db.Forecast as Forecast
-import Db.Handle (DbConn, unwrapDbConn, wrapDbConn)
+import Db.Handle (DbConn)
 import qualified Db.PayeeRule as PayeeRule
 import qualified Db.Recurring as Recurring
 import qualified Db.Settings as Settings
@@ -51,8 +51,8 @@ data ExportSnapshot = ExportSnapshot
 -- "Api.Export"'s handlers via their own separate, unlocked
 -- 'Db.Settings.getUserSettings' call.
 loadExportSnapshot :: DbConn -> IO ExportSnapshot
-loadExportSnapshot dbConn = withReadTx (unwrapDbConn dbConn) $ \tx -> do
-  let txConn = wrapDbConn (readTxConn tx)
+loadExportSnapshot dbConn = withReadTx dbConn $ \tx -> do
+  let txConn = readTxConn tx
   settings' <- Settings.getUserSettingsTx tx
   accs <- Account.listAccounts txConn
   groups <- Category.listCategoryGroups txConn

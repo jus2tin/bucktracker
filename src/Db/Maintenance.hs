@@ -8,14 +8,13 @@
 -- inspection.
 module Db.Maintenance
   ( eraseAllLedgerData
-  , eraseAllLedgerDataConn
   , WalCheckpointBusy (..)
   ) where
 
 import Control.Exception.Safe (Exception (displayException), finally, throwIO)
 import Control.Monad (when)
-import Database.SQLite.Simple (Connection, execute_, query_)
-import Db.Handle (DbConn, unwrapDbConn)
+import Db.Handle (DbConn)
+import Db.Sql (sqlExecute_, sqlQuery_)
 import Db.Tx (withImmediateTransaction)
 
 -- | 'eraseAllLedgerData' deleted every row, but another connection kept
@@ -49,43 +48,37 @@ instance Exception WalCheckpointBusy where
 -- process. Throws 'WalCheckpointBusy' when the checkpoint reports it
 -- couldn't finish — SQLite signals that only in the pragma's own result
 -- row, never as an error.
-eraseAllLedgerData :: Connection -> IO ()
+--
+-- Safe on a pooled connection too ("Api.Settings"'s own
+-- @POST \/settings\/erase-ledger@, @docs\/phases\/gdpr-portable-bundle-spec.md@
+-- §4): @VACUUM@ cannot run inside an already-open transaction, but the
+-- pool never hands out a connection with one still open, and the one
+-- opened here has committed by then.
+eraseAllLedgerData :: DbConn -> IO ()
 eraseAllLedgerData conn =
-  (execute_ conn "PRAGMA secure_delete = ON" >> erase) `finally` execute_ conn "PRAGMA secure_delete = OFF"
+  (sqlExecute_ conn "PRAGMA secure_delete = ON" >> erase) `finally` sqlExecute_ conn "PRAGMA secure_delete = OFF"
   where
     erase = do
       withImmediateTransaction conn deleteEveryRow
-      execute_ conn "VACUUM"
-      checkpoint <- query_ conn "PRAGMA wal_checkpoint(TRUNCATE)" :: IO [(Int, Int, Int)]
+      sqlExecute_ conn "VACUUM"
+      checkpoint <- sqlQuery_ conn "PRAGMA wal_checkpoint(TRUNCATE)" :: IO [(Int, Int, Int)]
       when (any (\(busy, _logPages, _checkpointed) -> busy /= 0) checkpoint) (throwIO WalCheckpointBusy)
 
     deleteEveryRow = do
-      execute_ conn "DELETE FROM api_tokens" -- Track 9: a token is user data, same as every ledger row below
-      execute_ conn "DELETE FROM webhooks"
-      execute_ conn "DELETE FROM forecast_account_rates"
-      execute_ conn "DELETE FROM forecast_rule_overrides"
-      execute_ conn "DELETE FROM forecast_events"
-      execute_ conn "DELETE FROM forecast_scenarios"
-      execute_ conn "DELETE FROM payee_rules"
-      execute_ conn "DELETE FROM recurring_rules"
-      execute_ conn "DELETE FROM assignments"
-      execute_ conn "DELETE FROM transaction_lines"
-      execute_ conn "DELETE FROM transactions"
-      execute_ conn "DELETE FROM transfers"
-      execute_ conn "DELETE FROM category_goals"
-      execute_ conn "DELETE FROM accounts" -- before categories: a CreditCard account's own payment_category_id (ON DELETE RESTRICT) still references one
-      execute_ conn "DELETE FROM categories"
-      execute_ conn "DELETE FROM category_groups"
-      execute_ conn "DELETE FROM user_settings"
-
--- | 'eraseAllLedgerData', through the opaque 'DbConn' boundary instead
--- of a raw 'Connection' — "Api.Settings"'s own @POST \/settings\/erase-ledger@
--- calls this one, never 'eraseAllLedgerData' itself. Note on running
--- under a pool (@docs\/phases\/gdpr-portable-bundle-spec.md@ §4): @VACUUM@
--- needs exclusive access to the connection and cannot run inside an
--- already-open transaction — 'eraseAllLedgerData' itself only ever runs
--- it *after* its own @BEGIN IMMEDIATE@ commits, so calling this on a
--- connection 'Api.Monad.withConnEnv' just checked out of the pool (which
--- never leaves a transaction open across requests) is safe.
-eraseAllLedgerDataConn :: DbConn -> IO ()
-eraseAllLedgerDataConn dbConn = eraseAllLedgerData (unwrapDbConn dbConn)
+      sqlExecute_ conn "DELETE FROM api_tokens" -- Track 9: a token is user data, same as every ledger row below
+      sqlExecute_ conn "DELETE FROM webhooks"
+      sqlExecute_ conn "DELETE FROM forecast_account_rates"
+      sqlExecute_ conn "DELETE FROM forecast_rule_overrides"
+      sqlExecute_ conn "DELETE FROM forecast_events"
+      sqlExecute_ conn "DELETE FROM forecast_scenarios"
+      sqlExecute_ conn "DELETE FROM payee_rules"
+      sqlExecute_ conn "DELETE FROM recurring_rules"
+      sqlExecute_ conn "DELETE FROM assignments"
+      sqlExecute_ conn "DELETE FROM transaction_lines"
+      sqlExecute_ conn "DELETE FROM transactions"
+      sqlExecute_ conn "DELETE FROM transfers"
+      sqlExecute_ conn "DELETE FROM category_goals"
+      sqlExecute_ conn "DELETE FROM accounts" -- before categories: a CreditCard account's own payment_category_id (ON DELETE RESTRICT) still references one
+      sqlExecute_ conn "DELETE FROM categories"
+      sqlExecute_ conn "DELETE FROM category_groups"
+      sqlExecute_ conn "DELETE FROM user_settings"

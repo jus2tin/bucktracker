@@ -182,7 +182,7 @@ parseUpdateSettingsForm form = do
 -- 'updateSettingsHandler''s own 'Api.Monad.runConnMutation' renders an
 -- invalid field — the spec calls for an explicit @400@ here) — mirrors
 -- 'Api.Import.importCommitHandler''s own @(Int, Html ())@-carrying
--- 'ExceptT' shape. 'Db.Maintenance.eraseAllLedgerDataConn' is never
+-- 'ExceptT' shape. 'Db.Maintenance.eraseAllLedgerData' is never
 -- called on that rejecting path, so a missing\/wrong phrase changes
 -- nothing. Forensic-clean, not a soft @archived_at@ delete — see
 -- 'Db.Maintenance.eraseAllLedgerData''s own Haddock for exactly what
@@ -213,7 +213,7 @@ eraseLedgerHandler form = do
       | otherwise = do
           outcome <- lift $ withConnEnv $ do
             conn <- askDbConn
-            erased <- liftIO (try (Maintenance.eraseAllLedgerDataConn conn))
+            erased <- liftIO (try (Maintenance.eraseAllLedgerData conn))
             case erased of
               Right () -> Right <$> renderFragment Nothing Nothing (Just "All ledger data has been erased.") Nothing Nothing
               Left busy -> Left <$> renderFragment Nothing (Just (incompleteErasureText busy)) Nothing Nothing Nothing
