@@ -10,6 +10,7 @@ module Domain.Account
   , isArchived
   , sameBudgetStatus
   , normalizeIban
+  , parseOptionalIban
 
     -- * AccountKind (Post-Track 9 AccountKind refactor)
   , AccountKind (..)
@@ -27,7 +28,7 @@ import Data.List (sortOn)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (UTCTime)
-import Domain.Error (DomainError)
+import Domain.Error (DomainError (InvalidIban))
 import Domain.Id (AccountId, CategoryId, findWithDefaultId, fromListWithId)
 import Domain.Transaction (Transaction, transactionAmount)
 import Domain.Types (AccountType (..), Cents, Iban, TransactionStatus (Uncleared), isOnBudgetType, mkIban, normalizeIbanText, zeroCents)
@@ -163,13 +164,25 @@ instance HasField "paymentCategoryId" Account (Maybe CategoryId) where
 
 -- | A newly created account is, by definition, not archived yet. The
 -- IBAN is taken raw (as it arrived from an HTML form field, "" when
--- left blank) and sealed via 'Domain.Types.mkIban' rather than
--- requiring the caller to do that first; an invalid\/overlong IBAN
--- quietly becomes 'Nothing' here (AUDIT-29), same as a blank one — the
--- account is still created, just without a linked IBAN.
+-- left blank) and sealed via 'parseOptionalIban' rather than requiring
+-- the caller to do that first: blank means "no IBAN", anything else
+-- that isn't a usable one is rejected (AUDIT-42).
 mkAccount :: AccountId -> Text -> AccountKind -> Text -> Either DomainError Account
-mkAccount aid name kind rawIban =
-  (\n -> Account aid n kind Nothing (mkIban rawIban) Nothing) <$> nonEmptyName "account" name
+mkAccount aid name kind rawIban = do
+  validName <- nonEmptyName "account" name
+  iban <- parseOptionalIban rawIban
+  pure (Account aid validName kind Nothing iban Nothing)
+
+-- | An optional IBAN form field: 'Nothing' when left blank, 'InvalidIban'
+-- when filled in with something 'Domain.Types.mkIban' rejects (AUDIT-42).
+-- The two must stay distinguishable — folding a mistyped IBAN into "no
+-- IBAN" tells the user nothing while quietly disabling statement
+-- auto-matching. Shared by 'mkAccount', 'Db.Account.insertAccount' and
+-- the @\/accounts\/:id\/iban@ handler.
+parseOptionalIban :: Text -> Either DomainError (Maybe Iban)
+parseOptionalIban raw
+  | Text.null (Text.strip raw) = Right Nothing
+  | otherwise = maybe (Left InvalidIban) (Right . Just) (mkIban raw)
 
 -- | Rebuilds an 'Account' from data that's already valid — a row read
 -- back from storage, which only exists because 'mkAccount'/'nonEmptyName'

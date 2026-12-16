@@ -15,13 +15,17 @@ module Domain.Transaction.Filter
   , TransactionFilter (..)
   , defaultTransactionFilter
   , hasCrossMonthFacet
+  , resolveMonthScope
+  , normalizeQueryText
+  , InvalidFilterRange (..)
+  , validateFilterRanges
   , FilteredPage (..)
   , matchesFilter
   , paginateMatches
   ) where
 
 import Data.List.NonEmpty (toList)
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (Day)
@@ -39,6 +43,7 @@ import Domain.Types
   , YearMonth
   , centsValue
   , dayToYearMonth
+  , parseYearMonth
   )
 
 -- | The register's status facet, pure 'Domain' sum type (distinct from
@@ -129,6 +134,45 @@ hasCrossMonthFacet flt =
     || isJust flt.dateTo
     || isJust flt.minCents
     || isJust flt.maxCents
+
+-- | The month-scope-vs-global-search rule
+-- (@docs\/phases\/track-g-daily-driver-polish-spec.md@ §2.1): an
+-- explicit, valid @?month=@ always scopes to that month; absent that,
+-- any cross-month facet ('hasCrossMonthFacet') switches the search to
+-- every month instead of defaulting to the viewed one. Lives here
+-- rather than in "Api.Transactions" (AUDIT-42) so @\/transactions@,
+-- @\/api\/v1\/transactions@ and @--mcp@'s @query_transactions@ can't
+-- each grow their own idea of it.
+resolveMonthScope :: Maybe Text -> YearMonth -> TransactionFilter -> Maybe YearMonth
+resolveMonthScope monthParam ym flt
+  | isJust (monthParam >>= parseYearMonth) = Just ym
+  | hasCrossMonthFacet flt = Nothing
+  | otherwise = Just ym
+
+-- | A blank\/whitespace-only query is the same as none at all — see
+-- 'matchesFilter''s own blank handling; this just keeps a pointless
+-- blank facet from counting as "active" in 'hasCrossMonthFacet'.
+normalizeQueryText :: Text -> Maybe Text
+normalizeQueryText t
+  | Text.null (Text.strip t) = Nothing
+  | otherwise = Just t
+
+-- | Why 'validateFilterRanges' refused a filter.
+data InvalidFilterRange = DateRangeReversed | AmountRangeReversed
+  deriving stock (Eq, Show)
+
+-- | Rejects a filter whose lower bound lies above its upper one
+-- (AUDIT-42): it can never match anything, so a programmatic caller is
+-- better told about the mistake than handed an empty page that reads
+-- like "no such transactions".
+validateFilterRanges :: TransactionFilter -> Either InvalidFilterRange TransactionFilter
+validateFilterRanges flt
+  | isReversed flt.dateFrom flt.dateTo = Left DateRangeReversed
+  | isReversed flt.minCents flt.maxCents = Left AmountRangeReversed
+  | otherwise = Right flt
+  where
+    isReversed :: Ord a => Maybe a -> Maybe a -> Bool
+    isReversed lower upper = fromMaybe False ((>) <$> lower <*> upper)
 
 -- | One page of already-filtered results, plus enough bookkeeping
 -- ('totalMatches', 'totalPages') for a "Page X of Y (N matches)"

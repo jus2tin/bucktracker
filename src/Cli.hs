@@ -1,6 +1,6 @@
 -- | The @bucktracker-exe@ command line (MOD-2): parsed in
--- @app\/Main.hs@ *before* 'Config.loadConfig', so @--help@\/@--version@
--- always exit @0@ cleanly, even when an env var 'Config.loadConfig'
+-- @app\/Main.hs@ *before* the environment is, so @--help@\/@--version@
+-- always exit @0@ cleanly, even when an env var 'Config.parseEnvConfig'
 -- would otherwise reject is already set. Kept in the library (not
 -- @app\/@) purely so "CliSpec" can exercise 'cliParserInfo' directly
 -- with @optparse-applicative@'s own 'Options.Applicative.execParserPure',
@@ -12,9 +12,11 @@ module Cli
   , ImportMode (..)
   , McpWriteMode (..)
   , cliParserInfo
+  , resolveConfig
   ) where
 
-import Config (parsePort, validateDbPath)
+import Config (Config (Config), ConfigError, PartialConfig (..), dbPathVar, parseEnvConfig, parsePort, portVar, validateDbPath)
+import Data.Maybe (fromMaybe, isJust)
 import Options.Applicative
 
 -- | @--backup@'s own, optional positional argument: 'DefaultBackupDest'
@@ -62,13 +64,33 @@ data CmdAction
 
 -- | The whole parsed command line: one 'CmdAction', plus the two
 -- @--port@\/@--db-path@ overrides every action can take regardless
--- (applied on top of whatever 'Config.loadConfig' reads from the
--- environment).
+-- (applied on top of whatever the environment says, see
+-- 'resolveConfig').
 data Cmd = Cmd
   { cmdAction         :: CmdAction
   , cmdPortOverride   :: Maybe Int
   , cmdDbPathOverride :: Maybe FilePath
   } deriving stock (Eq, Show)
+
+-- | Merges the command line over the environment over the defaults
+-- (AUDIT-42). A variable this run has no use for is never even
+-- validated: @BUCKTRACKER_PORT@ for anything but 'Serve' (no other action
+-- binds a port, so a typo there must not block e.g. @--backup@ or an
+-- MCP client's @--mcp@), and either variable once its own flag overrides
+-- it. Pure, so "ConfigSpec" can cover every combination without a
+-- process; @app\/Main.hs@ supplies the real environment and default path.
+resolveConfig :: Cmd -> FilePath -> [(String, String)] -> Either ConfigError Config
+resolveConfig cmd dbPathDefault env = do
+  fromEnv <- parseEnvConfig (filter ((`notElem` unusedVars) . fst) env)
+  pure $
+    Config
+      (fromMaybe (fromMaybe 8080 fromEnv.port) cmd.cmdPortOverride)
+      (fromMaybe (fromMaybe dbPathDefault fromEnv.dbPath) cmd.cmdDbPathOverride)
+      fromEnv.sqlTraceMs
+  where
+    unusedVars =
+      [portVar | cmd.cmdAction /= Serve || isJust cmd.cmdPortOverride]
+        ++ [dbPathVar | isJust cmd.cmdDbPathOverride]
 
 -- | @optparse-applicative@'s own @--help@\/@--version@ handling
 -- ('helper', 'infoOption') already calls 'System.Exit.exitSuccess'
@@ -189,7 +211,7 @@ portOption =
 
 -- | Shares 'Config.validateDbPath' with @BUCKTRACKER_DB_PATH@ itself
 -- (MOD2-02): an empty/whitespace-only @--db-path@ used to pass through
--- unchecked, bypassing the same guard 'Config.loadConfig' applies to
+-- unchecked, bypassing the same guard 'Config.parseEnvConfig' applies to
 -- the environment variable.
 dbPathOption :: Parser (Maybe FilePath)
 dbPathOption =

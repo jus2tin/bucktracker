@@ -1,8 +1,9 @@
 module Domain.ValidationSpec (spec) where
 
 import qualified Data.Text as Text
-import Domain.Error (DomainError (EmptyName, InvalidCharacters, NameTooLong))
-import Domain.Validation (Validation (..), nonEmptyName, validatePayee)
+import Data.Time (fromGregorian)
+import Domain.Error (DomainError (DateOutOfRange, EmptyName, InvalidCharacters, NameTooLong))
+import Domain.Validation (Validation (..), nonEmptyName, validateDayBounds, validatePayee)
 import Test.Hspec
 import Test.QuickCheck hiding (Failure, Success)
 
@@ -23,6 +24,15 @@ spec = do
 
     it "accepts a name exactly 80 characters long" $
       nonEmptyName "account" (Text.replicate 80 "x") `shouldBe` Right (Text.replicate 80 "x")
+
+  describe "validateDayBounds (AUDIT-42)" $ do
+    it "accepts both ends of [1900, 2200]" $ do
+      validateDayBounds (fromGregorian 1900 1 1) `shouldBe` Right (fromGregorian 1900 1 1)
+      validateDayBounds (fromGregorian 2200 12 31) `shouldBe` Right (fromGregorian 2200 12 31)
+
+    it "rejects the day just outside either end" $ do
+      validateDayBounds (fromGregorian 1899 12 31) `shouldBe` Left (DateOutOfRange (fromGregorian 1899 12 31))
+      validateDayBounds (fromGregorian 2201 1 1) `shouldBe` Left (DateOutOfRange (fromGregorian 2201 1 1))
 
   describe "validatePayee (AUDIT-08)" $ do
     it "trims surrounding whitespace" $

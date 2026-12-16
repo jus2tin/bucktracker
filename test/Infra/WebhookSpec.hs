@@ -6,10 +6,11 @@
 -- full — never a real HTTP call.
 module Infra.WebhookSpec (spec) where
 
+import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM (atomically)
 import Control.Concurrent.STM.TBQueue (lengthTBQueue)
 import Control.Exception (ErrorCall (ErrorCall), throwIO)
-import Control.Monad (replicateM_)
+import Control.Monad (forM_, replicateM_)
 import qualified Data.ByteString.Lazy as LBS
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import qualified Data.Set as Set
@@ -18,6 +19,7 @@ import Data.Time (UTCTime (UTCTime), fromGregorian)
 import qualified Data.UUID as UUID
 import Network.HTTP.Client (Request (method, redirectCount, responseTimeout), parseRequest, responseTimeoutMicro)
 import Network.HTTP.Types (hContentType)
+import System.Timeout (timeout)
 import Test.Hspec
 
 import Domain.Calendar (mkYearMonth)
@@ -39,6 +41,7 @@ import Infra.Webhook
   , newWebhookEventQueue
   , productionBackoffDelaysMicros
   , webhookQueueCapacity
+  , withDrainingWorker
   )
 
 unsafeFromRight :: Show e => Either e a -> a
@@ -118,6 +121,50 @@ spec = do
             pure (Right (if n >= 2 then 200 else 500))
       deliverToWebhook succeedsOnSecondAttempt [0, 0, 0] testWebhook testEvent
       readIORef countRef `shouldReturn` 2
+
+  describe "deliverToWebhook status classification (AUDIT-42)" $ do
+    let attemptsFor status = do
+          countRef <- newIORef (0 :: Int)
+          let sender _url _headers _body = modifyIORef' countRef (+ 1) >> pure (Right status)
+          deliverToWebhook sender [0, 0, 0, 0] testWebhook testEvent
+          readIORef countRef
+    forM_ [302, 400, 401, 403, 404, 410, 422] $ \status ->
+      it ("gives up after exactly 1 attempt on a permanent " <> show status) $
+        attemptsFor status `shouldReturn` 1
+    forM_ [408, 429, 500, 503, 599] $ \status ->
+      it ("retries a transient " <> show status <> " up to the backoff list's length") $
+        attemptsFor status `shouldReturn` 4
+
+  describe "withDrainingWorker shutdown (AUDIT-42)" $ do
+    it "delivers every already-queued event before returning" $ do
+      deliveredRef <- newIORef (0 :: Int)
+      let slowDeliver _ = threadDelay 20_000 >> modifyIORef' deliveredRef (+ 1)
+      withDrainingWorker 2_000_000 slowDeliver $ \dispatcher ->
+        replicateM_ 5 (dispatcher.dispatchWebhookEvent testEvent)
+      readIORef deliveredRef `shouldReturn` 5
+
+    it "still drains when the wrapped action throws, and rethrows its exception" $ do
+      deliveredRef <- newIORef (0 :: Int)
+      let slowDeliver _ = threadDelay 20_000 >> modifyIORef' deliveredRef (+ 1)
+          crashing = withDrainingWorker 2_000_000 slowDeliver $ \dispatcher -> do
+            replicateM_ 3 (dispatcher.dispatchWebhookEvent testEvent)
+            throwIO (ErrorCall "boom") :: IO ()
+      crashing `shouldThrow` (\(ErrorCall msg) -> msg == "boom")
+      readIORef deliveredRef `shouldReturn` 3
+
+    it "gives up once the grace window passes, so a stuck delivery can't hang shutdown" $ do
+      outcome <-
+        timeout 3_000_000 $
+          withDrainingWorker 100_000 (\_ -> threadDelay 30_000_000) $ \dispatcher ->
+            dispatcher.dispatchWebhookEvent testEvent
+      outcome `shouldBe` Just ()
+
+    it "survives a delivery that throws and moves on to the next event" $ do
+      attemptsRef <- newIORef (0 :: Int)
+      let failing _ = modifyIORef' attemptsRef (+ 1) >> throwIO (ErrorCall "delivery failed")
+      withDrainingWorker 2_000_000 failing $ \dispatcher ->
+        replicateM_ 3 (dispatcher.dispatchWebhookEvent testEvent)
+      readIORef attemptsRef `shouldReturn` 3
 
   describe "the bounded delivery queue (§4: capacity 256, non-blocking drop)" $
     it "drops a dispatch once the queue is full, without blocking" $ do

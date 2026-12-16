@@ -13,6 +13,7 @@ import Data.Time (Day, fromGregorian)
 import Domain.Transaction (Transaction, TransactionLine (TransactionLine), mkInflowTransaction, mkSpendingTransaction)
 import Domain.Transaction.Filter
   ( FilteredPage (..)
+  , InvalidFilterRange (..)
   , StatusFilter (AnyStatus, OnlyCleared, OnlyReconciled, OnlyUncleared)
   , TransactionFilter (..)
   , defaultTransactionFilter
@@ -21,6 +22,7 @@ import Domain.Transaction.Filter
   , paginateMatches
   , statusFilterFromText
   , statusFilterToText
+  , validateFilterRanges
   )
 import Domain.Types
   ( AccountId (AccountId)
@@ -161,6 +163,18 @@ spec = do
       matchesFilter (globalFilter {status = OnlyUncleared}) cleared `shouldBe` False
       matchesFilter (globalFilter {status = OnlyCleared}) cleared `shouldBe` True
       matchesFilter (globalFilter {status = OnlyCleared}) uncleared `shouldBe` False
+
+  describe "validateFilterRanges (AUDIT-42)" $ do
+    let flt = defaultTransactionFilter nov2026
+    it "accepts open-ended and equal bounds" $ do
+      let openEnded = flt {dateFrom = Just (novDay 5), maxCents = Just (cents 1)}
+          equalBounds = flt {dateFrom = Just (novDay 5), dateTo = Just (novDay 5), minCents = Just (cents 1), maxCents = Just (cents 1)}
+      validateFilterRanges openEnded `shouldBe` Right openEnded
+      validateFilterRanges equalBounds `shouldBe` Right equalBounds
+
+    it "rejects dateFrom > dateTo and minCents > maxCents" $ do
+      validateFilterRanges flt {dateFrom = Just (novDay 6), dateTo = Just (novDay 5)} `shouldBe` Left DateRangeReversed
+      validateFilterRanges flt {minCents = Just (cents 2), maxCents = Just (cents 1)} `shouldBe` Left AmountRangeReversed
 
   describe "hasCrossMonthFacet" $ do
     it "is False for the plain default filter" $

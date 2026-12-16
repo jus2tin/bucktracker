@@ -14,22 +14,25 @@ module Api.V1Spec (spec) where
 import Api.Auth.Token (createApiToken)
 import Api.Setup (localToday, withRawTestAppAndPool)
 import Api.V1.Dto
+import Control.Monad (forM_, void)
 import Data.Aeson (Value, eitherDecode, encode)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LBS
 import Data.Int (Int64)
 import qualified Data.Set as Set
 import Data.Text (Text)
+import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
-import Data.Time (Day)
+import Data.Time (Day, addGregorianMonthsClip, fromGregorian)
 import Db.Account (archiveAccount, insertAccount)
 import Db.ApiToken (revokeApiToken)
 import Db.Category (insertCategory, insertCategoryGroup)
-import Db.Handle (withDbConn)
+import Db.Handle (DbPool, withDbConn)
 import Db.PayeeRule (insertPayeeRule)
 import Db.Setup (expectRight)
+import Db.Transaction (listAllTransactions)
 import Domain.ApiToken (TokenScope (..))
-import Domain.Id (IdKey (idKeyInt64))
+import Domain.Id (CategoryId (CategoryId), IdKey (idKeyInt64))
 import Domain.Import.Rules (PayeeMatchMode (MatchContains), PayeeRuleAction (ActionCategory), PayeeRuleDraft (..))
 import Domain.Types (AccountType (Checking), dayToYearMonth, yearMonthToText)
 import Network.HTTP.Types
@@ -82,6 +85,87 @@ spec = describe "Api.V1 (/api/v1/* plugin surface, Track 9 Step API-2)" $ do
         simpleStatus resp `shouldBe` status200
         AccountsResponseDto accounts <- expectRight (eitherDecode (simpleBody resp))
         map (.name) accounts `shouldBe` ["Checking"]
+
+    it "AUDIT-42: answers a POST with no Authorization header with a 401 JSON challenge, never the browser's 403 CSRF page" $
+      withFixtureAndPool $ \pool app accId _catId _writeTok -> do
+        today <- localToday
+        resp <- postJson app "/api/v1/transactions" [] (encode (inflowBody accId today "no-auth"))
+        simpleStatus resp `shouldBe` status401
+        fmap (BS.isPrefixOf "application/json") (lookup hContentType (simpleHeaders resp)) `shouldBe` Just True
+        lookup "WWW-Authenticate" (simpleHeaders resp) `shouldBe` Just "Bearer"
+        rowCount pool `shouldReturn` 0
+
+    it "AUDIT-42: an unknown token's 401 carries WWW-Authenticate: Bearer too" $
+      withFixture $ \app _ _ _ _ -> do
+        resp <- get1 app "/api/v1/accounts" [bearer "bt_pat_unknown"]
+        simpleStatus resp `shouldBe` status401
+        lookup "WWW-Authenticate" (simpleHeaders resp) `shouldBe` Just "Bearer"
+
+    forM_ ["bearer ", "BEARER "] $ \scheme ->
+      it ("AUDIT-42: matches the auth scheme case-insensitively (" <> show scheme <> "), on reads and writes alike") $
+        withFixture $ \app accId _catId _readTok writeTok -> do
+          today <- localToday
+          let auth = (hAuthorization, scheme <> TextEncoding.encodeUtf8 writeTok)
+          getResp <- get1 app "/api/v1/accounts" [auth]
+          simpleStatus getResp `shouldBe` status200
+          postResp <- postJson app "/api/v1/transactions" [auth] (encode (inflowBody accId today "scheme-case"))
+          simpleStatus postResp `shouldBe` status200
+
+  describe "AUDIT-42: invalid transaction input is a 422 with nothing written, never a 500" $ do
+    let validDay = fromGregorian 2026 1 15
+        badInflows :: [(String, Day, Text, Int64)]
+        badInflows =
+          [ ("a 161-character payee", validDay, Text.replicate 161 "x", 100)
+          , ("a payee containing NUL", validDay, "Sal\0ary", 100)
+          , ("a date before 1900", fromGregorian 1899 12 31, "Salary", 100)
+          , ("a date after 2200", fromGregorian 2201 1 1, "Salary", 100)
+          , ("amountCents 0", validDay, "Salary", 0)
+          ]
+    forM_ badInflows $ \(label, day, payee, amountCents) ->
+      it ("POST /api/v1/transactions rejects " <> label) $
+        withFixtureAndPool $ \pool app accId _catId writeTok -> do
+          resp <- postJson app "/api/v1/transactions" [bearer writeTok] (encode (inflowOf accId day payee amountCents))
+          simpleStatus resp `shouldBe` status422
+          rowCount pool `shouldReturn` 0
+
+    it "POST /api/v1/transactions rejects a spending line of 0 cents" $
+      withFixtureAndPool $ \pool app accId catId writeTok -> do
+        today <- localToday
+        resp <- postJson app "/api/v1/transactions" [bearer writeTok] (encode (spendingBodyZeroLine accId catId today))
+        simpleStatus resp `shouldBe` status422
+        rowCount pool `shouldReturn` 0
+
+    let badRows :: [(String, Day, Text, Int64)]
+        badRows =
+          [ ("an over-long payee", validDay, "Albert Heijn" <> Text.replicate 161 "x", -1500)
+          , ("a payee containing a control character", validDay, "Albert\0 Heijn", -1500)
+          , ("a date before 1900", fromGregorian 1899 12 31, "Albert Heijn", -1500)
+          , ("amountCents 0", validDay, "Albert Heijn", 0)
+          ]
+    forM_ badRows $ \(label, day, payee, amountCents) ->
+      it ("POST /api/v1/import/sync rejects the whole batch when one row has " <> label) $
+        withFixtureAndPool $ \pool app accId _catId writeTok -> do
+          resp <- postJson app "/api/v1/import/sync" [bearer writeTok] (encode [externalTx accId validDay, externalTxOf accId day payee amountCents])
+          simpleStatus resp `shouldBe` status422
+          rowCount pool `shouldReturn` 0
+
+  describe "GET /api/v1/transactions month scope (AUDIT-42)" $ do
+    it "?q= without ?month= finds a match from a prior month" $
+      withFixture $ \app accId _catId _readTok writeTok -> do
+        past <- addGregorianMonthsClip (-2) <$> localToday
+        created <- postJson app "/api/v1/transactions" [bearer writeTok] (encode (pastItemBody accId past))
+        simpleStatus created `shouldBe` status200
+        page <- getPage app "/api/v1/transactions?q=PastItem" writeTok
+        map (.payee) page.items `shouldBe` ["PastItem"]
+
+    it "an explicit ?month= still wins over ?q=, and a blank ?q= doesn't widen the search" $
+      withFixture $ \app accId _catId _readTok writeTok -> do
+        today <- localToday
+        _ <- postJson app "/api/v1/transactions" [bearer writeTok] (encode (pastItemBody accId (addGregorianMonthsClip (-2) today)))
+        scoped <- getPage app ("/api/v1/transactions?q=PastItem&month=" <> monthPathOf today) writeTok
+        scoped.totalMatches `shouldBe` 0
+        blank <- getPage app "/api/v1/transactions?q=" writeTok
+        blank.totalMatches `shouldBe` 0
 
   describe "GET /api/v1/accounts" $
     it "reports the seeded account's balance as 0 before any transaction" $
@@ -287,7 +371,23 @@ containsEveryPath v = mapM_ checkPath paths
 -- tokens (read-only, and every scope) — see the module header for why
 -- fixtures are seeded directly through "Db.*" rather than HTTP.
 withFixture :: (Application -> Int64 -> Int64 -> Text -> Text -> IO ()) -> IO ()
-withFixture action =
+withFixture action = withFixtures (const action)
+
+-- | 'withFixtureAndRule' plus the backing pool, for a test asserting how
+-- many rows were (not) persisted.
+withFixtureAndPool :: (DbPool -> Application -> Int64 -> Int64 -> Text -> IO ()) -> IO ()
+withFixtureAndPool action =
+  withFixtures $ \pool app accId catId _readTok writeTok -> do
+    withDbConn pool $ \conn ->
+      void (expectRight =<< insertPayeeRule conn (PayeeRuleDraft "Albert Heijn" MatchContains (ActionCategory (CategoryId catId)) 0))
+    action pool app accId catId writeTok
+
+-- | Every persisted transaction, whatever its month.
+rowCount :: DbPool -> IO Int
+rowCount pool = length <$> withDbConn pool listAllTransactions
+
+withFixtures :: (DbPool -> Application -> Int64 -> Int64 -> Text -> Text -> IO ()) -> IO ()
+withFixtures action =
   withRawTestAppAndPool $ \(_csrf, app, pool) ->
     withDbConn pool $ \conn -> do
       acc <- expectRight =<< insertAccount conn "Checking" Checking ""
@@ -295,7 +395,7 @@ withFixture action =
       cat <- expectRight =<< insertCategory conn grp.id "Groceries"
       (readTok, _) <- createApiToken conn "Read Token" (Set.singleton ScopeReadLedger)
       (writeTok, _) <- createApiToken conn "Write Token" (Set.fromList [minBound .. maxBound])
-      action app (idKeyInt64 acc.id) (idKeyInt64 cat.id) readTok writeTok
+      action pool app (idKeyInt64 acc.id) (idKeyInt64 cat.id) readTok writeTok
 
 -- | Like 'withFixture', plus a payee rule matching @"Albert Heijn"@ to
 -- the seeded category — only the import\/sync auto-categorization test
@@ -354,6 +454,38 @@ spendingBody accId catId today =
     , idempotencyKey = Nothing
     }
 
+-- | One valid line plus one of exactly 0 cents.
+spendingBodyZeroLine :: Int64 -> Int64 -> Day -> CreateTransactionRequest
+spendingBodyZeroLine accId catId today =
+  CreateTransactionRequest
+    { accountId = accId
+    , date = today
+    , payee = "Albert Heijn"
+    , kind = "spending"
+    , status = Nothing
+    , amountCents = Nothing
+    , lines = Just [NewTransactionLineDto catId (-2500), NewTransactionLineDto catId 0]
+    , toAccountId = Nothing
+    , idempotencyKey = Nothing
+    }
+
+pastItemBody :: Int64 -> Day -> CreateTransactionRequest
+pastItemBody accId day = inflowOf accId day "PastItem" 4200
+
+inflowOf :: Int64 -> Day -> Text -> Int64 -> CreateTransactionRequest
+inflowOf accId day payee amountCents =
+  CreateTransactionRequest
+    { accountId = accId
+    , date = day
+    , payee = payee
+    , kind = "inflow"
+    , status = Nothing
+    , amountCents = Just amountCents
+    , lines = Nothing
+    , toAccountId = Nothing
+    , idempotencyKey = Nothing
+    }
+
 bogusKindBody :: Int64 -> Day -> CreateTransactionRequest
 bogusKindBody accId today =
   CreateTransactionRequest
@@ -383,13 +515,16 @@ spendingBodyMissingLines accId today =
     }
 
 externalTx :: Int64 -> Day -> ExternalBankTxDto
-externalTx accId today =
+externalTx accId today = externalTxOf accId today "Albert Heijn" (-1500)
+
+externalTxOf :: Int64 -> Day -> Text -> Int64 -> ExternalBankTxDto
+externalTxOf accId day payee amountCents =
   ExternalBankTxDto
     { iban = Nothing
     , accountId = Just accId
-    , bookingDate = today
-    , amountCents = -1500
-    , payee = "Albert Heijn"
+    , bookingDate = day
+    , amountCents = amountCents
+    , payee = payee
     , remittance = Just "Weekly groceries"
     , bankRef = Just "REF-1"
     }
@@ -420,6 +555,9 @@ mkRequest method path headers =
 
 get1 :: Application -> BS.ByteString -> [Header] -> IO SResponse
 get1 app path headers = runSession (srequest (SRequest (mkRequest methodGet path headers) "")) app
+
+getPage :: Application -> BS.ByteString -> Text -> IO TransactionsPageDto
+getPage app path tok = expectRight . eitherDecode . simpleBody =<< get1 app path [bearer tok]
 
 postJson :: Application -> BS.ByteString -> [Header] -> LBS.ByteString -> IO SResponse
 postJson app path headers body =

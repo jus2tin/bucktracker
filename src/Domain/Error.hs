@@ -8,13 +8,16 @@
 -- a raw 'Data.Int.Int64' any more): 'Domain.Id' is a leaf module with no
 -- dependency on this one (unlike the old 'Domain.Types', which this
 -- module's 'Either' return types still need), so importing it here
--- creates no cycle.
+-- creates no cycle. 'DuplicateIban' relies on 'Domain.Iban' being a leaf
+-- the same way.
 module Domain.Error
   ( DomainError (..)
   ) where
 
 import Data.Int (Int64)
 import Data.Text (Text)
+import Data.Time (Day)
+import Domain.Iban (Iban)
 import Domain.Id (AccountId, CategoryGroupId, CategoryId, RecurringRuleId, ScenarioId)
 
 -- Note: 'PayeeRuleId' is deliberately not imported here — no
@@ -278,4 +281,18 @@ data DomainError
     -- — defense in depth: every secret this application itself
     -- generates already satisfies this, by construction.
     InvalidWebhookSecret
+  | -- | AUDIT-42: an account's IBAN field was filled in but isn't a
+    -- usable IBAN ('Domain.Iban.mkIban') — rejected rather than
+    -- silently stored as "no IBAN", which would quietly disable
+    -- statement auto-matching over a typo.
+    InvalidIban
+  | -- | AUDIT-42: another account (archived ones included, exactly like
+    -- the @idx_accounts_iban@ unique index) already owns this IBAN —
+    -- replaces that index's uncaught 'Database.SQLite.Simple.SQLError'
+    -- (an unhandled @500@).
+    DuplicateIban Iban
+  | -- | AUDIT-42: a raw 'Day' from outside (@\/api\/v1@, @--mcp@, an
+    -- archive) fell outside @[1900, 2200]@, the range every
+    -- 'Domain.Calendar.YearMonth' is already confined to.
+    DateOutOfRange Day
   deriving stock (Eq, Show)

@@ -2,27 +2,35 @@
 --
 -- See DECISIONS.md §7: a platform-independent default DB path via the
 -- XDG data directory (on Windows %APPDATA%\bucktracker\, on Linux
--- usually ~/.local/share/bucktracker/). Each variable is read with
--- 'System.Environment.lookupEnv' and parsed via 'Domain.Parse.parseStrictInt'
+-- usually ~/.local/share/bucktracker/). Reading the environment
+-- ('readConfigEnv') is separate from validating it ('parseEnvConfig',
+-- pure); each number is parsed via 'Domain.Parse.parseStrictInt'
 -- (AUDIT-36) rather than 'Text.Read.readEither', which silently accepts
 -- hex (@"0x1F90"@) and parenthesized (@"(8080)"@) literals and wraps an
 -- out-of-range value modulo @2^64@ instead of rejecting it outright.
 module Config
   ( Config (..)
-  , loadConfig
+  , PartialConfig (..)
+  , ConfigError (..)
+  , configErrorText
+  , parseEnvConfig
+  , readConfigEnv
+  , portVar
+  , dbPathVar
+  , defaultDbPath
   , parsePort
   , validateDbPath
   , parseSqlTraceMs
   ) where
 
+import Data.Bifunctor (first)
 import Data.Char (isSpace)
+import Data.Maybe (catMaybes)
 import qualified Data.Text as Text
 import Domain.Parse (parseStrictInt)
 import System.Directory (XdgDirectory (XdgData), getXdgDirectory)
 import System.Environment (lookupEnv)
-import System.Exit (exitFailure)
 import System.FilePath ((</>))
-import System.IO (hPutStrLn, stderr)
 
 data Config = Config
   { configPort       :: Int
@@ -30,23 +38,49 @@ data Config = Config
   , configSqlTraceMs :: Maybe Int
   } deriving stock (Eq, Show)
 
--- | Reads BUCKTRACKER_PORT, BUCKTRACKER_DB_PATH and
--- BUCKTRACKER_SQL_TRACE_MS; prints the rejection reason to stderr and
--- stops the process if a variable is set but invalid. All three have a
--- default, so in practice the app starts without anything needing to
--- be set.
-loadConfig :: IO Config
-loadConfig = do
-  dbPathDefault <- defaultDbPath
-  port <- readEnvWith parsePort "BUCKTRACKER_PORT" 8080
-  dbPath <- readEnvWith validateDbPath "BUCKTRACKER_DB_PATH" dbPathDefault
-  sqlTraceMs <- lookupEnv "BUCKTRACKER_SQL_TRACE_MS" >>= traverse (requireValid parseSqlTraceMs "BUCKTRACKER_SQL_TRACE_MS")
-  pure (Config port dbPath sqlTraceMs)
+-- | Whatever subset of the environment was actually set, already
+-- validated — defaults and CLI overrides are merged on top separately
+-- ('Cli.resolveConfig').
+data PartialConfig = PartialConfig
+  { dbPath     :: Maybe FilePath
+  , port       :: Maybe Int
+  , sqlTraceMs :: Maybe Int
+  } deriving stock (Eq, Show)
+
+-- | A variable that was set, but to something unusable.
+data ConfigError = ConfigError
+  { variable :: String
+  , reason   :: String
+  } deriving stock (Eq, Show)
+
+-- | The one-line rejection @app\/Main.hs@ prints to stderr.
+configErrorText :: ConfigError -> String
+configErrorText err = "invalid " <> err.variable <> ": " <> err.reason
+
+-- | Validates every @BUCKTRACKER_*@ variable present in @env@, stopping
+-- at the first bad one (AUDIT-42: pure, so no caller is forced through
+-- 'System.Exit.exitFailure' just to read configuration). An absent
+-- variable is 'Nothing', never an error.
+parseEnvConfig :: [(String, String)] -> Either ConfigError PartialConfig
+parseEnvConfig env =
+  PartialConfig
+    <$> parseVar validateDbPath dbPathVar
+    <*> parseVar parsePort portVar
+    <*> parseVar parseSqlTraceMs sqlTraceMsVar
   where
-    readEnvWith parser name def = lookupEnv name >>= maybe (pure def) (requireValid parser name)
-    requireValid parser name raw = case parser raw of
-      Right v -> pure v
-      Left err -> hPutStrLn stderr ("bucktracker: invalid " <> name <> ": " <> err) >> exitFailure
+    parseVar :: (String -> Either String a) -> String -> Either ConfigError (Maybe a)
+    parseVar parser name = first (ConfigError name) (traverse parser (lookup name env))
+
+portVar, dbPathVar, sqlTraceMsVar :: String
+portVar = "BUCKTRACKER_PORT"
+dbPathVar = "BUCKTRACKER_DB_PATH"
+sqlTraceMsVar = "BUCKTRACKER_SQL_TRACE_MS"
+
+-- | Just the variables 'parseEnvConfig' knows about, looked up one by
+-- one: 'lookupEnv' matches names case-insensitively on Windows, which a
+-- plain 'System.Environment.getEnvironment' dump would not.
+readConfigEnv :: IO [(String, String)]
+readConfigEnv = catMaybes <$> traverse (\name -> fmap (name,) <$> lookupEnv name) [portVar, dbPathVar, sqlTraceMsVar]
 
 -- | A usable trace threshold is a positive number of milliseconds, no
 -- more than a day (AUDIT-36 bound, mirroring 'Config.parsePort''s own
@@ -74,6 +108,8 @@ validateDbPath s
   | all isSpace s = Left "BUCKTRACKER_DB_PATH must not be empty or whitespace-only"
   | otherwise = Right s
 
+-- | Where the database lives when neither @--db-path@ nor
+-- @BUCKTRACKER_DB_PATH@ says otherwise.
 defaultDbPath :: IO FilePath
 defaultDbPath = do
   dataDir <- getXdgDirectory XdgData "bucktracker"

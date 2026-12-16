@@ -3,14 +3,15 @@ module Db.AccountSpec (spec) where
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import Data.Time (fromGregorian)
 import Data.List (find)
-import Db.Account (archiveAccount, archiveAccountIfClean, getAccount, insertAccount, listAccounts, unarchiveAccount)
+import Data.Text (Text)
+import Db.Account (archiveAccount, archiveAccountIfClean, getAccount, insertAccount, listAccounts, setAccountIban, unarchiveAccount)
 import Db.Category (insertCategory, insertCategoryGroup, listCategoryGroups)
 import Db.Setup (expectRight, withTestDbConn)
 import Db.Transaction (insertInflow, insertSpending, reconcileAccount, setTransactionCleared)
 import Domain.Account (isArchived)
-import Domain.Error (DomainError (AccountHasNonZeroBalance, AccountHasUnreconciledTransactions, EmptyName))
+import Domain.Error (DomainError (AccountHasNonZeroBalance, AccountHasUnreconciledTransactions, DuplicateIban, EmptyName, InvalidIban))
 import Domain.Transaction (TransactionLine (TransactionLine))
-import Domain.Types (AccountType (Cash, Checking, CreditCard, Tracking), TransactionStatus (Uncleared), cents)
+import Domain.Types (AccountType (Cash, Checking, CreditCard, Tracking), Iban, TransactionStatus (Uncleared), cents, mkIban)
 import Test.Hspec
 
 spec :: Spec
@@ -86,6 +87,43 @@ spec = around withTestDbConn $
         acc <- insertAccount conn "Checking" Checking "" >>= expectRight
         acc.paymentCategoryId `shouldBe` Nothing
 
+    describe "IBAN validity and uniqueness (AUDIT-42)" $ do
+      it "insertAccount rejects a 35-character IBAN without adding a row" $ \conn -> do
+        result <- insertAccount conn "Checking" Checking "NL000000000000000000000000000000000"
+        result `shouldBe` Left InvalidIban
+        listAccounts conn `shouldReturn` []
+
+      it "insertAccount rejects an IBAN another account owns, leaving no orphaned payment category behind" $ \conn -> do
+        iban <- testIban "NL91ABNA0417164300"
+        acc <- insertAccount conn "Checking" Checking "NL91ABNA0417164300" >>= expectRight
+        result <- insertAccount conn "Visa" CreditCard "nl91 abna 0417 1643 00"
+        result `shouldBe` Left (DuplicateIban iban)
+        listAccounts conn `shouldReturn` [acc]
+        (length <$> listCategoryGroups conn) `shouldReturn` 0
+
+      it "insertAccount rejects an IBAN owned by an archived account (the unique index covers those too)" $ \conn -> do
+        iban <- testIban "NL91ABNA0417164300"
+        acc <- insertAccount conn "Old" Checking "NL91ABNA0417164300" >>= expectRight
+        archiveAccount conn acc.id
+        result <- insertAccount conn "New" Checking "NL91ABNA0417164300"
+        result `shouldBe` Left (DuplicateIban iban)
+
+      it "setAccountIban rejects an IBAN another account owns, leaving the target unchanged" $ \conn -> do
+        iban <- testIban "NL91ABNA0417164300"
+        _ <- insertAccount conn "Checking" Checking "NL91ABNA0417164300" >>= expectRight
+        other <- insertAccount conn "Savings" Checking "" >>= expectRight
+        result <- setAccountIban conn other.id (Just iban)
+        result `shouldBe` Left (DuplicateIban iban)
+        (fmap (.iban) <$> getAccount conn other.id) `shouldReturn` Just Nothing
+
+      it "setAccountIban accepts an account's own current IBAN, and clears it" $ \conn -> do
+        iban <- testIban "NL91ABNA0417164300"
+        acc <- insertAccount conn "Checking" Checking "NL91ABNA0417164300" >>= expectRight
+        setAccountIban conn acc.id (Just iban) `shouldReturn` Right ()
+        (fmap (.iban) <$> getAccount conn acc.id) `shouldReturn` Just (Just iban)
+        setAccountIban conn acc.id Nothing `shouldReturn` Right ()
+        (fmap (.iban) <$> getAccount conn acc.id) `shouldReturn` Just Nothing
+
     describe "archiveAccountIfClean (AUDIT-22)" $ do
       it "archives an account with no transactions at all" $ \conn -> do
         acc <- insertAccount conn "Empty Account" Checking "" >>= expectRight
@@ -132,3 +170,6 @@ spec = around withTestDbConn $
         reconcileAccount conn acc.id
         result <- archiveAccountIfClean conn acc.id
         result `shouldBe` Right ()
+
+testIban :: Text -> IO Iban
+testIban = maybe (fail "expected a valid test IBAN") pure . mkIban

@@ -24,15 +24,16 @@ module Infra.Webhook
   , deliverToWebhook
 
     -- * The worker itself
+  , withDrainingWorker
   , withWebhookWorker
   ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (withAsync)
-import Control.Concurrent.STM (atomically)
+import Control.Concurrent.Async (waitCatchSTM, withAsync)
+import Control.Concurrent.STM (TVar, atomically, check, newTVarIO, orElse, readTVar, registerDelay, writeTVar)
 import Control.Concurrent.STM.TBQueue (TBQueue, isFullTBQueue, newTBQueueIO, readTBQueue, writeTBQueue)
-import Control.Exception.Safe (tryAny)
-import Control.Monad (forever, void, when)
+import Control.Exception.Safe (finally, tryAny)
+import Control.Monad (void, when)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy as LBS
 import Data.Text (Text)
@@ -133,7 +134,8 @@ productionWebhookSender manager url headers body = do
 -- immediate first attempt, then retries at 1s, 5s, and 30s), @[0, 0,
 -- 0, 0]@ in "Infra.WebhookSpec" so its own retry tests run instantly.
 -- The list's length *is* the attempt budget (1 initial + 3 retries):
--- exhausting it without a 2xx response gives up silently. A @0@ delay
+-- exhausting it without a 2xx response gives up silently, and so does
+-- the first permanent rejection ('isTransientStatus'). A @0@ delay
 -- skips 'threadDelay' entirely rather than calling it with @0@ (see
 -- 'deliverToWebhook'), so a healthy first delivery is never held up.
 productionBackoffDelaysMicros :: [Int]
@@ -164,9 +166,18 @@ deliverToWebhook sender backoffDelaysMicros webhook event = do
         when (delayMicros > 0) (threadDelay delayMicros)
         outcome <- tryAny (sender webhook.targetUrl headers body)
         case outcome of
-          Right (Right status) | status >= 200 && status < 300 -> pure ()
+          Right (Right status) | not (isTransientStatus status) -> pure ()
           _ -> attempt rest
   attempt backoffDelaysMicros
+
+-- | Whether an HTTP status is worth another attempt (AUDIT-42): only
+-- @408@, @429@ and @5xx@ describe a condition that can clear up by
+-- itself. Everything else is final — a 2xx is done, and a permanent 4xx
+-- (or a 3xx, never followed, see 'configureWebhookRequest') would fail
+-- identically each time while holding up every event queued behind it
+-- for the whole 36s backoff schedule.
+isTransientStatus :: Int -> Bool
+isTransientStatus status = status == 408 || status == 429 || (status >= 500 && status <= 599)
 
 -- | Looks up every enabled subscriber to @event@'s own
 -- 'Domain.Webhook.webhookEventType' and delivers to each in turn.
@@ -175,21 +186,46 @@ deliverEvent pool manager event = do
   webhooks <- withDbConn pool (\conn -> listEnabledWebhooksForEvent conn (webhookEventType event))
   mapM_ (\webhook -> deliverToWebhook (productionWebhookSender manager) productionBackoffDelaysMicros webhook event) webhooks
 
--- | Drains @queue@ forever, one event at a time, each fully
--- 'tryAny'-isolated: a lookup or delivery failure for one event never
--- stops the next one from being drained.
-workerLoop :: DbPool -> Manager -> TBQueue WebhookEvent -> IO ()
-workerLoop pool manager queue = forever $ do
-  event <- atomically (readTBQueue queue)
-  void (tryAny (deliverEvent pool manager event))
+-- | Drains @queue@ one event at a time, each fully 'tryAny'-isolated: a
+-- lookup or delivery failure for one event never stops the next one
+-- from being drained. Returns only once @shutdown@ is set *and* the
+-- queue is empty — 'orElse' always tries the queue first.
+workerLoop :: (WebhookEvent -> IO ()) -> TVar Bool -> TBQueue WebhookEvent -> IO ()
+workerLoop deliver shutdown queue = loop
+  where
+    loop = do
+      next <- atomically ((Just <$> readTBQueue queue) `orElse` (Nothing <$ (readTVar shutdown >>= check)))
+      case next of
+        Nothing -> pure ()
+        Just event -> tryAny (deliver event) >> loop
 
--- | Opens a fresh bounded queue and a TLS-capable 'Manager', starts
--- the background drain loop ('Control.Concurrent.Async.withAsync', so
--- it's cancelled cleanly the moment @action@ returns or throws — no
--- explicit shutdown call needed), and hands @action@ the
--- 'WebhookDispatcher' in front of that queue.
+-- | Runs @action@ in front of a fresh bounded queue and its background
+-- worker. Once @action@ returns or throws, events it already queued
+-- still get up to @graceMicros@ to be delivered (AUDIT-42: the mutation
+-- that raised them has long since committed, so cancelling outright
+-- would lose them for good); whatever is left after that is cancelled,
+-- so one stuck target can't hang shutdown. The window is an STM timer
+-- rather than 'System.Timeout.timeout', so it expires no matter what
+-- masking state this cleanup runs in. @deliver@ is a parameter so
+-- "Infra.WebhookSpec" can drive the shutdown without a network.
+withDrainingWorker :: Int -> (WebhookEvent -> IO ()) -> (WebhookDispatcher -> IO a) -> IO a
+withDrainingWorker graceMicros deliver action = do
+  queue <- newWebhookEventQueue
+  shutdown <- newTVarIO False
+  withAsync (workerLoop deliver shutdown queue) $ \worker ->
+    action (mkWebhookDispatcher queue) `finally` do
+      atomically (writeTVar shutdown True)
+      graceExpired <- registerDelay graceMicros
+      atomically (void (waitCatchSTM worker) `orElse` (readTVar graceExpired >>= check))
+
+-- | How long a shutting-down server waits for queued deliveries.
+shutdownGraceMicros :: Int
+shutdownGraceMicros = 2_000_000
+
+-- | 'withDrainingWorker' with real HTTPS delivery over a fresh
+-- TLS-capable 'Manager'. No explicit shutdown call needed: leaving
+-- @action@ drains and then stops the worker.
 withWebhookWorker :: DbPool -> (WebhookDispatcher -> IO a) -> IO a
 withWebhookWorker pool action = do
-  queue <- newWebhookEventQueue
   manager <- newTlsManager
-  withAsync (workerLoop pool manager queue) (\_ -> action (mkWebhookDispatcher queue))
+  withDrainingWorker shutdownGraceMicros (deliverEvent pool manager) action

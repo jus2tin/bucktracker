@@ -16,6 +16,7 @@ module Api.V1
   ) where
 
 import Autodocodec.OpenAPI (declareNamedSchemaViaCodec)
+import Control.Monad (zipWithM)
 import Control.Monad.Except (throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.List (find)
@@ -43,6 +44,7 @@ import Network.HTTP.Media ((//))
 import Servant (Capture, Get, Header, JSON, Post, QueryParam, ReqBody, ServerT, err422, (:<|>) (..), (:>))
 
 import Api.Auth.Token (V1M, hoistDomainError, jsonError, requireScope, runV1)
+import Api.Error (domainErrorText, filterRangeErrorText)
 import Api.Monad (AppM, askDbConn, db, emitWebhookEvent, localToday, resolveViewedMonth)
 import Api.Nudge (overspentAmong)
 import Api.V1.Dto
@@ -69,7 +71,7 @@ import Domain.Report
   , buildSpendingBreakdown
   )
 import Domain.Transaction (TransactionLine (..))
-import Domain.Transaction.Filter (FilteredPage (..), StatusFilter (AnyStatus), TransactionFilter (..), defaultTransactionFilter, matchesFilter, paginateMatches, statusFilterFromText)
+import Domain.Transaction.Filter (FilteredPage (..), StatusFilter (AnyStatus), TransactionFilter (..), defaultTransactionFilter, matchesFilter, normalizeQueryText, paginateMatches, resolveMonthScope, statusFilterFromText, validateFilterRanges)
 import Domain.Types
   ( ImportHash (ImportHash)
   , TransactionStatus (Cleared, Uncleared)
@@ -81,6 +83,7 @@ import Domain.Types
   , negateCents
   , prevYearMonth
   )
+import Domain.Validation (validateDayBounds, validatePayee)
 import Domain.Webhook (WebhookEvent (CategoryOverspentEvent, ImportSyncCompletedEvent, InflowReceivedEvent))
 
 -- * Routes
@@ -187,17 +190,22 @@ listTransactionsHandler
 listTransactionsHandler authHeader monthParam accountParam categoryParam statusParam qParam pageParam pageSizeParam = runV1 $ do
   _ <- requireScope authHeader ScopeReadLedger
   ym <- resolveViewedMonth monthParam
-  txs <- db Db.listAllTransactions
-  let flt =
+  let unscoped =
         (defaultTransactionFilter ym)
           { accountId = accountParam
           , categoryId = categoryParam
           , status = maybe AnyStatus statusFilterFromText statusParam
-          , queryText = qParam
+          , queryText = qParam >>= normalizeQueryText
           , page = fromMaybe 1 pageParam
           , pageSize = fromMaybe 100 pageSizeParam
           }
-      paged = paginateMatches flt.page flt.pageSize (filter (matchesFilter flt) txs)
+  -- AUDIT-42: the same month-scope rule @\/transactions@ itself has, so
+  -- a @?q=@ without an explicit @?month=@ searches every month.
+  flt <-
+    either (throwError . jsonError err422 . filterRangeErrorText) pure $
+      validateFilterRanges unscoped {monthScope = resolveMonthScope monthParam ym unscoped}
+  txs <- db Db.listAllTransactions
+  let paged = paginateMatches flt.page flt.pageSize (filter (matchesFilter flt) txs)
   pure
     TransactionsPageDto
       { items = map toTransactionDto paged.items
@@ -211,6 +219,8 @@ createTransactionHandler authHeader req = runV1 $ do
   _ <- requireScope authHeader ScopeWriteTransactions
   accId <- requireField (mkPositiveId req.accountId) "Invalid accountId."
   status <- resolveStatus req.status
+  _ <- hoistDomainError (validateDayBounds req.date)
+  payee <- hoistDomainError (validatePayee req.payee)
   -- Track 9 Step API-2: a blank or whitespace-only key is the same as
   -- no key at all — a plugin that always sends `idempotencyKey: ""`
   -- shouldn't have every one of its requests collide on the same
@@ -223,7 +233,7 @@ createTransactionHandler authHeader req = runV1 $ do
     Just h -> liftIO (Db.getTransactionByImportHash conn accId h)
   case existing of
     Just tx -> pure (toTransactionDto tx)
-    Nothing -> createNew conn accId status importHash
+    Nothing -> createNew conn accId status payee importHash
   where
     resolveStatus Nothing = pure Uncleared
     resolveStatus (Just "uncleared") = pure Uncleared
@@ -235,20 +245,25 @@ createTransactionHandler authHeader req = runV1 $ do
 
     toDomainLine l = TransactionLine <$> mkPositiveId l.categoryId <*> pure (cents l.amountCents)
 
-    createNew conn accId status importHash = case req.kind of
+    requireNonZero amountCents
+      | amountCents == 0 = throwError (jsonError err422 "amountCents must not be zero.")
+      | otherwise = pure (cents amountCents)
+
+    createNew conn accId status payee importHash = case req.kind of
       "inflow" -> do
-        amt <- requireField req.amountCents "amountCents is required for an inflow."
-        tx <- hoistDomainError =<< liftIO (Db.insertInflow conn accId req.date req.payee status (cents amt) importHash)
+        amt <- requireNonZero =<< requireField req.amountCents "amountCents is required for an inflow."
+        tx <- hoistDomainError =<< liftIO (Db.insertInflow conn accId req.date payee status amt importHash)
         -- Track 9 Step API-3 (§4): strictly after the insert commits.
         let ym = dayToYearMonth req.date
         history <- db (`Db.loadBudgetHistorySnapshot` ym)
-        emitWebhookEvent (InflowReceivedEvent req.date accId (cents amt) (budgetFor ym history.budgets).readyToAssign)
+        emitWebhookEvent (InflowReceivedEvent req.date accId amt (budgetFor ym history.budgets).readyToAssign)
         pure (toTransactionDto tx)
       "spending" -> do
         linesList <- requireField req.lines "lines is required for a spending transaction."
+        mapM_ (requireNonZero . (.amountCents)) linesList
         domainLines <- requireField (traverse toDomainLine linesList) "Invalid categoryId in lines."
         nel <- requireField (nonEmpty domainLines) "A spending transaction needs at least one line."
-        tx <- hoistDomainError =<< liftIO (Db.insertSpending conn accId req.date req.payee status nel importHash)
+        tx <- hoistDomainError =<< liftIO (Db.insertSpending conn accId req.date payee status nel importHash)
         -- Track 9 Step API-3 (§4): strictly after the insert commits.
         let ym = dayToYearMonth req.date
             touchedCids = fmap (.categoryId) domainLines
@@ -275,17 +290,20 @@ createTransactionHandler authHeader req = runV1 $ do
 importSyncHandler :: Maybe Text -> [ExternalBankTxDto] -> AppM ImportSyncResponse
 importSyncHandler authHeader rows = runV1 $ do
   _ <- requireScope authHeader ScopeWriteImport
+  -- AUDIT-42: validated up front, before any account's batch commits, so
+  -- one bad row rejects the whole request with nothing half-imported.
+  validRows <- zipWithM validateRow [1 ..] rows
   accounts <- db Db.listAccounts
   categories <- db Db.listCategories
   rules <- db Db.listPayeeRules
   let activeCats = fromListIdSet [c.id | c <- categories, not (isArchivedCategory c)]
       activeAccts = fromListIdSet [a.id | a <- accounts, not (isArchived a)]
       activeAccounts = filter (not . isArchived) accounts
-      resolveOne dto = do
+      resolveOne (dto, payee) = do
         accId <- resolveAccount activeAccounts dto
         rule <- findMatchingRule activeCats activeAccts dto.payee rules
-        pure (accId, toRowInput dto rule)
-      matched = mapMaybe resolveOne rows
+        pure (accId, toRowInput dto payee rule)
+      matched = mapMaybe resolveOne validRows
       unmatchedCount = length rows - length matched
       grouped = Map.toList (Map.fromListWith (flip (++)) [(accId, [row]) | (accId, row) <- matched])
   conn <- askDbConn
@@ -304,11 +322,24 @@ importSyncHandler authHeader rows = runV1 $ do
       , unmatchedForReview = fromIntegral unmatchedCount
       }
   where
-    toRowInput dto rule =
+    -- Pairs the row with its trimmed payee, for storage only: the dedup
+    -- hash below keeps reading the raw one, so it can't shift under
+    -- rows synced before this validation existed.
+    validateRow :: Int -> ExternalBankTxDto -> V1M (ExternalBankTxDto, Text)
+    validateRow ix dto
+      | dto.amountCents == 0 = rejectRow ix "amountCents must not be zero."
+      | otherwise =
+          either (rejectRow ix . domainErrorText) (\payee -> pure (dto, payee)) $
+            validateDayBounds dto.bookingDate *> validatePayee dto.payee
+
+    rejectRow :: Int -> Text -> V1M a
+    rejectRow ix msg = throwError (jsonError err422 ("Row " <> Text.pack (show ix) <> ": " <> msg))
+
+    toRowInput dto payee rule =
       CommitRowInput
         { criDay = dto.bookingDate
         , criAmount = cents dto.amountCents
-        , criPayee = dto.payee
+        , criPayee = payee
         , criHash = apiSyncHash dto.bookingDate (cents dto.amountCents) dto.payee (fromMaybe "" dto.remittance) dto.bankRef
         , criAction = toCommitAction rule
         , criSaveRule = False

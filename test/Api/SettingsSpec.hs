@@ -154,6 +154,12 @@ spec = withTestApp $ do
       liftIO (bodyContains "Groceries" categoriesPage `shouldBe` False)
       liftIO (bodyContains "Everyday Expenses" categoriesPage `shouldBe` False)
 
+  describe "POST /settings/tokens" $
+    it "AUDIT-42: rejects a token name containing a control character, issuing no token" $ do
+      response <- postHtmlForm "/settings/tokens" [("tokenName", "Bad\tname"), ("scopes", "read:ledger")]
+      liftIO (bodyContains "token contains invalid characters." response `shouldBe` True)
+      liftIO (bodyContains "Token created" response `shouldBe` False)
+
   describe "SET1-02: a leftover surplusCap must not block switching away from cap_carry_at" $
     it "keep_in_category with a stale non-empty surplusCap still saves cleanly and clears the cap" $ do
       first <- postHtmlForm "/settings" (replaceField "surplusPolicy" "cap_carry_at" (replaceField "surplusCap" "500.00" settingsForm))

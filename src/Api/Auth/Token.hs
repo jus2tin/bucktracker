@@ -59,8 +59,9 @@ createApiToken dbConn name scopes = do
   pure (raw, tok)
 
 -- | @Just rawToken@ for a well-formed @Authorization: Bearer <token>@
--- header, 'Nothing' for anything else (absent, a different scheme, or
--- a blank token) — every case 'requireScope' below rejects with a
+-- header (the scheme name matched case-insensitively, RFC 7235 §2.1),
+-- 'Nothing' for anything else (absent, a different scheme, or a blank
+-- token) — every case 'requireScope' below rejects with a
 -- @401@: @\/api\/v1\/*@ is never reached by the browser's own
 -- same-origin HTML\/HTMX pages (none of them call it), so there is no
 -- legitimate caller that omits @Authorization@ (AUDIT: an earlier
@@ -74,10 +75,10 @@ createApiToken dbConn name scopes = do
 extractBearerToken :: Maybe Text -> Maybe Text
 extractBearerToken Nothing = Nothing
 extractBearerToken (Just h)
-  | "Bearer " `Text.isPrefixOf` h, not (Text.null rest) = Just rest
+  | Text.toLower scheme == "bearer ", not (Text.null rest) = Just rest
   | otherwise = Nothing
   where
-    rest = Text.drop 7 h
+    (scheme, rest) = Text.splitAt 7 h
 
 -- | The monad every @\/api\/v1\/*@ handler body runs in: one
 -- 'Api.Monad.ConnM' pool checkout, plus linear 'ExceptT' short-
@@ -103,15 +104,22 @@ runV1 action = do
 -- stamping @last_used_at@).
 requireScope :: Maybe Text -> TokenScope -> V1M ApiToken
 requireScope authHeader scope = case extractBearerToken authHeader of
-  Nothing -> throwError (jsonError err401 "Missing API token: send \"Authorization: Bearer <token>\".")
+  Nothing -> throwError (unauthorized "Missing API token: send \"Authorization: Bearer <token>\".")
   Just raw -> do
     conn <- askDbConn
     maybeTok <- liftIO (Db.authenticateToken conn raw)
     case maybeTok of
-      Nothing -> throwError (jsonError err401 "Invalid or revoked API token.")
+      Nothing -> throwError (unauthorized "Invalid or revoked API token.")
       Just tok
         | hasScope scope tok -> pure tok
         | otherwise -> throwError (jsonError err403 "Insufficient scope.")
+
+-- | A @401@ with the @WWW-Authenticate@ challenge RFC 7235 §3.1
+-- requires on every one of them (AUDIT-42).
+unauthorized :: Text -> ServerError
+unauthorized msg = base {errHeaders = ("WWW-Authenticate", "Bearer") : errHeaders base}
+  where
+    base = jsonError err401 msg
 
 -- | Lifts a @Db.*@ write's 'Either' 'DomainError' outcome into 'V1M',
 -- as a @422 Unprocessable Entity@ JSON body — the @\/api\/v1\/*@

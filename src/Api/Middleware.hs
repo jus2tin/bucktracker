@@ -30,7 +30,6 @@ import qualified Data.UUID as UUID
 import Data.UUID.V4 (nextRandom)
 import Network.HTTP.Types
   ( Header
-  , hAuthorization
   , hContentType
   , hCookie
   , hOrigin
@@ -151,19 +150,16 @@ allowedHosts port =
 csrfAndBodyLimitMiddleware :: SecurityConfig -> Middleware
 csrfAndBodyLimitMiddleware cfg app req respond
   | isSafeMethod (requestMethod req) = app req (respond . maybeSetCsrfCookie cfg req)
-  -- Track 9 Step API-2 (§3.1): a @\/api\/v1\/*@ request carrying its own
-  -- @Authorization: Bearer ...@ header skips this module's CSRF checks
-  -- entirely (it has no database access to verify the token itself —
-  -- that happens downstream in 'Api.Auth.Token.requireScope') but still
-  -- goes through the exact same body-size cap and one-shot replay as
-  -- every other mutation below, via 'readBodyThen'. A bearer-less
-  -- @\/api\/v1\/*@ request is deliberately NOT covered here: it falls
-  -- through to the ordinary CSRF gate below, which it has no cookie to
-  -- pass, and 'Api.Auth.Token.requireScope' itself now also rejects a
-  -- missing bearer outright (@401@) — so a bearer-less @\/api\/v1\/*@
-  -- mutation is refused twice over, never silently treated as an
-  -- authenticated same-origin request.
-  | isApiV1BearerRequest req = readBodyThen (\_bodyBytes -> pure (Right Nothing))
+  -- AUDIT-42: every @\/api\/v1\/*@ request skips this module's CSRF
+  -- checks, with or without an @Authorization@ header. CSRF only
+  -- matters where the browser attaches credentials by itself, and
+  -- 'Api.Auth.Token.requireScope' never looks at a cookie: without a
+  -- valid bearer token the request gets its @401@ there, so a plugin
+  -- author sees a JSON auth challenge rather than a @403@ about a CSRF
+  -- cookie that has nothing to do with them. Still goes through the
+  -- exact same body-size cap and one-shot replay as every other mutation
+  -- below, via 'readBodyThen'.
+  | isApiV1Path (pathInfo req) = readBodyThen (\_bodyBytes -> pure (Right Nothing))
   | otherwise = case checkPreBodyCsrf cfg req of
       Left msg -> respond (forbiddenResponse msg)
       Right () -> readBodyThen (checkFinalCsrf cfg req)
@@ -192,19 +188,9 @@ csrfAndBodyLimitMiddleware cfg app req respond
 isSafeMethod :: BS.ByteString -> Bool
 isSafeMethod m = m == methodGet || m == methodHead
 
--- | Whether @req@ is a @\/api\/v1\/*@ request carrying a well-formed
--- @Authorization: Bearer ...@ header — see 'csrfAndBodyLimitMiddleware'.
-isApiV1BearerRequest :: Request -> Bool
-isApiV1BearerRequest req = isApiV1Path (pathInfo req) && hasBearerAuthHeader req
-
 isApiV1Path :: [Text] -> Bool
 isApiV1Path ("api" : "v1" : _) = True
 isApiV1Path _ = False
-
-hasBearerAuthHeader :: Request -> Bool
-hasBearerAuthHeader req = case lookup hAuthorization (requestHeaders req) of
-  Just v -> "Bearer " `BS.isPrefixOf` v
-  Nothing -> False
 
 -- | Layer C1: verified before a single body byte is read.
 checkPreBodyCsrf :: SecurityConfig -> Request -> Either BS.ByteString ()

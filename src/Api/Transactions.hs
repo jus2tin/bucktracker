@@ -38,7 +38,7 @@ import Data.Aeson (object, toJSON, (.=))
 import qualified Data.ByteString as BS
 import Data.List.NonEmpty (NonEmpty ((:|)), toList)
 import Domain.Id (IdMap, fromListId, lookupId)
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
@@ -90,9 +90,10 @@ import Domain.Transaction.Filter
   , StatusFilter (AnyStatus)
   , TransactionFilter (..)
   , defaultTransactionFilter
-  , hasCrossMonthFacet
   , matchesFilter
+  , normalizeQueryText
   , paginateMatches
+  , resolveMonthScope
   , statusFilterFromText
   )
 import Domain.Validation (validatePayee)
@@ -326,15 +327,6 @@ parseAccountFilterText t
   | Text.null (Text.strip t) = Nothing
   | otherwise = parsePositiveAccountId t
 
--- | @?q=@: blank\/whitespace-only is the same as absent (Track G Step
--- G-1) — see 'Domain.Transaction.Filter.matchesFilter''s own blank
--- handling; this just keeps a pointless blank facet from counting as
--- "active" in 'Domain.Transaction.Filter.hasCrossMonthFacet'.
-parseQueryFilterText :: Text -> Maybe Text
-parseQueryFilterText t
-  | Text.null (Text.strip t) = Nothing
-  | otherwise = Just t
-
 -- | @?min=@\/@?max=@: parses via 'Api.Money.parseSignedEuros', then
 -- rejects a negative bound (Track G Step G-1) — a magnitude filter is
 -- always compared against an ABS value (see
@@ -394,25 +386,13 @@ buildTransactionFilter ym monthParam account category status qParam fromParam to
         { accountId = account
         , categoryId = category
         , status = status
-        , queryText = qParam >>= parseQueryFilterText
+        , queryText = qParam >>= normalizeQueryText
         , dateFrom = fromParam >>= parseIsoDashedDate
         , dateTo = toParam >>= parseIsoDashedDate
         , minCents = minParam >>= parseAmountFilterText
         , maxCents = maxParam >>= parseAmountFilterText
         , page = fromMaybe 1 (pageParam >>= parseFilterInt)
         }
-
--- | The month-scope-vs-global-search rule
--- (@docs\/phases\/track-g-daily-driver-polish-spec.md@ §2.1): an
--- explicit, valid @?month=@ always scopes to that month; absent that,
--- any cross-month facet ('Domain.Transaction.Filter.hasCrossMonthFacet')
--- switches the search to every month instead of defaulting to the
--- viewed one.
-resolveMonthScope :: Maybe Text -> YearMonth -> TransactionFilter -> Maybe YearMonth
-resolveMonthScope monthParam ym flt
-  | isJust (monthParam >>= parseYearMonth) = Just ym
-  | hasCrossMonthFacet flt = Nothing
-  | otherwise = Just ym
 
 -- | Every mutating handler's single entry point (AUDIT-27) — same
 -- shape as 'Api.Accounts.renderOutcome'/'Api.Categories.renderOutcome':

@@ -21,7 +21,7 @@ import Db.Backup (checkIntegrity)
 import Db.Category (insertCategory, insertCategoryGroup)
 import qualified Db.Forecast as Forecast
 import Db.Handle (wrapDbConn)
-import Db.Maintenance (eraseAllLedgerData)
+import Db.Maintenance (WalCheckpointBusy (..), eraseAllLedgerData)
 import Db.Migrations (runMigrations)
 import Db.Setup (expectRight, withTestDb)
 import Db.Transaction (insertInflow)
@@ -218,6 +218,34 @@ spec = do
         rows <- query_ conn "SELECT COUNT(*) FROM accounts"
         rows `shouldBe` [Only (0 :: Int)]
 
+  around withTestDb $
+    describe "Db.Maintenance.eraseAllLedgerData PRAGMA isolation (AUDIT-42)" $ do
+      it "leaves secure_delete OFF on the connection it hands back to the pool" $ \conn -> do
+        seedLedger conn
+        eraseAllLedgerData conn
+        rows <- query_ conn "PRAGMA secure_delete"
+        rows `shouldBe` [Only (0 :: Int)]
+
+      it "restores secure_delete even when the erase itself fails" $ \conn -> do
+        execute_ conn "DROP TABLE webhooks"
+        eraseAllLedgerData conn `shouldThrow` anyException
+        rows <- query_ conn "PRAGMA secure_delete"
+        rows `shouldBe` [Only (0 :: Int)]
+
+  describe "a concurrent reader blocking the WAL checkpoint (AUDIT-42)" $ do
+    it "makes eraseAllLedgerData fail with WalCheckpointBusy instead of claiming a clean wipe" $
+      withBlockedCheckpoint $ \_ conn -> do
+        eraseAllLedgerData conn `shouldThrow` (\WalCheckpointBusy -> True)
+        rows <- query_ conn "PRAGMA secure_delete"
+        rows `shouldBe` [Only (0 :: Int)]
+
+    it "never strands a ReplaceWithBackup restore halfway: the archive's rows still land" $
+      withBlockedCheckpoint $ \dbPath conn -> do
+        envelope <- exportLedgerArchive conn asOf
+        restoreLedgerArchive conn dbPath ReplaceWithBackup envelope `shouldReturn` Right ()
+        rows <- query_ conn "SELECT COUNT(*) FROM transactions"
+        rows `shouldBe` [Only (1 :: Int)]
+
   describe "Db.Maintenance.eraseAllLedgerData (GDPR right to erasure)" $
     it "leaves no trace of a sentinel IBAN or payee anywhere in the on-disk file" $
       withSystemTempDirectory "bucktracker-erase-test" $ \tmpDir -> do
@@ -247,3 +275,19 @@ spec = do
           walBytes <- BS.readFile (dbPath <> "-wal")
           BS.isInfixOf (encodeUtf8 sentinelIban) walBytes `shouldBe` False
           BS.isInfixOf (encodeUtf8 sentinelPayee) walBytes `shouldBe` False
+
+-- | A seeded WAL-mode database whose checkpoint can never complete: a
+-- second connection holds a read snapshot open for the whole action.
+withBlockedCheckpoint :: (FilePath -> Connection -> IO ()) -> IO ()
+withBlockedCheckpoint action =
+  withSystemTempDirectory "bucktracker-checkpoint-test" $ \tmpDir -> do
+    let dbPath = tmpDir </> "busy.db"
+    bracket (open dbPath) close $ \conn -> do
+      _ <- query_ conn "PRAGMA journal_mode = WAL" :: IO [Only Text]
+      execute_ conn "PRAGMA foreign_keys = ON"
+      runMigrations conn
+      seedLedger conn
+      bracket (open dbPath) close $ \reader -> do
+        execute_ reader "BEGIN DEFERRED"
+        _ <- query_ reader "SELECT COUNT(*) FROM accounts" :: IO [Only Int]
+        action dbPath conn

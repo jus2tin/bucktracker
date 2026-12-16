@@ -9,6 +9,8 @@ module Api.McpSpec (spec) where
 import Api.Mcp (handleRpcLine)
 import Api.Setup (localThisMonth, localToday, withRawTestAppAndPool)
 import Cli (McpWriteMode (..))
+import Control.Exception (bracket)
+import Control.Monad (forM_)
 import Data.Aeson (Value, object, (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
@@ -20,12 +22,14 @@ import Data.List.NonEmpty (NonEmpty ((:|)))
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TE
-import Data.Time (showGregorian)
+import Data.Time (addGregorianMonthsClip, showGregorian)
+import Database.SQLite.Simple (execute_)
 import Db.Account (insertAccount)
 import Db.Assignment (listAssignmentsForMonth)
 import Db.Category (insertCategory, insertCategoryGroup)
-import Db.Handle (DbPool, withDbConn)
+import Db.Handle (DbPool, withDbConn, wrapDbPool)
 import Db.PayeeRule (listPayeeRules)
+import Db.Pool (closePool, createPool, withConnection)
 import Db.Setup (expectRight)
 import qualified Db.Transaction as Db
 import Domain.Budget (Assignment (..))
@@ -33,6 +37,8 @@ import Domain.Id (IdKey (idKeyInt64))
 import Domain.Import.Rules (PayeeRuleAction (ActionCategory))
 import Domain.Transaction (TransactionLine (TransactionLine))
 import Domain.Types (AccountId, AccountType (Checking), CategoryId, TransactionStatus (Uncleared), cents, negateCents, yearMonthToText)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 -- | Seeds one on-budget checking account and one category (under a
@@ -272,7 +278,60 @@ spec = describe "Api.Mcp (bucktracker-exe --mcp, Track 9 Step API-4)" $ do
         length months `shouldBe` 3
         all (\m -> fieldInt "netWorthCents" m == Just 0) months `shouldBe` True
 
+    it "AUDIT-42: query_transactions with a payeeQuery and no \"month\" searches every month, not just the current one" $
+      withFixture $ \(pool, accId, _) -> do
+        day <- addGregorianMonthsClip (-2) <$> localToday
+        _ <- withDbConn pool $ \conn -> expectRight =<< Db.insertInflow conn accId day "OldRent" Uncleared (cents 90000) Nothing
+        obj <- call pool McpReadOnly (toolCallReq 22 "query_transactions" (object ["payeeQuery" .= ("OldRent" :: Text)]))
+        Just result <- pure (resultOf obj)
+        toolIsError result `shouldBe` Just False
+        Just payload <- pure (toolPayload result)
+        map (fieldInt "amountCents") (fieldArray "items" payload) `shouldBe` [Just 90000]
+
+    it "AUDIT-42: query_transactions with a blank payeeQuery stays scoped to the current month" $
+      withFixture $ \(pool, accId, _) -> do
+        day <- addGregorianMonthsClip (-2) <$> localToday
+        _ <- withDbConn pool $ \conn -> expectRight =<< Db.insertInflow conn accId day "OldRent" Uncleared (cents 90000) Nothing
+        obj <- call pool McpReadOnly (toolCallReq 23 "query_transactions" (object ["payeeQuery" .= ("  " :: Text)]))
+        Just payload <- pure (resultOf obj >>= toolPayload)
+        fieldInt "totalMatches" payload `shouldBe` Just 0
+
+    it "AUDIT-42: query_transactions rejects minCents > maxCents as a domain error instead of silently matching nothing" $
+      withFixture $ \(pool, _, _) -> do
+        obj <- call pool McpReadOnly (toolCallReq 24 "query_transactions" (object ["minCents" .= (500 :: Int64), "maxCents" .= (100 :: Int64)]))
+        Just result <- pure (resultOf obj)
+        toolIsError result `shouldBe` Just True
+
+  describe "AUDIT-42: an unexpected exception never escapes the stdio loop" $
+    it "answers a tool call that hits an SQLError with -32603, and keeps serving the next request" $
+      withSystemTempDirectory "bucktracker-mcp-test" $ \dir -> bracket (createPool (dir </> "broken.db") Nothing) closePool $ \rawPool -> do
+        withConnection rawPool (`execute_` "DROP TABLE category_goals")
+        let pool = wrapDbPool Nothing rawPool
+        obj <- call pool McpReadOnly (toolCallReq 25 "get_budget_snapshot" (object []))
+        errorCodeOf obj `shouldBe` Just (-32603)
+        KeyMap.lookup "id" obj `shouldBe` Just (Aeson.Number 25)
+        next <- call pool McpReadOnly (requestObj 26 "ping" (object []))
+        resultOf next `shouldBe` Just (object [])
+
   describe "write tools" $ do
+    forM_
+      [ ("a 161-character payee", Text.replicate 161 "x")
+      , ("a payee containing a newline", "Coffee\nShop")
+      ]
+      $ \(label, badPayee) ->
+        it ("AUDIT-42: record_quick_expense rejects " <> label <> " as a domain error, writing nothing") $
+          withFixture $ \(pool, accId, catId) -> do
+            day <- localToday
+            obj <-
+              call pool McpAllowWrites $
+                toolCallReq
+                  62
+                  "record_quick_expense"
+                  (object ["accountId" .= idKeyInt64 accId, "date" .= Text.pack (showGregorian day), "payee" .= badPayee, "categoryId" .= idKeyInt64 catId, "amountCents" .= (350 :: Int64)])
+            (resultOf obj >>= toolIsError) `shouldBe` Just True
+            txs <- withDbConn pool Db.listAllTransactions
+            length txs `shouldBe` 0
+
     it "every write tool is rejected under McpReadOnly with -32602, and leaves SQLite completely untouched" $
       withFixture $ \(pool, accId, catId) -> do
         day <- localToday

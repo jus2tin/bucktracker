@@ -101,7 +101,7 @@ library:
   - lucid
   - mtl
   - openapi3          # Api.V1: the OpenApi/Operation/Response document types GET /api/v1/openapi.json assembles
-  - optparse-applicative # Cli: the --init-db/--integrity-check/--backup/--port/--db-path CLI, parsed before Config.loadConfig
+  - optparse-applicative # Cli: the --init-db/--integrity-check/--backup/--port/--db-path CLI, parsed before the environment
   - resource-pool
   - safe-exceptions   # Db.Tx/Db.Pool/Db.Backup/Api.Middleware: tryAny never catches SomeAsyncException
   - servant           # Api.Response/Api.Accounts/Api.Budget/Api.Transactions: Servant.API.UVerb (Track 9 Step API-1) isn't re-exported by servant-server, so it needs its own explicit build-depend

@@ -19,7 +19,7 @@ module Db.Account
   ) where
 
 import Control.Monad (when)
-import Control.Monad.Except (throwError)
+import Control.Monad.Except (ExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
@@ -38,11 +38,11 @@ import Database.SQLite.Simple.Ok (Ok (Errors, Ok))
 import qualified Db.Category as Category
 import Db.Field ()
 import Db.Handle (DbConn, dbConnSqlTraceMs, unwrapDbConn)
-import Db.Sql (archiveById, queryRead, queryRead_, queryScalar, unarchiveById)
+import Db.Sql (archiveById, queryExistsRead, queryRead, queryRead_, queryScalar, unarchiveById)
 import Db.Tx (ReadTx, WriteTx, withImmediateTransactionE, withWriteTxE, writeTxAsReadTx, writeTxConn)
-import Domain.Account (Account, AccountFields (..), AccountKind (..), accountKindPaymentCategoryId, mkAccountKind, unsafeReconstructAccount)
+import Domain.Account (Account, AccountFields (..), AccountKind (..), accountKindPaymentCategoryId, mkAccountKind, parseOptionalIban, unsafeReconstructAccount)
 import Domain.Error (DomainError (..))
-import Domain.Types (AccountId (..), AccountType (Cash, Checking, CreditCard, Savings, Tracking), CategoryGroupId, CategoryId, Iban, mkIban, zeroCents)
+import Domain.Types (AccountId (..), AccountType (Cash, Checking, CreditCard, Savings, Tracking), CategoryGroupId, CategoryId, Iban, zeroCents)
 import Domain.Validation (nonEmptyName)
 
 -- | Decodes @(type, payment_category_id)@ together through
@@ -81,10 +81,10 @@ instance FromRow Account where
           , lastReconciledAt = lastReconciledAt'
           }
 
--- | Validates the name and, if it's valid, inserts a new account (with
--- an optional, 'Domain.Types.mkIban'-sealed IBAN — "" or an
--- invalid\/overlong value both become 'Nothing', same as the caller
--- having none to link yet, AUDIT-29). The real ID comes from SQLite
+-- | Validates the name and the optional IBAN
+-- ('Domain.Account.parseOptionalIban') and, if both are valid and no
+-- other account owns that IBAN yet ('requireIbanUnused', AUDIT-42),
+-- inserts a new account. The real ID comes from SQLite
 -- (@rowid@), so validation happens before the insert, without having
 -- to make up a fake ID to call 'Domain.Account.mkAccount' (see
 -- Domain.Validation).
@@ -95,10 +95,11 @@ instance FromRow Account where
 -- 'withImmediateTransaction' as the account row itself — never as two
 -- separate writes a crash between them could leave half-done.
 insertAccount :: DbConn -> Text -> AccountType -> Text -> IO (Either DomainError Account)
-insertAccount dbConn name ty rawIban = case nonEmptyName "account" name of
+insertAccount dbConn name ty rawIban = case (,) <$> nonEmptyName "account" name <*> parseOptionalIban rawIban of
   Left err -> pure (Left err)
-  Right validName -> withWriteTxE (unwrapDbConn dbConn) $ \tx -> do
+  Right (validName, iban) -> withWriteTxE (unwrapDbConn dbConn) $ \tx -> do
     let conn = writeTxConn tx
+    requireIbanUnused tx Nothing iban
     kindResult <- case ty of
       CreditCard -> liftIO (fmap CreditCardAccount <$> ensureCreditCardPaymentCategory tx validName)
       Checking   -> pure (Right CheckingAccount)
@@ -121,8 +122,19 @@ insertAccount dbConn name ty rawIban = case nonEmptyName "account" name of
           , iban = iban
           , lastReconciledAt = Nothing
           }
-  where
-    iban = mkIban rawIban
+
+-- | Rejects an IBAN some account other than @self@ already owns
+-- (AUDIT-42), archived accounts included — exactly the rows the
+-- @idx_accounts_iban@ unique index covers, so that index can no longer
+-- be what reports the conflict (as an uncaught 'SQLError'). Takes the
+-- caller's 'WriteTx' so no concurrent write can claim the IBAN between
+-- this check and the write it guards. @self@ is 'Nothing' for an account
+-- that doesn't exist yet: SQL's @id IS NOT NULL@ then excludes no row.
+requireIbanUnused :: WriteTx -> Maybe AccountId -> Maybe Iban -> ExceptT DomainError IO ()
+requireIbanUnused _ _ Nothing = pure ()
+requireIbanUnused tx self (Just iban) = do
+  taken <- liftIO (queryExistsRead (writeTxAsReadTx tx) "SELECT 1 FROM accounts WHERE iban = ? AND id IS NOT ? LIMIT 1" (iban, self))
+  when taken (throwError (DuplicateIban iban))
 
 -- | The @"Credit Card Payments"@ 'Domain.Category.CategoryGroup' name
 -- (Step SET-4 §5.1) — a single source of truth so
@@ -197,9 +209,13 @@ listAccountsTx tx =
 -- | Sets (or clears, via 'Nothing') an account's linked IBAN —
 -- sealing the raw form field into a 'Domain.Types.Iban' is the
 -- caller's job here (at the 'Api.Accounts' edge, same division of
--- labor as every other validated field).
-setAccountIban :: DbConn -> AccountId -> Maybe Iban -> IO ()
-setAccountIban dbConn aid iban = execute (unwrapDbConn dbConn) "UPDATE accounts SET iban = ? WHERE id = ?" (iban, aid)
+-- labor as every other validated field). Rejects an IBAN another
+-- account already owns ('requireIbanUnused', AUDIT-42); re-setting an
+-- account's own current IBAN is fine.
+setAccountIban :: DbConn -> AccountId -> Maybe Iban -> IO (Either DomainError ())
+setAccountIban dbConn aid iban = withWriteTxE (unwrapDbConn dbConn) $ \tx -> do
+  requireIbanUnused tx (Just aid) iban
+  liftIO (execute (writeTxConn tx) "UPDATE accounts SET iban = ? WHERE id = ?" (iban, aid))
 
 -- | Inserts @acc@ with its *own already-known* id, instead of letting
 -- SQLite allocate a fresh one (AUDIT-40) — the one insert site

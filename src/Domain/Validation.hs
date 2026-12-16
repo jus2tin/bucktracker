@@ -6,6 +6,7 @@
 module Domain.Validation
   ( nonEmptyName
   , validatePayee
+  , validateDayBounds
   , NonEmptyName
   , mkNonEmptyName
   , nonEmptyNameToText
@@ -17,7 +18,8 @@ module Domain.Validation
 import Data.Char (isControl)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Domain.Error (DomainError (EmptyName, InvalidCharacters, NameTooLong))
+import Data.Time (Day, toGregorian)
+import Domain.Error (DomainError (DateOutOfRange, EmptyName, InvalidCharacters, NameTooLong))
 
 maxNameLength :: Int
 maxNameLength = 80
@@ -49,6 +51,18 @@ validatePayee payee
   | otherwise = Right stripped
   where
     stripped = Text.strip payee
+
+-- | Rejects a 'Day' whose year falls outside @[1900, 2200]@ (AUDIT-42) —
+-- the range 'Domain.Calendar.YearMonth' already confines every budget
+-- month to. A raw 'Day' decoded straight from JSON has no such bound of
+-- its own, and one outside it would be silently clamped onto the
+-- nearest representable month by 'Domain.Calendar.dayToYearMonth'.
+validateDayBounds :: Day -> Either DomainError Day
+validateDayBounds day
+  | year < 1900 || year > 2200 = Left (DateOutOfRange day)
+  | otherwise = Right day
+  where
+    (year, _, _) = toGregorian day
 
 -- | A sealed, already-'nonEmptyName'-validated name (AUDIT-29, D-4A):
 -- the constructor is deliberately not exported, so the only way to get

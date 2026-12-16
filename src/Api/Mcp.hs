@@ -19,6 +19,7 @@ module Api.Mcp
   , runMcpStdio
   ) where
 
+import Control.Exception.Safe (tryAny)
 import Control.Monad (unless)
 import Data.Aeson (Value, object, toJSON, (.=))
 import qualified Data.Aeson as Aeson
@@ -30,6 +31,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BSC
 import qualified Data.ByteString.Lazy as LBS
 import Data.Char (isSpace)
+import Data.Either (fromRight)
 import Data.Int (Int64)
 import Data.List (find, sortOn)
 import Data.List.NonEmpty (NonEmpty ((:|)))
@@ -41,7 +43,7 @@ import Data.Text.Encoding (decodeUtf8)
 import Data.Time (Day, getZonedTime, localDay, toGregorian, zonedTimeToLocalTime)
 import System.IO (hFlush, isEOF, stdin, stdout)
 
-import Api.Error (domainErrorText)
+import Api.Error (domainErrorText, filterRangeErrorText)
 import Api.V1.Dto
   ( ReportsSummaryDto (..)
   , TransactionsPageDto (..)
@@ -89,8 +91,11 @@ import Domain.Transaction.Filter
   , TransactionFilter (..)
   , defaultTransactionFilter
   , matchesFilter
+  , normalizeQueryText
   , paginateMatches
+  , resolveMonthScope
   , statusFilterFromText
+  , validateFilterRanges
   )
 import Domain.Types
   ( AccountId
@@ -112,6 +117,7 @@ import Domain.Types
   , yearMonthToText
   , zeroCents
   )
+import Domain.Validation (validatePayee)
 
 -- * Request parsing / response encoding
 
@@ -170,7 +176,12 @@ dispatchMethod _ _ hasId rid (Just "ping") _ =
 dispatchMethod writeMode _ hasId rid (Just "tools/list") _ =
   pure (respondIf hasId (encodeResult rid (object ["tools" .= map toolSpecSummary (toolSpecsFor writeMode)])))
 dispatchMethod writeMode pool hasId rid (Just "tools/call") paramsObj = do
-  outcome <- dispatchToolCall writeMode pool paramsObj
+  -- AUDIT-42: 'runMcpStdio' is one process-long loop, so an exception a
+  -- tool didn't see coming (an 'SQLError', an 'IOException', ...) must
+  -- fail this one request, never the whole session. The message stays
+  -- generic: exception text can quote SQL and bind values.
+  attempted <- tryAny (dispatchToolCall writeMode pool paramsObj)
+  let outcome = fromRight (Left (-32603, "Internal error")) attempted
   pure (respondIf hasId (either (uncurry (encodeError rid)) (encodeResult rid) outcome))
 dispatchMethod _ _ hasId rid _ _ =
   pure (respondIf hasId (encodeError rid (-32601) "Method not found"))
@@ -244,7 +255,7 @@ readToolSpecs =
           [ "type" .= ("object" :: Text)
           , "properties"
               .= object
-                [ "month" .= stringSchema "YYYY-MM, defaults to the current local month."
+                [ "month" .= stringSchema "YYYY-MM. When omitted: every month if payeeQuery, minCents or maxCents is given, else the current local month."
                 , "accountId" .= intSchema "Restrict to one account."
                 , "categoryId" .= intSchema "Restrict to transactions with a line against this category."
                 , "status" .= enumSchema ["uncleared", "cleared", "reconciled"] "Restrict to one status; omit for any."
@@ -392,33 +403,37 @@ toolGetBudgetSnapshot args pool = do
 
 -- | Reuses 'Domain.Transaction.Filter' and 'toTransactionDto' — the
 -- exact same filter\/paginate pipeline @\/api\/v1\/transactions@ already
--- runs (see "Api.V1".@listTransactionsHandler@).
+-- runs (see "Api.V1".@listTransactionsHandler@), including its
+-- month-scope rule ('resolveMonthScope') and range check (AUDIT-42).
 toolQueryTransactions :: Aeson.Object -> DbPool -> IO ToolOutcome
 toolQueryTransactions args pool = do
   ym <- resolveMonthArg args
-  let flt =
+  let unscoped =
         (defaultTransactionFilter ym)
           { accountId = argInt64 "accountId" args >>= mkPositiveId
           , categoryId = argInt64 "categoryId" args >>= mkPositiveId
           , status = maybe AnyStatus statusFilterFromText (argText "status" args)
-          , queryText = argText "payeeQuery" args
+          , queryText = argText "payeeQuery" args >>= normalizeQueryText
           , minCents = cents <$> argInt64 "minCents" args
           , maxCents = cents <$> argInt64 "maxCents" args
           , page = fromMaybe 1 (argInt "page" args)
           }
-  txs <- withDbConn pool Db.listAllTransactions
-  let paged = paginateMatches flt.page flt.pageSize (filter (matchesFilter flt) txs)
-  pure
-    ( ToolOk
-        ( toJSON
-            TransactionsPageDto
-              { items = map toTransactionDto paged.items
-              , totalMatches = fromIntegral paged.totalMatches
-              , page = fromIntegral paged.currentPage
-              , totalPages = fromIntegral paged.totalPages
-              }
+  case validateFilterRanges unscoped {monthScope = resolveMonthScope (argText "month" args) ym unscoped} of
+    Left err -> pure (ToolDomainError (filterRangeErrorText err))
+    Right flt -> do
+      txs <- withDbConn pool Db.listAllTransactions
+      let paged = paginateMatches flt.page flt.pageSize (filter (matchesFilter flt) txs)
+      pure
+        ( ToolOk
+            ( toJSON
+                TransactionsPageDto
+                  { items = map toTransactionDto paged.items
+                  , totalMatches = fromIntegral paged.totalMatches
+                  , page = fromIntegral paged.currentPage
+                  , totalPages = fromIntegral paged.totalPages
+                  }
+            )
         )
-    )
 
 -- | Reuses 'Db.Budget.loadReportsSnapshot' and every
 -- 'Domain.Report' builder @\/api\/v1\/reports\/summary@ already calls,
@@ -555,11 +570,14 @@ toolRecordQuickExpense args pool = case parseRecordQuickExpenseArgs args of
         Db.insertSpending conn accId day payee Uncleared (TransactionLine cid (negateCents (positiveCentsToCents posAmt)) :| []) Nothing
     pure (either (ToolDomainError . domainErrorText) (ToolOk . toJSON . toTransactionDto) result)
 
+-- | @date@ needs no separate 'Domain.Validation.validateDayBounds':
+-- 'parseIsoDashedDate' itself only ever accepts years @[1900, 2200]@.
 parseRecordQuickExpenseArgs :: Aeson.Object -> Either Text (AccountId, Day, Text, CategoryId, PositiveCents)
 parseRecordQuickExpenseArgs args = do
   accId <- maybe (Left "Unknown accountId.") Right (argInt64 "accountId" args >>= mkPositiveId)
   day <- maybe (Left "Invalid date (expected YYYY-MM-DD).") Right (argText "date" args >>= parseIsoDashedDate)
-  payee <- maybe (Left "payee is required.") Right (nonBlank =<< argText "payee" args)
+  rawPayee <- maybe (Left "payee is required.") Right (nonBlank =<< argText "payee" args)
+  payee <- first domainErrorText (validatePayee rawPayee)
   cid <- maybe (Left "Unknown categoryId.") Right (argInt64 "categoryId" args >>= mkPositiveId)
   amt <- maybe (Left "amountCents must be a positive integer.") Right (argInt64 "amountCents" args)
   posAmt <- first (const "amountCents must be positive.") (mkPositiveCents (cents amt))

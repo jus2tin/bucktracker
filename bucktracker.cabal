@@ -125,6 +125,7 @@ library
       Domain.Error
       Domain.Export
       Domain.Goal
+      Domain.Iban
       Domain.Id
       Domain.Import
       Domain.Import.AbnTab
