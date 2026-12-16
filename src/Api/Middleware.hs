@@ -126,7 +126,10 @@ securityHeaders =
     , "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     )
   , ("X-Content-Type-Options", "nosniff")
-  , ("Referrer-Policy", "no-referrer")
+  , -- Not @no-referrer@: under that policy Chrome sends @Origin: null@
+    -- on a full-page form POST, which 'checkOrigin' rightly rejects.
+    -- @same-origin@ still never sends a @Referer@ to another site.
+    ("Referrer-Policy", "same-origin")
   , ("X-Frame-Options", "DENY")
   ]
 

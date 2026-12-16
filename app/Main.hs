@@ -282,8 +282,8 @@ runInitDb config = do
   exitSuccess
 
 -- | @--reset-db --yes-i-am-sure@ (Track 8): the scratch-dev-database
--- escape hatch for 'Db.Migrations.LegacyPreSquashDatabase' and for
--- starting over after corrupting a throwaway local database -- never
+-- escape hatch for starting over with a throwaway local database, be it
+-- corrupted or on a schema this version can't migrate -- never
 -- intended as the recovery path for a database anyone actually cares
 -- about (that path is @--export-archive@\/@--import-archive@, which
 -- round-trips the ledger itself rather than discarding it). Takes a

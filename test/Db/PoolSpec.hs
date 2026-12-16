@@ -76,9 +76,7 @@ spec =
     -- @0002_api_tokens_and_webhooks.sql@ yet (simulating a genuine
     -- upgrade) must snapshot it with a verified
     -- @backups\/pre-migration-*.db@ *before* 'Db.Migrations.runMigrations'
-    -- applies both still-pending files. A real pre-squash install instead
-    -- hits 'Db.Migrations.LegacyPreSquashDatabase' (see
-    -- "Db.MigrationsSpec"), never this backup-then-migrate path.
+    -- applies both still-pending files.
     it "backs up a database with a pending migration before applying it" $
       withSystemTempDirectory "bucktracker-pool-test" $ \tmpDir -> do
         let dbPath = tmpDir </> "bucktracker-pool-upgrade-test.db"

@@ -3,7 +3,6 @@ module Db.MigrationsSpec (spec) where
 import Control.Exception (SomeException, try)
 import Control.Monad (void)
 import qualified Data.ByteString as BS
-import Data.Either (isRight)
 import Data.List (sort)
 import Data.String (fromString)
 import qualified Data.Text as Text
@@ -11,7 +10,7 @@ import Data.Text.Encoding (encodeUtf8)
 import Data.Time (getCurrentTime)
 import Database.SQLite.Simple (Connection, Only (Only), execute, execute_, open, query_)
 import Db.Handle (wrapDbConn)
-import Db.Migrations (InvalidMigrationEncoding, LegacyPreSquashDatabase, applyMigration, hasPendingUpgrade, runMigrations)
+import Db.Migrations (InvalidMigrationEncoding, applyMigration, hasPendingUpgrade, runMigrations)
 import Db.Setup (withTestDb)
 import Paths_bucktracker (getDataDir)
 import System.Directory (getTemporaryDirectory, listDirectory)
@@ -73,27 +72,6 @@ spec = do
       -- one real migration file unrecorded, i.e. genuinely pending.
       execute conn "INSERT INTO schema_migrations (filename, applied_at) VALUES (?, ?)" ("0000_placeholder.sql" :: Text.Text, now)
       hasPendingUpgrade (wrapDbConn conn) `shouldReturn` True
-
-  describe "runMigrations rejects a legacy pre-squash database (Track 8)" $ do
-    it "throws LegacyPreSquashDatabase when schema_migrations already names a pre-squash 0002..0012 filename" $ do
-      conn <- open ":memory:"
-      execute_ conn "CREATE TABLE schema_migrations (filename TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
-      now <- getCurrentTime
-      execute conn "INSERT INTO schema_migrations (filename, applied_at) VALUES (?, ?)" ("0005_schema_check_constraints.sql" :: Text.Text, now)
-      result <- try (runMigrations (wrapDbConn conn)) :: IO (Either LegacyPreSquashDatabase ())
-      result `shouldSatisfy` isLeftLegacy
-
-    it "AUDIT T8-01: does not reject a later track's own 0002_*.sql as legacy just because its numeric prefix overlaps" $ do
-      conn <- open ":memory:"
-      execute_ conn "CREATE TABLE schema_migrations (filename TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
-      now <- getCurrentTime
-      execute conn "INSERT INTO schema_migrations (filename, applied_at) VALUES (?, ?)" ("0001_initial.sql" :: Text.Text, now)
-      execute
-        conn
-        "INSERT INTO schema_migrations (filename, applied_at) VALUES (?, ?)"
-        ("0002_api_tokens_and_webhooks.sql" :: Text.Text, now)
-      result <- try (runMigrations (wrapDbConn conn)) :: IO (Either LegacyPreSquashDatabase ())
-      result `shouldSatisfy` isRight
 
   describe "applyMigration (AUDIT SET4-02: PRAGMA foreign_keys is always restored, even when a rebuild migration fails)" $
     it "re-enables PRAGMA foreign_keys via `finally`, even when a REQUIRES-FOREIGN-KEYS-OFF migration itself throws a SQL error" $ do
@@ -492,10 +470,6 @@ openWithMigrationsTable = do
 isLeftEncodingError :: Either InvalidMigrationEncoding () -> Bool
 isLeftEncodingError (Left _) = True
 isLeftEncodingError (Right _) = False
-
-isLeftLegacy :: Either LegacyPreSquashDatabase () -> Bool
-isLeftLegacy (Left _) = True
-isLeftLegacy (Right _) = False
 
 -- | Asserts that the given action throws (any exception) -- SQLite's
 -- own native @CHECK@\/@STRICT@\/foreign-key enforcement rejects via a
