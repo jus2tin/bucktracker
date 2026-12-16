@@ -99,6 +99,16 @@ spec = describe "Api.Assets (MOD-4a content-hashed static URLs)" $ do
       BS.null jsBytes `shouldBe` False
       BS.null cssBytes `shouldBe` False
 
+  -- Given a browser target without light-dark(), lightningcss replaces it
+  -- with a pair of --lightningcss-light/-dark variables. Those are only
+  -- defined where our own CSS sets color-scheme, and Pico's separate
+  -- stylesheet is what sets it here, so every such color became invalid.
+  describe "static/app.min.css light-dark() compilation" $
+    it "keeps native light-dark() instead of lightningcss's undefined fallback variables" $ do
+      cssBytes <- BS.readFile "static/app.min.css"
+      ("light-dark(" `BS.isInfixOf` cssBytes) `shouldBe` True
+      ("--lightningcss-light" `BS.isInfixOf` cssBytes) `shouldBe` False
+
   -- * MOD4B-02: the remaining §3.5 concrete positive/negative
   -- assertions - the cross-OS normalization helpers and the \0
   -- framing exercised directly, in isolation from any real file, plus

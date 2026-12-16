@@ -11,7 +11,6 @@ module Db.Migrations
   , hasPendingUpgrade
   , InvalidMigrationEncoding (..)
   , ForeignKeyViolationAfterMigration (..)
-  , LegacyPreSquashDatabase (..)
   ) where
 
 import Control.Exception (Exception, throwIO)
@@ -46,7 +45,6 @@ runMigrations :: DbConn -> IO ()
 runMigrations conn = do
   ensureMigrationsTable conn
   applied <- appliedMigrations conn
-  rejectLegacyPreSquashDatabase applied
   -- 'data-files: migrations/*.sql' in package.yaml keeps that relative
   -- path under the datadir: the .sql files live in
   -- @<getDataDir>/migrations/@, not in the datadir itself.
@@ -88,61 +86,6 @@ appliedMigrations :: DbConn -> IO (Set.Set FilePath)
 appliedMigrations conn = do
   rows <- sqlQuery_ conn "SELECT filename FROM schema_migrations" :: IO [Only Text.Text]
   pure (Set.fromList [Text.unpack fileName | Only fileName <- rows])
-
--- | Thrown by 'runMigrations' when @schema_migrations@ already carries
--- at least one legacy pre-squash filename (@0002_*.sql@..@0012_*.sql@,
--- Track 8) — such a database predates the squashed, @STRICT@\/
--- @WITHOUT ROWID@ @0001_initial.sql@ this module now ships, and there is
--- no migration file left in @migrations\/@ that could carry it forward
--- (they were deleted, not merely renumbered). Carries the matching
--- legacy filenames purely for the message; recovery is always one of
--- the two actions named in 'Show': re-export\/re-import through the
--- portable JSON archive format ("Db.Archive", schema-version-agnostic),
--- or start over on a scratch dev database via @--reset-db --yes-i-am-sure@.
-newtype LegacyPreSquashDatabase = LegacyPreSquashDatabase [FilePath]
-
-instance Show LegacyPreSquashDatabase where
-  show (LegacyPreSquashDatabase legacyFiles) =
-    "bucktracker: this database was created by a pre-squash schema ("
-      <> show legacyFiles
-      <> ") that migrations/0001_initial.sql (Track 8) can no longer upgrade in place. \
-         \Either export its ledger with --export-archive before upgrading bucktracker, then \
-         \re-import it with --import-archive afterward, or, for a disposable dev database only, \
-         \wipe it outright with --reset-db --yes-i-am-sure."
-
-instance Exception LegacyPreSquashDatabase
-
--- | The exact filenames of the 11 pre-squash migrations that once
--- existed under @migrations\/@ (Track 8) and were deleted outright, not
--- merely renumbered -- matched by full filename rather than by numeric
--- prefix (AUDIT T8-01), since a later track's own @0002_*.sql@ (e.g.
--- Track 9's @0002_api_tokens_and_webhooks.sql@) would otherwise collide
--- with the old @0002@..@0012@ prefix range and be wrongly rejected as
--- legacy on every subsequent startup.
-legacyPreSquashFilenames :: Set.Set FilePath
-legacyPreSquashFilenames =
-  Set.fromList
-    [ "0002_import_index_and_constraints.sql"
-    , "0003_account_iban.sql"
-    , "0004_recurring_rules.sql"
-    , "0005_schema_check_constraints.sql"
-    , "0006_ux_ordering_and_reconciled_at.sql"
-    , "0007_forecast_scenarios.sql"
-    , "0008_payee_rules.sql"
-    , "0009_user_settings.sql"
-    , "0010_category_rollover_policies.sql"
-    , "0011_category_goals.sql"
-    , "0012_credit_card_accounts.sql"
-    ]
-
--- | Fails outright (never a silent, partial upgrade) the moment
--- @schema_migrations@ already names a pre-squash migration file this
--- version of bucktracker no longer ships -- see 'LegacyPreSquashDatabase'.
-rejectLegacyPreSquashDatabase :: Set.Set FilePath -> IO ()
-rejectLegacyPreSquashDatabase applied =
-  unless (null legacyApplied) (throwIO (LegacyPreSquashDatabase legacyApplied))
-  where
-    legacyApplied = sort (Set.toList (Set.intersection applied legacyPreSquashFilenames))
 
 -- | Thrown if a migration file isn't valid UTF-8, instead of silently
 -- mis-decoding it using whatever the system locale happens to be (e.g.

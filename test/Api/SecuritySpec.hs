@@ -175,7 +175,7 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
         lookup "Content-Encoding" (simpleHeaders resp) `shouldBe` Just "gzip"
         lookup "Content-Security-Policy" (simpleHeaders resp) `shouldBe` Just expectedCsp
         lookup "X-Content-Type-Options" (simpleHeaders resp) `shouldBe` Just "nosniff"
-        lookup "Referrer-Policy" (simpleHeaders resp) `shouldBe` Just "no-referrer"
+        lookup "Referrer-Policy" (simpleHeaders resp) `shouldBe` Just "same-origin"
         lookup "X-Frame-Options" (simpleHeaders resp) `shouldBe` Just "DENY"
 
   describe "CSRF enforcement & non-mutation on POST /accounts" $ do
@@ -226,6 +226,34 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
               simpleStatus resp `shouldBe` status403
           )
           ["https://evil.example", "http://localhost:9999"]
+
+    -- A browser sends the opaque @null@ for a full-page form POST from a
+    -- @no-referrer@ page, but also from a sandboxed iframe on any site.
+    -- The fix for the former is the @Referrer-Policy@ our own pages
+    -- send, never a @null@ entry in the allowlist.
+    it "rejects Origin: null on a full-page form POST, which the same form with our own Origin passes" $
+      withRawTestApp $ \(csrf, app) -> do
+        let formPost origin name =
+              SRequest
+                ( mkRequest
+                    methodPost
+                    "/accounts"
+                    [ hostHeader "localhost:8080"
+                    , cookieHeader csrf
+                    , (hOrigin, origin)
+                    , ("Sec-Fetch-Site", "same-origin")
+                    , (hContentType, "application/x-www-form-urlencoded")
+                    ]
+                )
+                (LBS.fromStrict (renderSimpleQuery False [("name", name), ("accountType", "checking"), ("_csrf", tokenBytes csrf)]))
+        rejected <- srequest' app (formPost "null" "NullOrigin")
+        simpleStatus rejected `shouldBe` status403
+        bodyContains "invalid Origin" rejected `shouldBe` True
+        accepted <- srequest' app (formPost "http://localhost:8080" "OwnOrigin")
+        simpleStatus accepted `shouldBe` status200
+        accountsPage <- get1 app "/accounts" [hostHeader "localhost:8080"]
+        bodyContains "NullOrigin" accountsPage `shouldBe` False
+        bodyContains "OwnOrigin" accountsPage `shouldBe` True
 
     it "accepts the HTMX header path and creates the account" $
       withRawTestApp $ \(csrf, app) -> do
@@ -518,7 +546,7 @@ checkSecurityHeaders app request expectedStatus = do
   simpleStatus resp `shouldBe` expectedStatus
   lookup "Content-Security-Policy" (simpleHeaders resp) `shouldBe` Just expectedCsp
   lookup "X-Content-Type-Options" (simpleHeaders resp) `shouldBe` Just "nosniff"
-  lookup "Referrer-Policy" (simpleHeaders resp) `shouldBe` Just "no-referrer"
+  lookup "Referrer-Policy" (simpleHeaders resp) `shouldBe` Just "same-origin"
   lookup "X-Frame-Options" (simpleHeaders resp) `shouldBe` Just "DENY"
 
 -- * Request-building helpers
