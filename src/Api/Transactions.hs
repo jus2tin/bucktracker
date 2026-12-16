@@ -32,11 +32,12 @@ module Api.Transactions
   , transactionsServer
   ) where
 
+import Control.Applicative ((<|>))
 import Control.Monad (join, void)
 import Control.Monad.IO.Class (MonadIO)
 import Data.Aeson (object, toJSON, (.=))
 import qualified Data.ByteString as BS
-import Data.List.NonEmpty (NonEmpty ((:|)), toList)
+import Data.List.NonEmpty (NonEmpty ((:|)))
 import Domain.Id (IdMap, fromListId, lookupId)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -54,8 +55,7 @@ import Data.Bifunctor (first)
 
 import Api.Error (appErrorText)
 import Api.Form (ensure, hoistEither, hoistMaybe, parsePositiveAccountId, parsePositiveCategoryId)
-import Api.Middleware (CsrfToken)
-import Api.Monad (ActionM, AppError (..), AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, emitWebhookEvent, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
+import Api.Monad (ActionM, AppError (..), AppM, ConnM, askAssetManifest, askCsrfToken, db, ledger, localToday, resolveViewedMonth, runConnMutation, withConnEnv)
 import Api.Response
   ( FlashBanner (FlashError, FlashSuccess)
   , PageOutcome
@@ -66,15 +66,17 @@ import Api.Response
   , flashOkText
   , respondOutcome
   )
-import Api.V1.Dto (TransactionsPageDto (..), toTransactionDto)
+import Api.V1.Dto (toTransactionsPageDto)
+import App.LedgerService (InflowOutcome (..), SpendingOutcome (..))
+import qualified App.LedgerService as LedgerService
 import Domain.Money (parseNonZeroSignedEuros, parsePositiveEuros, parseSignedEuros)
 import qualified Db.Account as Db
+import Db.Budget (BudgetHistorySnapshot (..))
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
 import qualified Db.Transaction as Db
-import Api.Nudge (overspendingBannerFor, overspentAmong)
 import Api.Transactions.Form (NewInflowForm (..), NewSpendingForm (..), NewTransferForm (..))
-import Api.View.Nudge (paydayCtaIfPositive)
+import Api.View.Nudge (overspendingNudgeBanner, paydayCtaIfPositive)
 import Api.View.Transactions (TransactionsPageView (..), quickAddPanel, transactionsContent, triageBar)
 import Domain.Account (Account, buildAccountsStrip)
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
@@ -85,19 +87,17 @@ import Domain.Transaction
   ( Transaction
   , TransactionLine (..)
   )
+import Domain.Settings (UserSettings)
 import Domain.Transaction.Filter
-  ( FilteredPage (..)
+  ( FilteredPage
   , StatusFilter (AnyStatus)
   , TransactionFilter (..)
   , defaultTransactionFilter
-  , matchesFilter
   , normalizeQueryText
-  , paginateMatches
   , resolveMonthScope
   , statusFilterFromText
   )
 import Domain.Validation (validatePayee)
-import Domain.Webhook (WebhookEvent (CategoryOverspentEvent, InflowReceivedEvent))
 import Domain.Types
   ( AccountId
   , CategoryId
@@ -199,7 +199,7 @@ type TransactionsApi = "transactions" :> NamedRoutes TransactionsRoutes
 
 -- | @GET \/transactions@'s own content-negotiated payload (Track 9 Step
 -- API-1) — a sum type rather than one record, because the one quick-add
--- dialog path ('Api.Transactions.renderQuickAddPanelWithCta') renders
+-- dialog path ('Api.Transactions.quickAddPageFrom') renders
 -- completely different Lucid content ('Api.View.Transactions.quickAddPanel',
 -- never 'Api.View.Transactions.transactionsContent') off a different,
 -- smaller data load (no filter\/pagination context at all) than every
@@ -258,13 +258,7 @@ instance RenderHtmlPage TransactionsPagePayload where
   -- checker accepts one shared 'TransactionsPagePayload' across every
   -- route on this page.
   pageJson (RegisterView dto) =
-    toJSON
-      TransactionsPageDto
-        { items = map toTransactionDto dto.resultPage.items
-        , totalMatches = fromIntegral dto.resultPage.totalMatches
-        , page = fromIntegral dto.resultPage.currentPage
-        , totalPages = fromIntegral dto.resultPage.totalPages
-        }
+    toJSON (toTransactionsPageDto dto.resultPage)
   pageJson (QuickAddView _) = object ["ok" .= True]
 
 -- | See 'Api.Budget.budgetServer''s own Haddock: a plain record value,
@@ -501,29 +495,23 @@ validateInflowForm form = do
 -- | Unlike every other mutation here, a successful inflow doesn't just
 -- re-render @viewedCtx@'s own view — it also surfaces the Payday
 -- Allocation CTA (Track UX Step UX-3, 'Api.View.Common.paydayCtaIfPositive')
--- when this inflow's own month now has a positive Ready to Assign, so
--- 'renderInflowOutcome' carries the inflow's 'Day' through on success
--- instead of discarding it like 'renderOutcome' does.
+-- when this inflow's own month now has a positive Ready to Assign, see
+-- 'renderInflowOutcome'.
 createInflowHandler :: Maybe Text -> Maybe Text -> NewInflowForm -> AppM (PageOutcome TransactionsPagePayload)
 createInflowHandler hx currentUrl form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderInflowOutcome hx viewedCtx form.quickAddSource) $ do
     (aid, day, payee, amt) <- validateInflowForm form
-    _ <- dbE (\conn -> Db.insertInflow conn aid day payee defaultStatus amt Nothing)
-    -- Track 9 Step API-3 (§4): strictly after the insert commits — an
-    -- outbound delivery is never allowed to fail or roll back this
-    -- response (see 'Infra.Webhook''s module header).
-    let ym = dayToYearMonth day
-    history <- db (`Db.loadBudgetHistorySnapshot` ym)
-    emitWebhookEvent (InflowReceivedEvent day aid amt (budgetFor ym history.budgets).readyToAssign)
-    pure day
+    ledger (fst viewedCtx) (\env -> LedgerService.recordInflow env aid day payee defaultStatus amt Nothing)
 
+-- | Re-renders from the edit's own snapshot (AUDIT-44), without the
+-- Payday CTA: correcting an inflow isn't a payday.
 editInflowHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewInflowForm -> AppM (PageOutcome TransactionsPagePayload)
 editInflowHandler hx currentUrl txId' form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
-  runConnMutation (renderReconciledOutcome "edit" hx viewedCtx) $ do
+  runConnMutation (renderEditOutcome hx viewedCtx (\outcome -> pure (outcome.snapshot, mempty))) $ do
     (aid, day, payee, amt) <- validateInflowForm form
-    void (dbE (\conn -> Db.updateInflow conn txId' aid day payee amt))
+    ledger (fst viewedCtx) (\env -> LedgerService.editInflow env txId' aid day payee amt)
 
 -- | Parses and validates a spending (split) form's fields — account\/
 -- category existence and the archived rules are now entirely
@@ -550,27 +538,14 @@ createSpendingHandler hx currentUrl form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderSpendingOutcome hx viewedCtx form.quickAddSource) $ do
     (aid, day, payee, lines') <- validateSpendingForm form
-    _ <- dbE (\conn -> Db.insertSpending conn aid day payee defaultStatus lines' Nothing)
-    let ym = dayToYearMonth day
-        touchedCids = toList (fmap (.categoryId) lines')
-    -- Track 9 Step API-3 (§4): strictly after the insert commits — see
-    -- 'createInflowHandler''s own comment.
-    history <- db (`Db.loadBudgetHistorySnapshot` ym)
-    let budget = budgetFor ym history.budgets
-    mapM_
-      ( \(cat, shortfall) ->
-          emitWebhookEvent (CategoryOverspentEvent ym cat.id cat.name (negateCents shortfall) budget.readyToAssign)
-      )
-      (overspentAmong touchedCids history.categories budget)
-    pure (day, fmap (.categoryId) lines')
+    ledger (fst viewedCtx) (\env -> LedgerService.recordSpending env aid day payee defaultStatus lines' Nothing)
 
 editSpendingHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewSpendingForm -> AppM (PageOutcome TransactionsPagePayload)
 editSpendingHandler hx currentUrl txId' form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
-  runConnMutation (renderReconciledSpendingOutcome hx viewedCtx) $ do
+  runConnMutation (renderEditOutcome hx viewedCtx (\outcome -> (outcome.snapshot,) <$> overspendingNudge outcome)) $ do
     (aid, day, payee, lines') <- validateSpendingForm form
-    _ <- dbE (\conn -> Db.updateSpending conn txId' aid day payee lines')
-    pure (day, fmap (.categoryId) lines')
+    ledger (fst viewedCtx) (\env -> LedgerService.editSpending env txId' aid day payee lines')
 
 -- | Parses and validates a transfer form's fields — same reasoning as
 -- 'validateInflowForm', now for both of a transfer's accounts.
@@ -587,14 +562,14 @@ createTransferHandler hx currentUrl form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderOutcome hx viewedCtx form.quickAddSource) $ do
     (fromAid, toAid, day, amt) <- validateTransferForm form
-    void (dbE (\conn -> Db.insertTransfer conn (fromAid, toAid) day defaultStatus amt))
+    void (ledger (fst viewedCtx) (\env -> LedgerService.recordTransfer env (fromAid, toAid) day defaultStatus amt (Nothing, Nothing)))
 
 editTransferHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewTransferForm -> AppM (PageOutcome TransactionsPagePayload)
 editTransferHandler hx currentUrl txId' form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderReconciledOutcome "edit" hx viewedCtx) $ do
     (fromAid, toAid, day, amt) <- validateTransferForm form
-    void (dbE (\conn -> Db.updateTransfer conn txId' (fromAid, toAid) day amt))
+    ledger (fst viewedCtx) (\env -> LedgerService.editTransfer env txId' (fromAid, toAid) day amt)
 
 -- | Toggles Uncleared <-> Cleared (the first step of reconciling; the
 -- account-wide second step lives on Api.Accounts). A no-op on an
@@ -611,7 +586,7 @@ deleteTransactionHandler :: Maybe Text -> Maybe Text -> TransactionId -> AppM (P
 deleteTransactionHandler hx currentUrl txId' = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
   runConnMutation (renderReconciledOutcome "delete" hx viewedCtx) $
-    void (dbE (`Db.deleteTransaction` txId'))
+    ledger (fst viewedCtx) (`LedgerService.deleteTransaction` txId')
 
 defaultStatus :: TransactionStatus
 defaultStatus = Uncleared
@@ -630,87 +605,60 @@ renderDefault _ _ (Just "quick-add") = renderQuickAddPanel Nothing (Just "Transa
 renderDefault hx (ym, filters) _ = renderFragment hx ym filters Nothing
 
 -- | 'createInflowHandler''s own single entry point (Track UX Step
--- UX-3) — like 'renderOutcome', but the success case carries the
--- newly-created inflow's 'Day' through, so the re-render can compute
--- and show the Payday Allocation CTA for *that* inflow's own month
--- (which may differ from "today", if the inflow was back- or
--- forward-dated) rather than just discarding it. The toolbar path
--- (@qas@ not @"quick-add"@) still re-renders @viewedCtx@'s own
--- search\/filter context (see 'renderOutcome'\/'viewedContextFromCurrentUrl'),
--- with the CTA folded in alongside it; the quick-add panel path has no
--- filter context of its own to preserve.
-renderInflowOutcome :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either AppError Day -> ConnM (PageOutcome TransactionsPagePayload)
+-- UX-3) — like 'renderOutcome', plus the Payday Allocation CTA for the
+-- inflow's own month (which may differ from "today", if it was back- or
+-- forward-dated). Everything on the page comes out of the snapshot the
+-- command already loaded (AUDIT-44). The toolbar path (@qas@ not
+-- @"quick-add"@) re-renders @viewedCtx@'s own search\/filter context;
+-- the quick-add panel has none to preserve.
+renderInflowOutcome :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either AppError InflowOutcome -> ConnM (PageOutcome TransactionsPagePayload)
 renderInflowOutcome hx viewedCtx qas (Left err) = respondOutcome . Left =<< withError hx viewedCtx qas (appErrorText err)
-renderInflowOutcome hx (ym, filters) qas (Right day) =
-  respondOutcome . Right =<< case qas of
-    Just "quick-add" -> do
-      cta <- paydayCtaFor day
-      renderQuickAddPanelWithCta Nothing (Just "Transaction added.") cta
-    -- UX4-03/Step UX-5: the non-quick-add path used to also call
-    -- 'paydayCtaFor' here (its own 'Db.loadBudgetHistory' read) before
-    -- 'renderFragmentWithCta' loaded a *second*, separate snapshot for
-    -- the same request — 'PaydayCtaFor' instead defers to the one
-    -- snapshot 'renderFragmentWithCta' already needs for its own
-    -- triage bar\/viewed month.
-    _ -> renderFragmentWithCta hx ym filters Nothing (PaydayCtaFor day)
-
--- | The Payday Allocation CTA (Track UX Step UX-3) for whichever month
--- @day@ falls in — empty when that month's Ready to Assign isn't
--- actually positive, see 'Api.View.Common.paydayCtaIfPositive'.
-paydayCtaFor :: Day -> ConnM (Html ())
-paydayCtaFor day = do
-  history <- db (`Db.loadBudgetHistorySnapshot` dayToYearMonth day)
-  pure (paydayCtaIfPositive (dayToYearMonth day) history.budgets)
-
--- | 'createSpendingHandler'\/'editSpendingHandler''s own entry point
--- (Track UX Step UX-4's Contextual Overspending Nudge) — like
--- 'renderInflowOutcome', but carries the write's own 'Day' plus every
--- 'CategoryId' it touched through to the re-render, so
--- 'overspendingNudgeFor' can check *those* categories specifically
--- (not every category in the budget) for a now-negative balance.
-renderSpendingOutcome
-  :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either AppError (Day, NonEmpty CategoryId) -> ConnM (PageOutcome TransactionsPagePayload)
-renderSpendingOutcome hx viewedCtx qas (Left err) = respondOutcome . Left =<< withError hx viewedCtx qas (appErrorText err)
-renderSpendingOutcome hx (ym, filters) qas (Right (day, touchedCids)) =
-  respondOutcome . Right =<< case qas of
-    Just "quick-add" -> do
-      nudge <- overspendingNudgeFor day touchedCids
-      renderQuickAddPanelWithCta Nothing (Just "Transaction added.") nudge
-    -- UX4-03/Step UX-5: same reasoning as 'renderInflowOutcome' — the
-    -- non-quick-add path used to call 'overspendingNudgeFor' (its own
-    -- 'Db.loadBudgetHistory' read) *and* have 'renderFragmentWithCta'
-    -- load a second one right after, three snapshots total across one
-    -- POST \/transactions\/spending. 'SpendingNudgeFor' instead folds
-    -- the nudge into that one shared snapshot.
-    _ -> renderFragmentWithCta hx ym filters Nothing (SpendingNudgeFor day touchedCids)
-
--- | Like 'renderSpendingOutcome', but for 'editSpendingHandler' alone
--- (AUDIT-40): overrides 'Domain.Error.CannotModifyReconciledTransaction'\'s
--- wording with @"edit"@ (see 'renderReconciledOutcome') — @editSpendingHandler@
--- never passes a quick-add @qas@, so unlike 'renderSpendingOutcome' there
--- is nothing here to dispatch on.
-renderReconciledSpendingOutcome
-  :: Maybe Text -> (YearMonth, TransactionFilter) -> Either AppError (Day, NonEmpty CategoryId) -> ConnM (PageOutcome TransactionsPagePayload)
-renderReconciledSpendingOutcome hx viewedCtx (Left err) =
-  respondOutcome . Left =<< withError hx viewedCtx Nothing (reconciledErrorText "edit" err)
-renderReconciledSpendingOutcome hx (ym, filters) (Right (day, touchedCids)) =
-  respondOutcome . Right =<< renderFragmentWithCta hx ym filters Nothing (SpendingNudgeFor day touchedCids)
-
--- | The Contextual Overspending Nudge (Track UX Step UX-4): for each of
--- @touchedCids@ that's still active and now has a negative
--- 'Domain.Budget.available' balance in @day@'s own month, one
--- "<Category> is overspent by €X" banner with an inline "Cover from
--- another category" drawer — worst shortfall first (a plain ascending
--- 'sortOn' over 'Domain.Budget.available' already puts the most
--- negative, i.e. the largest overspend, first). 'nub' guards against a
--- split that categorizes the same category twice in one submission.
-overspendingNudgeFor :: Day -> NonEmpty CategoryId -> ConnM (Html ())
-overspendingNudgeFor day touchedCids = do
-  csrf <- askCsrfToken
-  history <- db (`Db.loadBudgetHistorySnapshot` ym)
-  pure (overspendingBannerFor csrf "/transactions" (toList touchedCids) history.categories history.budgets ym)
+renderInflowOutcome hx viewedCtx qas (Right outcome) =
+  respondOutcome . Right =<< renderRecorded hx viewedCtx qas outcome.snapshot cta
   where
-    ym = dayToYearMonth day
+    cta = paydayCtaIfPositive (dayToYearMonth outcome.transaction.date) outcome.snapshot.budgets
+
+-- | 'createSpendingHandler''s own entry point — like
+-- 'renderInflowOutcome', with the Contextual Overspending Nudge (Track
+-- UX Step UX-4) instead of the CTA.
+renderSpendingOutcome :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either AppError SpendingOutcome -> ConnM (PageOutcome TransactionsPagePayload)
+renderSpendingOutcome hx viewedCtx qas (Left err) = respondOutcome . Left =<< withError hx viewedCtx qas (appErrorText err)
+renderSpendingOutcome hx viewedCtx qas (Right outcome) =
+  respondOutcome . Right =<< renderRecorded hx viewedCtx qas outcome.snapshot =<< overspendingNudge outcome
+
+-- | A newly recorded transaction's success page, with its banner.
+renderRecorded :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> BudgetHistorySnapshot -> Html () -> ConnM (PageResponse TransactionsPagePayload)
+renderRecorded _ _ (Just "quick-add") snapshot banner =
+  quickAddPageFrom (Just (FlashSuccess "Transaction added.")) banner snapshot.settings snapshot.accounts snapshot.transactions snapshot.categories
+renderRecorded hx (ym, filters) _ snapshot banner = renderRegisterFrom snapshot hx ym filters Nothing banner
+
+-- | The two edits that hand back a snapshot: @present@ picks it out of
+-- the outcome, with any banner to show. 'Nothing' is an edit of an
+-- unknown id, which changed nothing. Never reachable from the quick-add
+-- dialog. See 'renderReconciledOutcome' for the error wording.
+renderEditOutcome
+  :: Maybe Text
+  -> (YearMonth, TransactionFilter)
+  -> (a -> ConnM (BudgetHistorySnapshot, Html ()))
+  -> Either AppError (Maybe a)
+  -> ConnM (PageOutcome TransactionsPagePayload)
+renderEditOutcome hx viewedCtx@(ym, filters) present = \case
+  Left err -> renderReconciledOutcome "edit" hx viewedCtx (Left err)
+  Right Nothing -> renderReconciledOutcome "edit" hx viewedCtx (Right ())
+  Right (Just outcome) -> do
+    (snapshot, banner) <- present outcome
+    respondOutcome . Right =<< renderRegisterFrom snapshot hx ym filters Nothing banner
+
+-- | The Contextual Overspending Nudge (Track UX Step UX-4): for each
+-- envelope on this transaction that is now below zero in its own month,
+-- one "<Category> is overspent by €X" banner with an inline "Cover from
+-- another category" drawer, worst shortfall first.
+overspendingNudge :: SpendingOutcome -> ConnM (Html ())
+overspendingNudge outcome = do
+  csrf <- askCsrfToken
+  pure (overspendingNudgeBanner csrf ym "/transactions" outcome.snapshot.categories (budgetFor ym outcome.snapshot.budgets) outcome.overspentEnvelopes)
+  where
+    ym = dayToYearMonth outcome.transaction.date
 
 -- | Renders the register, for both a freshly-viewed GET and a
 -- mutation's own search\/filter-context re-render, always on the one
@@ -718,7 +666,7 @@ overspendingNudgeFor day touchedCids = do
 -- back, an HTMX request gets just the @#transactions-content@ fragment
 -- plus an out-of-band @#accounts-strip@ update (see
 -- 'Api.View.Common.pageOrFragmentWithStrip'). One read snapshot per
--- request (Track B §1.4/DECOUPLE-01, MOD-3): 'renderFragmentWithCta'
+-- request (Track B §1.4/DECOUPLE-01, MOD-3): 'renderRegisterFrom'
 -- folds what used to be three separate reads
 -- ('Db.Transaction.loadTransactionsPage', 'loadAccountsStripSnapshot',
 -- 'Db.Budget.loadBudgetHistory') into that one single
@@ -729,29 +677,13 @@ overspendingNudgeFor day touchedCids = do
 -- rather than re-querying the database for either a narrower month or
 -- a global search.
 renderFragment :: Maybe Text -> YearMonth -> TransactionFilter -> Maybe FlashBanner -> ConnM (PageResponse TransactionsPagePayload)
-renderFragment hx ym filters flash = renderFragmentWithCta hx ym filters flash NoOutcomeCta
+renderFragment hx ym filters flash = do
+  history <- db (`Db.loadBudgetHistorySnapshot` ym)
+  renderRegisterFrom history hx ym filters flash mempty
 
--- | What extra CTA\/nudge banner (if any) 'renderFragmentWithCta'
--- renders alongside the triage bar — a plain sum type, rather than a
--- pre-rendered @Html ()@ (UX4-03): building the banner's own 'Html ()'
--- needs its own 'Db.Budget.loadBudgetHistory' read, so handing one in
--- already-rendered meant 'renderInflowOutcome'\/'renderSpendingOutcome'
--- and this function each loaded that snapshot separately — up to three
--- times in one @POST \/transactions\/spending@. Threading the *request*
--- through instead lets 'outcomeCtaHtml' reuse the one snapshot
--- 'renderFragmentWithCta' already needs for its own triage bar\/viewed
--- month. 'PaydayCtaFor'\/'SpendingNudgeFor''s own 'Day' can fall in a
--- month other than @ym@ (a back-\/forward-dated inflow or spend) — safe
--- regardless, since 'Domain.Budget.monthsThrough' already folds every
--- month with any activity into the one @[MonthlyBudget]@ 'Db.loadBudgetHistory'
--- returns, whichever @ym@ it's called with.
-data OutcomeCta
-  = NoOutcomeCta
-  | PaydayCtaFor Day
-  | SpendingNudgeFor Day (NonEmpty CategoryId)
-
--- | Like 'renderFragment', with an extra slot for a CTA\/nudge banner
--- ('OutcomeCta'), rendered inside @#transactions-content@ itself
+-- | Like 'renderFragment', from a snapshot the caller already holds
+-- (AUDIT-44: a command's own, folded at least through @ym@), with an
+-- extra slot for a CTA\/nudge banner, rendered inside @#transactions-content@ itself
 -- (never as a sibling of it — see
 -- 'Api.View.Transactions.transactionsContent'), right after the
 -- Step UX-4 triage bar — also computed here on *every* render (not
@@ -769,12 +701,11 @@ data OutcomeCta
 -- needs (AUDIT-02.4) tracks that same scope: @transactionsInMonth@ when
 -- scoped to one month, the *whole* @allTxs@ when searching globally —
 -- see 'Api.View.Transactions.TransactionsPageView''s own Haddock.
-renderFragmentWithCta :: Maybe Text -> YearMonth -> TransactionFilter -> Maybe FlashBanner -> OutcomeCta -> ConnM (PageResponse TransactionsPagePayload)
-renderFragmentWithCta hx ym filters flash outcomeCta = do
+renderRegisterFrom :: BudgetHistorySnapshot -> Maybe Text -> YearMonth -> TransactionFilter -> Maybe FlashBanner -> Html () -> ConnM (PageResponse TransactionsPagePayload)
+renderRegisterFrom history hx ym filters flash banner = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
   today <- localToday
-  history <- db (`Db.loadBudgetHistorySnapshot` ym)
   let settings = history.settings
       accounts = history.accounts
       categories = history.categories
@@ -784,8 +715,7 @@ renderFragmentWithCta hx ym filters flash outcomeCta = do
       stripItems = buildAccountsStrip accounts allTxs
       transactionsInMonth = txsInYearMonth ym allTxs
       viewedBudget = budgetFor ym budgets
-      matchedTxs = filter (matchesFilter filters) allTxs
-      resultPage = paginateMatches filters.page filters.pageSize matchedTxs
+      resultPage = LedgerService.registerPage filters allTxs
       siblingCtx = maybe allTxs (const transactionsInMonth) filters.monthScope
       unclearedCount = length (filter ((== Uncleared) . (.status)) transactionsInMonth)
       overspentCount =
@@ -796,7 +726,6 @@ renderFragmentWithCta hx ym filters flash outcomeCta = do
           , maybe False (not . isArchivedCategory) (lookupId cm.categoryId categoryIdx)
           ]
       triage = triageBar unclearedCount overspentCount viewedBudget.readyToAssign ym
-      cta = outcomeCtaHtml csrf categories budgets outcomeCta
       mode
         | hx == Just "true" = HxFragment
         | otherwise = FullPage
@@ -811,7 +740,7 @@ renderFragmentWithCta hx ym filters flash outcomeCta = do
       , payload =
           RegisterView
             RegisterPayload
-              { cta = triage <> cta
+              { cta = triage <> banner
               , today
               , ym
               , filters
@@ -822,16 +751,8 @@ renderFragmentWithCta hx ym filters flash outcomeCta = do
               }
       }
 
--- | Renders 'OutcomeCta' purely from the one @[MonthlyBudget]@
--- 'renderFragmentWithCta' already loaded — see its own Haddock.
-outcomeCtaHtml :: CsrfToken -> [Category] -> [MonthlyBudget] -> OutcomeCta -> Html ()
-outcomeCtaHtml _ _ _ NoOutcomeCta = mempty
-outcomeCtaHtml _ _ budgets (PaydayCtaFor day) = paydayCtaIfPositive (dayToYearMonth day) budgets
-outcomeCtaHtml csrf categories budgets (SpendingNudgeFor day touchedCids) =
-  overspendingBannerFor csrf "/transactions" (toList touchedCids) categories budgets (dayToYearMonth day)
-
 -- | Narrows an already-loaded transaction history down to one month
--- (MOD-3) — lets 'renderFragmentWithCta' derive the triage bar's own
+-- (MOD-3) — lets 'renderRegisterFrom' derive the triage bar's own
 -- month-scoped counts purely from the one 'Db.Budget.loadBudgetHistory'
 -- snapshot it already needs for the rollover fold, instead of a second,
 -- 'Db.Transaction.listTransactionsInMonth' database read for the same
@@ -847,28 +768,23 @@ txsInYearMonth ym = filter ((== ym) . dayToYearMonth . (.date))
 -- Always carries a fresh out-of-band @#accounts-strip@ update
 -- alongside it, same reasoning as 'renderFragment'.
 renderQuickAddPanel :: Maybe Text -> Maybe Text -> ConnM (PageResponse TransactionsPagePayload)
-renderQuickAddPanel err successMsg = renderQuickAddPanelWithCta err successMsg mempty
+renderQuickAddPanel err successMsg = do
+  (settings, accounts, txs) <- db Db.loadAccountsSnapshot
+  categories <- db Db.listCategories
+  quickAddPageFrom (fmap FlashError err <|> fmap FlashSuccess successMsg) mempty settings accounts txs categories
 
--- | Like 'renderQuickAddPanel', with an extra slot for 'paydayCtaFor''s
--- CTA banner, rendered inside @#quick-add-panel@ itself — see
--- 'renderFragmentWithCta'.
-renderQuickAddPanelWithCta :: Maybe Text -> Maybe Text -> Html () -> ConnM (PageResponse TransactionsPagePayload)
-renderQuickAddPanelWithCta err successMsg cta = do
+-- | Like 'renderQuickAddPanel', from data the caller already holds, with
+-- an extra slot for a banner inside @#quick-add-panel@ itself.
+quickAddPageFrom :: Maybe FlashBanner -> Html () -> UserSettings -> [Account] -> [Transaction] -> [Category] -> ConnM (PageResponse TransactionsPagePayload)
+quickAddPageFrom flash cta settings accounts txs categories = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
   today <- localToday
-  (settings, accounts, txs) <- db Db.loadAccountsSnapshot
-  categories <- db Db.listCategories
-  let stripItems = buildAccountsStrip accounts txs
-      flash = case (err, successMsg) of
-        (Just e, _) -> Just (FlashError e)
-        (_, Just s) -> Just (FlashSuccess s)
-        _ -> Nothing
   pure
     PageResponse
       { csrf
       , renderMode = HxQuickAdd
-      , strip = stripItems
+      , strip = buildAccountsStrip accounts txs
       , flash
       , settings
       , manifest

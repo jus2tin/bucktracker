@@ -57,7 +57,7 @@ paydayCtaBanner rta ym =
 -- * Contextual Overspending Nudge (Track UX Step UX-4)
 
 -- | One @div.banner.warning@ per already-overspent category in
--- @overspent@ (worst shortfall first — see 'Api.Nudge.overspentAmong'),
+-- @overspent@ (worst shortfall first — see 'Domain.Budget.overspentAmong'),
 -- each with an inline 'coverDrawer'. @returnTo@ is threaded straight
 -- into that drawer's hidden @moveReturnTo@ field (see
 -- 'Api.Budget.moveMoneyHandler') so the one-click fix lands back on

@@ -5,7 +5,7 @@ import Api.Assets (loadAssetManifest)
 import qualified Api.Mcp as Mcp
 import Api.Middleware (generateCsrfToken)
 import Api.Monad (AppEnv (AppEnv))
-import Cli (BackupDest (..), Cmd (..), CmdAction (..), ImportMode (..), McpWriteMode, cliParserInfo, resolveConfig)
+import Cli (BackupDest (..), Cmd (..), CmdAction (..), ImportMode (..), McpWriteMode (..), cliParserInfo, resolveConfig)
 import Config (Config (..), configErrorText, defaultDbPath, readConfigEnv)
 import Control.Exception (SomeException, bracket, displayException, try)
 import qualified Data.Aeson as Aeson
@@ -27,7 +27,7 @@ import Db.Backup
 import Db.Handle (wrapDbPool)
 import qualified Db.Maintenance as Maintenance
 import Db.Pool (MaintenanceMode (MaintenanceReadOnly, MaintenanceReadWrite), MaintenanceOpenError (MissingDatabaseFile), closePool, createPool, openExistingForMaintenance)
-import Infra.Webhook (withWebhookWorker)
+import Infra.Webhook (noopWebhookDispatcher, withWebhookWorker)
 import Network.HTTP.Types (hContentType, status500)
 import Network.Wai (Response, responseLBS)
 import Network.Wai.Handler.Warp
@@ -153,8 +153,15 @@ runMcpServer config writeMode = do
   hSetBuffering stdin LineBuffering
   hSetBuffering stdout LineBuffering
   hPutStrLn stderr ("bucktracker: MCP server ready at " <> config.configDbPath <> " (stdio, newline-delimited JSON-RPC).")
-  bracket (createPool config.configDbPath config.configSqlTraceMs) closePool $ \pool ->
-    Mcp.runMcpStdio writeMode (wrapDbPool config.configSqlTraceMs pool)
+  bracket (createPool config.configDbPath config.configSqlTraceMs) closePool $ \pool -> do
+    let dbPool = wrapDbPool config.configSqlTraceMs pool
+        -- AUDIT-44: a write tool raises the same webhooks as the web UI,
+        -- and they are delivered from this process. Leaving the worker
+        -- (the client closing stdin) first drains what is still queued.
+        withDispatcher = case writeMode of
+          McpAllowWrites -> withWebhookWorker dbPool
+          McpReadOnly -> \run -> run noopWebhookDispatcher
+    withDispatcher $ \dispatcher -> Mcp.runMcpStdio writeMode dispatcher dbPool
 
 -- | @--integrity-check@: opens the configured database read-only
 -- (AUDIT-25 — never 'createPool': that would create an empty database

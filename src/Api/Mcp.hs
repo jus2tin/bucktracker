@@ -43,25 +43,27 @@ import Data.Text.Encoding (decodeUtf8)
 import Data.Time (Day, getZonedTime, localDay, toGregorian, zonedTimeToLocalTime)
 import System.IO (hFlush, isEOF, stdin, stdout)
 
-import Api.Error (domainErrorText, filterRangeErrorText)
+import Api.Error (domainErrorText, filterRangeErrorText, moveSourceErrorText)
 import Api.V1.Dto
   ( ReportsSummaryDto (..)
-  , TransactionsPageDto (..)
   , toCashFlowMonthDto
   , toCategorySpendingDto
   , toMonthlyBudgetDto
   , toNetWorthPointDto
   , toTransactionDto
+  , toTransactionsPageDto
   )
+import App.LedgerService (LedgerEnv (..), SpendingOutcome (..))
+import qualified App.LedgerService as LedgerService
 import Cli (McpWriteMode (..))
-import qualified Db.Assignment as Db
+import Control.Monad.Except (ExceptT, runExceptT)
 import qualified Db.Budget as Db
 import qualified Db.Forecast as Db
 import qualified Db.PayeeRule as Db
-import qualified Db.Transaction as Db
 import Db.Handle (DbPool, withDbConn)
 import Domain.Account (Account, isArchived, isOnBudget)
-import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), MoveSource (..), available, budgetFor, defaultCategoryRolloverPolicy, effectivePolicy)
+import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), MoveSource, available, budgetFor, parseMoveSourceOrId)
+import Domain.Error (DomainError)
 import Domain.Goal (goalUnderfunded)
 import Domain.Id (IdKey (idKeyInt64), fromListId, lookupId, mkPositiveId)
 import Domain.Import.Rules
@@ -71,7 +73,7 @@ import Domain.Import.Rules
   , payeeMatchModeFromText
   , payeeMatchModeToText
   )
-import Domain.Parse (parseIsoDashedDate, parseStrictInt64)
+import Domain.Parse (parseIsoDashedDate)
 import Domain.Projection
   ( ForecastAction (PlannedInflow)
   , ForecastCadence (ForecastMonthly)
@@ -81,21 +83,15 @@ import Domain.Projection
   , ProjectedMonth (..)
   , ProjectedWorld (..)
   , mkForecastEvent
-  , projectScenario
   )
 import Domain.Report (GroupSpending (..), OpeningBalancePolicy (IncludeOpeningBalances), buildCashFlowSeries, buildNetWorthSeries, buildSpendingBreakdown)
 import Domain.Transaction (TransactionLine (..))
 import Domain.Transaction.Filter
-  ( FilteredPage (..)
-  , StatusFilter (AnyStatus)
+  ( StatusFilter (AnyStatus)
   , TransactionFilter (..)
   , defaultTransactionFilter
-  , matchesFilter
   , normalizeQueryText
-  , paginateMatches
-  , resolveMonthScope
   , statusFilterFromText
-  , validateFilterRanges
   )
 import Domain.Types
   ( AccountId
@@ -118,6 +114,7 @@ import Domain.Types
   , zeroCents
   )
 import Domain.Validation (validatePayee)
+import Infra.Webhook (WebhookDispatcher)
 
 -- * Request parsing / response encoding
 
@@ -143,16 +140,16 @@ respondIf hasId payload = if hasId then Just payload else Nothing
 -- throws, every failure mode (malformed JSON, an unknown method, an
 -- unknown\/disallowed tool) is folded into an ordinary JSON-RPC error
 -- response instead.
-handleRpcLine :: McpWriteMode -> DbPool -> BS.ByteString -> IO (Maybe LBS.ByteString)
-handleRpcLine writeMode pool line
+handleRpcLine :: McpWriteMode -> WebhookDispatcher -> DbPool -> BS.ByteString -> IO (Maybe LBS.ByteString)
+handleRpcLine writeMode dispatcher pool line
   | BSC.all isSpace line = pure Nothing
   | otherwise = case Aeson.eitherDecodeStrict line of
       Left _ -> pure (Just (encodeError Aeson.Null (-32700) "Parse error"))
-      Right (Aeson.Object obj) -> dispatchRequest writeMode pool obj
+      Right (Aeson.Object obj) -> dispatchRequest writeMode McpEnv {pool, dispatcher} obj
       Right _ -> pure (Just (encodeError Aeson.Null (-32600) "Invalid Request"))
 
-dispatchRequest :: McpWriteMode -> DbPool -> Aeson.Object -> IO (Maybe LBS.ByteString)
-dispatchRequest writeMode pool obj = dispatchMethod writeMode pool hasId ridValue methodM paramsObj
+dispatchRequest :: McpWriteMode -> McpEnv -> Aeson.Object -> IO (Maybe LBS.ByteString)
+dispatchRequest writeMode env obj = dispatchMethod writeMode env hasId ridValue methodM paramsObj
   where
     hasId = KeyMap.member "id" obj
     ridValue = fromMaybe Aeson.Null (KeyMap.lookup "id" obj)
@@ -166,7 +163,7 @@ dispatchRequest writeMode pool obj = dispatchMethod writeMode pool hasId ridValu
 -- | The MCP lifecycle methods (module header §5), plus @tools\/list@\/
 -- @tools\/call@ — every other method name, and a request with no
 -- @"method"@ string at all, is @-32601@.
-dispatchMethod :: McpWriteMode -> DbPool -> Bool -> Value -> Maybe Text -> Aeson.Object -> IO (Maybe LBS.ByteString)
+dispatchMethod :: McpWriteMode -> McpEnv -> Bool -> Value -> Maybe Text -> Aeson.Object -> IO (Maybe LBS.ByteString)
 dispatchMethod _ _ hasId rid (Just "initialize") _ =
   pure (respondIf hasId (encodeResult rid initializeResult))
 dispatchMethod _ _ _ _ (Just "notifications/initialized") _ =
@@ -175,12 +172,12 @@ dispatchMethod _ _ hasId rid (Just "ping") _ =
   pure (respondIf hasId (encodeResult rid (object [])))
 dispatchMethod writeMode _ hasId rid (Just "tools/list") _ =
   pure (respondIf hasId (encodeResult rid (object ["tools" .= map toolSpecSummary (toolSpecsFor writeMode)])))
-dispatchMethod writeMode pool hasId rid (Just "tools/call") paramsObj = do
+dispatchMethod writeMode env hasId rid (Just "tools/call") paramsObj = do
   -- AUDIT-42: 'runMcpStdio' is one process-long loop, so an exception a
   -- tool didn't see coming (an 'SQLError', an 'IOException', ...) must
   -- fail this one request, never the whole session. The message stays
   -- generic: exception text can quote SQL and bind values.
-  attempted <- tryAny (dispatchToolCall writeMode pool paramsObj)
+  attempted <- tryAny (dispatchToolCall writeMode env paramsObj)
   let outcome = fromRight (Left (-32603, "Internal error")) attempted
   pure (respondIf hasId (either (uncurry (encodeError rid)) (encodeResult rid) outcome))
 dispatchMethod _ _ hasId rid _ _ =
@@ -198,12 +195,12 @@ initializeResult =
 -- simply absent (and therefore @-32602@, same as a genuinely unknown
 -- name) under 'McpReadOnly' — never a second, separate "write tool
 -- under read-only" error path to keep in sync with 'toolSpecsFor'.
-dispatchToolCall :: McpWriteMode -> DbPool -> Aeson.Object -> IO (Either (Int, Text) Value)
-dispatchToolCall writeMode pool paramsObj = case nameM of
+dispatchToolCall :: McpWriteMode -> McpEnv -> Aeson.Object -> IO (Either (Int, Text) Value)
+dispatchToolCall writeMode env paramsObj = case nameM of
   Nothing -> pure (Left (-32602, "Missing or invalid tool name."))
   Just name -> case find (\spec -> spec.toolName == name) (toolSpecsFor writeMode) of
     Nothing -> pure (Left (-32602, "Unknown tool: " <> name))
-    Just spec -> Right . toolOutcomeResult <$> spec.toolHandler argsObj pool
+    Just spec -> Right . toolOutcomeResult <$> spec.toolHandler argsObj env
   where
     nameM = argText "name" paramsObj
     argsObj = case KeyMap.lookup "arguments" paramsObj of
@@ -230,11 +227,18 @@ jsonText = decodeUtf8 . LBS.toStrict . Aeson.encode
 -- 'dispatchMethod' handle).
 data ToolOutcome = ToolOk Value | ToolDomainError Text
 
+-- | What a tool call runs against. A connection is checked out per call,
+-- never held while the session waits for its next request.
+data McpEnv = McpEnv
+  { pool       :: DbPool
+  , dispatcher :: WebhookDispatcher
+  }
+
 data ToolSpec = ToolSpec
   { toolName :: Text
   , toolDescription :: Text
   , toolInputSchema :: Value
-  , toolHandler :: Aeson.Object -> DbPool -> IO ToolOutcome
+  , toolHandler :: Aeson.Object -> McpEnv -> IO ToolOutcome
   }
 
 toolSpecSummary :: ToolSpec -> Value
@@ -320,7 +324,7 @@ writeToolSpecs =
       ( requiredObjectSchema
           ["month", "from", "toCategoryId", "amountCents"]
           [ "month" .= stringSchema "YYYY-MM."
-          , "from" .= stringSchema "\"rta\" or a positive category id to move out of."
+          , "from" .= stringSchema "Where the money comes from: \"rta\" (Ready to Assign) or \"category:<id>\". A bare category id is accepted too."
           , "toCategoryId" .= intSchema "The overspent category to cover."
           , "amountCents" .= intSchema "A positive amount to move."
           ]
@@ -377,10 +381,10 @@ resolveMonthArg args = case argText "month" args >>= parseYearMonth of
 -- @\/api\/v1\/budget\/:month@ already serve), plus every category whose
 -- 'available' balance is negative (overspent) and every goal-carrying
 -- category 'goalUnderfunded' by more than zero.
-toolGetBudgetSnapshot :: Aeson.Object -> DbPool -> IO ToolOutcome
-toolGetBudgetSnapshot args pool = do
+toolGetBudgetSnapshot :: Aeson.Object -> McpEnv -> IO ToolOutcome
+toolGetBudgetSnapshot args env = do
   ym <- resolveMonthArg args
-  snap <- withDbConn pool (`Db.loadBudgetPageSnapshot` ym)
+  snap <- withDbConn env.pool (`Db.loadBudgetPageSnapshot` ym)
   let history = snap.history
       catIndex = fromListId [(c.id, c) | c <- history.categories]
       mb = budgetFor ym history.budgets
@@ -401,12 +405,10 @@ toolGetBudgetSnapshot args pool = do
         ]
   pure (ToolOk (object ["budget" .= dto, "overspentCategories" .= overspent, "underfundedGoals" .= underfunded]))
 
--- | Reuses 'Domain.Transaction.Filter' and 'toTransactionDto' — the
--- exact same filter\/paginate pipeline @\/api\/v1\/transactions@ already
--- runs (see "Api.V1".@listTransactionsHandler@), including its
--- month-scope rule ('resolveMonthScope') and range check (AUDIT-42).
-toolQueryTransactions :: Aeson.Object -> DbPool -> IO ToolOutcome
-toolQueryTransactions args pool = do
+-- | The same 'LedgerService.queryRegister' @\/api\/v1\/transactions@
+-- runs, including its month-scope rule and range check (AUDIT-42).
+toolQueryTransactions :: Aeson.Object -> McpEnv -> IO ToolOutcome
+toolQueryTransactions args env = do
   ym <- resolveMonthArg args
   let unscoped =
         (defaultTransactionFilter ym)
@@ -418,33 +420,19 @@ toolQueryTransactions args pool = do
           , maxCents = cents <$> argInt64 "maxCents" args
           , page = fromMaybe 1 (argInt "page" args)
           }
-  case validateFilterRanges unscoped {monthScope = resolveMonthScope (argText "month" args) ym unscoped} of
-    Left err -> pure (ToolDomainError (filterRangeErrorText err))
-    Right flt -> do
-      txs <- withDbConn pool Db.listAllTransactions
-      let paged = paginateMatches flt.page flt.pageSize (filter (matchesFilter flt) txs)
-      pure
-        ( ToolOk
-            ( toJSON
-                TransactionsPageDto
-                  { items = map toTransactionDto paged.items
-                  , totalMatches = fromIntegral paged.totalMatches
-                  , page = fromIntegral paged.currentPage
-                  , totalPages = fromIntegral paged.totalPages
-                  }
-            )
-        )
+  result <- withDbConn env.pool (\conn -> LedgerService.queryRegister conn (argText "month" args) ym unscoped)
+  pure (either (ToolDomainError . filterRangeErrorText) (ToolOk . toJSON . toTransactionsPageDto) result)
 
 -- | Reuses 'Db.Budget.loadReportsSnapshot' and every
 -- 'Domain.Report' builder @\/api\/v1\/reports\/summary@ already calls,
 -- over the caller's own @monthsBack@ window instead of a fixed 12.
-toolGetSpendingTrends :: Aeson.Object -> DbPool -> IO ToolOutcome
-toolGetSpendingTrends args pool = do
+toolGetSpendingTrends :: Aeson.Object -> McpEnv -> IO ToolOutcome
+toolGetSpendingTrends args env = do
   today <- localToday
   let monthsBack = clampInt 1 60 (fromMaybe 6 (argInt "monthsBack" args))
       ym = dayToYearMonth today
       months = reverse (take monthsBack (iterate prevYearMonth ym))
-  (accounts, groups, categories, txs) <- withDbConn pool Db.loadReportsSnapshot
+  (accounts, groups, categories, txs) <- withDbConn env.pool Db.loadReportsSnapshot
   let netWorth = buildNetWorthSeries accounts months txs
       spendingGroups = buildSpendingBreakdown accounts categories groups ym txs
       cashFlow = buildCashFlowSeries IncludeOpeningBalances accounts months txs
@@ -462,22 +450,19 @@ toolGetSpendingTrends args pool = do
 -- | Reads 'Db.Forecast.loadForecastSnapshot' (a plain read, never
 -- 'Db.Forecast.ensureBaselineScenario' -- this never writes a Baseline
 -- scenario into SQLite just to answer a what-if) and runs
--- 'Domain.Projection.projectScenario' over an ad-hoc, never-persisted
+-- 'LedgerService.simulateForecastWithSettings' over an ad-hoc, never-persisted
 -- 'ForecastScenario' built fresh for this one call by
 -- 'buildAdHocScenario' -- entirely in memory, zero mutation either way.
-toolSimulateForecast :: Aeson.Object -> DbPool -> IO ToolOutcome
-toolSimulateForecast args pool = do
+toolSimulateForecast :: Aeson.Object -> McpEnv -> IO ToolOutcome
+toolSimulateForecast args env = do
   today <- localToday
   let horizon = MonthlyRunway (clampInt 1 240 (fromMaybe 12 (argInt "horizonMonths" args)))
       extraCents = fromMaybe 0 (argInt64 "extraMonthlySavingsCents" args)
-  snap <- withDbConn pool (`Db.loadForecastSnapshot` dayToYearMonth today)
+  snap <- withDbConn env.pool (`Db.loadForecastSnapshot` dayToYearMonth today)
   case buildAdHocScenario today extraCents snap.accounts of
     Left msg -> pure (ToolDomainError msg)
-    Right scenario -> do
-      let categoriesById = Map.fromList [(c.id, c) | c <- snap.categories]
-          policyFor cid = maybe defaultCategoryRolloverPolicy (effectivePolicy snap.settings) (Map.lookup cid categoriesById)
-          world = projectScenario policyFor today horizon snap.accounts snap.categories snap.assignments snap.transactions snap.rules scenario
-      pure (ToolOk (projectedWorldJson world))
+    Right scenario ->
+      pure (ToolOk (projectedWorldJson (LedgerService.simulateForecastWithSettings today horizon snap scenario)))
 
 -- | A scenario that exists only for this one call -- 'ScenarioId' @0@
 -- and 'ForecastEventId' @0@ are synthetic, never written or looked up
@@ -556,19 +541,24 @@ projectedMonthJson m =
 
 -- * Write tools
 
--- | Reuses 'Db.Transaction.insertSpending' (the same write
--- @POST \/api\/v1\/transactions@ already calls for @kind: "spending"@) —
--- always 'Uncleared', per the module header\/ticket (never silently
+-- | Runs one "App.LedgerService" command on its own connection, so a
+-- write from an MCP client raises the same webhooks as any other.
+runCommand :: McpEnv -> YearMonth -> (LedgerEnv -> ExceptT DomainError IO a) -> IO (Either DomainError a)
+runCommand env viewedMonth command =
+  withDbConn env.pool $ \conn -> runExceptT (command LedgerEnv {conn, dispatcher = env.dispatcher, viewedMonth})
+
+-- | 'LedgerService.recordSpending', exactly as @POST
+-- \/api\/v1\/transactions@ runs it for @kind: "spending"@ — always 'Uncleared', per the module header\/ticket (never silently
 -- 'Domain.Types.Cleared', so a quick-logged expense still shows up for
 -- human review).
-toolRecordQuickExpense :: Aeson.Object -> DbPool -> IO ToolOutcome
-toolRecordQuickExpense args pool = case parseRecordQuickExpenseArgs args of
+toolRecordQuickExpense :: Aeson.Object -> McpEnv -> IO ToolOutcome
+toolRecordQuickExpense args env = case parseRecordQuickExpenseArgs args of
   Left msg -> pure (ToolDomainError msg)
   Right (accId, day, payee, cid, posAmt) -> do
-    result <-
-      withDbConn pool $ \conn ->
-        Db.insertSpending conn accId day payee Uncleared (TransactionLine cid (negateCents (positiveCentsToCents posAmt)) :| []) Nothing
-    pure (either (ToolDomainError . domainErrorText) (ToolOk . toJSON . toTransactionDto) result)
+    let line = TransactionLine cid (negateCents (positiveCentsToCents posAmt))
+    result <- runCommand env (dayToYearMonth day) $ \ledgerEnv ->
+      LedgerService.recordSpending ledgerEnv accId day payee Uncleared (line :| []) Nothing
+    pure (either (ToolDomainError . domainErrorText) (ToolOk . toJSON . toTransactionDto . (.transaction)) result)
 
 -- | @date@ needs no separate 'Domain.Validation.validateDayBounds':
 -- 'parseIsoDashedDate' itself only ever accepts years @[1900, 2200]@.
@@ -592,11 +582,11 @@ nonBlank t = if Text.null (Text.strip t) then Nothing else Just t
 -- @priority@ is fixed at @100@, 'Db.PayeeRule''s own documented default
 -- for a freshly created rule (matches a plain @\/import@ save, which
 -- never exposes a priority field of its own either).
-toolProposePayeeRule :: Aeson.Object -> DbPool -> IO ToolOutcome
-toolProposePayeeRule args pool = case parseProposeRuleArgs args of
+toolProposePayeeRule :: Aeson.Object -> McpEnv -> IO ToolOutcome
+toolProposePayeeRule args env = case parseProposeRuleArgs args of
   Left msg -> pure (ToolDomainError msg)
   Right draft -> do
-    result <- withDbConn pool (`Db.insertPayeeRule` draft)
+    result <- withDbConn env.pool (`Db.insertPayeeRule` draft)
     pure (either (ToolDomainError . domainErrorText) (ToolOk . payeeRuleJson) result)
 
 parseProposeRuleArgs :: Aeson.Object -> Either Text PayeeRuleDraft
@@ -623,30 +613,24 @@ payeeRuleJson rule =
     actionCategoryId (ActionCategory cid) = idKeyInt64 cid
     actionCategoryId _ = 0 :: Int64
 
--- | Reuses 'Db.Assignment.moveAssignment' (the same write
+-- | Reuses 'LedgerService.moveBudgetMoney' (the same command
 -- @POST \/api\/v1\/budget\/:month\/move@ already calls), which itself
 -- runs 'Domain.Budget.planMoveMoney' and writes its plan inside one
 -- atomic transaction (see 'Db.Assignment.moveAssignment''s own
 -- Haddock) -- preserving Invariant 1 the same way every other caller
 -- of that function already does.
-toolCoverOverspent :: Aeson.Object -> DbPool -> IO ToolOutcome
-toolCoverOverspent args pool = case parseCoverOverspentArgs args of
+toolCoverOverspent :: Aeson.Object -> McpEnv -> IO ToolOutcome
+toolCoverOverspent args env = case parseCoverOverspentArgs args of
   Left msg -> pure (ToolDomainError msg)
   Right (ym, source, toCid, posAmt) -> do
-    result <- withDbConn pool (\conn -> Db.moveAssignment conn ym source toCid posAmt)
+    result <- runCommand env ym (\ledgerEnv -> LedgerService.moveBudgetMoney ledgerEnv ym source toCid posAmt)
     pure (either (ToolDomainError . domainErrorText) (const (ToolOk (object ["ok" .= True]))) result)
 
 parseCoverOverspentArgs :: Aeson.Object -> Either Text (YearMonth, MoveSource, CategoryId, PositiveCents)
 parseCoverOverspentArgs args = do
   ym <- maybe (Left "Invalid month (expected YYYY-MM).") Right (argText "month" args >>= parseYearMonth)
   fromRaw <- maybe (Left "from is required.") Right (argText "from" args)
-  source <- case fromRaw of
-    "rta" -> Right MoveFromReadyToAssign
-    other ->
-      maybe
-        (Left "Invalid \"from\": expected \"rta\" or a positive category id.")
-        (Right . MoveFromCategory)
-        (parseStrictInt64 1 maxBound other >>= mkPositiveId)
+  source <- maybe (Left moveSourceErrorText) Right (parseMoveSourceOrId fromRaw)
   toCid <- maybe (Left "Unknown toCategoryId.") Right (argInt64 "toCategoryId" args >>= mkPositiveId)
   amt <- maybe (Left "amountCents must be a positive integer.") Right (argInt64 "amountCents" args)
   posAmt <- first (const "amountCents must be positive.") (mkPositiveCents (cents amt))
@@ -659,14 +643,14 @@ parseCoverOverspentArgs args = do
 -- 'Nothing' and is silently skipped, never a blank line on @stdout@.
 -- Never throws on a single bad line (every failure mode 'handleRpcLine'
 -- itself already turns into a JSON-RPC error response).
-runMcpStdio :: McpWriteMode -> DbPool -> IO ()
-runMcpStdio writeMode pool = loop
+runMcpStdio :: McpWriteMode -> WebhookDispatcher -> DbPool -> IO ()
+runMcpStdio writeMode dispatcher pool = loop
   where
     loop = do
       eof <- isEOF
       unless eof $ do
         line <- BSC.hGetLine stdin
-        mResponse <- handleRpcLine writeMode pool line
+        mResponse <- handleRpcLine writeMode dispatcher pool line
         case mResponse of
           Nothing -> pure ()
           Just resp -> LBS.hPut stdout (resp <> "\n") >> hFlush stdout

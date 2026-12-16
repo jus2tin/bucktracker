@@ -66,10 +66,9 @@ newtype WebhookDispatcher = WebhookDispatcher
   { dispatchWebhookEvent :: WebhookEvent -> IO ()
   }
 
--- | Used wherever no webhook delivery should ever happen at all — test
--- fixtures ("Api.Setup") and @--mcp@ (whose tools write through
--- "Db.*" directly, bypassing "Api.Monad" and its 'WebhookDispatcher'
--- entirely).
+-- | Used wherever no webhook delivery should ever happen at all: test
+-- fixtures ("Api.Setup"), benchmarks, and a read-only @--mcp@ session,
+-- which has no tool that could raise an event.
 noopWebhookDispatcher :: WebhookDispatcher
 noopWebhookDispatcher = WebhookDispatcher (\_ -> pure ())
 

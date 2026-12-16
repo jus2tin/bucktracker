@@ -57,7 +57,8 @@ import Api.Multipart (MultipartCaps (..), ParsedMultipart, lookupMultipart)
 import Api.Nudge (overspendingBannerFor)
 import Api.View.Nudge (paydayCtaIfPositive)
 import Api.View.Import (payeeRulesSection, previewTable, uploadForm, wrapPage)
-import qualified Db.Budget as Db
+import App.LedgerService (ImportCounts (..), ImportOutcome (..), LedgerEnv (..), commitImportBatchWithWebhooks)
+import Db.Budget (BudgetHistorySnapshot (..))
 import qualified Db.Category as Db
 import Db.Handle (DbConn)
 import qualified Db.PayeeRule as PayeeRule
@@ -66,7 +67,6 @@ import qualified Db.Transaction as Db
 import Db.Import
   ( CommitAction (..)
   , CommitRowInput (..)
-  , commitImportBatch
   , loadImportContext
   , loadImportPageSnapshot
   , preparePreview
@@ -88,8 +88,7 @@ import Domain.Import.Camt053 (parseCamt053)
 import qualified Domain.Import.Csv as Csv
 import Domain.Import.Rules (findMatchingRule)
 import Domain.Types (CategoryId, PayeeRuleId, YearMonth, dayToYearMonth, ibanToText, mkIban, zeroCents)
-import Domain.Webhook (WebhookEvent (ImportSyncCompletedEvent))
-import Infra.Webhook (WebhookDispatcher (dispatchWebhookEvent))
+import Infra.Webhook (WebhookDispatcher)
 
 type ImportApi =
   "import" :> Get '[HTML] (Html ())
@@ -319,7 +318,7 @@ importCommitHandler hx requestVault = do
 -- yet) — the one success branch re-fetches a fresh one (folded into
 -- the same 'Db.Budget.loadBudgetHistory' read the CTA\/nudge banners
 -- already need, MOD-3b — matching 'Api.Transactions') after
--- 'commitImportBatch' actually runs, since that's the one path here
+-- the commit actually runs, since that's the one path here
 -- that changes account balances.
 commitSteps :: AssetManifest -> CsrfToken -> WebhookDispatcher -> Maybe Text -> ParsedMultipart -> ExceptT (Int, Html ()) AppM (Html ())
 commitSteps manifest csrf dispatcher hx (params, _files) = do
@@ -357,18 +356,17 @@ runCommitSteps manifest csrf dispatcher hx params conn = runExceptT $ do
   inputs <- case resolveCommitBatch targetAccount accountsById categoriesById params rowCount of
     Left invalidRows -> throwError (400, errorForm (Just (invalidRowsMessage invalidRows)))
     Right inputs -> pure inputs
-  result <- liftIO (commitImportBatch conn targetAccount.id inputs)
+  today <- localToday
+  -- The furthest month anything below looks at, so that the one snapshot
+  -- the commit hands back covers the CTA, every nudge and the strip.
+  let viewedMonth = foldl' max (dayToYearMonth today) [dayToYearMonth row.criDay | row <- inputs]
+  result <- liftIO (runExceptT (commitImportBatchWithWebhooks LedgerEnv {conn, dispatcher, viewedMonth} targetAccount.id inputs))
   case result of
-    -- AUDIT-23: commitImportBatch itself rolls back the *entire* batch
+    -- AUDIT-23: the commit itself rolls back the *entire* batch
     -- on any DomainError (e.g. a concurrent archive mid-batch) instead
     -- of silently discarding just that one row's write.
     Left domainErr -> throwError (400, errorForm (Just ("Could not import: " <> domainErrorText domainErr <> " Nothing was imported.")))
-    Right (imported, skipped) -> liftIO $ do
-      -- Track 9 Step API-3 (§4): strictly after 'commitImportBatch''s
-      -- own transaction has already committed above — never allowed to
-      -- fail or roll back this response (see 'Infra.Webhook''s module
-      -- header).
-      dispatcher.dispatchWebhookEvent (ImportSyncCompletedEvent targetAccount.id imported skipped)
+    Right ImportOutcome {counts = ImportCounts {imported, skipped}, snapshot = freshHistory} -> do
       -- Track UX Step UX-3's Payday Allocation CTA: only worth checking
       -- at all when at least one committed row actually had inflow
       -- impact (an Inflow, or a positive categorized line) — the CTA
@@ -381,20 +379,11 @@ runCommitSteps manifest csrf dispatcher hx params conn = runExceptT $ do
       -- duplicate, already imported) — nothing actually changed this
       -- batch, so nudging about an overspend that predates it would be
       -- stale noise on a re-upload.
-      today <- localToday
       let qualifyingDays = [row.criDay | row <- inputs, hasInflowImpact row]
           touchedByMonth = if imported == 0 then [] else touchedCategoriesByMonth inputs
-          candidateYms = map dayToYearMonth qualifyingDays ++ map fst touchedByMonth
-          targetYm = foldl' max (dayToYearMonth today) candidateYms
-      -- MOD-3b: one 'Db.Budget.loadBudgetHistorySnapshot' read instead
-      -- of this success path's old separate 'Db.loadAccountsStripSnapshot'
-      -- plus a conditional second read, both now against the same
-      -- already-held connection (AUDIT-39) rather than a fresh
-      -- 'withConn' checkout — the fresh strip is derived purely via
-      -- 'Domain.Account.buildAccountsStrip' from that same snapshot's
-      -- accounts\/transactions, matching 'Api.Transactions.renderFragmentWithCta'.
-      freshHistory <- Db.loadBudgetHistorySnapshot conn targetYm
-      let freshAccounts = freshHistory.accounts
+          -- Everything below comes out of the commit's own snapshot
+          -- (MOD-3b, AUDIT-44), the fresh strip included.
+          freshAccounts = freshHistory.accounts
           budgetCategories = freshHistory.categories
           budgets = freshHistory.budgets
           freshTxs = freshHistory.transactions
@@ -445,7 +434,7 @@ touchedCategoriesByMonth inputs =
 -- 'Api.Nudge.overspendingBannerFor') for an import commit: one banner
 -- per still-active, now-overspent touched category in that month,
 -- worst shortfall first, exactly like the register's own version —
--- just driven by 'commitImportBatch''s own just-written rows instead
+-- just driven by the commit's own just-written rows instead
 -- of one freshly-submitted split, and purely from the one
 -- @[MonthlyBudget]@ 'commitSteps' already loaded (UX4-03) rather than
 -- its own separate 'Db.loadBudgetHistory' read per touched month.
