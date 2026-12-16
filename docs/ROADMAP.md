@@ -109,3 +109,13 @@ flowchart TD
 - ~~**Rent-Tested `TypeFamilies` Design Pass:**~~ ✅ *(Resolved 2026-12-15, `DECISIONS.md` §17.6):*
   1. **HKD (`type family Field phase a`):** Skipped — `*Form` / `*Draft` / `*Fields` / `Api.V1.Dto` shapes diverge across layers; failed the Rent Test.
   2. **`AccountKind` Invariant (`0d1d72a`, `1,535` tests):** Solved with a plain ADT (`AccountKind = CheckingAccount | SavingsAccount | CashAccount | TrackingAccount | CreditCardAccount CategoryId`) + `mkAccountKind` instead of `TypeFamilies` / `SomeAccount` existentials — making `CreditCard` ↔ `paymentCategoryId` coupling unrepresentable at compile time with zero existential wrapping tax.
+
+---
+
+## Post-Wave-5 Desktop UX & Toolbar Polish Backlog (Logged 2026-12-16)
+
+Keep the calm, minimal, fast semantic-HTML Pico aesthetic while eliminating full-width mobile-style vertical stacking on desktop screens (zero new JS, zero SaaS clutter):
+
+- **Compact 1-row `/transactions` filter toolbar:** Arrange `[ Search payee ] [ All accounts ▾ ] [ All categories ▾ ] [ Any status ▾ ] [ Search ]` on one horizontal flex/grid row, tuck `From / To / Min € / Max €` into a compact secondary row or `<details>` *"More filters"* toggle, and add vertical spacing between the filter bar and `+ New Expense / Inflow / Transfer`.
+- **Desktop form ergonomics across pages (`/settings`, `/accounts`, `/categories`, `/recurring`, `/forecast`, `/import`):** Replace 2–5 option full-width `<select>`s on `/settings` with compact segmented `<input type="radio">` pills (with CSS color-swatch dots for accent palettes and format previews for locales), cap form/input widths in clean card sections / `.grid` rows on desktop, and keep submit buttons `width: auto`.
+- **`/reports` opening-balance toggle:** Style `Cash flow: opening-balance inflows included (exclude them)` as a matching outline toggle button (`role="button" class="outline btn-sm"`) consistent with the `[ <- Prev ]` / `[ 6 mo | 12 mo | 24 mo ]` toolbar above it.
