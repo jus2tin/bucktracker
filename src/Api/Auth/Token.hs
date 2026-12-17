@@ -51,12 +51,20 @@ generateRawToken = do
 -- | Generates a fresh raw secret, hashes it, and persists only the
 -- hash (§3.1's "never stores plaintext" guarantee) — returns the raw
 -- secret alongside the sealed 'ApiToken' so @\/settings\/tokens@'s own
--- creation response can display the former exactly once.
-createApiToken :: DbConn -> Text -> Set TokenScope -> IO (Text, ApiToken)
+-- creation response can display the former exactly once. AUDIT-47:
+-- 'Db.insertApiToken' now validates @name@\/@scopes@\/the hash itself
+-- (defense in depth — every production caller already pre-validates
+-- @name@\/@scopes@ at the 'Api.Settings' edge, and this module's own
+-- 'generateRawToken' always hashes to a well-formed 64-hex secret), so
+-- this threads its 'Left' back out instead of letting it stay an
+-- always-succeeding 'IO'.
+createApiToken :: DbConn -> Text -> Set TokenScope -> IO (Either DomainError (Text, ApiToken))
 createApiToken dbConn name scopes = do
   raw <- generateRawToken
-  tok <- Db.insertApiToken dbConn name scopes (hashToken raw)
-  pure (raw, tok)
+  result <- Db.insertApiToken dbConn name scopes (hashToken raw)
+  pure $ case result of
+    Left err -> Left err
+    Right tok -> Right (raw, tok)
 
 -- | @Just rawToken@ for a well-formed @Authorization: Bearer <token>@
 -- header (the scheme name matched case-insensitively, RFC 7235 §2.1),

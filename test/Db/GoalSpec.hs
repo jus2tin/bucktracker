@@ -4,7 +4,8 @@ import Control.Exception (SomeException, try)
 import Data.Maybe (fromMaybe)
 import qualified Data.Map.Strict as Map
 import Database.SQLite.Simple (Only (Only), execute, execute_, open)
-import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
+import Db.Category (insertCategory, insertCategoryGroup)
+import Db.Category.Internal (archiveCategory)
 import Db.Error (CorruptDatabaseRow (..))
 import Db.Goal
 import Db.Handle (DbConn, wrapDbConn)

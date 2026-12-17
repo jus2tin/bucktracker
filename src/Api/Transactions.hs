@@ -70,11 +70,9 @@ import Api.V1.Dto (toTransactionsPageDto)
 import App.LedgerService (InflowOutcome (..), SpendingOutcome (..))
 import qualified App.LedgerService as LedgerService
 import Domain.Money (parseNonZeroSignedEuros, parsePositiveEuros, parseSignedEuros)
-import qualified Db.Account as Db
 import Db.Budget (BudgetHistorySnapshot (..))
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
-import qualified Db.Settings as Db
 import qualified Db.Transaction as Db
 import Api.Transactions.Form (NewInflowForm (..), NewSpendingForm (..), NewTransferForm (..))
 import Api.View.Nudge (PostWriteNudge (NoNudge), overspentNudgeFrom, paydayNudgeIfPositive)
@@ -821,9 +819,11 @@ quickAddHandler :: AppM (Html ())
 quickAddHandler = withConnEnv $ do
   csrf <- askCsrfToken
   today <- localToday
-  accounts <- db Db.listAccounts
-  categories <- db Db.listCategories
-  settings <- db Db.getUserSettings
+  -- AUDIT-47: all three reads now share one 'Db.Tx.ReadTx', via
+  -- 'Db.Budget.loadQuickAddSnapshot' (previously three separate,
+  -- unsynchronized snapshots — a concurrent write could land between
+  -- any two of them).
+  (accounts, categories, settings) <- db Db.loadQuickAddSnapshot
   pure (quickAddPanel settings.numberLocale csrf Nothing Nothing NoNudge today accounts categories [])
 
 -- | Parses every (category, amount) pair the split editor submitted;

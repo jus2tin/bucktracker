@@ -7,9 +7,7 @@ import Database.SQLite.Simple (Only (Only), execute, execute_)
 import Db.Assignment (setAssignment)
 import Db.Budget (archiveCategoryIfClean)
 import Db.Category
-  ( archiveCategory
-  , archiveCategoryGroup
-  , archiveCategoryGroupIfEmpty
+  ( archiveCategoryGroupIfEmpty
   , insertCategory
   , insertCategoryGroup
   , listCategories
@@ -23,6 +21,7 @@ import Db.Category
   , unarchiveCategory
   , unarchiveCategoryGroup
   )
+import Db.Category.Internal (archiveCategory, archiveCategoryGroup)
 import Db.Error (CorruptDatabaseRow (..))
 import Db.Handle (DbConn, wrapDbConn)
 import Db.Recurring (archiveRecurringRule, insertRecurringRule)

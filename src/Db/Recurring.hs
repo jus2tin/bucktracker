@@ -20,13 +20,14 @@ import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import Data.Time (UTCTime)
 import Database.SQLite.Simple (FromRow (..), Only (Only), field, (:.) (..))
-import Db.Assignment (listAssignmentsForMonth)
-import Db.Category (listCategories)
+import Db.Assignment (listAssignmentsForMonthTx)
+import Db.Category (listCategoriesTx)
 import qualified Db.Error as DbErr
 import Db.Field ()
 import Db.Handle (DbConn)
-import Db.Sql (archiveById, isActiveCategory, sqlChanges, sqlExecute, sqlExecuteMany, sqlLastInsertRowId, sqlQuery, sqlQuery_)
-import Db.Tx (ReadTx, WriteTx, readTxConn, withImmediateTransaction, withImmediateTransactionE, writeTxConn)
+import qualified Db.Sql as Sql
+import Db.Sql (archiveById, isActiveCategoryTx, queryRead, queryRead_, sqlQuery, sqlQuery_)
+import Db.Tx (ReadTx, WriteTx, withWriteTx, withWriteTxE, writeAsRead)
 import Domain.Error (DomainError (ArchivedTargetCategory))
 import Domain.Id (idKeyInt64)
 import Domain.Recurring
@@ -134,13 +135,32 @@ listRecurringRules conn = do
 -- unsnapshotted one (MOD-2, the fix for the race this module's own
 -- 'loadRecurringSnapshot' used to have).
 listRecurringRulesTx :: ReadTx -> IO [RecurringRule]
-listRecurringRulesTx tx = listRecurringRules (readTxConn tx)
+listRecurringRulesTx tx = do
+  rows <-
+    queryRead_
+      tx
+      "SELECT id, name, payee_match, target_category_id, amount, cadence, expected_day, anchor_month, is_fixed_obligation, archived_at \
+      \FROM recurring_rules ORDER BY id"
+  traverse assembleRecurringRule rows
 
 getRecurringRule :: DbConn -> RecurringRuleId -> IO (Maybe RecurringRule)
 getRecurringRule dbConn rid = do
   rows <-
     sqlQuery
       dbConn
+      "SELECT id, name, payee_match, target_category_id, amount, cadence, expected_day, anchor_month, is_fixed_obligation, archived_at \
+      \FROM recurring_rules WHERE id = ?"
+      (Only rid)
+  traverse assembleRecurringRule (listToMaybe rows)
+
+-- | Like 'getRecurringRule', scoped to an open 'Db.Tx.ReadTx'
+-- (AUDIT-47-F1) — for 'updateRecurringRule'\/'unarchiveRecurringRule',
+-- which already hold one (via 'Db.Tx.writeAsRead').
+getRecurringRuleTx :: ReadTx -> RecurringRuleId -> IO (Maybe RecurringRule)
+getRecurringRuleTx tx rid = do
+  rows <-
+    queryRead
+      tx
       "SELECT id, name, payee_match, target_category_id, amount, cadence, expected_day, anchor_month, is_fixed_obligation, archived_at \
       \FROM recurring_rules WHERE id = ?"
       (Only rid)
@@ -156,20 +176,20 @@ insertRecurringRule :: DbConn -> RecurringRuleDraft -> IO (Either DomainError Re
 insertRecurringRule conn draft =
   case validateRecurringInputs draft.name draft.payeeMatch of
     Left err -> pure (Left err)
-    Right (validName, validPayee) -> withImmediateTransactionE conn $ do
-      requireActiveTargetCategory conn draft.categoryId
+    Right (validName, validPayee) -> withWriteTxE conn $ \tx -> do
+      requireActiveTargetCategoryTx tx draft.categoryId
       liftIO $ do
         let amt = positiveCentsToCents draft.amount
             day = dayOfMonthToInt draft.expectedDay
             cadence = scheduleCadence draft.schedule
             mAnchor = monthOfYearToInt <$> scheduleAnchorMonth draft.schedule
-        sqlExecute
-          conn
+        Sql.executeWrite
+          tx
           "INSERT INTO recurring_rules \
             \(name, payee_match, target_category_id, amount, cadence, expected_day, anchor_month, is_fixed_obligation, archived_at) \
             \VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)"
           (validName, validPayee, draft.categoryId, amt, cadence, day, mAnchor, draft.isFixedObligation)
-        rowId <- sqlLastInsertRowId conn
+        rowId <- Sql.lastInsertRowIdWrite tx
         pure $ unsafeReconstructRecurringRule RecurringRuleFields
           { id = RecurringRuleId rowId
           , name = validName
@@ -186,12 +206,13 @@ insertRecurringRule conn draft =
 -- 'ArchivedTargetCategory' instead of the generic 'ArchivedCategory'
 -- — this module's own, more specific error for "the category a
 -- recurring rule points at" (distinct from a transaction line's
--- category), shared now by 'insertRecurringRule', 'updateRecurringRule'
+-- category), shared by 'insertRecurringRule', 'updateRecurringRule'
 -- and 'unarchiveRecurringRule' (previously each ran its own copy of
--- the same @isActiveCategory@-then-branch).
-requireActiveTargetCategory :: DbConn -> CategoryId -> ExceptT DomainError IO ()
-requireActiveTargetCategory conn cid = do
-  ok <- liftIO (isActiveCategory conn cid)
+-- the same @isActiveCategory@-then-branch). Scoped to an open
+-- 'Db.Tx.WriteTx' (AUDIT-47-F1).
+requireActiveTargetCategoryTx :: WriteTx -> CategoryId -> ExceptT DomainError IO ()
+requireActiveTargetCategoryTx tx cid = do
+  ok <- liftIO (isActiveCategoryTx (writeAsRead tx) cid)
   if ok then pure () else throwError ArchivedTargetCategory
 
 -- | Same validation and archived-category guard as 'insertRecurringRule',
@@ -202,24 +223,24 @@ updateRecurringRule :: DbConn -> RecurringRuleId -> RecurringRuleDraft -> IO (Ei
 updateRecurringRule conn rid draft =
   case validateRecurringInputs draft.name draft.payeeMatch of
     Left err -> pure (Left err)
-    Right (validName, validPayee) -> withImmediateTransactionE conn $ do
-      requireActiveTargetCategory conn draft.categoryId
+    Right (validName, validPayee) -> withWriteTxE conn $ \tx -> do
+      requireActiveTargetCategoryTx tx draft.categoryId
       liftIO $ do
         let amt = positiveCentsToCents draft.amount
             day = dayOfMonthToInt draft.expectedDay
             cadence = scheduleCadence draft.schedule
             mAnchor = monthOfYearToInt <$> scheduleAnchorMonth draft.schedule
-        sqlExecute
-          conn
+        Sql.executeWrite
+          tx
           "UPDATE recurring_rules SET \
             \name = ?, payee_match = ?, target_category_id = ?, amount = ?, \
             \cadence = ?, expected_day = ?, anchor_month = ?, is_fixed_obligation = ? \
             \WHERE id = ?"
           (validName, validPayee, draft.categoryId, amt, cadence, day, mAnchor, draft.isFixedObligation, rid)
-        n <- sqlChanges conn
+        n <- Sql.changesWrite tx
         if n == 0
           then pure Nothing
-          else getRecurringRule conn rid
+          else getRecurringRuleTx (writeAsRead tx) rid
 
 -- | Inserts @r@ with its own already-known id, instead of letting
 -- SQLite allocate a fresh one (AUDIT-40) — the one insert site
@@ -227,8 +248,8 @@ updateRecurringRule conn rid draft =
 -- restoring a portable archive (Track 8 @schema-squash-v1@).
 insertRecurringRuleWithId :: WriteTx -> RecurringRule -> IO ()
 insertRecurringRuleWithId tx r =
-  sqlExecute
-    (writeTxConn tx)
+  Sql.executeWrite
+    tx
     "INSERT INTO recurring_rules \
       \(id, name, payee_match, target_category_id, amount, cadence, expected_day, anchor_month, is_fixed_obligation, archived_at) \
       \VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -252,13 +273,13 @@ archiveRecurringRule dbConn =
 -- the other direction. A no-op ('Right ()') on an
 -- unknown rule id, consistent with 'archiveRecurringRule'.
 unarchiveRecurringRule :: DbConn -> RecurringRuleId -> IO (Either DomainError ())
-unarchiveRecurringRule dbConn rid = withImmediateTransactionE dbConn $ do
-  maybeRule <- liftIO (getRecurringRule dbConn rid)
+unarchiveRecurringRule dbConn rid = withWriteTxE dbConn $ \tx -> do
+  maybeRule <- liftIO (getRecurringRuleTx (writeAsRead tx) rid)
   case maybeRule of
     Nothing -> pure ()
     Just rule -> do
-      requireActiveTargetCategory dbConn rule.categoryId
-      liftIO (sqlExecute dbConn "UPDATE recurring_rules SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL" (Only rid))
+      requireActiveTargetCategoryTx tx rule.categoryId
+      liftIO (Sql.executeWrite tx "UPDATE recurring_rules SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL" (Only rid))
 
 -- | The one-click "Fund Fixed Obligations" \/ "Fund All Recurring"
 -- write: the whole read-compute-write cycle runs inside one
@@ -272,16 +293,17 @@ unarchiveRecurringRule dbConn rid = withImmediateTransactionE dbConn $ do
 -- special case for recurring rules at all. Returns how many categories
 -- were actually updated (@0@ on an idempotent second click).
 applyFundingPlan :: DbConn -> YearMonth -> FundMode -> IO Int
-applyFundingPlan conn ym mode = withImmediateTransaction conn $ do
-  rules <- listRecurringRules conn
-  cats <- listCategories conn
-  assigns <- listAssignmentsForMonth conn ym
+applyFundingPlan conn ym mode = withWriteTx conn $ \tx -> do
+  let readTx = writeAsRead tx
+  rules <- listRecurringRulesTx readTx
+  cats <- listCategoriesTx readTx
+  assigns <- listAssignmentsForMonthTx readTx ym
   let plan = computeFundingPlan ym mode rules cats assigns
       rows = [(cid, ym.year, ym.month, reqAmt) | (cid, reqAmt) <- Map.toList plan]
   unless
     (null rows)
-    ( sqlExecuteMany
-        conn
+    ( Sql.executeWriteMany
+        tx
         "INSERT INTO assignments (category_id, year, month, amount) VALUES (?, ?, ?, ?) \
           \ON CONFLICT (category_id, year, month) DO UPDATE SET amount = excluded.amount"
         rows

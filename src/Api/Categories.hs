@@ -177,8 +177,11 @@ renderFragment :: Maybe Text -> Maybe FlashBanner -> ConnM (PageResponse Categor
 renderFragment hx flash = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
-  (settings, accounts, txs) <- db Db.loadAccountsSnapshot
-  (groups, categories) <- db Db.loadCategoriesSnapshot
+  -- AUDIT-47: both reads now share one 'Db.Tx.ReadTx', via
+  -- 'Db.Transaction.loadCategoriesPageSnapshot' (previously two
+  -- separate, unsynchronized snapshots — 'Db.loadAccountsSnapshot' then
+  -- 'Db.loadCategoriesSnapshot' — a concurrent write could land between).
+  (settings, accounts, txs, groups, categories) <- db Db.loadCategoriesPageSnapshot
   let stripItems = buildAccountsStrip accounts txs
       mode = if hx == Just "true" then HxFragment else FullPage
   pure

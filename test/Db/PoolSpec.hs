@@ -2,16 +2,17 @@ module Db.PoolSpec (spec) where
 
 import Control.Exception (bracket, try)
 import Control.Monad (when)
+import Control.Monad.Except (ExceptT (..))
 import Data.List (isPrefixOf)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Database.SQLite.Simple (Only (Only), SQLError, close, execute_, open, query_)
 import Db.Account (insertAccount, listAccounts)
 import Db.Backup (checkIntegrity, createTimestampedBackup, offlineStepPages, offlineYieldMicros)
-import Db.Handle (wrapDbConn)
-import Db.Pool (MaintenanceMode (MaintenanceReadOnly, MaintenanceReadWrite), MaintenanceOpenError (MissingDatabaseFile), closePool, createPool, openExistingForMaintenance, withConnection)
+import Db.Handle (wrapDbConn, wrapDbPool)
+import Db.Pool (MaintenanceMode (MaintenanceReadOnly, MaintenanceReadWrite), MaintenanceOpenError (MissingDatabaseFile), closePool, createPool, openExistingForMaintenance, withConnection, withReadTx, withWriteTx, withWriteTxE, writeAsRead)
 import Db.Setup (expectRight)
-import Db.Sql (sqlExecute_, sqlQuery_)
+import Db.Sql (executeWrite, queryRead_, sqlExecute_, sqlQuery_)
 import Domain.Types (AccountType (Checking))
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
 import System.FilePath ((</>))
@@ -218,3 +219,49 @@ spec =
           case result of
             Right rows -> length rows `shouldBe` 1 -- still only the placeholder — the real migration was never applied
             Left err -> expectationFailure ("expected Right, got " <> show err)
+
+    -- | AUDIT-47-F2: the pool-level read\/write capability tokens
+    -- ("Db.Pool"'s own thin wrappers around "Db.Tx"'s, for a caller like
+    -- "Api.Mcp"\/"Infra.Webhook" that only ever holds a
+    -- 'Db.Handle.DbPool', never an already-checked-out
+    -- 'Db.Handle.DbConn') — commit, 'writeAsRead', and a 'Left' rollback,
+    -- each verified against a real file-backed pool so a later
+    -- 'withReadTx' genuinely observes a separate borrowed connection.
+    describe "withReadTx / withWriteTx / withWriteTxE / writeAsRead (AUDIT-47-F2)" $ do
+      it "withWriteTx commits a write that a later withReadTx can read back" $
+        withSystemTempDirectory "bucktracker-pool-test" $ \tmpDir -> do
+          let dbPath = tmpDir </> "bucktracker-pool-writetx-commit-test.db"
+
+          bracket (createPool dbPath Nothing) closePool $ \rawPool -> do
+            let pool = wrapDbPool Nothing rawPool
+            withWriteTx pool $ \tx ->
+              executeWrite tx "INSERT INTO accounts (name, type, archived_at) VALUES (?, 'checking', NULL)" (Only ("Checking" :: Text))
+            names <- withReadTx pool $ \tx -> queryRead_ tx "SELECT name FROM accounts ORDER BY id" :: IO [Only Text]
+            map (\(Only n) -> n) names `shouldBe` ["Checking"]
+
+      it "writeAsRead lets a WriteTx's own uncommitted write be read back inside that same transaction" $
+        withSystemTempDirectory "bucktracker-pool-test" $ \tmpDir -> do
+          let dbPath = tmpDir </> "bucktracker-pool-writeasread-test.db"
+
+          bracket (createPool dbPath Nothing) closePool $ \rawPool -> do
+            let pool = wrapDbPool Nothing rawPool
+            seenInsideTx <-
+              withWriteTx pool $ \tx -> do
+                executeWrite tx "INSERT INTO accounts (name, type, archived_at) VALUES (?, 'checking', NULL)" (Only ("Savings" :: Text))
+                queryRead_ (writeAsRead tx) "SELECT name FROM accounts ORDER BY id" :: IO [Only Text]
+            map (\(Only n) -> n) seenInsideTx `shouldBe` ["Savings"]
+
+      it "withWriteTxE rolls back every write so far when the action returns Left, without throwing" $
+        withSystemTempDirectory "bucktracker-pool-test" $ \tmpDir -> do
+          let dbPath = tmpDir </> "bucktracker-pool-writetxe-rollback-test.db"
+
+          bracket (createPool dbPath Nothing) closePool $ \rawPool -> do
+            let pool = wrapDbPool Nothing rawPool
+            result <-
+              withWriteTxE pool $ \tx ->
+                ExceptT $ do
+                  executeWrite tx "INSERT INTO accounts (name, type, archived_at) VALUES (?, 'checking', NULL)" (Only ("Rolled Back" :: Text))
+                  pure (Left "nope" :: Either Text ())
+            result `shouldBe` Left "nope"
+            names <- withReadTx pool $ \tx -> queryRead_ tx "SELECT name FROM accounts ORDER BY id" :: IO [Only Text]
+            names `shouldBe` []

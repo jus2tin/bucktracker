@@ -10,11 +10,13 @@ import qualified Data.Text as Text
 import Data.Maybe (isJust)
 import Data.Time (fromGregorian)
 import Database.SQLite.Simple (execute_, open)
-import Db.Account (archiveAccount, getAccount, insertAccount)
+import Db.Account (getAccount, insertAccount)
+import Db.Account.Internal (archiveAccount)
 import Db.Assignment (setAssignment)
 import Db.Backup (checkIntegrity, createTimestampedBackup, offlineStepPages, offlineYieldMicros)
 import Db.Budget (BudgetHistorySnapshot (..), applyCoverOverspent, loadBudgetHistorySnapshot)
-import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
+import Db.Category (insertCategory, insertCategoryGroup)
+import Db.Category.Internal (archiveCategory)
 import Db.Error (CorruptDatabaseRow (..))
 import Db.Handle (wrapDbConn)
 import Db.Import (CommitAction (CommitCategory), CommitRowInput (..), classifyDuplicates, commitImportBatch)
@@ -27,17 +29,17 @@ import Db.Transaction
   , insertInflow
   , insertSpending
   , insertTransfer
-  , insertTransferWithHashesInTx
   , listTransactionsForAccount
   , listTransactionsInMonth
   , loadAccountsStripSnapshot
-  , reconcileAccount
   , reconcileAccountIfMatches
   , setTransactionCleared
   , updateInflow
   , updateSpending
   , updateTransfer
   )
+import Db.Transaction.Edit (reconcileAccount)
+import Db.Transaction.Write (insertTransferWithHashesInTx)
 import Domain.Error
   ( DomainError
       ( ArchivedAccount
@@ -234,7 +236,8 @@ transactionCrudSpec = around withTestDbConn $
       result <-
         updateInflow conn tx.id otherAcc.id (fromGregorian 2026 1 5) "Corrected Salary" (cents 200)
       case result of
-        Right (Just edited) -> do
+        Right (Just (old, edited)) -> do
+          old.payee `shouldBe` "Salary"
           edited.accountId `shouldBe` otherAcc.id
           edited.payee `shouldBe` "Corrected Salary"
           edited.categorization `shouldBe` Inflow (cents 200)
@@ -265,7 +268,9 @@ transactionCrudSpec = around withTestDbConn $
       let edited' = TransactionLine cat1.id (cents (-1000)) :| [TransactionLine cat2.id (cents (-500))]
       result <- updateSpending conn tx.id acc.id (fromGregorian 2026 1 6) "Corrected" edited'
       case result of
-        Right (Just edited) -> edited.categorization `shouldBe` Categorized edited'
+        Right (Just (old, edited)) -> do
+          old.categorization `shouldBe` Categorized original
+          edited.categorization `shouldBe` Categorized edited'
         _ -> expectationFailure ("expected Right (Just _), got " <> show result)
       -- exactly one transaction on the account now, with the edited lines
       -- (not the original lines still sitting there alongside it)
@@ -344,13 +349,13 @@ transactionCrudSpec = around withTestDbConn $
 
       sameAccountResult <- updateInflow conn tx.id acc.id (fromGregorian 2026 1 2) "Corrected" (cents 150)
       case sameAccountResult of
-        Right (Just edited) -> edited.importHash `shouldBe` Just (ImportHash "bank-row-1")
+        Right (Just (_old, edited)) -> edited.importHash `shouldBe` Just (ImportHash "bank-row-1")
         _ -> expectationFailure ("expected Right (Just _), got " <> show sameAccountResult)
 
       tx2 <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) (Just (ImportHash "bank-row-2")) >>= expectRight
       movedAccountResult <- updateInflow conn tx2.id otherAcc.id (fromGregorian 2026 1 1) "Salary" (cents 100)
       case movedAccountResult of
-        Right (Just edited) -> edited.importHash `shouldBe` Nothing
+        Right (Just (_old, edited)) -> edited.importHash `shouldBe` Nothing
         _ -> expectationFailure ("expected Right (Just _), got " <> show movedAccountResult)
 
     it "updateSpending preserves the import hash on a same-account edit (AUDIT-03.1)" $ \conn -> do
@@ -363,7 +368,7 @@ transactionCrudSpec = around withTestDbConn $
           >>= expectRight
       result <- updateSpending conn tx.id acc.id (fromGregorian 2026 1 6) "Corrected" lines'
       case result of
-        Right (Just edited) -> edited.importHash `shouldBe` Just (ImportHash "bank-row-3")
+        Right (Just (_old, edited)) -> edited.importHash `shouldBe` Just (ImportHash "bank-row-3")
         _ -> expectationFailure ("expected Right (Just _), got " <> show result)
 
     it "updateInflow rejects a target id that's actually a different kind of transaction, without changing it (AUDIT-03.2)" $ \conn -> do
@@ -494,7 +499,7 @@ transactionCrudSpec = around withTestDbConn $
       -- succeeds (AUDIT-03.3) ...
       keptResult <- updateSpending conn tx.id acc.id (fromGregorian 2026 1 6) "Still here" originalLines
       newTx <- case keptResult of
-        Right (Just tx') -> pure tx'
+        Right (Just (_old, tx')) -> pure tx'
         other -> expectationFailure ("expected a successful edit keeping the archived category, got " <> show other) >> error "unreachable"
       getTransaction conn newTx.id >>= (`shouldBe` Just newTx)
       -- ... but moving onto "freshlyArchived" instead, a *different*
@@ -694,7 +699,7 @@ walConcurrencySpec =
                       (TransactionLine cat.id (cents (negate (1000 + fromIntegral n * 10))) :| []))
                     >>= expectRight
                 case updated of
-                  Just tx' -> editLoop tx' (n - 1 :: Int)
+                  Just (_old, tx') -> editLoop tx' (n - 1 :: Int)
                   Nothing  -> pure tx
 
               reconcileLoop :: Int -> IO ()

@@ -9,6 +9,7 @@ module Db.PayeeRule
   , archivePayeeRule
   , unarchivePayeeRule
   , deletePayeeRule
+  , upsertPayeeRuleForPayee
   , upsertPayeeRuleForPayeeTx
   , insertPayeeRuleWithId
   ) where
@@ -20,12 +21,12 @@ import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import Data.Time (UTCTime)
 import Database.SQLite.Simple (FromRow (..), Only (Only), field, (:.) (..))
-import Db.Account (getAccount)
+import Db.Account (getAccountTx)
 import qualified Db.Error as DbErr
 import Db.Field ()
 import Db.Handle (DbConn)
-import Db.Sql (archiveById, isActiveCategory, sqlExecute, sqlLastInsertRowId, sqlQuery, sqlQuery_)
-import Db.Tx (ReadTx, WriteTx, readTxConn, withImmediateTransactionE, writeTxConn)
+import Db.Sql (archiveById, executeWrite, isActiveCategoryTx, lastInsertRowIdWrite, queryRead, queryRead_, sqlExecute, sqlQuery, sqlQuery_)
+import Db.Tx (ReadTx, WriteTx, withWriteTx, withWriteTxE, writeAsRead)
 import Domain.Account (isArchived)
 import Domain.Error (DomainError (ArchivedTargetAccount, ArchivedTargetCategory))
 import Domain.Id (idKeyInt64)
@@ -103,7 +104,13 @@ listPayeeRules conn = do
 -- holds an open 'Db.Tx.ReadTx' and needs this read on that exact
 -- snapshot (mirrors 'Db.Recurring.listRecurringRulesTx').
 listPayeeRulesTx :: ReadTx -> IO [PayeeRule]
-listPayeeRulesTx tx = listPayeeRules (readTxConn tx)
+listPayeeRulesTx tx = do
+  rows <-
+    queryRead_
+      tx
+      "SELECT id, pattern, match_mode, action_kind, target_category_id, target_account_id, priority, archived_at \
+      \FROM payee_rules ORDER BY id"
+  traverse assemblePayeeRule rows
 
 getPayeeRule :: DbConn -> PayeeRuleId -> IO (Maybe PayeeRule)
 getPayeeRule dbConn rid = do
@@ -115,17 +122,30 @@ getPayeeRule dbConn rid = do
       (Only rid)
   traverse assemblePayeeRule (listToMaybe rows)
 
+-- | Like 'getPayeeRule', scoped to an open 'Db.Tx.ReadTx' (AUDIT-47-F1)
+-- — for 'unarchivePayeeRule''s own check, which already holds one (via
+-- 'Db.Tx.writeAsRead').
+getPayeeRuleTx :: ReadTx -> PayeeRuleId -> IO (Maybe PayeeRule)
+getPayeeRuleTx tx rid = do
+  rows <-
+    queryRead
+      tx
+      "SELECT id, pattern, match_mode, action_kind, target_category_id, target_account_id, priority, archived_at \
+      \FROM payee_rules WHERE id = ?"
+      (Only rid)
+  traverse assemblePayeeRule (listToMaybe rows)
+
 -- | Rejects a target that doesn't exist, or that's already archived —
 -- 'ArchivedTargetCategory' for an 'ActionCategory' target (shared with
 -- 'Db.Recurring'), 'ArchivedTargetAccount' for an 'ActionTransfer' one;
 -- an 'ActionInflow' has no target at all, so there is nothing to check.
--- Always runs inside the caller's own open write transaction.
-requireActiveTarget :: DbConn -> PayeeRuleAction -> ExceptT DomainError IO ()
-requireActiveTarget conn (ActionCategory cid) = do
-  ok <- liftIO (isActiveCategory conn cid)
+-- Always runs inside the caller's own open 'Db.Tx.WriteTx' (AUDIT-47-F1).
+requireActiveTarget :: WriteTx -> PayeeRuleAction -> ExceptT DomainError IO ()
+requireActiveTarget tx (ActionCategory cid) = do
+  ok <- liftIO (isActiveCategoryTx (writeAsRead tx) cid)
   unless ok (throwError ArchivedTargetCategory)
-requireActiveTarget conn (ActionTransfer aid) = do
-  macc <- liftIO (getAccount conn aid)
+requireActiveTarget tx (ActionTransfer aid) = do
+  macc <- liftIO (getAccountTx (writeAsRead tx) aid)
   case macc of
     Nothing -> throwError ArchivedTargetAccount
     Just acc
@@ -133,24 +153,24 @@ requireActiveTarget conn (ActionTransfer aid) = do
       | otherwise -> pure ()
 requireActiveTarget _ ActionInflow = pure ()
 
--- | Validates @draft@'s pattern, then (inside one 'withImmediateTransactionE',
--- so the target lookup and the insert see a consistent snapshot) checks
+-- | Validates @draft@'s pattern, then (inside one 'Db.Tx.WriteTx', so
+-- the target lookup and the insert see a consistent snapshot) checks
 -- that its target category\/account actually exists and isn't archived
 -- before the row is ever written (mirrors 'Db.Recurring.insertRecurringRule').
 insertPayeeRule :: DbConn -> PayeeRuleDraft -> IO (Either DomainError PayeeRule)
 insertPayeeRule conn draft =
   case validatePayeeRulePattern draft.draftPattern of
     Left err -> pure (Left err)
-    Right validPattern -> withImmediateTransactionE conn $ do
-      requireActiveTarget conn draft.action
+    Right validPattern -> withWriteTxE conn $ \tx -> do
+      requireActiveTarget tx draft.action
       liftIO $ do
         let (actionKind, targetCat, targetAcc) = payeeRuleActionParts draft.action
-        sqlExecute
-          conn
+        executeWrite
+          tx
           "INSERT INTO payee_rules (pattern, match_mode, action_kind, target_category_id, target_account_id, priority, archived_at) \
           \VALUES (?, ?, ?, ?, ?, ?, NULL)"
           (validPattern, draft.matchMode, actionKind, targetCat, targetAcc, draft.priority)
-        rowId <- sqlLastInsertRowId conn
+        rowId <- lastInsertRowIdWrite tx
         pure $ unsafeReconstructPayeeRule PayeeRuleFields
           { id = PayeeRuleId rowId
           , rulePattern = validPattern
@@ -166,8 +186,8 @@ insertPayeeRule conn draft =
 -- restoring a portable archive (Track 8 @schema-squash-v1@).
 insertPayeeRuleWithId :: WriteTx -> PayeeRule -> IO ()
 insertPayeeRuleWithId tx rule =
-  sqlExecute
-    (writeTxConn tx)
+  executeWrite
+    tx
     "INSERT INTO payee_rules \
       \(id, pattern, match_mode, action_kind, target_category_id, target_account_id, priority, archived_at) \
       \VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
@@ -182,19 +202,19 @@ archivePayeeRule dbConn =
 
 -- | The undo for 'archivePayeeRule', guarded the same way
 -- 'Db.Recurring.unarchiveRecurringRule' guards against AUDIT-34: the
--- target's status and the write share one 'withImmediateTransactionE',
+-- target's status and the write share one 'Db.Tx.WriteTx' (AUDIT-47-F1),
 -- so a concurrent archive of that target can't land between the check
 -- and the unarchive. A no-op ('Right ()') on an unknown rule id.
 unarchivePayeeRule :: DbConn -> PayeeRuleId -> IO (Either DomainError ())
-unarchivePayeeRule dbConn rid = withImmediateTransactionE dbConn $ do
-  maybeRule <- liftIO (getPayeeRule dbConn rid)
+unarchivePayeeRule dbConn rid = withWriteTxE dbConn $ \tx -> do
+  maybeRule <- liftIO (getPayeeRuleTx (writeAsRead tx) rid)
   case maybeRule of
     Nothing -> pure ()
     Just rule -> do
-      requireActiveTarget dbConn rule.action
+      requireActiveTarget tx rule.action
       liftIO
-        ( sqlExecute
-            dbConn
+        ( executeWrite
+            tx
             "UPDATE payee_rules SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL"
             (Only rid)
         )
@@ -213,33 +233,40 @@ deletePayeeRule dbConn rid = sqlExecute dbConn "DELETE FROM payee_rules WHERE id
 -- it; otherwise inserts a fresh one at the default priority (@100@,
 -- matching migration @0008_payee_rules.sql@'s own column default).
 --
--- Runs on an already-open 'DbConn' rather than opening its own
--- transaction: 'Db.Import.commitImportBatch' is already inside one
--- 'Db.Tx.withWriteTxE' (AUDIT-10), and SQLite refuses a nested @BEGIN@.
--- Never fails the surrounding commit: a payee whose pattern doesn't
--- validate (migration 0008's own 120-character cap — narrower than
--- 'Domain.Validation.validatePayee''s own 160) is silently skipped
--- rather than aborting an otherwise-valid import over a convenience
--- feature.
-upsertPayeeRuleForPayeeTx :: DbConn -> Text -> PayeeRuleAction -> IO ()
-upsertPayeeRuleForPayeeTx conn payee action = case validatePayeeRulePattern payee of
+-- Takes the caller's already-open 'Db.Tx.WriteTx' (AUDIT-47-F1) rather
+-- than opening its own transaction: 'Db.Import.commitImportBatch' is
+-- already inside one 'Db.Tx.withWriteTxE' (AUDIT-10), and SQLite
+-- refuses a nested @BEGIN@. Never fails the surrounding commit: a payee
+-- whose pattern doesn't validate (migration 0008's own 120-character
+-- cap — narrower than 'Domain.Validation.validatePayee''s own 160) is
+-- silently skipped rather than aborting an otherwise-valid import over
+-- a convenience feature.
+-- | Like 'upsertPayeeRuleForPayeeTx', opening its own 'Db.Tx.WriteTx'
+-- (AUDIT-47-F1) — for a caller ("test\/Db\/PayeeRuleSpec.hs") that only
+-- has a bare 'DbConn' and isn't already inside
+-- 'Db.Import.commitImportBatch''s own open transaction.
+upsertPayeeRuleForPayee :: DbConn -> Text -> PayeeRuleAction -> IO ()
+upsertPayeeRuleForPayee conn payee action = withWriteTx conn $ \tx -> upsertPayeeRuleForPayeeTx tx payee action
+
+upsertPayeeRuleForPayeeTx :: WriteTx -> Text -> PayeeRuleAction -> IO ()
+upsertPayeeRuleForPayeeTx tx payee action = case validatePayeeRulePattern payee of
   Left _ -> pure ()
   Right pat -> do
     existing <-
-      sqlQuery
-        conn
+      queryRead
+        (writeAsRead tx)
         "SELECT id FROM payee_rules WHERE match_mode = 'exact' AND pattern = ? COLLATE NOCASE ORDER BY id"
         (Only pat) ::
         IO [Only PayeeRuleId]
     case existing of
       (Only rid : _) ->
-        sqlExecute
-          conn
+        executeWrite
+          tx
           "UPDATE payee_rules SET action_kind = ?, target_category_id = ?, target_account_id = ?, archived_at = NULL WHERE id = ?"
           (actionKind, targetCat, targetAcc, rid)
       [] ->
-        sqlExecute
-          conn
+        executeWrite
+          tx
           "INSERT INTO payee_rules (pattern, match_mode, action_kind, target_category_id, target_account_id, priority, archived_at) \
           \VALUES (?, 'exact', ?, ?, ?, 100, NULL)"
           (pat, actionKind, targetCat, targetAcc)

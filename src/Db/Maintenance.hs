@@ -14,8 +14,8 @@ module Db.Maintenance
 import Control.Exception.Safe (Exception (displayException), finally, throwIO)
 import Control.Monad (when)
 import Db.Handle (DbConn)
-import Db.Sql (sqlExecute_, sqlQuery_)
-import Db.Tx (withImmediateTransaction)
+import Db.Sql (executeWrite_, sqlExecute_, sqlQuery_)
+import Db.Tx (withWriteTx)
 
 -- | 'eraseAllLedgerData' deleted every row, but another connection kept
 -- @PRAGMA wal_checkpoint(TRUNCATE)@ from discarding the @-wal@ file —
@@ -59,26 +59,26 @@ eraseAllLedgerData conn =
   (sqlExecute_ conn "PRAGMA secure_delete = ON" >> erase) `finally` sqlExecute_ conn "PRAGMA secure_delete = OFF"
   where
     erase = do
-      withImmediateTransaction conn deleteEveryRow
+      withWriteTx conn deleteEveryRow
       sqlExecute_ conn "VACUUM"
       checkpoint <- sqlQuery_ conn "PRAGMA wal_checkpoint(TRUNCATE)" :: IO [(Int, Int, Int)]
       when (any (\(busy, _logPages, _checkpointed) -> busy /= 0) checkpoint) (throwIO WalCheckpointBusy)
 
-    deleteEveryRow = do
-      sqlExecute_ conn "DELETE FROM api_tokens" -- Track 9: a token is user data, same as every ledger row below
-      sqlExecute_ conn "DELETE FROM webhooks"
-      sqlExecute_ conn "DELETE FROM forecast_account_rates"
-      sqlExecute_ conn "DELETE FROM forecast_rule_overrides"
-      sqlExecute_ conn "DELETE FROM forecast_events"
-      sqlExecute_ conn "DELETE FROM forecast_scenarios"
-      sqlExecute_ conn "DELETE FROM payee_rules"
-      sqlExecute_ conn "DELETE FROM recurring_rules"
-      sqlExecute_ conn "DELETE FROM assignments"
-      sqlExecute_ conn "DELETE FROM transaction_lines"
-      sqlExecute_ conn "DELETE FROM transactions"
-      sqlExecute_ conn "DELETE FROM transfers"
-      sqlExecute_ conn "DELETE FROM category_goals"
-      sqlExecute_ conn "DELETE FROM accounts" -- before categories: a CreditCard account's own payment_category_id (ON DELETE RESTRICT) still references one
-      sqlExecute_ conn "DELETE FROM categories"
-      sqlExecute_ conn "DELETE FROM category_groups"
-      sqlExecute_ conn "DELETE FROM user_settings"
+    deleteEveryRow tx = do
+      executeWrite_ tx "DELETE FROM api_tokens" -- Track 9: a token is user data, same as every ledger row below
+      executeWrite_ tx "DELETE FROM webhooks"
+      executeWrite_ tx "DELETE FROM forecast_account_rates"
+      executeWrite_ tx "DELETE FROM forecast_rule_overrides"
+      executeWrite_ tx "DELETE FROM forecast_events"
+      executeWrite_ tx "DELETE FROM forecast_scenarios"
+      executeWrite_ tx "DELETE FROM payee_rules"
+      executeWrite_ tx "DELETE FROM recurring_rules"
+      executeWrite_ tx "DELETE FROM assignments"
+      executeWrite_ tx "DELETE FROM transaction_lines"
+      executeWrite_ tx "DELETE FROM transactions"
+      executeWrite_ tx "DELETE FROM transfers"
+      executeWrite_ tx "DELETE FROM category_goals"
+      executeWrite_ tx "DELETE FROM accounts" -- before categories: a CreditCard account's own payment_category_id (ON DELETE RESTRICT) still references one
+      executeWrite_ tx "DELETE FROM categories"
+      executeWrite_ tx "DELETE FROM category_groups"
+      executeWrite_ tx "DELETE FROM user_settings"

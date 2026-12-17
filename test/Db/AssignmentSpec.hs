@@ -1,7 +1,8 @@
 module Db.AssignmentSpec (spec) where
 
 import Db.Assignment (listAssignmentsForMonth, moveAssignment, setAssignment, setAssignmentIfActive, setAssignmentsBatchIfActive)
-import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
+import Db.Category (insertCategory, insertCategoryGroup)
+import Db.Category.Internal (archiveCategory)
 import Db.Setup (expectJust, expectRight, withTestDbConn)
 import Domain.Budget (Assignment (..), MoveSource (..))
 import Domain.Error (DomainError (ArchivedCategory, MoveRequiresDistinctCategories, UnknownCategoryId))

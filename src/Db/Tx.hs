@@ -25,7 +25,7 @@ module Db.Tx
   , withReadTx
   , withWriteTx
   , withWriteTxE
-  , writeTxAsReadTx
+  , writeAsRead
   ) where
 
 import Control.Exception (mask)
@@ -129,5 +129,5 @@ withWriteTxE conn action = withSpanIO "sql:write-tx" (withImmediateTransactionE 
 -- composition needing a second, nested @BEGIN@ (which SQLite refuses
 -- outright) just to read something under its own, already-open write
 -- lock.
-writeTxAsReadTx :: WriteTx -> ReadTx
-writeTxAsReadTx (WriteTx conn) = ReadTx conn
+writeAsRead :: WriteTx -> ReadTx
+writeAsRead (WriteTx conn) = ReadTx conn

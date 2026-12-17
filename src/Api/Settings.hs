@@ -44,7 +44,6 @@ import Api.View.Settings (OneTimeSecret (OneTimeSecret), SettingsPageView (..), 
 import qualified Db.ApiToken as ApiToken
 import qualified Db.Maintenance as Maintenance
 import qualified Db.Settings as Db
-import qualified Db.Transaction as Db
 import qualified Db.Webhook as Webhook
 import Domain.ApiToken (TokenScope)
 import Domain.Account (buildAccountsStrip)
@@ -264,10 +263,22 @@ createTokenHandler hx form = do
       Left err -> reject (domainErrorText err)
       Right name'
         | Set.null scopeSet -> reject "Select at least one scope."
-        | otherwise -> lift $ withConnEnv $ do
-            conn <- askDbConn
-            (raw, _tok) <- liftIO (createApiToken conn name' scopeSet)
-            renderFragment hx Nothing (Just "Token created.") (Just raw) Nothing
+        | otherwise -> lift (withConnEnv (createSteps name')) >>= either throwError pure
+
+    -- | AUDIT-47: 'createApiToken' now validates @name'@\/@scopeSet@\/the
+    -- generated hash itself (defense in depth — both are already
+    -- checked above) and can report a 'Left', so this mirrors
+    -- 'createWebhookHandler''s own single-checkout shape rather than
+    -- assuming an always-succeeding write.
+    createSteps :: Text -> ConnM (Either (Int, Html ()) (Html ()))
+    createSteps name' = do
+      conn <- askDbConn
+      created <- liftIO (createApiToken conn name' scopeSet)
+      case created of
+        Left err -> do
+          html <- renderFragment hx (Just (domainErrorText err)) Nothing Nothing Nothing
+          pure (Left (422, html))
+        Right (raw, _tok) -> Right <$> renderFragment hx Nothing (Just "Token created.") (Just raw) Nothing
 
 -- | Every checked scope checkbox that parses as a real
 -- 'Domain.ApiToken.TokenScope' — an unrecognized value (never possible
@@ -346,9 +357,11 @@ renderFragment :: Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> Maybe 
 renderFragment hx err successMsg newRawToken newWebhookSecret = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
-  (settings, accounts, txs) <- db Db.loadAccountsSnapshot
-  tokens <- db ApiToken.listApiTokens
-  webhooks <- db Webhook.listWebhooks
+  -- AUDIT-47: all three reads now share one 'Db.Tx.ReadTx', via
+  -- 'Db.Webhook.loadSettingsPageSnapshot' (previously three separate,
+  -- unsynchronized snapshots — a concurrent write could land between
+  -- any two of them).
+  ((settings, accounts, txs), tokens, webhooks) <- db Webhook.loadSettingsPageSnapshot
   let stripItems = buildAccountsStrip accounts txs
   pure
     ( pageOrFragmentWithStrip

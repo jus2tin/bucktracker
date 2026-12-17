@@ -112,6 +112,8 @@ domainErrorText (ReconcileBalanceMismatch cleared stmt) =
   "Doesn't match: your cleared transactions add up to " <> centsToEuroText cleared
     <> ", not " <> centsToEuroText stmt
     <> ". Nothing was changed — check for a missing, duplicate, or uncleared transaction."
+domainErrorText ApiTokenRequiresAtLeastOneScope = "Select at least one scope."
+domainErrorText InvalidApiTokenHash = "Invalid token hash."
 
 -- | AUDIT-45: the three honest HTTP status tiers every 'DomainError'
 -- maps onto for @\/api\/v1\/*@ ('Api.Auth.Token.hoistDomainError') — an
@@ -178,3 +180,5 @@ domainErrorStatus err@InvalidIban = (StatusValidation, domainErrorText err)
 domainErrorStatus err@(DuplicateIban _) = (StatusConflict, domainErrorText err)
 domainErrorStatus err@(DateOutOfRange _) = (StatusValidation, domainErrorText err)
 domainErrorStatus err@(ReconcileBalanceMismatch _ _) = (StatusConflict, domainErrorText err)
+domainErrorStatus err@ApiTokenRequiresAtLeastOneScope = (StatusValidation, domainErrorText err)
+domainErrorStatus err@InvalidApiTokenHash = (StatusValidation, domainErrorText err)

@@ -15,18 +15,27 @@ module Db.Pool
   , MaintenanceOpenError (..)
   , MaintenanceMode (..)
   , openExistingForMaintenance
+
+    -- * Pool-level read\/write capability tokens (AUDIT-47)
+  , withReadTx
+  , withWriteTx
+  , withWriteTxE
+  , writeAsRead
   ) where
 
 import Control.Exception (Exception, bracket, bracketOnError, onException, throwIO)
 import Control.Exception.Safe (tryAny)
 import Control.Monad (when)
+import Control.Monad.Except (ExceptT)
 import Data.Pool (Pool, defaultPoolConfig, destroyAllResources, newPool, setNumStripes, withResource)
 import Data.Text (Text)
 import Database.SQLite.Simple (Connection, Only, close, open)
 import Db.Backup (BackupError, createTimestampedBackup, onlineStepPages, onlineYieldMicros)
-import Db.Handle (DbConn, tracedDbConn, wrapDbConn)
+import Db.Handle (DbConn, DbPool, tracedDbConn, withDbConn, wrapDbConn)
 import Db.Migrations (hasPendingUpgrade, runMigrations)
 import Db.Sql (sqlExecute_, sqlQuery_)
+import qualified Db.Tx as Tx
+import Db.Tx (ReadTx, WriteTx)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.FilePath (takeDirectory)
 import System.IO (hPutStrLn, stderr)
@@ -192,3 +201,28 @@ openMaintenanceConnection sqlTraceMs mode dbPath = bracketOnError (open dbPath) 
   sqlExecute_ conn "PRAGMA temp_store = MEMORY"
   when (mode == MaintenanceReadOnly) (sqlExecute_ conn "PRAGMA query_only = ON")
   pure rawConn
+
+-- | Borrows a pooled connection and opens a 'Db.Tx.ReadTx' on it in one
+-- call (AUDIT-47, D-2A finalization) — for a caller ("Api.Mcp",
+-- "Infra.Webhook") that only ever holds a 'Db.Handle.DbPool', never a
+-- checked-out 'Db.Handle.DbConn' of its own (unlike every @Api.*@ HTML\/
+-- HTMX handler, which borrows exactly one 'Db.Handle.DbConn' per request
+-- via 'Api.Monad.withConnEnv' and opens its 'Db.Tx.ReadTx's\/'Db.Tx.WriteTx's
+-- on that). Never exposes the borrowed connection itself — only ever a
+-- capability token, same rule as "Db.Tx".
+withReadTx :: DbPool -> (ReadTx -> IO a) -> IO a
+withReadTx pool action = withDbConn pool (`Tx.withReadTx` action)
+
+-- | Like 'withReadTx', for a 'Db.Tx.WriteTx'.
+withWriteTx :: DbPool -> (WriteTx -> IO a) -> IO a
+withWriteTx pool action = withDbConn pool (`Tx.withWriteTx` action)
+
+-- | Like 'withReadTx', for a fallible 'Db.Tx.WriteTx' action.
+withWriteTxE :: DbPool -> (WriteTx -> ExceptT e IO a) -> IO (Either e a)
+withWriteTxE pool action = withDbConn pool (`Tx.withWriteTxE` action)
+
+-- | Re-exported from "Db.Tx" under its pool-level siblings, so a
+-- caller that only ever imports "Db.Pool" for its capability tokens
+-- doesn't also need "Db.Tx" just for this one downgrade.
+writeAsRead :: WriteTx -> ReadTx
+writeAsRead = Tx.writeAsRead
