@@ -16,7 +16,7 @@ import Db.Error (CorruptDatabaseRow (..))
 import Db.Forecast
 import Db.Handle (wrapDbConn)
 import Db.Recurring (insertRecurringRule)
-import Db.Setup (expectRight, withTestDb)
+import Db.Setup (expectJust, expectRight, withTestDb)
 import Domain.Error (DomainError (..))
 import Domain.Gen (testId)
 import Domain.Percentage (mkRawBasisPoints)
@@ -118,7 +118,7 @@ cloneScenarioSpec =
       _ <- upsertAccountRate dbConn baseId acc2.id (mkRawBasisPoints 300) >>= expectRight
 
       mNewId <- cloneScenario dbConn baseId "Clone" >>= expectRight
-      newId <- maybe (expectationFailure "expected a cloned scenario id" >> error "unreachable") pure mNewId
+      newId <- expectJust mNewId
 
       snapshot1 <- loadForecastSnapshot dbConn decemberYm
       clonedScenario1 <- findScenario newId snapshot1.scenarios
@@ -136,9 +136,7 @@ cloneScenarioSpec =
       length origScenario2.events `shouldBe` 1
       length clonedScenario2.events `shouldBe` 0
   where
-    findScenario sid scenarios =
-      maybe (expectationFailure "expected to find the scenario" >> error "unreachable") pure
-        (find (\s -> s.id == sid) scenarios)
+    findScenario sid scenarios = expectJust (find (\s -> s.id == sid) scenarios)
 
 deleteScenarioSpec :: SpecWith Connection
 deleteScenarioSpec =

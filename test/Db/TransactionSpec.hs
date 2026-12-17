@@ -21,7 +21,7 @@ import Db.Error (CorruptDatabaseRow (..))
 import Db.Handle (wrapDbConn)
 import Db.Import (CommitAction (CommitCategory), CommitRowInput (..), classifyDuplicates, commitImportBatch)
 import Db.Pool (closePool, createPool, withConnection)
-import Db.Setup (expectRight, withTestDbConn)
+import Db.Setup (expectJust, expectRight, withTestDbConn)
 import Db.Transaction
   ( AccountStripItem (..)
   , deleteTransaction
@@ -496,9 +496,7 @@ transactionCrudSpec = around withTestDbConn $
       -- keeping the already-archived "kept" category in place still
       -- succeeds (AUDIT-03.3) ...
       keptResult <- updateSpending conn tx.id acc.id (fromGregorian 2026 1 6) "Still here" originalLines
-      newTx <- case keptResult of
-        Right (Just (_old, tx')) -> pure tx'
-        other -> expectationFailure ("expected a successful edit keeping the archived category, got " <> show other) >> error "unreachable"
+      (_old, newTx) <- expectRight keptResult >>= expectJust
       getTransaction conn newTx.id >>= (`shouldBe` Just newTx)
       -- ... but moving onto "freshlyArchived" instead, a *different*
       -- archived category never on this transaction before, is rejected.
@@ -784,7 +782,7 @@ coverOverspentConcurrencySpec =
     it "runs concurrent applyCoverOverspent calls on the same overspent category without corrupting or double-covering" $
       withSystemTempDirectory "bucktracker-cover-overspent-concurrency-test" $ \dir ->
         bracket (createPool (dir </> "test.db") Nothing) closePool $ \pool -> do
-          let ym = fromRight (error "mkYearMonth 2026 1 is always valid") (mkYearMonth 2026 1)
+          let ym = fromRight ym (mkYearMonth 2026 1)
 
           (acc, overspentCat, otherCat) <- withConnection pool $ \conn -> do
             let dc = wrapDbConn conn
