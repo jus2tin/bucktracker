@@ -74,6 +74,7 @@ import qualified Db.Account as Db
 import Db.Budget (BudgetHistorySnapshot (..))
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
+import qualified Db.Settings as Db
 import qualified Db.Transaction as Db
 import Api.Transactions.Form (NewInflowForm (..), NewSpendingForm (..), NewTransferForm (..))
 import Api.View.Nudge (PostWriteNudge (NoNudge), overspentNudgeFrom, paydayNudgeIfPositive)
@@ -87,7 +88,7 @@ import Domain.Transaction
   ( Transaction
   , TransactionLine (..)
   )
-import Domain.Settings (UserSettings)
+import Domain.Settings (NumberLocale, UserSettings (..))
 import Domain.Transaction.Filter
   ( FilteredPage
   , StatusFilter (AnyStatus)
@@ -230,6 +231,7 @@ data RegisterPayload = RegisterPayload
   , budgets :: [MonthlyBudget]
   , allTxsInMonth :: [Transaction]
   , resultPage :: FilteredPage Transaction
+  , locale :: NumberLocale
   }
 
 -- | The global @+Transaction@ quick-add dialog's own panel — see
@@ -240,6 +242,7 @@ data QuickAddPayload = QuickAddPayload
   , accounts :: [Account]
   , categories :: [Category]
   , budgets :: [MonthlyBudget]
+  , locale :: NumberLocale
   }
 
 instance RenderHtmlPage TransactionsPagePayload where
@@ -260,9 +263,10 @@ instance RenderHtmlPage TransactionsPagePayload where
         , budgets = dto.budgets
         , allTxsInMonth = dto.allTxsInMonth
         , resultPage = dto.resultPage
+        , locale = dto.locale
         }
   renderMainHtml _ csrf flash (QuickAddView dto) =
-    quickAddPanel csrf (flashErrorText flash) (flashOkText flash) dto.nudge dto.today dto.accounts dto.categories dto.budgets
+    quickAddPanel dto.locale csrf (flashErrorText flash) (flashOkText flash) dto.nudge dto.today dto.accounts dto.categories dto.budgets
 
   -- | A JSON caller never sets the quick-add dialog's own
   -- @quickAddSource@ form field (that's an HTML-form-only concept), so
@@ -736,7 +740,7 @@ renderRegisterFrom history hx ym filters flash nudge = do
           , available cm < zeroCents
           , maybe False (not . isArchivedCategory) (lookupId cm.categoryId categoryIdx)
           ]
-      triage = triageBar unclearedCount overspentCount viewedBudget.readyToAssign ym
+      triage = triageBar settings.numberLocale unclearedCount overspentCount viewedBudget.readyToAssign ym
       mode
         | hx == Just "true" = HxFragment
         | otherwise = FullPage
@@ -761,6 +765,7 @@ renderRegisterFrom history hx ym filters flash nudge = do
               , budgets
               , allTxsInMonth = siblingCtx
               , resultPage
+              , locale = settings.numberLocale
               }
       }
 
@@ -803,7 +808,7 @@ quickAddPageFrom flash nudge settings accounts txs categories budgets = do
       , flash
       , settings
       , manifest
-      , payload = QuickAddView QuickAddPayload {nudge, today, accounts, categories, budgets}
+      , payload = QuickAddView QuickAddPayload {nudge, today, accounts, categories, budgets, locale = settings.numberLocale}
       }
 
 -- | @GET \/transactions\/quick-add@ (Track UX Step UX-2): the global
@@ -818,7 +823,8 @@ quickAddHandler = withConnEnv $ do
   today <- localToday
   accounts <- db Db.listAccounts
   categories <- db Db.listCategories
-  pure (quickAddPanel csrf Nothing Nothing NoNudge today accounts categories [])
+  settings <- db Db.getUserSettings
+  pure (quickAddPanel settings.numberLocale csrf Nothing Nothing NoNudge today accounts categories [])
 
 -- | Parses every (category, amount) pair the split editor submitted;
 -- the amount is *signed* (a negative line is a refund/credit).

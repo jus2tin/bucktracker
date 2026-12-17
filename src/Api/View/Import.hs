@@ -25,7 +25,7 @@ import Api.View.Common (pageOrFragmentWithStrip, renderTargetFromHx, tableWrappe
 import Db.Transaction (AccountStripItem)
 import Domain.Account (Account, isArchived, isOnBudget, sameBudgetStatus)
 import Domain.Category (Category)
-import Domain.Settings (UserSettings)
+import Domain.Settings (NumberLocale, UserSettings, formatMoney)
 import Domain.Import
   ( DuplicateStatus (..)
   , ImportParseError (..)
@@ -135,8 +135,8 @@ data RowSelection = SelTransfer Account | SelInflow | SelCategory CategoryId
 -- 'Domain.Import.Rules.findMatchingRule' over the active rule list, and
 -- threaded through purely from here so this module never needs to know
 -- about 'Domain.Import.Rules.PayeeRule' lookups itself.
-previewTable :: CsrfToken -> Account -> [Account] -> [Category] -> (Text -> Maybe PayeeRuleAction) -> [(ImportedRow, DuplicateStatus)] -> Html ()
-previewTable csrf targetAccount otherAccounts categories payeeDefault classified =
+previewTable :: NumberLocale -> CsrfToken -> Account -> [Account] -> [Category] -> (Text -> Maybe PayeeRuleAction) -> [(ImportedRow, DuplicateStatus)] -> Html ()
+previewTable locale csrf targetAccount otherAccounts categories payeeDefault classified =
   csrfForm_ csrf [method_ "post", action_ "/import/commit", xData_ "importPreview()"] $ do
     input_ [type_ "hidden", name_ "targetAccountId", value_ (idText targetAccount.id)]
     input_ [type_ "hidden", name_ "rowCount", value_ (Text.pack (show (length submittable)))]
@@ -162,7 +162,7 @@ previewTable csrf targetAccount otherAccounts categories payeeDefault classified
     duplicateRow row = tr_ [class_ "import-row-duplicate"] $ do
       td_ ""
       td_ (toHtml (show row.bookingDate))
-      td_ [class_ "amount"] (toHtml (centsToEuroText row.amount))
+      td_ [class_ "amount"] (toHtml (formatMoney locale row.amount))
       td_ (toHtml row.suggestedPayee)
       td_ "Already imported — skipped"
       td_ ""
@@ -171,7 +171,7 @@ previewTable csrf targetAccount otherAccounts categories payeeDefault classified
     previewRow i (row, status) = tr_ $ do
       td_ (input_ ([type_ "checkbox", name_ (fieldName i "selected"), value_ "on"] ++ [checked_ | isNewEntry status]))
       td_ (hiddenAnd (fieldName i "date") (Text.pack (show row.bookingDate)) (toHtml (show row.bookingDate)))
-      td_ [class_ "amount"] (hiddenAnd (fieldName i "amount") (centsToEuroText row.amount) (toHtml (centsToEuroText row.amount)))
+      td_ [class_ "amount"] (hiddenAnd (fieldName i "amount") (centsToEuroText row.amount) (toHtml (formatMoney locale row.amount)))
       td_ (hiddenAnd (fieldName i "payee") row.suggestedPayee (toHtml row.suggestedPayee))
       td_ $ do
         input_ [type_ "hidden", name_ (fieldName i "hash"), value_ (hashText row.importHash)]

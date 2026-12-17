@@ -57,6 +57,7 @@ import Domain.Recurring
   , mkRecurringSchedule
   )
 import Domain.Parse (parseStrictInt)
+import Domain.Settings (NumberLocale, UserSettings (..))
 import Domain.Types
   ( RecurringCadence (CadenceMonthly)
   , RecurringRuleId
@@ -92,12 +93,13 @@ data RecurringPageDto = RecurringPageDto
   , categories :: [Category]
   , rms :: RecurringMonthSummary
   , archivedRules :: [RecurringRule]
+  , locale :: NumberLocale
   }
 
 instance RenderHtmlPage RecurringPageDto where
   pageTitle _ = "Recurring"
   renderMainHtml _ csrf flash dto =
-    recurringContent csrf dto.ym dto.fundedParam (flashErrorText flash) dto.categories dto.rms dto.archivedRules
+    recurringContent dto.locale csrf dto.ym dto.fundedParam (flashErrorText flash) dto.categories dto.rms dto.archivedRules
   pageJson dto =
     object
       [ "month" .= yearMonthToText dto.ym
@@ -191,7 +193,7 @@ listRecurringHandler monthParam fundedParam = withConnEnv $ do
       , flash = Nothing
       , settings
       , manifest
-      , payload = RecurringPageDto {ym, fundedParam, categories, rms, archivedRules}
+      , payload = RecurringPageDto {ym, fundedParam, categories, rms, archivedRules, locale = settings.numberLocale}
       }
 
 -- | Every GET (and every error re-render) goes through this, on the one
@@ -216,7 +218,7 @@ renderPage ym fundedParam err = do
       mb = budgetFor ym budgets
       rms = evaluateRecurringMonth ym rules categories mb txs
       archivedRules = filter isArchivedRecurringRule rules
-  pure (pageWithStrip manifest csrf settings "Recurring" stripItems (recurringContent csrf ym fundedParam err categories rms archivedRules))
+  pure (pageWithStrip manifest csrf settings "Recurring" stripItems (recurringContent settings.numberLocale csrf ym fundedParam err categories rms archivedRules))
 
 -- | Wraps an already-rendered error page as a real @400@\/@404@
 -- 'ServerError' (never a bare @500@, Track E spec §5.3) — Servant's own

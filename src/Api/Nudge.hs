@@ -17,13 +17,14 @@ import Api.View.Common (ReturnTarget)
 import Api.View.Nudge (overspendingNudgeBanner)
 import Domain.Budget (MonthlyBudget, budgetFor, overspentAmong)
 import Domain.Category (Category)
+import Domain.Settings (NumberLocale)
 import Domain.Types (CategoryId, YearMonth)
 
 -- | 'overspentAmong' for @ym@'s own 'MonthlyBudget' out of an
 -- already-folded history ('Db.Budget.loadBudgetHistory'), rendered
 -- straight into 'Api.View.Nudge.overspendingNudgeBanner'.
-overspendingBannerFor :: CsrfToken -> ReturnTarget -> [CategoryId] -> [Category] -> [MonthlyBudget] -> YearMonth -> Html ()
-overspendingBannerFor csrf returnTarget cids categories budgets ym =
-  overspendingNudgeBanner csrf ym returnTarget categories viewedBudget (overspentAmong cids categories viewedBudget)
+overspendingBannerFor :: NumberLocale -> CsrfToken -> ReturnTarget -> [CategoryId] -> [Category] -> [MonthlyBudget] -> YearMonth -> Html ()
+overspendingBannerFor locale csrf returnTarget cids categories budgets ym =
+  overspendingNudgeBanner locale csrf ym returnTarget categories viewedBudget (overspentAmong cids categories viewedBudget)
   where
     viewedBudget = budgetFor ym budgets

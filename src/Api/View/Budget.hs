@@ -452,7 +452,7 @@ availableCell :: NumberLocale -> CsrfToken -> YearMonth -> IdMap CategoryId Cate
 availableCell locale csrf ym catsById rta sources cm
   | avail < zeroCents = do
       span_ [class_ "avail-pill avail-neg"] (toHtml (formatMoney locale avail))
-      unless archived (coverDrawer HtmxSwap csrf ym ReturnBudgetPage rta sources cm.categoryId (negateCents avail))
+      unless archived (coverDrawer locale HtmxSwap csrf ym ReturnBudgetPage rta sources cm.categoryId (negateCents avail))
   | avail == zeroCents = span_ [class_ "avail-pill avail-zero"] (toHtml (formatMoney locale avail))
   | otherwise = span_ [class_ "avail-pill avail-pos"] (toHtml (formatMoney locale avail))
   where

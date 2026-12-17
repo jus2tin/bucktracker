@@ -49,6 +49,7 @@ import Api.Monad (AppError (..), AppM, ConnM, askAssetManifest, askCsrfToken, db
 import Domain.Money (parsePercentToBasisPoints, parsePositiveEuros)
 import Api.View.Common (pageOrFragmentWithStrip, renderTargetFromHx)
 import Api.View.Forecast (ForecastPageView (..), forecastContent)
+import Domain.Settings (UserSettings (..))
 import App.LedgerService (simulateForecastWithSettings)
 import qualified Db.Forecast as Db
 import Domain.Account (buildAccountsStrip)
@@ -247,6 +248,7 @@ renderPage hx today scenarioParam compareParam horizonParam err = do
                   , categories = snap.categories
                   , rules = snap.rules
                   , actualNetWorth = actualNetWorth
+                  , locale = settings.numberLocale
                   }
             )
         )

@@ -74,9 +74,8 @@ import Api.Html
   , xText_
   )
 import Api.Middleware (CsrfToken)
-import Domain.Money (centsToEuroText)
 import Db.Transaction (AccountStripItem (..))
-import Domain.Settings (UserSettings)
+import Domain.Settings (NumberLocale, UserSettings (..), formatMoney)
 import Domain.Account (Account)
 import qualified Domain.Account as Account (isArchived, isOnBudget)
 import Domain.Category (Category, CategoryGroup)
@@ -212,7 +211,7 @@ returnTargetHiddenValue ReturnBudgetPage = Nothing
 -- @\/budget@\/@\/transactions@\/@\/reports@\/@\/accounts@\/@\/recurring@\/
 -- @\/import@ goes through this instead of 'Api.Html.page' directly.
 pageWithStrip :: AssetManifest -> CsrfToken -> UserSettings -> Text -> [AccountStripItem] -> Html () -> Html ()
-pageWithStrip manifest csrf settings title items = pageShell manifest csrf settings title (accountsStripAside InlineStrip csrf items)
+pageWithStrip manifest csrf settings title items = pageShell manifest csrf settings title (accountsStripAside settings.numberLocale InlineStrip csrf items)
 
 -- | Like 'Api.Html.pageOrFragment', but for a page that also carries
 -- the Accounts Strip: 'FullDocument' gets 'pageWithStrip'; 'HtmxSwap'
@@ -221,7 +220,7 @@ pageWithStrip manifest csrf settings title items = pageShell manifest csrf setti
 -- @\/import\/commit@ keeps @#accounts-strip@ in sync without that strip
 -- ever being the triggering form's own @hx-target@.
 pageOrFragmentWithStrip :: AssetManifest -> CsrfToken -> UserSettings -> RenderTarget -> Text -> [AccountStripItem] -> Html () -> Html ()
-pageOrFragmentWithStrip _        csrf _        HtmxSwap      _     items content = content <> accountsStripAside OobStrip csrf items
+pageOrFragmentWithStrip _        csrf settings HtmxSwap      _     items content = content <> accountsStripAside settings.numberLocale OobStrip csrf items
 pageOrFragmentWithStrip manifest csrf settings FullDocument title items content = pageWithStrip manifest csrf settings title items content
 
 -- | The @\<aside id="accounts-strip"\>@ itself — every active (and
@@ -232,8 +231,8 @@ pageOrFragmentWithStrip manifest csrf settings FullDocument title items content 
 -- this same markup can also ride along, out-of-band, inside an
 -- unrelated HTMX response (see 'pageOrFragmentWithStrip'). No banner
 -- slot of its own — see 'accountsStripAsideWithBanner'.
-accountsStripAside :: StripPlacement -> CsrfToken -> [AccountStripItem] -> Html ()
-accountsStripAside placement csrf = accountsStripAsideWithBanner placement csrf Nothing Nothing
+accountsStripAside :: NumberLocale -> StripPlacement -> CsrfToken -> [AccountStripItem] -> Html ()
+accountsStripAside locale placement csrf = accountsStripAsideWithBanner locale placement csrf Nothing Nothing
 
 -- | Like 'accountsStripAside', but with @errorBanner err <> successBanner
 -- successMsg@ rendered *inside* @\<aside id="accounts-strip"\>@, before
@@ -251,8 +250,8 @@ accountsStripAside placement csrf = accountsStripAsideWithBanner placement csrf 
 -- something to show: with no accounts yet (or nothing else to say),
 -- @\<aside\>@ stays completely childless rather than rendering an empty,
 -- still-padded bar before the first account exists.
-accountsStripAsideWithBanner :: StripPlacement -> CsrfToken -> Maybe Text -> Maybe Text -> [AccountStripItem] -> Html ()
-accountsStripAsideWithBanner placement csrf err successMsg items =
+accountsStripAsideWithBanner :: NumberLocale -> StripPlacement -> CsrfToken -> Maybe Text -> Maybe Text -> [AccountStripItem] -> Html ()
+accountsStripAsideWithBanner locale placement csrf err successMsg items =
   aside_ (id_ "accounts-strip" : [hxSwapOob_ "morph:outerHTML" | placement == OobStrip]) innerContent
   where
     onBudgetItems = filter (\i -> Account.isOnBudget i.account && not (Account.isArchived i.account)) items
@@ -265,31 +264,31 @@ accountsStripAsideWithBanner placement csrf err successMsg items =
       | otherwise = div_ [class_ "container"] $ do
           errorBanner err
           successBanner successMsg
-          stripGroup "On-Budget" csrf onBudgetItems
-          stripGroup "Tracking" csrf trackingItems
-          stripGroup "Archived" csrf archivedItems
+          stripGroup locale "On-Budget" csrf onBudgetItems
+          stripGroup locale "Tracking" csrf trackingItems
+          stripGroup locale "Archived" csrf archivedItems
 
 -- | One group heading plus its chips — omitted entirely when empty, so
 -- an all-on-budget (or brand new, onboarding) ledger never shows a
 -- bare "Tracking"\/"Archived" heading over nothing.
-stripGroup :: Text -> CsrfToken -> [AccountStripItem] -> Html ()
-stripGroup _ _ [] = mempty
-stripGroup label csrf items =
+stripGroup :: NumberLocale -> Text -> CsrfToken -> [AccountStripItem] -> Html ()
+stripGroup _ _ _ [] = mempty
+stripGroup locale label csrf items =
   div_ [class_ "strip-group"] $ do
     span_ [class_ "strip-group-label"] (toHtml label)
-    mapM_ (stripChip csrf) items
+    mapM_ (stripChip locale csrf) items
 
 -- | One account's chip: name + live balance (linking to its own
 -- @\/transactions?account=\<id\>@ filter), its reconciliation status,
 -- an "N uncleared" badge when that's non-zero, and — for a non-archived
 -- account — an inline, progressive-disclosure reconcile drawer reusing
 -- 'reconcileForm'.
-stripChip :: CsrfToken -> AccountStripItem -> Html ()
-stripChip csrf item = div_ [class_ "strip-acc account-chip"] $ do
+stripChip :: NumberLocale -> CsrfToken -> AccountStripItem -> Html ()
+stripChip locale csrf item = div_ [class_ "strip-acc account-chip"] $ do
   a_ [class_ "strip-acc-link", href_ ("/transactions?account=" <> accountIdText item.account.id)] $ do
     toHtml item.account.name
     " "
-    span_ [class_ "amount strip-acc-balance"] (toHtml (centsToEuroText item.balance))
+    span_ [class_ "amount strip-acc-balance"] (toHtml (formatMoney locale item.balance))
   p_ [class_ "strip-acc-meta"] $ do
     toHtml (reconciledStatusText item.account.lastReconciledAt)
     when (item.unclearedCount > 0) $

@@ -322,6 +322,28 @@ spec = describe "Api.Import (Track C §4.2)" $ do
         bodyContains "Transfer -&gt;" resp `shouldBe` False
         bodyContains "Transfer ->" resp `shouldBe` False
 
+  describe "POST /import/preview locale-grouped display vs. parseable hidden value (AUDIT-46 item 3)" $
+    it "shows a thousands-grouped amount but keeps the hidden row field ungrouped so /import/commit still parses it" $
+      withRawTestApp $ \(csrf, app) -> do
+        _ <- createAccount app csrf -- id 1: Checking (on-budget), the import target
+        resp <-
+          srequest'
+            app
+            ( previewRequestWithFile
+                [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf]
+                [("targetAccountId", "1")]
+                "417164300\tEUR\t20261122\t50000,00\t48765,44\t20261122\t-1234,56\tBig Store"
+            )
+        simpleStatus resp `shouldBe` status200
+        -- Default 'Domain.Settings.LocaleEnUs' groups thousands with a
+        -- comma — the visible cell must show it...
+        bodyContains "-1,234.56" resp `shouldBe` True
+        -- ...but the hidden 'row0_amount' field (posted straight back to
+        -- 'Api.Import.handleCommit''s 'Domain.Money.parseSignedEuros')
+        -- must stay ungrouped, or re-submitting this exact preview page
+        -- unmodified would fail to parse its own amount.
+        bodyContains "name=\"row0_amount\" value=\"-1234.56\"" resp `shouldBe` True
+
   describe "POST /import/commit Payday Allocation CTA (Track UX Step UX-3)" $
     it "renders 'Allocate now ->' pointing to /budget?month=YYYY-MM once a committed inflow row leaves Ready to Assign positive" $
       withRawTestApp $ \(csrf, app) -> do

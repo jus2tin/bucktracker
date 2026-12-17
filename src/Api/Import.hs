@@ -88,6 +88,7 @@ import Domain.Import.AbnTab (parseAbnTab)
 import Domain.Import.Camt053 (parseCamt053)
 import qualified Domain.Import.Csv as Csv
 import Domain.Import.Rules (findMatchingRule)
+import Domain.Settings (NumberLocale, UserSettings (..))
 import Domain.Types (CategoryId, PayeeRuleId, YearMonth, dayToYearMonth, ibanToText, mkIban, zeroCents)
 import Infra.Webhook (WebhookDispatcher)
 
@@ -285,7 +286,7 @@ runPreviewSteps manifest csrf hx params files conn = runExceptT $ do
       let activeCategoryIds = fromListIdSet [c.id | c <- categories]
           activeAccountIds = fromListIdSet [a.id | a <- accounts, not (isArchived a)]
           payeeDefault payee = (.action) <$> findMatchingRule activeCategoryIds activeAccountIds payee rules
-      pure (wrapPage manifest csrf settings hx stripItems mempty Nothing Nothing (previewTable csrf acc accounts categories payeeDefault classified))
+      pure (wrapPage manifest csrf settings hx stripItems mempty Nothing Nothing (previewTable settings.numberLocale csrf acc accounts categories payeeDefault classified))
 
 -- * POST /import/commit
 
@@ -385,8 +386,8 @@ runCommitSteps manifest csrf dispatcher hx params conn = runExceptT $ do
           freshStripItems = buildAccountsStrip freshAccounts freshTxs
           ctaHtml = case qualifyingDays of
             [] -> mempty
-            (d : ds) -> paydayCtaIfPositive (dayToYearMonth (foldl' max d ds)) budgets
-          nudgeHtml = foldMap (nudgeBannerForTouchedMonth csrf budgetCategories budgets) touchedByMonth
+            (d : ds) -> paydayCtaIfPositive settings.numberLocale (dayToYearMonth (foldl' max d ds)) budgets
+          nudgeHtml = foldMap (nudgeBannerForTouchedMonth settings.numberLocale csrf budgetCategories budgets) touchedByMonth
       pure
         ( wrapPage
             manifest
@@ -433,9 +434,9 @@ touchedCategoriesByMonth inputs =
 -- of one freshly-submitted split, and purely from the one
 -- @[MonthlyBudget]@ 'commitSteps' already loaded (UX4-03) rather than
 -- its own separate 'Db.loadBudgetHistory' read per touched month.
-nudgeBannerForTouchedMonth :: CsrfToken -> [Category] -> [MonthlyBudget] -> (YearMonth, [CategoryId]) -> Html ()
-nudgeBannerForTouchedMonth csrf categories budgets (ym, cids) =
-  overspendingBannerFor csrf ReturnBudgetPage cids categories budgets ym
+nudgeBannerForTouchedMonth :: NumberLocale -> CsrfToken -> [Category] -> [MonthlyBudget] -> (YearMonth, [CategoryId]) -> Html ()
+nudgeBannerForTouchedMonth locale csrf categories budgets (ym, cids) =
+  overspendingBannerFor locale csrf ReturnBudgetPage cids categories budgets ym
 
 summaryText :: Int -> Int -> Text
 summaryText imported 0 = Text.pack (show imported) <> " row(s) imported."

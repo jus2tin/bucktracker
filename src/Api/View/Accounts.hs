@@ -9,10 +9,10 @@ import Lucid
 
 import Api.Html (errorBanner, hxPostForm_, successBanner)
 import Api.Middleware (CsrfToken)
-import Domain.Money (centsToEuroText)
 import Api.View.Common (ReturnTarget (ReturnAccountsPage), accountIdText, archiveToggleButton, reconcileForm, tableWrapper)
 import Domain.Account (Account, AccountStripItem (..), isArchived)
 import Domain.Id (fromListId, lookupId)
+import Domain.Settings (NumberLocale, formatMoney)
 import Domain.Types (AccountType (CreditCard), Cents, accountTypeToText, ibanToText, zeroCents)
 
 -- | The page\/fragment body for @\/accounts@ — see
@@ -21,13 +21,13 @@ import Domain.Types (AccountType (CreditCard), Cents, accountTypeToText, ibanToT
 -- 'Nothing' — this backend has no file-level local backup of its own.
 -- @stripItems@ are the balances the page's own accounts strip already
 -- shows, so the table below never re-sums the ledger (AUDIT-43).
-accountsContent :: CsrfToken -> Maybe Text -> Maybe Text -> Bool -> [Account] -> [AccountStripItem] -> Html ()
-accountsContent csrf err successMsg canBackUp accounts stripItems = div_ [id_ "accounts-content"] $ do
+accountsContent :: NumberLocale -> CsrfToken -> Maybe Text -> Maybe Text -> Bool -> [Account] -> [AccountStripItem] -> Html ()
+accountsContent locale csrf err successMsg canBackUp accounts stripItems = div_ [id_ "accounts-content"] $ do
   errorBanner err
   successBanner successMsg
   newAccountForm csrf
   onboardingBanner accounts
-  accountsTable csrf accounts stripItems
+  accountsTable locale csrf accounts stripItems
   if canBackUp then backupButton csrf else mempty
 
 -- | Shown instead of a bare, empty table the very first time Bucktracker
@@ -63,8 +63,8 @@ accountTypeLabel :: AccountType -> Text
 accountTypeLabel CreditCard = "Credit Card"
 accountTypeLabel ty         = accountTypeToText ty
 
-accountsTable :: CsrfToken -> [Account] -> [AccountStripItem] -> Html ()
-accountsTable csrf accounts stripItems =
+accountsTable :: NumberLocale -> CsrfToken -> [Account] -> [AccountStripItem] -> Html ()
+accountsTable locale csrf accounts stripItems =
   tableWrapper "Accounts table" $
     table_ $ do
       thead_ $
@@ -82,14 +82,14 @@ accountsTable csrf accounts stripItems =
     -- The strip leaves out exactly one kind of account: an archived one
     -- whose balance is zero.
     row acc = case lookupId acc.id stripById of
-      Just item -> accountRow csrf item.balance item.clearedBalance acc
-      Nothing -> accountRow csrf zeroCents zeroCents acc
+      Just item -> accountRow locale csrf item.balance item.clearedBalance acc
+      Nothing -> accountRow locale csrf zeroCents zeroCents acc
 
-accountRow :: CsrfToken -> Cents -> Cents -> Account -> Html ()
-accountRow csrf balance cleared acc = tr_ $ do
+accountRow :: NumberLocale -> CsrfToken -> Cents -> Cents -> Account -> Html ()
+accountRow locale csrf balance cleared acc = tr_ $ do
   td_ (a_ [href_ ("/transactions?account=" <> accountIdText acc.id)] (toHtml acc.name))
   td_ (toHtml (accountTypeToText acc.accountType))
-  td_ [class_ "amount"] (toHtml (centsToEuroText balance))
+  td_ [class_ "amount"] (toHtml (formatMoney locale balance))
   td_ (toHtml (statusText (isArchived acc)))
   td_ (ibanCell csrf acc)
   td_ (archiveToggleButton csrf ("/accounts/" <> accountIdText acc.id) "#accounts-content" (isArchived acc) "Archive this account?")

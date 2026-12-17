@@ -29,6 +29,7 @@ import Api.View.Common (RenderTarget (FullDocument, HtmxSwap), ReturnTarget, cat
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Id (findWithDefaultId, fromListId)
+import Domain.Settings (NumberLocale, formatMoney)
 import Domain.Types (Cents, CategoryId, YearMonth, negateCents, yearMonthToText, zeroCents)
 
 -- * The pure post-write decision (AUDIT-46)
@@ -70,18 +71,18 @@ overspentNudgeFrom ym overspent = OverspentNudge ym overspent
 -- 'OverspentNudge''s own 'coverDrawer' still needs the *whole* ledger's
 -- worth of 'coverSources' to offer every "move from" choice, not just
 -- the handful of categories that are actually overspent.
-renderPostWriteNudge :: CsrfToken -> ReturnTarget -> [Category] -> [MonthlyBudget] -> PostWriteNudge -> Html ()
-renderPostWriteNudge _ _ _ _ NoNudge = mempty
-renderPostWriteNudge _ _ _ _ (PaydayNudge ym rta) = paydayCtaBanner rta ym
-renderPostWriteNudge csrf returnTarget categories budgets (OverspentNudge ym overspent) =
+renderPostWriteNudge :: NumberLocale -> CsrfToken -> ReturnTarget -> [Category] -> [MonthlyBudget] -> PostWriteNudge -> Html ()
+renderPostWriteNudge _ _ _ _ _ NoNudge = mempty
+renderPostWriteNudge locale _ _ _ _ (PaydayNudge ym rta) = paydayCtaBanner locale rta ym
+renderPostWriteNudge locale csrf returnTarget categories budgets (OverspentNudge ym overspent) =
   mapM_ oneBanner overspent
   where
     mb = budgetFor ym budgets
     sources = coverSources categories mb.categoryMonths
     oneBanner (cat, avail) =
       div_ [class_ "banner warning", role_ "status"] $ do
-        p_ (toHtml (cat.name <> " is overspent by " <> centsToEuroText (negateCents avail)))
-        coverDrawer FullDocument csrf ym returnTarget mb.readyToAssign sources cat.id (negateCents avail)
+        p_ (toHtml (cat.name <> " is overspent by " <> formatMoney locale (negateCents avail)))
+        coverDrawer locale FullDocument csrf ym returnTarget mb.readyToAssign sources cat.id (negateCents avail)
 
 -- * Payday Allocation CTA (Track UX Step UX-3)
 
@@ -93,20 +94,20 @@ renderPostWriteNudge csrf returnTarget categories budgets (OverspentNudge ym ove
 -- least one row with inflow impact), so a fresh payday\/windfall is
 -- never shown as a dead end: there's always a link straight to the one
 -- place that money still needs to go.
-paydayCtaIfPositive :: YearMonth -> [MonthlyBudget] -> Html ()
-paydayCtaIfPositive ym budgets
-  | rta > zeroCents = paydayCtaBanner rta ym
+paydayCtaIfPositive :: NumberLocale -> YearMonth -> [MonthlyBudget] -> Html ()
+paydayCtaIfPositive locale ym budgets
+  | rta > zeroCents = paydayCtaBanner locale rta ym
   | otherwise = mempty
   where
     rta = (budgetFor ym budgets).readyToAssign
 
 -- | "Payday check: €X Ready to Assign — Allocate now →", linking
 -- straight to @ym@'s own @\/budget@ view — see 'paydayCtaIfPositive'.
-paydayCtaBanner :: Cents -> YearMonth -> Html ()
-paydayCtaBanner rta ym =
+paydayCtaBanner :: NumberLocale -> Cents -> YearMonth -> Html ()
+paydayCtaBanner locale rta ym =
   div_ [class_ "banner action", role_ "status"] $ do
     strong_ "Payday check: "
-    toHtml (centsToEuroText rta <> " Ready to Assign — ")
+    toHtml (formatMoney locale rta <> " Ready to Assign — ")
     a_ [href_ ("/budget?month=" <> yearMonthToText ym)] "Allocate now →"
 
 -- * Contextual Overspending Nudge (Track UX Step UX-4)
@@ -124,14 +125,14 @@ paydayCtaBanner rta ym =
 -- non-HTMX form: a real browser POST, never an @hx-post@ targeting a
 -- swap target that only exists on \/budget. See 'coverDrawer''s own
 -- Haddock.
-overspendingNudgeBanner :: CsrfToken -> YearMonth -> ReturnTarget -> [Category] -> MonthlyBudget -> [(Category, Cents)] -> Html ()
-overspendingNudgeBanner csrf ym returnTarget categories mb = mapM_ oneBanner
+overspendingNudgeBanner :: NumberLocale -> CsrfToken -> YearMonth -> ReturnTarget -> [Category] -> MonthlyBudget -> [(Category, Cents)] -> Html ()
+overspendingNudgeBanner locale csrf ym returnTarget categories mb = mapM_ oneBanner
   where
     sources = coverSources categories mb.categoryMonths
     oneBanner (cat, avail) =
       div_ [class_ "banner warning", role_ "status"] $ do
-        p_ (toHtml (cat.name <> " is overspent by " <> centsToEuroText (negateCents avail)))
-        coverDrawer FullDocument csrf ym returnTarget mb.readyToAssign sources cat.id (negateCents avail)
+        p_ (toHtml (cat.name <> " is overspent by " <> formatMoney locale (negateCents avail)))
+        coverDrawer locale FullDocument csrf ym returnTarget mb.readyToAssign sources cat.id (negateCents avail)
 
 -- | "Cover from another category" (Track UX Step UX-4): a native
 -- @popover="auto"@ (MOD-4b §3.2, replacing the old collapsed
@@ -170,15 +171,15 @@ overspendingNudgeBanner csrf ym returnTarget categories mb = mapM_ oneBanner
 -- @moveReturnTo@ is that allowlisted target) or lands on a full
 -- \/budget page — never an HTMX swap into a target\/page that was
 -- never there.
-coverDrawer :: RenderTarget -> CsrfToken -> YearMonth -> ReturnTarget -> Cents -> [(Category, Cents)] -> CategoryId -> Cents -> Html ()
-coverDrawer renderTarget csrf ym returnTarget rta sources targetCid amt = do
+coverDrawer :: NumberLocale -> RenderTarget -> CsrfToken -> YearMonth -> ReturnTarget -> Cents -> [(Category, Cents)] -> CategoryId -> Cents -> Html ()
+coverDrawer locale renderTarget csrf ym returnTarget rta sources targetCid amt = do
   button_ [type_ "button", class_ "secondary outline btn-sm", popovertarget_ popoverId] "Cover from another category"
   div_ [id_ popoverId, popover_ "auto", class_ "cover-popover"] $
     csrfForm_ csrf formAttrs $ do
       input_ [type_ "hidden", name_ "moveToCategoryId", value_ (categoryIdText targetCid)]
       input_ [type_ "hidden", name_ "moveMonth", value_ (yearMonthToText ym)]
       mapM_ (\v -> input_ [type_ "hidden", name_ "moveReturnTo", value_ v]) (returnTargetHiddenValue returnTarget)
-      select_ [name_ "moveFrom"] (moveFromOptions rta sources targetCid)
+      select_ [name_ "moveFrom"] (moveFromOptions locale rta sources targetCid)
       input_ [type_ "text", name_ "moveAmount", value_ (centsToEuroText amt)]
       button_ [type_ "submit", class_ "btn-sm"] "Move"
   where
@@ -206,13 +207,13 @@ coverSources categories categoryMonths =
 -- Assign itself, plus every one of 'coverSources' other than the target
 -- category itself (see 'Domain.Budget.planMoveMoney', which rejects
 -- that as 'Domain.Error.MoveRequiresDistinctCategories').
-moveFromOptions :: Cents -> [(Category, Cents)] -> CategoryId -> Html ()
-moveFromOptions rta sources targetCid = do
-  option_ [value_ "rta"] (toHtml ("Ready to Assign (" <> centsToEuroText rta <> ")"))
+moveFromOptions :: NumberLocale -> Cents -> [(Category, Cents)] -> CategoryId -> Html ()
+moveFromOptions locale rta sources targetCid = do
+  option_ [value_ "rta"] (toHtml ("Ready to Assign (" <> formatMoney locale rta <> ")"))
   mapM_ sourceOption (filter ((/= targetCid) . (.id) . fst) sources)
   where
     sourceOption :: (Category, Cents) -> Html ()
     sourceOption (cat, avail) =
       option_
         [value_ ("category:" <> categoryIdText cat.id)]
-        (toHtml (cat.name <> " (" <> centsToEuroText avail <> " available)"))
+        (toHtml (cat.name <> " (" <> formatMoney locale avail <> " available)"))

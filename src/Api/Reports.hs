@@ -32,6 +32,7 @@ import Domain.Report
   , buildNetWorthSeries
   , buildSpendingBreakdown
   )
+import Domain.Settings (UserSettings (..))
 import Domain.Types (YearMonth, prevYearMonth)
 
 type ReportsApi =
@@ -107,6 +108,7 @@ reportsHandler monthParam rangeParam excludeOpeningParam = withConnEnv $ do
               , netWorth
               , spending
               , cashFlow
+              , locale = settings.numberLocale
               }
       }
 

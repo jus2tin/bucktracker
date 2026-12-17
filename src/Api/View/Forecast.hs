@@ -24,7 +24,8 @@ import Lucid
 
 import Api.Html (errorBanner, hxConfirm_, hxPostForm_, inputmode_)
 import Api.Middleware (CsrfToken)
-import Domain.Money (basisPointsToPercentText, centsToEuroText)
+import Domain.Money (basisPointsToPercentText)
+import Domain.Settings (NumberLocale, formatMoney)
 import Api.Svg (continuationChart, scaleToRange)
 import Api.View.Common
   ( accountIdText
@@ -85,6 +86,7 @@ data ForecastPageView = ForecastPageView
   , categories     :: [Category]
   , rules          :: [RecurringRule]
   , actualNetWorth :: [NetWorthPoint]
+  , locale         :: NumberLocale
   }
 
 -- | The page\/fragment body for @\/forecast@ — see
@@ -226,7 +228,7 @@ lowestBalanceCard view = div_ [class_ "kpi-card"] $ do
   case view.world.lowestAccountBalance of
     Nothing -> span_ [class_ "kpi-value"] "—"
     Just (aid, ym, bal) -> do
-      span_ [class_ "kpi-value"] (toHtml (centsToEuroText bal))
+      span_ [class_ "kpi-value"] (toHtml (formatMoney view.locale bal))
       span_ [class_ "kpi-change"] (toHtml (lookupNameOrDash accMap aid <> " · " <> yearMonthToText ym))
   where
     accMap = accountNameMap view.accounts
@@ -242,13 +244,13 @@ overdraftBanner view = when overdrawn (errorBanner (Just "Projected to go into o
 netWorthCard :: ForecastPageView -> Html ()
 netWorthCard view = div_ [class_ "kpi-card"] $ do
   span_ [class_ "kpi-label"] (toHtml ("End-of-Horizon Net Worth (" <> view.horizonText <> ")"))
-  span_ [class_ "kpi-value"] (toHtml (centsToEuroText view.world.endNetWorth))
+  span_ [class_ "kpi-value"] (toHtml (formatMoney view.locale view.world.endNetWorth))
   case view.diff of
     Nothing -> mempty
     Just d -> span_ [class_ ("kpi-change " <> signClass d.endNetWorthDelta)] (toHtml ("vs comparison: " <> signedEuro d.endNetWorthDelta))
   where
     signClass c = if c >= zeroCents then "positive" else "negative"
-    signedEuro c = (if c >= zeroCents then "+" else "") <> centsToEuroText c
+    signedEuro c = (if c >= zeroCents then "+" else "") <> formatMoney view.locale c
 
 -- * Chart
 
@@ -323,20 +325,20 @@ breakdownSection view
               th_ [class_ "amount"] "Tracking Debts"
               th_ [class_ "amount"] "Net Worth"
               th_ [class_ "amount"] "Interest"
-          tbody_ (mapM_ breakdownRow rows)
+          tbody_ (mapM_ (breakdownRow view.locale) rows)
   where
     rows = case view.horizon of
       MultiYearNetWorth _ -> yearlySnapshots view.world.months
       MonthlyRunway _     -> view.world.months
 
-breakdownRow :: ProjectedMonth -> Html ()
-breakdownRow pm = tr_ $ do
+breakdownRow :: NumberLocale -> ProjectedMonth -> Html ()
+breakdownRow locale pm = tr_ $ do
   td_ (toHtml (yearMonthToText pm.month))
-  td_ [class_ "amount"] (toHtml (centsToEuroText pm.onBudgetCash))
-  td_ [class_ "amount"] (toHtml (centsToEuroText pm.trackingAssets))
-  td_ [class_ "amount"] (toHtml (centsToEuroText pm.trackingDebts))
-  td_ [class_ "amount"] (toHtml (centsToEuroText pm.netWorth))
-  td_ [class_ "amount"] (toHtml (centsToEuroText pm.interestEarned))
+  td_ [class_ "amount"] (toHtml (formatMoney locale pm.onBudgetCash))
+  td_ [class_ "amount"] (toHtml (formatMoney locale pm.trackingAssets))
+  td_ [class_ "amount"] (toHtml (formatMoney locale pm.trackingDebts))
+  td_ [class_ "amount"] (toHtml (formatMoney locale pm.netWorth))
+  td_ [class_ "amount"] (toHtml (formatMoney locale pm.interestEarned))
 
 -- | One snapshot per distinct calendar year — the last projected month
 -- seen for that year, since @months@ always arrives ascending in time.
@@ -375,7 +377,7 @@ eventRow :: ForecastPageView -> Map.Map AccountId Text -> Map.Map CategoryId Tex
 eventRow view accMap catMap ev = tr_ $ do
   td_ (toHtml (nonEmptyNameToText ev.name))
   td_ (toHtml (actionSummary accMap catMap ev.action))
-  td_ [class_ "amount"] (toHtml (centsToEuroText (positiveCentsToCents ev.amount)))
+  td_ [class_ "amount"] (toHtml (formatMoney view.locale (positiveCentsToCents ev.amount)))
   td_ (toHtml (forecastCadenceToText ev.cadence))
   td_ (toHtml (Text.pack (show ev.startDate)))
   td_ (toHtml (maybe "—" (Text.pack . show) ev.endDate))
@@ -489,16 +491,16 @@ ruleOverrideRow :: ForecastPageView -> Map.Map CategoryId Text -> RecurringRule 
 ruleOverrideRow view catMap rule = tr_ $ do
   td_ (toHtml rule.name)
   td_ (toHtml (lookupNameOrDash catMap rule.categoryId))
-  td_ [class_ "amount"] (toHtml (centsToEuroText (positiveCentsToCents rule.amount)))
-  td_ (toHtml (overrideStatusText mOverride))
+  td_ [class_ "amount"] (toHtml (formatMoney view.locale (positiveCentsToCents rule.amount)))
+  td_ (toHtml (overrideStatusText view.locale mOverride))
   td_ (ruleOverrideForm view rule mOverride)
   where
     mOverride = Map.lookup rule.id view.viewed.ruleOverrides
 
-overrideStatusText :: Maybe ForecastRuleOverride -> Text
-overrideStatusText Nothing = "Active"
-overrideStatusText (Just PauseRule) = "Paused"
-overrideStatusText (Just (OverrideAmount amt)) = "Override: " <> centsToEuroText (positiveCentsToCents amt)
+overrideStatusText :: NumberLocale -> Maybe ForecastRuleOverride -> Text
+overrideStatusText _ Nothing = "Active"
+overrideStatusText _ (Just PauseRule) = "Paused"
+overrideStatusText locale (Just (OverrideAmount amt)) = "Override: " <> formatMoney locale (positiveCentsToCents amt)
 
 ruleOverrideForm :: ForecastPageView -> RecurringRule -> Maybe ForecastRuleOverride -> Html ()
 ruleOverrideForm view rule mOverride =

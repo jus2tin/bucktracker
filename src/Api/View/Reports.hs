@@ -11,7 +11,8 @@ import qualified Data.Text as Text
 import Lucid
 
 import Api.Html (ariaLabel_, ariaLabelledby_)
-import Domain.Money (basisPointsToPercentText, centsToEuroText)
+import Domain.Money (basisPointsToPercentText)
+import Domain.Settings (NumberLocale, formatMoney)
 import Api.Svg
   ( desc_
   , g_
@@ -62,6 +63,7 @@ data ReportsPageView = ReportsPageView
   , netWorth       :: [NetWorthPoint]
   , spending       :: [GroupSpending]
   , cashFlow       :: [CashFlowMonth]
+  , locale         :: NumberLocale
   }
 
 -- | The page body for @\/reports@ — see 'Api.Reports.reportsHandler'
@@ -72,17 +74,17 @@ reportsContent :: ReportsPageView -> Html ()
 reportsContent ReportsPageView {..} =
   div_ [id_ "reports-content"] $ do
     reportsNav ym range excludeOpening
-    kpiCards netWorth
+    kpiCards locale netWorth
 
     h2_ "Net Worth"
-    netWorthChart netWorth
-    accountSnapshotTable ym accounts snapshots
+    netWorthChart locale netWorth
+    accountSnapshotTable locale ym accounts snapshots
 
     h2_ "Monthly Spending"
-    spendingSection categories groups ym spending
+    spendingSection locale categories groups ym spending
 
     h2_ "Cash Flow & Savings Rate"
-    cashFlowTable excludeOpening cashFlow
+    cashFlowTable locale excludeOpening cashFlow
 
 -- | @\<- Prev | YYYY-MM | Next -\>@ plus the range (6\/12\/24 months)
 -- and opening-balance toggle — every link carries the other two
@@ -119,16 +121,16 @@ reportsLink m range excludeOpening =
 lastOf :: [a] -> Maybe a
 lastOf = foldl' (\_ x -> Just x) Nothing
 
-kpiCards :: [NetWorthPoint] -> Html ()
-kpiCards points = div_ [class_ "kpi-grid"] $
+kpiCards :: NumberLocale -> [NetWorthPoint] -> Html ()
+kpiCards locale points = div_ [class_ "kpi-grid"] $
   case lastOf points of
     Nothing     -> p_ "No data yet for this period."
     Just latest -> do
-      kpiCard "Total Net Worth" (centsToEuroText latest.netWorth)
-      kpiCard "On-Budget Liquid Cash" (centsToEuroText latest.onBudgetCash)
-      kpiCard "Tracking Investments/Assets" (centsToEuroText latest.trackingAssets)
-      kpiCard "Total Debts/Liabilities" (centsToEuroText latest.totalDebts)
-      periodChangeCard firstPoint latest
+      kpiCard "Total Net Worth" (formatMoney locale latest.netWorth)
+      kpiCard "On-Budget Liquid Cash" (formatMoney locale latest.onBudgetCash)
+      kpiCard "Tracking Investments/Assets" (formatMoney locale latest.trackingAssets)
+      kpiCard "Total Debts/Liabilities" (formatMoney locale latest.totalDebts)
+      periodChangeCard locale firstPoint latest
   where
     firstPoint = case points of
       (p0 : _) -> Just p0
@@ -139,10 +141,10 @@ kpiCards points = div_ [class_ "kpi-grid"] $
 -- first point) alongside its percentage, when the first point's net
 -- worth was positive (a percentage of a zero or negative starting net
 -- worth has no sensible sign to show).
-periodChangeCard :: Maybe NetWorthPoint -> NetWorthPoint -> Html ()
-periodChangeCard firstPoint latest = div_ [class_ "kpi-card"] $ do
+periodChangeCard :: NumberLocale -> Maybe NetWorthPoint -> NetWorthPoint -> Html ()
+periodChangeCard locale firstPoint latest = div_ [class_ "kpi-card"] $ do
   span_ [class_ "kpi-label"] "Period Change"
-  span_ [class_ "kpi-value"] (toHtml (maybe "—" centsToEuroText change))
+  span_ [class_ "kpi-value"] (toHtml (maybe "—" (formatMoney locale) change))
   case pct of
     Nothing -> mempty
     Just bp -> span_ [class_ ("kpi-change " <> signClass bp)] (toHtml (basisPointsToPercentText bp))
@@ -157,8 +159,8 @@ periodChangeCard firstPoint latest = div_ [class_ "kpi-card"] $ do
 -- (on-budget cash, then tracking assets, both above the zero baseline;
 -- debts below it) with a @\<polyline\>@ tracking total net worth across
 -- the top. See @docs\/phases\/track-d-reporting-spec.md@ §2.1.
-netWorthChart :: [NetWorthPoint] -> Html ()
-netWorthChart points
+netWorthChart :: NumberLocale -> [NetWorthPoint] -> Html ()
+netWorthChart locale points
   | null points = p_ "No net worth data for this period."
   | otherwise =
       figure_ $
@@ -206,10 +208,10 @@ netWorthChart points
     linePts = [(xCenter, yFor pt.netWorth) | (pt, xCenter) <- zip points xCenters]
 
     monthTooltip pt =
-      yearMonthToText pt.month <> ": Net Worth " <> centsToEuroText pt.netWorth <> changeSuffix
+      yearMonthToText pt.month <> ": Net Worth " <> formatMoney locale pt.netWorth <> changeSuffix
       where
         changeSuffix = maybe "" (\c -> " (" <> signedEuro c <> ")") pt.monthlyChange
-        signedEuro c = (if c >= zeroCents then "+" else "") <> centsToEuroText c
+        signedEuro c = (if c >= zeroCents then "+" else "") <> formatMoney locale c
 
 -- | Current (viewed-month) balance per account, grouped into on-budget
 -- vs. tracking, hiding an archived account only if its balance was
@@ -218,8 +220,8 @@ netWorthChart points
 -- Does zero ledger filtering/summing itself (AUDIT-31): every balance
 -- comes straight out of @snapshots@, already computed once by
 -- 'Domain.Report.buildAccountSnapshots'.
-accountSnapshotTable :: YearMonth -> [Account] -> [AccountSnapshot] -> Html ()
-accountSnapshotTable ym accounts snapshots =
+accountSnapshotTable :: NumberLocale -> YearMonth -> [Account] -> [AccountSnapshot] -> Html ()
+accountSnapshotTable locale ym accounts snapshots =
   div_ [class_ "table-wrapper", tabindex_ "0", role_ "region", ariaLabel_ "Account snapshot"] $
     table_ $ do
       thead_ $ tr_ $ do
@@ -244,17 +246,17 @@ accountSnapshotTable ym accounts snapshots =
     accountRow :: Account -> Html ()
     accountRow a = tr_ $ do
       td_ (toHtml a.name)
-      td_ [class_ "amount"] (toHtml (centsToEuroText (balanceAt ym a.id)))
+      td_ [class_ "amount"] (toHtml (formatMoney locale (balanceAt ym a.id)))
 
 -- | The horizontal proportion bar plus one expandable @\<details open\>@
 -- section per 'CategoryGroup' with no activity in @ym@ omitted entirely
 -- (spec §2.2).
-spendingSection :: [Category] -> [CategoryGroup] -> YearMonth -> [GroupSpending] -> Html ()
-spendingSection categories groups ym breakdown
+spendingSection :: NumberLocale -> [Category] -> [CategoryGroup] -> YearMonth -> [GroupSpending] -> Html ()
+spendingSection locale categories groups ym breakdown
   | null visibleGroups = p_ (toHtml ("No categorized spending in " <> yearMonthToText ym <> "."))
   | otherwise = do
       spendingBar groupMap visibleGroups
-      mapM_ (groupDetails catMap groupMap) visibleGroups
+      mapM_ (groupDetails locale catMap groupMap) visibleGroups
   where
     visibleGroups = filter (not . null . (.categories)) breakdown
     catMap = categoryNameMap categories
@@ -277,8 +279,8 @@ spendingBar groupMap visibleGroups =
         rect_ [x_ xOff, y_ 0, pxWidth_ (shareWidth g), pxHeight_ 32, class_ (paletteClass idx)]
     paletteClass idx = "chart-spend-" <> Text.pack (show (idx `mod` 6))
 
-groupDetails :: Map CategoryId Text -> Map CategoryGroupId Text -> GroupSpending -> Html ()
-groupDetails catMap groupMap g = details_ [open_ ""] $ do
+groupDetails :: NumberLocale -> Map CategoryId Text -> Map CategoryGroupId Text -> GroupSpending -> Html ()
+groupDetails locale catMap groupMap g = details_ [open_ ""] $ do
   summary_ (toHtml summaryText)
   div_ [class_ "table-wrapper", tabindex_ "0", role_ "region", ariaLabel_ "Category breakdown"] $
     table_ $ do
@@ -290,18 +292,18 @@ groupDetails catMap groupMap g = details_ [open_ ""] $ do
           th_ [class_ "amount"] "Net Spent"
           th_ [class_ "amount"] "% Share"
           th_ ""
-      tbody_ (mapM_ (categoryRow catMap) g.categories)
+      tbody_ (mapM_ (categoryRow locale catMap) g.categories)
   where
     summaryText =
-      lookupNameOrDash groupMap g.groupId <> ": " <> centsToEuroText g.netSpent
+      lookupNameOrDash groupMap g.groupId <> ": " <> formatMoney locale g.netSpent
         <> " (" <> basisPointsToPercentText g.shareBp <> ")"
 
-categoryRow :: Map CategoryId Text -> CategorySpending -> Html ()
-categoryRow catMap cs = tr_ $ do
+categoryRow :: NumberLocale -> Map CategoryId Text -> CategorySpending -> Html ()
+categoryRow locale catMap cs = tr_ $ do
   td_ (toHtml (lookupNameOrDash catMap cs.categoryId))
-  td_ [class_ "amount"] (toHtml (centsToEuroText cs.grossOutflow))
-  td_ [class_ "amount"] (toHtml (centsToEuroText cs.refunds))
-  td_ [class_ "amount"] (toHtml (centsToEuroText cs.netSpent))
+  td_ [class_ "amount"] (toHtml (formatMoney locale cs.grossOutflow))
+  td_ [class_ "amount"] (toHtml (formatMoney locale cs.refunds))
+  td_ [class_ "amount"] (toHtml (formatMoney locale cs.netSpent))
   td_ [class_ "amount"] (toHtml (basisPointsToPercentText cs.shareBp))
   td_ (smallProportionBar cs.shareBp)
 
@@ -316,8 +318,8 @@ smallProportionBar bp =
   where
     fillWidth = (toInteger (basisPointsValue bp) * 120) `quot` 10000
 
-cashFlowTable :: Bool -> [CashFlowMonth] -> Html ()
-cashFlowTable excludeOpening cashFlow =
+cashFlowTable :: NumberLocale -> Bool -> [CashFlowMonth] -> Html ()
+cashFlowTable locale excludeOpening cashFlow =
   div_ [class_ "table-wrapper", tabindex_ "0", role_ "region", ariaLabel_ "Cash flow and savings rate"] $ do
     p_ (toHtml openingNote)
     table_ $ do
@@ -328,7 +330,7 @@ cashFlowTable excludeOpening cashFlow =
           th_ [class_ "amount"] "Net Categorized"
           th_ [class_ "amount"] "Net Cash Flow"
           th_ [class_ "amount"] "Savings Rate"
-      tbody_ (mapM_ cashFlowRow cashFlow)
+      tbody_ (mapM_ (cashFlowRow locale) cashFlow)
   where
     openingNote :: Text
     openingNote =
@@ -336,12 +338,12 @@ cashFlowTable excludeOpening cashFlow =
         then "Opening-balance inflows (payee \"Opening Balance\") are excluded from Inflows below."
         else "Opening-balance inflows are included in Inflows below."
 
-cashFlowRow :: CashFlowMonth -> Html ()
-cashFlowRow cf = tr_ $ do
+cashFlowRow :: NumberLocale -> CashFlowMonth -> Html ()
+cashFlowRow locale cf = tr_ $ do
   td_ (toHtml (yearMonthToText cf.month))
-  td_ [class_ "amount"] (toHtml (centsToEuroText cf.inflows))
-  td_ [class_ "amount"] (toHtml (centsToEuroText cf.netCategorized))
-  td_ [class_ "amount"] (toHtml (centsToEuroText cf.netCashFlow))
+  td_ [class_ "amount"] (toHtml (formatMoney locale cf.inflows))
+  td_ [class_ "amount"] (toHtml (formatMoney locale cf.netCategorized))
+  td_ [class_ "amount"] (toHtml (formatMoney locale cf.netCashFlow))
   td_ [class_ (Text.unwords (filter (not . Text.null) ["amount", rateClass]))] (toHtml rateText)
   where
     (rateText, rateClass) = case cf.savingsRateBp of
