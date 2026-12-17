@@ -1,3 +1,5 @@
+{-# OPTIONS_GHC -Wno-orphans #-}
+
 module Domain.RecurringSpec (spec) where
 
 import Data.Either (fromRight)
@@ -19,6 +21,11 @@ import Domain.Transaction (TransactionLine (..), mkSpendingTransaction)
 import Domain.Types
 import Test.Hspec
 import Test.QuickCheck
+
+-- | An orphan instance local to this module (AUDIT-48): 'ObligationKind'
+-- has only two values, so this is just 'elements' over both.
+instance Arbitrary ObligationKind where
+  arbitrary = elements [FixedObligation, DiscretionarySubscription]
 
 -- | Pairs a cadence with a matching anchor month (or 'Nothing' for
 -- Monthly), so every generated rule already satisfies
@@ -139,6 +146,18 @@ spec = do
           let n = cadencePeriodMonths (scheduleCadence r.schedule)
               months = take n (iterate nextYearMonth startYm)
           in mconcat (map (monthlyAccrualForMonth r) months) === positiveCentsToCents r.amount
+
+  -- AUDIT-48: ObligationKind replaced the stored raw Bool internally,
+  -- but every existing reader still sees a plain Bool through
+  -- isFixedObligation — this pins obligationKindFromBool/
+  -- obligationKindToBool as exact two-value-domain inverses of each
+  -- other, so that substitution is really invisible.
+  describe "obligationKindFromBool / obligationKindToBool (AUDIT-48: a Bool <-> ObligationKind bijection)" $ do
+    it "obligationKindToBool . obligationKindFromBool == id" $
+      property $ \b -> obligationKindToBool (obligationKindFromBool b) === b
+
+    it "obligationKindFromBool . obligationKindToBool == id" $
+      property $ \k -> obligationKindFromBool (obligationKindToBool k) === k
 
   describe "clampDayInMonth (E-2: totality & bounds)" $
     it "always produces a Day within the target year/month, with day in [1,31]" $

@@ -83,6 +83,50 @@ spec = do
     it "rejects a URL over 500 characters" $
       validateWebhookUrl ("https://example.com/" <> Text.replicate 500 "a") `shouldBe` Left InvalidWebhookUrl
 
+    -- AUDIT-48: a plain http:// target is already restricted to an
+    -- explicit loopback allowance above, but nothing before this wave
+    -- stopped an attacker from reaching the exact same hosts over
+    -- https://, which this gate otherwise treats as universally
+    -- trusted. Each of the IPv4 literals below is deliberately a
+    -- *literal*, never a hostname, so DNS can't be used to redirect
+    -- around this check after the fact.
+    it "rejects https:// to a loopback IPv4 literal (127.0.0.0/8)" $
+      validateWebhookUrl "https://127.0.0.1/webhook" `shouldBe` Left InvalidWebhookUrl
+
+    it "rejects https:// to localhost by name" $
+      validateWebhookUrl "https://localhost/webhook" `shouldBe` Left InvalidWebhookUrl
+
+    it "rejects https:// to an RFC 1918 10.0.0.0/8 literal" $
+      validateWebhookUrl "https://10.1.2.3/webhook" `shouldBe` Left InvalidWebhookUrl
+
+    it "rejects https:// to an RFC 1918 172.16.0.0/12 literal" $
+      validateWebhookUrl "https://172.16.0.1/webhook" `shouldBe` Left InvalidWebhookUrl
+
+    it "accepts https:// to a 172.x address just outside the 172.16.0.0/12 range" $
+      validateWebhookUrl "https://172.32.0.1/webhook" `shouldBe` Right "https://172.32.0.1/webhook"
+
+    it "rejects https:// to an RFC 1918 192.168.0.0/16 literal" $
+      validateWebhookUrl "https://192.168.1.1/webhook" `shouldBe` Left InvalidWebhookUrl
+
+    it "rejects https:// to the 169.254.0.0/16 link-local/cloud-metadata range" $
+      validateWebhookUrl "https://169.254.169.254/latest/meta-data" `shouldBe` Left InvalidWebhookUrl
+
+    it "accepts https:// to an ordinary public IPv4 literal" $
+      validateWebhookUrl "https://93.184.216.34/webhook" `shouldBe` Right "https://93.184.216.34/webhook"
+
+    -- AUDIT-48: the authority now stops at the first '/', '?' or '#'
+    -- (RFC 3986), closing the edge case where a query string or
+    -- fragment right after the host, with no '/' at all, used to leak
+    -- into the authority text and so escape every host check above.
+    it "rejects a private-IP https:// target whose path-less URL only has a query string after the host" $
+      validateWebhookUrl "https://127.0.0.1?x=1" `shouldBe` Left InvalidWebhookUrl
+
+    it "rejects a private-IP https:// target whose path-less URL only has a fragment after the host" $
+      validateWebhookUrl "https://192.168.1.1#frag" `shouldBe` Left InvalidWebhookUrl
+
+    it "accepts an ordinary https:// target whose path-less URL only has a query string after the host" $
+      validateWebhookUrl "https://example.com?x=1" `shouldBe` Right "https://example.com?x=1"
+
   describe "webhookEventType" $ do
     it "maps CategoryOverspentEvent to EventCategoryOverspent" $
       textEnumToText (webhookEventType (CategoryOverspentEvent january2026 (testId 1) "Groceries" (cents 1000) (cents 500)))

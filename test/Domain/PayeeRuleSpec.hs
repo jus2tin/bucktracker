@@ -175,6 +175,9 @@ spec = do
     it "rejects a pattern over 120 characters" $
       validatePayeeRulePattern (Text.replicate 121 "a") `shouldSatisfy` isLeftAction
 
+    it "accepts a pattern exactly 120 characters long (AUDIT-48)" $
+      validatePayeeRulePattern (Text.replicate 120 "a") `shouldBe` Right (Text.replicate 120 "a")
+
     it "accepts and trims a valid pattern" $
       validatePayeeRulePattern "  Netflix  " `shouldBe` Right "Netflix"
 
