@@ -48,6 +48,12 @@ spec = do
               transactionAmount legFrom == negateCents amount && transactionAmount legTo == amount
             Left _ -> False
 
+    it "rejects a day outside [1900, 2200], even between two different accounts (AUDIT-48)" $
+      property $ \fromAcc toAcc status amount ->
+        fromAcc /= toAcc && amount > zeroCents ==>
+          mkTransferPair (testId 1) (testId 1, fromAcc) (testId 2, toAcc) (fromGregorian 2201 1 1) status amount
+            === Left (DateOutOfRange (fromGregorian 2201 1 1))
+
   describe "mkSpendingTransaction (invariant 3: splits sum to the total)" $ do
     it "transactionAmount is always the sum of the lines" $
       property $ \tid acc day status headLine tailLines ->

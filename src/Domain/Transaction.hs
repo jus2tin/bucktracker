@@ -18,6 +18,7 @@ import Data.List.NonEmpty (NonEmpty)
 import Data.Text (Text)
 import Data.Time (Day)
 import Domain.Error (DomainError (..))
+import Domain.Validation (validateDayBounds)
 import Domain.Types
   ( AccountId
   , Cents
@@ -170,11 +171,15 @@ mkSpendingTransaction tid acc day payee status lines' =
 -- | Build the two linked halves of a transfer. By construction they
 -- always sum to zero (invariant 2): one half is literally the negation
 -- of the other, so there's no separate validation that could forget to
--- do that. The only failure modes: both sides are the same account, or
--- the amount isn't strictly positive (AUDIT-08) — the direction of a
--- transfer is decided entirely by which account is "from" and which is
--- "to", so a zero/negative amount here would be a second, conflicting
--- way to flip that direction.
+-- do that. The failure modes: both sides are the same account, the
+-- amount isn't strictly positive (AUDIT-08, the direction of a transfer
+-- is decided entirely by which account is "from" and which is "to", so
+-- a zero/negative amount here would be a second, conflicting way to
+-- flip that direction), or @day@ falls outside
+-- 'Domain.Validation.validateDayBounds''s @[1900, 2200]@ (AUDIT-48 —
+-- closing the same out-of-range-date gap 'mkInflowTransaction'\/
+-- 'mkSpendingTransaction' already close, for the one 'Transaction'
+-- constructor that previously had none at all).
 mkTransferPair
   :: TransferId
   -> (TransactionId, AccountId) -- ^ (id, account) of the side that *loses* the money
@@ -187,7 +192,7 @@ mkTransferPair tid (fromTxId, fromAcc) (toTxId, toAcc) day status amount
   | fromAcc == toAcc = Left TransferRequiresDistinctAccounts
   | fromTxId == toTxId = Left TransferRequiresDistinctTransactionIds
   | amount <= zeroCents = Left TransferAmountMustBePositive
-  | otherwise = Right
+  | otherwise = validateDayBounds day *> Right
       ( Transaction fromTxId fromAcc day "Transfer" status
           (TransferLegReal tid toAcc (negateCents amount)) Nothing
       , Transaction toTxId toAcc day "Transfer" status
