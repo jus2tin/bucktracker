@@ -3,7 +3,9 @@
 -- extracted out of 'Api.Transactions' so that module stays HTTP
 -- translation only.
 module Api.View.Transactions.Forms
-  ( accountChoices
+  ( EntrySurface (..)
+  , AccountScope (..)
+  , accountChoices
   , categoryChoices
   , accountOption
   , categoryOption
@@ -34,8 +36,15 @@ import Domain.Category (Category, isArchivedCategory)
 import Domain.Transaction (Transaction, TransactionLine (..))
 import Domain.Types (AccountId, AccountType (Checking), CategoryId, Cents, negateCents, zeroCents)
 
+-- | Which accounts an account picker offers (AUDIT-46, replacing a
+-- positional @Bool@) — every active account, or ('newSpendingForm''s
+-- own picker) on-budget accounts only, since an expense can never post
+-- against a pure 'Domain.Account.TrackingAccount'.
+data AccountScope = AllActiveAccounts | OnBudgetOnly
+  deriving stock (Eq, Show)
+
 -- | Accounts offered in a picker: active accounts (also on-budget-only,
--- for the spending form's @onBudgetOnly@), plus — if @selected@ names
+-- for the spending form's 'OnBudgetOnly'), plus — if @selected@ names
 -- one the active-only filter would otherwise have dropped (an edit
 -- form, showing a since-archived account) — that one account too, so
 -- the @\<select\>@ never loses its currently-selected option and
@@ -53,10 +62,10 @@ import Domain.Types (AccountId, AccountType (Checking), CategoryId, Cents, negat
 -- id order: it already pins @aid@ as selected regardless of position,
 -- and re-sorting would only make the picker's order inconsistent
 -- between visits for no benefit.
-accountChoices :: Bool -> Maybe AccountId -> [Account] -> [Account]
-accountChoices onBudgetOnly selected accounts = orderedEligible ++ extra
+accountChoices :: AccountScope -> Maybe AccountId -> [Account] -> [Account]
+accountChoices scope selected accounts = orderedEligible ++ extra
   where
-    eligible = filter (\a -> not (isArchived a) && (not onBudgetOnly || isOnBudget a)) accounts
+    eligible = filter (\a -> not (isArchived a) && (scope == AllActiveAccounts || isOnBudget a)) accounts
     orderedEligible
       | isNothing selected = checkingFirst ++ otherTiers
       | otherwise = eligible
@@ -119,26 +128,37 @@ dataPayeeMemory_ = makeAttribute "data-payee-memory"
 -- on this page builds the same way — factored out since it's the one
 -- piece genuinely identical, byte-for-byte, across all six forms (new\/
 -- edit x inflow\/spending\/transfer, plus transfer's two sides).
-accountSelect :: Text -> Bool -> Maybe AccountId -> [Account] -> Html ()
-accountSelect fieldName onBudgetOnly selected accounts =
-  select_ [name_ fieldName] (mapM_ (accountOption selected) (accountChoices onBudgetOnly selected accounts))
+accountSelect :: Text -> AccountScope -> Maybe AccountId -> [Account] -> Html ()
+accountSelect fieldName scope selected accounts =
+  select_ [name_ fieldName] (mapM_ (accountOption selected) (accountChoices scope selected accounts))
 
--- | @"#quick-add-panel"@ when @isQuickAdd@ (reused, unchanged
+-- | Which entry point a create form is rendered from (AUDIT-46,
+-- replacing a positional @Bool@) — the register toolbar's own three
+-- drawers (@\/transactions@ itself, Track UX Step UX-2) vs. the global
+-- @+Transaction@ quick-add dialog's copy of the same three forms
+-- ('Api.View.Transactions.quickAddPanel'). Decides the drawer's own
+-- @id@\/@name@ grouping (so the two copies never collide, UX2-02), the
+-- HTMX swap target, and whether @quickAddSource@ is posted along with
+-- the submission.
+data EntrySurface = RegisterToolbar | QuickAddDialog
+  deriving stock (Eq, Show)
+
+-- | @"#quick-add-panel"@ for 'QuickAddDialog' (reused, unchanged
 -- otherwise, inside the global @+Transaction@ dialog's quick-add panel
 -- — 'Api.View.Transactions.quickAddPanel', Track UX Step UX-2),
--- @"#transactions-content"@ on the @\/transactions@ toolbar itself.
-quickAddTarget :: Bool -> Text
-quickAddTarget True  = "#quick-add-panel"
-quickAddTarget False = "#transactions-content"
+-- @"#transactions-content"@ for 'RegisterToolbar'.
+quickAddTarget :: EntrySurface -> Text
+quickAddTarget QuickAddDialog  = "#quick-add-panel"
+quickAddTarget RegisterToolbar = "#transactions-content"
 
 -- | Marks a submission as having come from the global quick-add
 -- dialog rather than the @\/transactions@ toolbar — read back by
 -- 'Api.Transactions.withError'\/'Api.Transactions.renderDefault' to
 -- decide whether to re-render the full register or just
 -- @#quick-add-panel@.
-quickAddHiddenField :: Bool -> Html ()
-quickAddHiddenField True  = input_ [type_ "hidden", name_ "quickAddSource", value_ "quick-add"]
-quickAddHiddenField False = mempty
+quickAddHiddenField :: EntrySurface -> Html ()
+quickAddHiddenField QuickAddDialog  = input_ [type_ "hidden", name_ "quickAddSource", value_ "quick-add"]
+quickAddHiddenField RegisterToolbar = mempty
 
 -- | A distinct @id@ for the quick-add dialog's own copy of a drawer
 -- (UX2-02): opened from a page other than @\/transactions@, or from
@@ -147,9 +167,9 @@ quickAddHiddenField False = mempty
 -- @new-\<suffix\>-details@ — giving it @quick-add-\<suffix\>-details@
 -- instead keeps the DOM free of duplicate ids when both are present at
 -- once.
-drawerId :: Bool -> Text -> Attribute
-drawerId True  suffix = id_ ("quick-add-" <> suffix <> "-details")
-drawerId False suffix = id_ ("new-" <> suffix <> "-details")
+drawerId :: EntrySurface -> Text -> Attribute
+drawerId QuickAddDialog  suffix = id_ ("quick-add-" <> suffix <> "-details")
+drawerId RegisterToolbar suffix = id_ ("new-" <> suffix <> "-details")
 
 -- | The native exclusive-@\<details\>@ grouping ('openEntryDrawer' in
 -- @static\/app.js@, and any browser with
@@ -158,22 +178,22 @@ drawerId False suffix = id_ ("new-" <> suffix <> "-details")
 -- (@"quick-add-drawer"@), never alongside the toolbar's @"entry-drawer"@
 -- group on @\/transactions@ (UX2-02): opening one must not silently
 -- close the other copy sitting in the dialog, or vice versa.
-drawerGroupName :: Bool -> Attribute
-drawerGroupName True  = name_ "quick-add-drawer"
-drawerGroupName False = name_ "entry-drawer"
+drawerGroupName :: EntrySurface -> Attribute
+drawerGroupName QuickAddDialog  = name_ "quick-add-drawer"
+drawerGroupName RegisterToolbar = name_ "entry-drawer"
 
 -- | Wrapped in @\<details\>@ (id @new-inflow-details@, targeted by the
 -- @i@ keyboard shortcut in @static/app.min.js@) rather than a
 -- @\<dialog\>@: plain, native, no JS needed for open/close, no focus-
 -- trap to get wrong.
-newInflowForm :: CsrfToken -> Bool -> Day -> [Account] -> Html ()
-newInflowForm csrf isQuickAdd today accounts =
-  details_ [drawerId isQuickAdd "inflow", class_ "entry-drawer", drawerGroupName isQuickAdd] $ do
+newInflowForm :: CsrfToken -> EntrySurface -> Day -> [Account] -> Html ()
+newInflowForm csrf surface today accounts =
+  details_ [drawerId surface "inflow", class_ "entry-drawer", drawerGroupName surface] $ do
     summary_ [role_ "button", class_ "secondary outline"] ("+ New Inflow " <> kbd_ "i")
-    hxPostForm_ csrf "/transactions/inflow" (quickAddTarget isQuickAdd) $ do
-      quickAddHiddenField isQuickAdd
+    hxPostForm_ csrf "/transactions/inflow" (quickAddTarget surface) $ do
+      quickAddHiddenField surface
       div_ [class_ "form-grid"] $ do
-        accountSelect "accountId" False Nothing accounts
+        accountSelect "accountId" AllActiveAccounts Nothing accounts
         input_ [type_ "date", name_ "date", value_ (dayText today)]
         input_ [type_ "text", name_ "payee", placeholder_ "Payee"]
         input_ [type_ "text", name_ "amount", placeholder_ "0.00 (negative = opening balance correction)"]
@@ -186,7 +206,7 @@ editInflowForm :: CsrfToken -> [Account] -> Transaction -> Cents -> Html ()
 editInflowForm csrf accounts tx amt =
   hxPostForm_ csrf routePath "#transactions-content" $ do
     div_ [class_ "form-grid"] $ do
-      accountSelect "accountId" False (Just tx.accountId) accounts
+      accountSelect "accountId" AllActiveAccounts (Just tx.accountId) accounts
       input_ [type_ "date", name_ "date", value_ (dayText tx.date)]
       input_ [type_ "text", name_ "payee", value_ tx.payee]
       input_ [type_ "text", name_ "amount", value_ (centsToEuroText amt)]
@@ -222,23 +242,23 @@ editInflowForm csrf accounts tx amt =
 -- stores and reads — Haskell\/'Domain.Validation.validatePayee' and
 -- the chosen category's own server-side existence\/archived checks
 -- remain the sole source of truth either way.
-newSpendingForm :: CsrfToken -> Bool -> Day -> [Account] -> [Category] -> Html ()
-newSpendingForm csrf isQuickAdd today accounts categories =
-  details_ (expenseDrawerAttrs ++ [open_ "" | isQuickAdd] ++ payeeMemoryAttrs) $ do
+newSpendingForm :: CsrfToken -> EntrySurface -> Day -> [Account] -> [Category] -> Html ()
+newSpendingForm csrf surface today accounts categories =
+  details_ (expenseDrawerAttrs ++ [open_ "" | surface == QuickAddDialog] ++ payeeMemoryAttrs) $ do
     summary_ [role_ "button", class_ "outline"] ("+ New Expense " <> kbd_ "n")
     csrfForm_
       csrf
       [ method_ "post"
       , action_ "/transactions/spending"
       , hxPost_ "/transactions/spending"
-      , hxTarget_ (quickAddTarget isQuickAdd)
+      , hxTarget_ (quickAddTarget surface)
       , hxSwap_ "morph:outerHTML"
       , xData_ "splitEditor()"
       ]
       $ do
-        quickAddHiddenField isQuickAdd
+        quickAddHiddenField surface
         div_ [class_ "form-grid"] $ do
-          accountSelect "accountId" True Nothing accounts
+          accountSelect "accountId" OnBudgetOnly Nothing accounts
           input_ [type_ "date", name_ "date", value_ (dayText today)]
           input_
             [ type_ "text"
@@ -258,7 +278,7 @@ newSpendingForm csrf isQuickAdd today accounts categories =
         p_ [xText_ "remainingLabel"] ""
         button_ [type_ "submit"] "Add expense"
   where
-    expenseDrawerAttrs = [drawerId isQuickAdd "expense", class_ "entry-drawer", drawerGroupName isQuickAdd]
+    expenseDrawerAttrs = [drawerId surface "expense", class_ "entry-drawer", drawerGroupName surface]
     payeeMemoryAttrs =
       [ dataPayeeMemory_ "true"
       , xData_ "payeeCategoryMemory()"
@@ -282,7 +302,7 @@ editSpendingForm csrf accounts categories tx lines' =
     ]
     $ do
       div_ [class_ "form-grid"] $ do
-        accountSelect "accountId" True (Just tx.accountId) accounts
+        accountSelect "accountId" OnBudgetOnly (Just tx.accountId) accounts
         input_ [type_ "date", name_ "date", value_ (dayText tx.date)]
         input_ [type_ "text", name_ "payee", value_ tx.payee]
         input_
@@ -316,15 +336,15 @@ splitLineRow categories prefill =
 
 -- | Wrapped in @\<details\>@ (id @new-transfer-details@, the @t@
 -- keyboard shortcut) — see 'newInflowForm'.
-newTransferForm :: CsrfToken -> Bool -> Day -> [Account] -> Html ()
-newTransferForm csrf isQuickAdd today accounts =
-  details_ [drawerId isQuickAdd "transfer", class_ "entry-drawer", drawerGroupName isQuickAdd] $ do
+newTransferForm :: CsrfToken -> EntrySurface -> Day -> [Account] -> Html ()
+newTransferForm csrf surface today accounts =
+  details_ [drawerId surface "transfer", class_ "entry-drawer", drawerGroupName surface] $ do
     summary_ [role_ "button", class_ "secondary outline"] ("+ New Transfer " <> kbd_ "t")
-    hxPostForm_ csrf "/transactions/transfer" (quickAddTarget isQuickAdd) $ do
-      quickAddHiddenField isQuickAdd
+    hxPostForm_ csrf "/transactions/transfer" (quickAddTarget surface) $ do
+      quickAddHiddenField surface
       div_ [class_ "form-grid"] $ do
-        accountSelect "fromAccountId" False Nothing accounts
-        accountSelect "toAccountId" False Nothing accounts
+        accountSelect "fromAccountId" AllActiveAccounts Nothing accounts
+        accountSelect "toAccountId" AllActiveAccounts Nothing accounts
         input_ [type_ "date", name_ "date", value_ (dayText today)]
         input_ [type_ "text", inputmode_ "decimal", name_ "amount", placeholder_ "0.00"]
       button_ [type_ "submit"] "Add transfer"
@@ -339,8 +359,8 @@ editTransferForm :: CsrfToken -> [Account] -> Transaction -> AccountId -> Cents 
 editTransferForm csrf accounts tx counterpartAcc legAmount =
   hxPostForm_ csrf routePath "#transactions-content" $ do
     div_ [class_ "form-grid"] $ do
-      accountSelect "fromAccountId" False (Just fromAccId) accounts
-      accountSelect "toAccountId" False (Just toAccId) accounts
+      accountSelect "fromAccountId" AllActiveAccounts (Just fromAccId) accounts
+      accountSelect "toAccountId" AllActiveAccounts (Just toAccId) accounts
       input_ [type_ "date", name_ "date", value_ (dayText tx.date)]
       input_ [type_ "text", inputmode_ "decimal", name_ "amount", value_ (centsToEuroText absAmount)]
     button_ [type_ "submit"] "Save"

@@ -52,6 +52,28 @@ spec = withTestApp $ do
       liftIO (bodyContains "100.00" response `shouldBe` True) -- On-Budget Liquid Cash
       liftIO (bodyContains "50.00" response `shouldBe` True) -- Tracking Investments/Assets
 
+  describe "AUDIT-46-F3: nl-NL locale formats /reports' KPI figures" $
+    it "shows a grouped 1.234,56 Total Net Worth KPI under an nl-NL locale" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <-
+        postHtmlForm
+          "/settings"
+          [ ("theme", "system")
+          , ("accent", "slate")
+          , ("density", "comfortable")
+          , ("locale", "nl-NL")
+          , ("landing", "/budget")
+          , ("overspendPolicy", "strict_rta_reset")
+          , ("surplusPolicy", "keep_in_category")
+          , ("surplusCap", "")
+          ]
+      _ <-
+        postHtmlForm
+          "/transactions/inflow"
+          [("accountId", "1"), ("date", "2026-01-10"), ("payee", "Salary"), ("amount", "1234.56")]
+      response <- get "/reports?month=2026-01&range=1"
+      liftIO (bodyContains "kpi-value\">1.234,56<" response `shouldBe` True) -- Total Net Worth KPI, grouped (not just #accounts-strip's own balance)
+
   describe "historical net worth after archiving an account (spec §2.1 Historical Truth Rule)" $
     it "keeps an earlier month's balance in the net-worth series after the account is later archived" $ do
       _ <- postHtmlForm "/accounts" [("name", "Bank A"), ("accountType", "checking")]

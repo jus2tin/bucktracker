@@ -59,9 +59,9 @@ import Servant.Server.UVerb (respond)
 import Api.Assets (AssetManifest)
 import Api.Middleware (CsrfToken)
 import Api.V1.Dto (toAccountDto)
-import Api.View.Common (accountsStripAside, accountsStripAsideWithBanner, pageWithStrip)
+import Api.View.Common (StripPlacement (InlineStrip, OobStrip), accountsStripAside, accountsStripAsideWithBanner, pageWithStrip)
 import Domain.Account (AccountStripItem)
-import Domain.Settings (UserSettings)
+import Domain.Settings (UserSettings (..))
 
 -- | Which shape 'MimeRender' 'HTML' should actually assemble for a
 -- given 'PageResponse' — see the module header.
@@ -147,9 +147,9 @@ data PageResponse a = PageResponse
 instance RenderHtmlPage a => ToHtml (PageResponse a) where
   toHtml pr = relaxHtmlT $ case pr.renderMode of
     FullPage -> pageWithStrip pr.manifest pr.csrf pr.settings (pageTitle pr.payload) pr.strip mainHtml
-    HxStripOnly -> accountsStripAsideWithBanner False pr.csrf (flashErrorText pr.flash) (flashOkText pr.flash) pr.strip
-    HxFragment -> mainHtml <> accountsStripAside True pr.csrf pr.strip
-    HxQuickAdd -> mainHtml <> accountsStripAside True pr.csrf pr.strip
+    HxStripOnly -> accountsStripAsideWithBanner pr.settings.numberLocale InlineStrip pr.csrf (flashErrorText pr.flash) (flashOkText pr.flash) pr.strip
+    HxFragment -> mainHtml <> accountsStripAside pr.settings.numberLocale OobStrip pr.csrf pr.strip
+    HxQuickAdd -> mainHtml <> accountsStripAside pr.settings.numberLocale OobStrip pr.csrf pr.strip
     where
       mainHtml = renderMainHtml pr.renderMode pr.csrf pr.flash pr.payload
   toHtmlRaw = toHtml

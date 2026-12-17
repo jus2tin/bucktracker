@@ -73,7 +73,7 @@ import Domain.Budget
   , parseMoveSource
   , savingsGroupParity
   )
-import Domain.Category (Category, CategoryGroup, ReorderDirection (MoveDown, MoveUp), isArchivedGroup)
+import Domain.Category (Category, CategoryGroup, GroupRole (SavingsGoalsGroup), ReorderDirection (MoveDown, MoveUp), isArchivedGroup)
 import Domain.Goal (CategoryGoal, GoalKind (TargetByMonth), fundUnderfundedGoals, goalKindFromText, mkCategoryGoal)
 import Domain.Id (fromListId)
 import Domain.Parse (parseStrictInt)
@@ -694,10 +694,12 @@ renderFragment hx ym flash = do
       oldAssignedFor cid = maybe zeroCents (.assigned) (find ((== cid) . (.categoryId)) viewedBudget.categoryMonths)
       goalPlanTotal = mconcat [newAmt <> negateCents (oldAssignedFor cid) | (cid, newAmt) <- Map.toList goalPlan]
       savingsParity = do
-        -- AUDIT SET4-03: an archived "Savings Goals" group must never
-        -- match here — whether on its own (hiding the banner entirely)
-        -- or ahead of a newer, active group sharing that same name.
-        savingsGroup <- find ((== savingsGoalsGroupName) . (.name)) (filter (not . isArchivedGroup) groups)
+        -- AUDIT SET4-03: an archived savings group must never match
+        -- here — whether on its own (hiding the banner entirely) or
+        -- ahead of a newer, active group with the same 'GroupRole'
+        -- (AUDIT-46: the explicit, persisted @is_savings_group@ column,
+        -- not a hardcoded English name match — see 'Domain.Category.GroupRole').
+        savingsGroup <- find ((== SavingsGoalsGroup) . (.role)) (filter (not . isArchivedGroup) groups)
         pure (savingsGroupParity accounts txs savingsGroup.id categories viewedBudget)
       mode
         | hx == Just "true" = HxFragment
@@ -724,12 +726,3 @@ renderFragment hx ym flash = do
             , savingsParity
             }
       }
-
--- | Step SET-4 §5.2: the exact category group name 'renderFragment'
--- looks for to show the Dutch *Spaarpotjes* parity banner — matching
--- the spec's own example (@"Savings Goals"@, holding categories like
--- *Vakantie*\/*Auto*\/*Belasting*). No banner at all when the user
--- hasn't created a group with this exact name — see
--- 'Api.View.Budget.savingsParityBanner'.
-savingsGoalsGroupName :: Text
-savingsGoalsGroupName = "Savings Goals"

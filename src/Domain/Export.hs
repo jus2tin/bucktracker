@@ -60,10 +60,9 @@ import Domain.Budget
   , CategoryMonth (..)
   , MonthlyBudget (..)
   , available
-  , defaultCategoryRolloverPolicy
-  , effectivePolicy
   , monthsThrough
   , rolloverMonthsWith
+  , rolloverPolicyIn
   )
 import Domain.Category (Category, CategoryGroup)
 import Domain.Id (IdKey, IdMap, idKeyInt, lookupId)
@@ -234,7 +233,7 @@ budgetRowToFields row =
 -- assignment or a transaction ('Domain.Budget.monthsThrough', the exact
 -- fold the @\/budget@ page's own history view uses), resolving each
 -- category's rollover policy through @settings@ exactly like @\/budget@
--- does ('Domain.Budget.effectivePolicy') — never
+-- does ('Domain.Budget.rolloverPolicyIn') — never
 -- 'Domain.Budget.defaultCategoryRolloverPolicy' unconditionally, which
 -- would silently ignore a per-category override. A category whose own
 -- id isn't found in @categories@ (unreachable: every 'CategoryMonth'
@@ -252,7 +251,6 @@ buildBudgetCsvRows settings accounts groups categories assignments txs
   where
     categoriesById = Map.fromList [(c.id, c) | c <- categories]
     groupNamesById = Map.fromList [(g.id, g.name) | g <- groups]
-    policyFor cid = maybe defaultCategoryRolloverPolicy (effectivePolicy settings) (Map.lookup cid categoriesById)
 
     categoryIdList = map (.id) categories
     activityMonths = map (.month) assignments ++ map (dayToYearMonth . (.date)) txs
@@ -260,7 +258,7 @@ buildBudgetCsvRows settings accounts groups categories assignments txs
       [] -> []
       (m0 : ms) -> monthsThrough (foldl' max m0 ms) assignments txs
 
-    budgets = rolloverMonthsWith policyFor accounts categoryIdList allMonths assignments txs
+    budgets = rolloverMonthsWith (rolloverPolicyIn settings categories) accounts categoryIdList allMonths assignments txs
 
     rowFor month cm cat =
       BudgetCsvRow

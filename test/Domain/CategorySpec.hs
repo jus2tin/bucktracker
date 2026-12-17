@@ -19,6 +19,25 @@ spec = do
           Right cg -> cg.name == "Fixed Costs" && cg.id == gid
           Left _   -> False
 
+    it "gives an ordinary group StandardGroup (AUDIT-46)" $
+      case mkCategoryGroup (CategoryGroupId 1) "Fixed Costs" of
+        Right cg -> cg.role `shouldBe` StandardGroup
+        Left err -> expectationFailure (show err)
+
+    it "infers SavingsGoalsGroup for a freshly created \"Savings Goals\" group (AUDIT-46)" $
+      case mkCategoryGroup (CategoryGroupId 1) "Savings Goals" of
+        Right cg -> cg.role `shouldBe` SavingsGoalsGroup
+        Left err -> expectationFailure (show err)
+
+    it "matches \"Savings Goals\" case-insensitively, mirroring migrations/0003's own backfill (AUDIT-46)" $
+      case mkCategoryGroup (CategoryGroupId 1) "SAVINGS goals" of
+        Right cg -> cg.role `shouldBe` SavingsGoalsGroup
+        Left err -> expectationFailure (show err)
+
+  describe "inferGroupRoleFromName" $
+    it "never matches a name that merely contains \"Savings Goals\" as a substring (AUDIT-46)" $
+      inferGroupRoleFromName "My Savings Goals Group" `shouldBe` StandardGroup
+
   describe "mkCategory" $ do
     it "rejects an empty name" $
       mkCategory (CategoryId 1) (CategoryGroupId 1) "  " `shouldBe` Left (EmptyName "category")

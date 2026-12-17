@@ -8,6 +8,7 @@
 module Api.View.Transactions
   ( transactionsContent
   , TransactionsPageView (..)
+  , TriageSummary (..)
   , quickAddPanel
   , filterQuerySuffix
   , activeFiltersBanner
@@ -39,9 +40,13 @@ import Network.HTTP.Types.URI (urlEncode)
 import Api.Html (ariaLabel_, csrfForm_, errorBanner, hxConfirm_, hxPost_, hxSwap_, hxTarget_, successBanner)
 import Api.Middleware (CsrfToken)
 import Domain.Money (centsToEuroText)
-import Api.View.Common (accountIdText, accountNameMap, categoryIdText, categoryNameMap, lookupNameOrDash, monthNavWithSuffix, tableWrapper, transactionIdText)
+import Domain.Settings (NumberLocale, formatMoney)
+import Api.View.Common (ReturnTarget (ReturnTransactionsPage), accountIdText, accountNameMap, categoryIdText, categoryNameMap, lookupNameOrDash, monthNavWithSuffix, tableWrapper, transactionIdText)
+import Api.View.Nudge (PostWriteNudge, renderPostWriteNudge)
 import Api.View.Transactions.Forms
-  ( accountChoices
+  ( AccountScope (AllActiveAccounts)
+  , EntrySurface (QuickAddDialog, RegisterToolbar)
+  , accountChoices
   , accountOption
   , categoryChoices
   , categoryOption
@@ -53,6 +58,7 @@ import Api.View.Transactions.Forms
   , editTransferForm
   )
 import Domain.Account (Account)
+import Domain.Budget (MonthlyBudget)
 import Domain.Category (Category)
 import Domain.Transaction
   ( Categorization (Categorized, Inflow, TransferLeg)
@@ -129,29 +135,44 @@ encodeQueryValue = TextEncoding.decodeUtf8 . urlEncode True . TextEncoding.encod
 data TransactionsPageView = TransactionsPageView
   { csrf           :: CsrfToken
   , err            :: Maybe Text
-  , cta            :: Html ()
+  , triage         :: TriageSummary
+  , nudge          :: PostWriteNudge
   , today          :: Day
   , ym             :: YearMonth
   , filters        :: TransactionFilter
   , accounts       :: [Account]
   , categories     :: [Category]
+  , budgets        :: [MonthlyBudget]
   , allTxsInMonth  :: [Transaction]
   , resultPage     :: FilteredPage Transaction
+  , locale         :: NumberLocale
   }
+
+-- | The Step UX-4 triage bar's own pure inputs (AUDIT-46-F2) — a plain,
+-- non-invariant-bearing DTO (unprefixed fields, plainly exported), so
+-- 'Api.Transactions.RegisterPayload' can carry it without embedding any
+-- pre-rendered 'Html ()'; 'triageBar' is still the only place that
+-- turns it into markup.
+data TriageSummary = TriageSummary
+  { unclearedCount :: Int
+  , overspentCount :: Int
+  , readyToAssign  :: Cents
+  } deriving stock (Eq, Show)
 
 transactionsContent :: TransactionsPageView -> Html ()
 transactionsContent TransactionsPageView {..} =
   div_ [id_ "transactions-content"] $ do
     errorBanner err
-    cta
+    triageBar locale triage.unclearedCount triage.overspentCount triage.readyToAssign ym
+    renderPostWriteNudge locale csrf ReturnTransactionsPage categories budgets nudge
     monthNavWithSuffix "/transactions" (filterQuerySuffix filters) ym
     searchFilterToolbar filters accounts categories
-    activeFiltersBanner ym accounts categories filters
+    activeFiltersBanner locale ym accounts categories filters
     div_ [class_ "entry-toolbar"] $ do
-      newSpendingForm csrf False today accounts categories
-      newInflowForm csrf False today accounts
-      newTransferForm csrf False today accounts
-    transactionsTable csrf accounts categories allTxsInMonth resultPage.items
+      newSpendingForm csrf RegisterToolbar today accounts categories
+      newInflowForm csrf RegisterToolbar today accounts
+      newTransferForm csrf RegisterToolbar today accounts
+    transactionsTable locale csrf accounts categories allTxsInMonth resultPage.items
     paginationLinks filters resultPage
 
 -- | The global @+Transaction@ dialog's body (@GET \/transactions\/quick-add@,
@@ -160,15 +181,15 @@ transactionsContent TransactionsPageView {..} =
 -- @#transactions-content@, which may not even exist in the DOM on
 -- whichever page the dialog was opened from. See
 -- 'Api.Transactions.quickAddHandler'\/'Api.Transactions.renderQuickAddPanel'.
-quickAddPanel :: CsrfToken -> Maybe Text -> Maybe Text -> Html () -> Day -> [Account] -> [Category] -> Html ()
-quickAddPanel csrf err successMsg cta today accounts categories =
+quickAddPanel :: NumberLocale -> CsrfToken -> Maybe Text -> Maybe Text -> PostWriteNudge -> Day -> [Account] -> [Category] -> [MonthlyBudget] -> Html ()
+quickAddPanel locale csrf err successMsg nudge today accounts categories budgets =
   div_ [id_ "quick-add-panel"] $ do
     errorBanner err
     successBanner successMsg
-    cta
-    newSpendingForm csrf True today accounts categories
-    newInflowForm csrf True today accounts
-    newTransferForm csrf True today accounts
+    renderPostWriteNudge locale csrf ReturnTransactionsPage categories budgets nudge
+    newSpendingForm csrf QuickAddDialog today accounts categories
+    newInflowForm csrf QuickAddDialog today accounts
+    newTransferForm csrf QuickAddDialog today accounts
 
 -- | A plain, zero-JS @GET \/transactions@ @\<form\>@ (Track G Step G-1):
 -- payee search, account\/category\/status pickers, a date range and an
@@ -199,7 +220,7 @@ searchFilterToolbar filters accounts categories =
     input_ [type_ "search", name_ "q", placeholder_ "Search payee", value_ (fromMaybe "" filters.queryText)]
     select_ [name_ "account"] $ do
       option_ [value_ ""] "All accounts"
-      mapM_ (accountOption filters.accountId) (accountChoices False filters.accountId accounts)
+      mapM_ (accountOption filters.accountId) (accountChoices AllActiveAccounts filters.accountId accounts)
     select_ [name_ "category"] $ do
       option_ [value_ ""] "All categories"
       mapM_ (categoryOption filters.categoryId) (categoryChoices filters.categoryId categories)
@@ -227,8 +248,8 @@ statusFilterLabel OnlyReconciled = "Reconciled"
 -- (UX4-05): it used to link to the bare @\/transactions@, dropping the
 -- user back to today's month even while they were browsing a past or
 -- future one.
-activeFiltersBanner :: YearMonth -> [Account] -> [Category] -> TransactionFilter -> Html ()
-activeFiltersBanner ym accounts categories filters
+activeFiltersBanner :: NumberLocale -> YearMonth -> [Account] -> [Category] -> TransactionFilter -> Html ()
+activeFiltersBanner locale ym accounts categories filters
   | null descriptions = mempty
   | otherwise =
       p_ $ do
@@ -243,8 +264,8 @@ activeFiltersBanner ym accounts categories filters
         , ("Search: " <>) <$> filters.queryText
         , ("From: " <>) . dayText <$> filters.dateFrom
         , ("To: " <>) . dayText <$> filters.dateTo
-        , ("Min: " <>) . centsToEuroText <$> filters.minCents
-        , ("Max: " <>) . centsToEuroText <$> filters.maxCents
+        , ("Min: " <>) . formatMoney locale <$> filters.minCents
+        , ("Max: " <>) . formatMoney locale <$> filters.maxCents
         ]
     statusDescription AnyStatus = Nothing
     statusDescription s = Just (statusFilterToText s)
@@ -285,8 +306,8 @@ paginationLinks filters page =
 -- of actionable links near the top of \/transactions, rendered only
 -- when at least one count is actually actionable — a clean, fully
 -- allocated month shows nothing extra here.
-triageBar :: Int -> Int -> Cents -> YearMonth -> Html ()
-triageBar unclearedCount overspentCount rta ym
+triageBar :: NumberLocale -> Int -> Int -> Cents -> YearMonth -> Html ()
+triageBar locale unclearedCount overspentCount rta ym
   | unclearedCount <= 0 && overspentCount <= 0 && rta <= zeroCents = mempty
   | otherwise =
       div_ [class_ "triage-bar"] $ do
@@ -302,7 +323,7 @@ triageBar unclearedCount overspentCount rta ym
           (triagePill "triage-overspent" ("/budget?month=" <> yearMonthToText ym) (Text.pack (show overspentCount) <> " overspent"))
         when
           (rta > zeroCents)
-          (triagePill "triage-rta" ("/budget?month=" <> yearMonthToText ym) (centsToEuroText rta <> " Ready to Assign"))
+          (triagePill "triage-rta" ("/budget?month=" <> yearMonthToText ym) (formatMoney locale rta <> " Ready to Assign"))
 
 -- | @modifier@ is one of @triage-uncleared@\/@triage-overspent@\/
 -- @triage-rta@ (Step UX-5 styles each differently).
@@ -314,8 +335,8 @@ triagePill modifier href label = a_ [class_ ("triage-pill " <> modifier), href_ 
 -- search passes the whole ledger as @allTxsInMonth@, and rescanning
 -- that for every row (three times over) made a single page of results
 -- cost millions of steps.
-transactionsTable :: CsrfToken -> [Account] -> [Category] -> [Transaction] -> [Transaction] -> Html ()
-transactionsTable csrf accounts categories allTxsInMonth transactions =
+transactionsTable :: NumberLocale -> CsrfToken -> [Account] -> [Category] -> [Transaction] -> [Transaction] -> Html ()
+transactionsTable locale csrf accounts categories allTxsInMonth transactions =
   tableWrapper "Transactions register" $
     table_ [class_ "ledger-table"] $ do
       thead_ $
@@ -327,20 +348,20 @@ transactionsTable csrf accounts categories allTxsInMonth transactions =
           th_ [class_ "amount"] "Amount"
           th_ "Status"
           th_ [class_ "actions-col"] ""
-      tbody_ (mapM_ (transactionRow csrf accMap catMap accounts categories (reconciledTransfers allTxsInMonth)) transactions)
+      tbody_ (mapM_ (transactionRow locale csrf accMap catMap accounts categories (reconciledTransfers allTxsInMonth)) transactions)
   where
     accMap = accountNameMap accounts
     catMap = categoryNameMap categories
 
 transactionRow
-  :: CsrfToken -> Map AccountId Text -> Map CategoryId Text -> [Account] -> [Category] -> Set TransferId -> Transaction -> Html ()
-transactionRow csrf accMap catMap accounts categories reconciled tx = do
+  :: NumberLocale -> CsrfToken -> Map AccountId Text -> Map CategoryId Text -> [Account] -> [Category] -> Set TransferId -> Transaction -> Html ()
+transactionRow locale csrf accMap catMap accounts categories reconciled tx = do
   tr_ [class_ "tx-row"] $ do
     td_ (toHtml (dayText tx.date))
     td_ (toHtml (lookupNameOrDash accMap tx.accountId))
     td_ (toHtml tx.payee)
-    td_ (toHtml (categorizationText accMap catMap tx.categorization))
-    td_ [class_ "amount"] (toHtml (centsToEuroText (transactionAmount tx)))
+    td_ (toHtml (categorizationText locale accMap catMap tx.categorization))
+    td_ [class_ "amount"] (toHtml (formatMoney locale (transactionAmount tx)))
     td_ (statusBadge tx.status)
     td_ [class_ "actions-cell"] $
       div_ [class_ "row-actions"] $ do
@@ -453,17 +474,17 @@ deleteButton csrf locked tx
 -- separate items on one receipt, Product Owner decision), so the
 -- category name alone would otherwise make a two-line split
 -- indistinguishable from a one-line one.
-categorizationText :: Map AccountId Text -> Map CategoryId Text -> Categorization -> Text
-categorizationText _ catMap (Categorized (l :| [])) =
+categorizationText :: NumberLocale -> Map AccountId Text -> Map CategoryId Text -> Categorization -> Text
+categorizationText _ _ catMap (Categorized (l :| [])) =
   lookupNameOrDash catMap l.categoryId
-categorizationText _ catMap (Categorized ls) =
+categorizationText locale _ catMap (Categorized ls) =
   Text.intercalate
     ", "
-    [ lookupNameOrDash catMap l.categoryId <> " (" <> centsToEuroText l.amount <> ")"
+    [ lookupNameOrDash catMap l.categoryId <> " (" <> formatMoney locale l.amount <> ")"
     | l <- toList ls
     ]
-categorizationText _ _ (Inflow _) = "Ready to Assign"
-categorizationText accMap _ (TransferLeg _ counterpartAcc _) =
+categorizationText _ _ _ (Inflow _) = "Ready to Assign"
+categorizationText _ accMap _ (TransferLeg _ counterpartAcc _) =
   "Transfer: " <> lookupNameOrDash accMap counterpartAcc
 
 -- | An HTML @\<input type="date"\>@ value (@"YYYY-MM-DD"@) — 'Day's

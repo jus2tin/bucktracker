@@ -29,6 +29,7 @@ import Database.SQLite.Simple.FromField
 import Database.SQLite.Simple.FromRow (RowParser, fieldWith)
 import Database.SQLite.Simple.Ok (Ok (Errors, Ok))
 import Database.SQLite.Simple.ToField (ToField (..))
+import Domain.Category (GroupRole (SavingsGoalsGroup, StandardGroup))
 import Domain.Codec (AsTextEnum (..), TextEnum (..), textEnumFromText)
 import Domain.Error (DomainError (InvalidMonth, InvalidYear))
 import Domain.Goal (GoalKind (..))
@@ -119,6 +120,22 @@ instance FromField Iban where
     case mkIban t of
       Just iban -> Ok iban
       Nothing -> returnError ConversionFailed f ("invalid IBAN: " ++ Text.unpack t)
+
+-- | @category_groups.is_savings_group@ (@migrations\/0003_category_group_role.sql@)
+-- is an @INTEGER ... CHECK (is_savings_group IN (0, 1))@ column, not
+-- TEXT — a plain 0\/1 flag, not an 'AsTextEnum' value, so it gets its
+-- own manual instance pair instead of a 'DerivingVia' clause.
+instance ToField GroupRole where
+  toField StandardGroup      = toField (0 :: Int64)
+  toField SavingsGoalsGroup  = toField (1 :: Int64)
+
+instance FromField GroupRole where
+  fromField f = do
+    n <- fromField f :: Ok Int64
+    case n of
+      0 -> Ok StandardGroup
+      1 -> Ok SavingsGoalsGroup
+      _ -> returnError ConversionFailed f ("invalid is_savings_group: " ++ show n)
 
 -- * Enums, as TEXT (readable in a DB browser, and the SQL CHECK
 -- constraints in the migrations pin down the same valid values). The

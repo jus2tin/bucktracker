@@ -123,6 +123,14 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
         bodyContains "/static/app.min.css" resp `shouldBe` True
         countOccurrences "id=\"cmd-palette\"" resp `shouldBe` 1
 
+  describe "Lighthouse accessibility (AUDIT-46 item 4, docs/audits/2026-12-16-lighthouse-budget-baseline.md)" $
+    it "declares <html lang=\"en\"> and gives #cmd-palette-btn an accessible name that starts with its visible \"Search\" label" $
+      withRawTestApp $ \(_, app) -> do
+        resp <- get1 app "/budget" [hostHeader "localhost:8080"]
+        simpleStatus resp `shouldBe` status200
+        bodyContains "<html lang=\"en\"" resp `shouldBe` True
+        bodyContains "aria-label=\"Search" resp `shouldBe` True
+
   describe "strict CSP compliance across every main page (Track UX Step UX-5, MOD-4a)" $
     it "renders every main page with zero inline style, zero inline event handlers, zero inline <script>, and zero interpolated x-data=\"{...\" literals" $
       withRawTestApp $ \(_, app) ->
@@ -393,7 +401,7 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
         resp <- srequest' app sreq
         simpleStatus resp `shouldBe` status403
         settingsPage <- get1 app "/settings" [hostHeader "localhost:8080"]
-        bodyContains "active" settingsPage `shouldBe` True
+        bodyContains "data-token-status=\"active\"" settingsPage `shouldBe` True
 
   describe "POST /settings/tokens (Track 9 Step API-2): create, display-once, revoke" $
     it "shows the raw token exactly once, never again on a later page load, and revoke flips it to \"revoked\"" $
@@ -411,7 +419,7 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
         simpleStatus revokeResp `shouldBe` status200
 
         afterRevoke <- get1 app "/settings" [hostHeader "localhost:8080"]
-        bodyContains "revoked" afterRevoke `shouldBe` True
+        bodyContains "data-token-status=\"revoked\"" afterRevoke `shouldBe` True
 
   describe "CSRF enforcement on POST /settings/webhooks (Track 9 Step API-3)" $
     it "rejects a POST with no CSRF cookie/token at all, without creating any webhook" $
@@ -444,7 +452,7 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
         resp <- srequest' app sreq
         simpleStatus resp `shouldBe` status403
         settingsPage <- get1 app "/settings" [hostHeader "localhost:8080"]
-        bodyContains "enabled" settingsPage `shouldBe` True
+        bodyContains "data-webhook-status=\"enabled\"" settingsPage `shouldBe` True
 
   describe "CSRF enforcement on POST /settings/webhooks/:id/delete (Track 9 Step API-3)" $
     it "rejects a POST with no CSRF cookie/token at all, without deleting the webhook" $
@@ -474,13 +482,13 @@ spec = describe "Localhost security middleware (Track B §2)" $ do
 
         afterReload <- get1 app "/settings" [hostHeader "localhost:8080"]
         bodyContains "Display Once Hook" afterReload `shouldBe` True
-        bodyContains "enabled" afterReload `shouldBe` True
+        bodyContains "data-webhook-status=\"enabled\"" afterReload `shouldBe` True
 
         toggleResp <- srequest' app (postForm csrf "/settings/webhooks/1/toggle" [])
         simpleStatus toggleResp `shouldBe` status200
 
         afterToggle <- get1 app "/settings" [hostHeader "localhost:8080"]
-        bodyContains "disabled" afterToggle `shouldBe` True
+        bodyContains "data-webhook-status=\"disabled\"" afterToggle `shouldBe` True
 
         deleteResp <- srequest' app (postForm csrf "/settings/webhooks/1/delete" [])
         simpleStatus deleteResp `shouldBe` status200

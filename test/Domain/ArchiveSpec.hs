@@ -27,7 +27,7 @@ import Data.Time (Day, UTCTime (..), addDays, fromGregorian)
 import Domain.Account (Account, AccountFields (..), AccountKind (CheckingAccount, CreditCardAccount, SavingsAccount, TrackingAccount), isOnBudget, mkAccount, sameBudgetStatus, unsafeReconstructAccount)
 import Domain.Archive
 import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..), available, defaultCategoryRolloverPolicy, rolloverMonthsWithDeltas)
-import Domain.Category (Category, CategoryGroup, mkCategory, mkCategoryGroup)
+import Domain.Category (Category, CategoryGroup, GroupRole (SavingsGoalsGroup, StandardGroup), mkCategory, mkCategoryGroup)
 import Domain.Gen
 import Domain.Goal (CategoryGoal, GoalKind (..), mkCategoryGoal)
 import Domain.Import.Rules (PayeeMatchMode (..), PayeeRule, PayeeRuleAction (..), PayeeRuleFields (..), unsafeReconstructPayeeRule)
@@ -284,6 +284,10 @@ isUnknownReference :: ArchiveError -> Bool
 isUnknownReference (ArchiveUnknownReference _ _) = True
 isUnknownReference _                             = False
 
+isNonPositiveId :: ArchiveError -> Bool
+isNonPositiveId (ArchiveNonPositiveId _ _) = True
+isNonPositiveId _                          = False
+
 isInvalidTransfer :: ArchiveError -> Bool
 isInvalidTransfer (ArchiveInvalidTransfer _ _) = True
 isInvalidTransfer _                            = False
@@ -299,6 +303,34 @@ isDuplicateImportHash _                                = False
 isMultipleBaseline :: ArchiveError -> Bool
 isMultipleBaseline ArchiveMultipleBaselineScenarios = True
 isMultipleBaseline _                                = False
+
+isForecastEventEndBeforeStart :: ArchiveError -> Bool
+isForecastEventEndBeforeStart (ArchiveForecastEventEndBeforeStart _) = True
+isForecastEventEndBeforeStart _                                      = False
+
+isForecastEventTransferInvalid :: ArchiveError -> Bool
+isForecastEventTransferInvalid (ArchiveForecastEventTransferInvalid _ _) = True
+isForecastEventTransferInvalid _                                         = False
+
+isForecastEventRequiresOnBudgetAccount :: ArchiveError -> Bool
+isForecastEventRequiresOnBudgetAccount (ArchiveForecastEventRequiresOnBudgetAccount _) = True
+isForecastEventRequiresOnBudgetAccount _                                               = False
+
+isNonPositiveTransferId :: ArchiveError -> Bool
+isNonPositiveTransferId (ArchiveNonPositiveTransferId _) = True
+isNonPositiveTransferId _                                = False
+
+isDateOutOfRange :: ArchiveError -> Bool
+isDateOutOfRange (ArchiveDateOutOfRange _ _) = True
+isDateOutOfRange _                           = False
+
+isDuplicateIban :: ArchiveError -> Bool
+isDuplicateIban (ArchiveDuplicateIban _) = True
+isDuplicateIban _                        = False
+
+isDuplicateScenarioName :: ArchiveError -> Bool
+isDuplicateScenarioName (ArchiveDuplicateScenarioName _) = True
+isDuplicateScenarioName _                                = False
 
 -- | A fixed Step SET-4 §5.1 world with one CreditCard account, a
 -- dedicated spending category, its own payment category, a manual
@@ -407,17 +439,23 @@ archiveHolesSpec = describe "AUDIT-41: validateAndVerifyArchive closes all 7 ver
   it "(1) rejects a ForecastEvent whose endDate is before its startDate" $ do
     let ev = rawForecastEvent fixedAccountA.id PlannedInflow (fromGregorian 2026 6 1) (Just (fromGregorian 2026 1 1))
         ledger = emptyLedger {accounts = [fixedAccountA], forecastScenarios = [scenarioWith [ev]]}
-    validateAndVerifyArchive ledger `shouldSatisfy` isLeft
+    case validateAndVerifyArchive ledger of
+      Left errs -> NE.toList errs `shouldSatisfy` any isForecastEventEndBeforeStart
+      Right _   -> expectationFailure "expected an endDate before startDate to be rejected"
 
   it "(2) rejects a PlannedTransfer ForecastEvent whose counterpart is its own account" $ do
     let ev = rawForecastEvent fixedAccountA.id (PlannedTransfer fixedAccountA.id) (fromGregorian 2026 1 1) Nothing
         ledger = emptyLedger {accounts = [fixedAccountA], forecastScenarios = [scenarioWith [ev]]}
-    validateAndVerifyArchive ledger `shouldSatisfy` isLeft
+    case validateAndVerifyArchive ledger of
+      Left errs -> NE.toList errs `shouldSatisfy` any isForecastEventTransferInvalid
+      Right _   -> expectationFailure "expected a self-transfer forecast event to be rejected"
 
   it "(3) rejects a PlannedTransfer ForecastEvent between an on-budget and a tracking account" $ do
     let ev = rawForecastEvent fixedAccountA.id (PlannedTransfer fixedTrackingAccount.id) (fromGregorian 2026 1 1) Nothing
         ledger = emptyLedger {accounts = [fixedAccountA, fixedTrackingAccount], forecastScenarios = [scenarioWith [ev]]}
-    validateAndVerifyArchive ledger `shouldSatisfy` isLeft
+    case validateAndVerifyArchive ledger of
+      Left errs -> NE.toList errs `shouldSatisfy` any isForecastEventTransferInvalid
+      Right _   -> expectationFailure "expected a mismatched-budget-status transfer forecast event to be rejected"
 
   it "(4) rejects a PlannedExpense ForecastEvent on a Tracking account" $ do
     let ev = rawForecastEvent fixedTrackingAccount.id (PlannedExpense fixedCategoryA.id) (fromGregorian 2026 1 1) Nothing
@@ -428,29 +466,27 @@ archiveHolesSpec = describe "AUDIT-41: validateAndVerifyArchive closes all 7 ver
             , categories = [fixedCategoryA]
             , forecastScenarios = [scenarioWith [ev]]
             }
-    validateAndVerifyArchive ledger `shouldSatisfy` isLeft
+    case validateAndVerifyArchive ledger of
+      Left errs -> NE.toList errs `shouldSatisfy` any isForecastEventRequiresOnBudgetAccount
+      Right _   -> expectationFailure "expected a PlannedExpense event on a tracking account to be rejected"
 
   it "(5) rejects an otherwise-valid 2-leg transfer pair sharing TransferId 0" $ do
     let (legA, legB) = legs
         legs =
           fromRight legs (mkTransferPair (TransferId 0) (TransactionId 1, fixedAccountA.id) (TransactionId 2, fixedAccountB.id) (fromGregorian 2026 1 1) Cleared (cents 500))
         ledger = emptyLedger {accounts = [fixedAccountA, fixedAccountB], transactions = [legA, legB]}
-    validateAndVerifyArchive ledger `shouldSatisfy` isLeft
+    case validateAndVerifyArchive ledger of
+      Left errs -> NE.toList errs `shouldSatisfy` any isNonPositiveTransferId
+      Right _   -> expectationFailure "expected TransferId 0 to be rejected"
 
-  it "(5) rejects a transaction whose accountId is a negative AccountId that names no real account" $ do
-    let tx =
-          unsafeReconstructTransaction
-            TransactionFields
-              { id = TransactionId 1
-              , accountId = AccountId (-1)
-              , date = fromGregorian 2026 1 1
-              , payee = "x"
-              , status = Uncleared
-              , categorization = Inflow (cents 100)
-              , importHash = Nothing
-              }
-        ledger = emptyLedger {transactions = [tx]}
-    validateAndVerifyArchive ledger `shouldSatisfy` isLeft
+  it "(5) rejects an account whose own id is non-positive (AUDIT-46 item 4: ArchiveNonPositiveId, not ArchiveUnknownReference)" $ do
+    let acc =
+          unsafeReconstructAccount
+            AccountFields {id = AccountId (-1), name = "Checking", kind = CheckingAccount, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
+        ledger = emptyLedger {accounts = [acc]}
+    case validateAndVerifyArchive ledger of
+      Left errs -> NE.toList errs `shouldSatisfy` any isNonPositiveId
+      Right _   -> expectationFailure "expected a non-positive account id to be rejected"
 
   it "(6) rejects a transaction dated in year 1899, before the [1900,2200] bound" $ do
     let tx =
@@ -465,12 +501,16 @@ archiveHolesSpec = describe "AUDIT-41: validateAndVerifyArchive closes all 7 ver
               , importHash = Nothing
               }
         ledger = emptyLedger {accounts = [fixedAccountA], transactions = [tx]}
-    validateAndVerifyArchive ledger `shouldSatisfy` isLeft
+    case validateAndVerifyArchive ledger of
+      Left errs -> NE.toList errs `shouldSatisfy` any isDateOutOfRange
+      Right _   -> expectationFailure "expected a transaction dated in 1899 to be rejected"
 
   it "(6) rejects a ForecastEvent startDate in year 2201, after the [1900,2200] bound" $ do
     let ev = rawForecastEvent fixedAccountA.id PlannedInflow (fromGregorian 2201 1 1) Nothing
         ledger = emptyLedger {accounts = [fixedAccountA], forecastScenarios = [scenarioWith [ev]]}
-    validateAndVerifyArchive ledger `shouldSatisfy` isLeft
+    case validateAndVerifyArchive ledger of
+      Left errs -> NE.toList errs `shouldSatisfy` any isDateOutOfRange
+      Right _   -> expectationFailure "expected a forecast event starting in 2201 to be rejected"
 
   it "(7) rejects two accounts sharing the same normalized IBAN" $ do
     let accA =
@@ -480,13 +520,17 @@ archiveHolesSpec = describe "AUDIT-41: validateAndVerifyArchive closes all 7 ver
           unsafeReconstructAccount
             AccountFields {id = AccountId 2, name = "Savings", kind = SavingsAccount, archivedAt = Nothing, iban = mkIban "NL91 ABNA 0417 1643 00", lastReconciledAt = Nothing}
         ledger = emptyLedger {accounts = [accA, accB]}
-    validateAndVerifyArchive ledger `shouldSatisfy` isLeft
+    case validateAndVerifyArchive ledger of
+      Left errs -> NE.toList errs `shouldSatisfy` any isDuplicateIban
+      Right _   -> expectationFailure "expected two accounts sharing the same normalized IBAN to be rejected"
 
   it "(7) rejects two forecast scenarios sharing the same name" $ do
     let s1 = ForecastScenario (ScenarioId 1) "Same Name" True False [] Map.empty Map.empty Nothing
         s2 = ForecastScenario (ScenarioId 2) "Same Name" False False [] Map.empty Map.empty Nothing
         ledger = emptyLedger {forecastScenarios = [s1, s2]}
-    validateAndVerifyArchive ledger `shouldSatisfy` isLeft
+    case validateAndVerifyArchive ledger of
+      Left errs -> NE.toList errs `shouldSatisfy` any isDuplicateScenarioName
+      Right _   -> expectationFailure "expected two forecast scenarios sharing the same name to be rejected"
 
 spec :: Spec
 spec = describe "Domain.Archive" $ do
@@ -693,5 +737,43 @@ spec = describe "Domain.Archive" $ do
             \\"categoryGroups\":[],\"categories\":[],\"categoryGoals\":[],\"assignments\":[],\
             \\"transactions\":[],\"recurringRules\":[],\"payeeRules\":[],\"forecastScenarios\":[]}"
       (Aeson.eitherDecode badJson :: Either String LedgerArchiveV1) `shouldSatisfy` isLeft
+
+    -- | AUDIT-46: a pre-AUDIT-46 archive never had an @isSavingsGroup@
+    -- key at all — 'Domain.Archive.Codec.categoryGroupFromJSON' must
+    -- still restore it cleanly, falling back to the same
+    -- case-insensitive @"Savings Goals"@ name match a freshly created
+    -- group would get from 'Domain.Category.inferGroupRoleFromName'.
+    it "defaults a missing isSavingsGroup key via a case-insensitive name match (pre-AUDIT-46 archive)" $ do
+      let json =
+            "{\"settings\":null,\"accounts\":[],\
+            \\"categoryGroups\":[{\"id\":1,\"name\":\"savings GOALS\",\"archivedAt\":null,\"sortOrder\":0}],\
+            \\"categories\":[],\"categoryGoals\":[],\"assignments\":[],\
+            \\"transactions\":[],\"recurringRules\":[],\"payeeRules\":[],\"forecastScenarios\":[]}"
+      case Aeson.eitherDecode json :: Either String LedgerArchiveV1 of
+        Left err -> expectationFailure err
+        Right ledger -> map (.role) ledger.categoryGroups `shouldBe` [SavingsGoalsGroup]
+
+    -- | An explicit @isSavingsGroup@ key (AUDIT-46) always wins over the
+    -- name match, in both directions — the persisted flag, once set, is
+    -- independent of the group's current name (DECISIONS.md §18.3).
+    it "honors an explicit isSavingsGroup over a non-matching name" $ do
+      let json =
+            "{\"settings\":null,\"accounts\":[],\
+            \\"categoryGroups\":[{\"id\":1,\"name\":\"Travel Fund\",\"archivedAt\":null,\"sortOrder\":0,\"isSavingsGroup\":true}],\
+            \\"categories\":[],\"categoryGoals\":[],\"assignments\":[],\
+            \\"transactions\":[],\"recurringRules\":[],\"payeeRules\":[],\"forecastScenarios\":[]}"
+      case Aeson.eitherDecode json :: Either String LedgerArchiveV1 of
+        Left err -> expectationFailure err
+        Right ledger -> map (.role) ledger.categoryGroups `shouldBe` [SavingsGoalsGroup]
+
+    it "honors an explicit false isSavingsGroup over a matching name" $ do
+      let json =
+            "{\"settings\":null,\"accounts\":[],\
+            \\"categoryGroups\":[{\"id\":1,\"name\":\"Savings Goals\",\"archivedAt\":null,\"sortOrder\":0,\"isSavingsGroup\":false}],\
+            \\"categories\":[],\"categoryGoals\":[],\"assignments\":[],\
+            \\"transactions\":[],\"recurringRules\":[],\"payeeRules\":[],\"forecastScenarios\":[]}"
+      case Aeson.eitherDecode json :: Either String LedgerArchiveV1 of
+        Left err -> expectationFailure err
+        Right ledger -> map (.role) ledger.categoryGroups `shouldBe` [StandardGroup]
   where
     isRightArchive = either (const False) (const True)

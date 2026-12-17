@@ -27,7 +27,13 @@ import Db.Error (CorruptDatabaseRow (..))
 import Db.Handle (DbConn, wrapDbConn)
 import Db.Recurring (archiveRecurringRule, insertRecurringRule)
 import Db.Setup (expectRight, withTestDb, withTestDbConn)
-import Domain.Category (Category, ReorderDirection (MoveDown, MoveUp), isArchivedCategory, isArchivedGroup)
+import Domain.Category
+  ( Category
+  , GroupRole (SavingsGoalsGroup, StandardGroup)
+  , ReorderDirection (MoveDown, MoveUp)
+  , isArchivedCategory
+  , isArchivedGroup
+  )
 import Domain.Error
   ( DomainError
       ( ArchivedCategoryGroup
@@ -110,6 +116,33 @@ categorySpecBody = do
 
       groups <- listCategoryGroups conn
       groups `shouldBe` [group]
+
+    it "gives a freshly-inserted \"Savings Goals\" group SavingsGoalsGroup, round-tripped through listCategoryGroups (AUDIT-46)" $ \conn -> do
+      group <- insertCategoryGroup conn "Savings Goals" >>= expectRight
+      group.role `shouldBe` SavingsGoalsGroup
+      [persisted] <- listCategoryGroups conn
+      persisted.role `shouldBe` SavingsGoalsGroup
+
+    it "keeps a group's GroupRole independent of a later rename, in either direction (AUDIT-46, DECISIONS.md §18.3)" $ \conn -> do
+      savings <- insertCategoryGroup conn "Savings Goals" >>= expectRight
+      standard <- insertCategoryGroup conn "Fixed Costs" >>= expectRight
+
+      -- Renaming the savings group away from "Savings Goals" (e.g. to
+      -- the Dutch "Spaarpotjes") must not silently disable the
+      -- savings-vs-envelope parity check.
+      _ <- renameCategoryGroup conn savings.id "Spaarpotjes" >>= expectRight
+      -- Renaming an ordinary group *to* "Savings Goals" must not
+      -- retroactively flip it into the one parity-check group either —
+      -- GroupRole is set once, at creation/backfill, never re-derived.
+      _ <- renameCategoryGroup conn standard.id "Savings Goals" >>= expectRight
+
+      groups <- listCategoryGroups conn
+      [renamedSavings] <- pure (filter ((== savings.id) . (.id)) groups)
+      [renamedStandard] <- pure (filter ((== standard.id) . (.id)) groups)
+      renamedSavings.name `shouldBe` "Spaarpotjes"
+      renamedSavings.role `shouldBe` SavingsGoalsGroup
+      renamedStandard.name `shouldBe` "Savings Goals"
+      renamedStandard.role `shouldBe` StandardGroup
 
     it "a freshly-inserted category has no Step SET-2 rollover policy override" $ \conn -> do
       group <- insertCategoryGroup conn "Fixed Costs" >>= expectRight

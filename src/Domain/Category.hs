@@ -5,6 +5,8 @@ module Domain.Category
   , mkCategoryGroup
   , CategoryGroupFields (..)
   , unsafeReconstructCategoryGroup
+  , GroupRole (..)
+  , inferGroupRoleFromName
   , Category
   , mkCategory
   , CategoryFields (..)
@@ -15,12 +17,36 @@ module Domain.Category
   ) where
 
 import Data.Text (Text)
+import qualified Data.Text as Text
 import Data.Time (UTCTime)
 import Domain.Error (DomainError)
 import Domain.Settings (OverspendPolicy, SurplusPolicy)
 import Domain.Types (CategoryGroupId, CategoryId)
 import Domain.Validation (nonEmptyName)
 import GHC.Records (HasField (getField))
+
+-- | Whether a 'CategoryGroup' is this ledger's one Dutch *Spaarpotjes*
+-- savings group (AUDIT-46) — an explicit, persisted flag
+-- (@migrations\/0003_category_group_role.sql@'s @is_savings_group@
+-- column) rather than matching the English string @"Savings Goals"@ on
+-- every budget read ('Api.Budget.savingsParity', formerly
+-- @savingsGoalsGroupName@), so renaming the group (e.g. to
+-- @"Spaarpotjes"@) never silently disables the savings-vs-envelope
+-- parity check (DECISIONS.md §18.3).
+data GroupRole = StandardGroup | SavingsGoalsGroup
+  deriving stock (Eq, Show)
+
+-- | The one-time heuristic that decides a *freshly created* group's own
+-- 'GroupRole' — matches @"Savings Goals"@ case-insensitively, mirroring
+-- @migrations\/0003_category_group_role.sql@'s own backfill for
+-- already-persisted rows, so a ledger created before or after that
+-- migration lands on the same role for the same name. Never re-run
+-- after creation: once set, the column is independent of any later
+-- rename.
+inferGroupRoleFromName :: Text -> GroupRole
+inferGroupRoleFromName name
+  | Text.toCaseFold name == Text.toCaseFold "Savings Goals" = SavingsGoalsGroup
+  | otherwise = StandardGroup
 
 -- | @archivedAt@: soft delete (DECISIONS.md §7), same as
 -- 'Domain.Account.Account'. The constructor and @_cg*@ fields are
@@ -31,6 +57,7 @@ data CategoryGroup = CategoryGroup
   , _cgName       :: Text
   , _cgArchivedAt :: Maybe UTCTime
   , _cgSortOrder  :: Int
+  , _cgRole       :: GroupRole
   } deriving stock (Eq, Show)
 
 instance HasField "id" CategoryGroup CategoryGroupId where
@@ -53,9 +80,13 @@ instance HasField "sortOrder" CategoryGroup Int where
   {-# INLINE getField #-}
   getField CategoryGroup {_cgSortOrder = x} = x
 
+instance HasField "role" CategoryGroup GroupRole where
+  {-# INLINE getField #-}
+  getField CategoryGroup {_cgRole = x} = x
+
 mkCategoryGroup :: CategoryGroupId -> Text -> Either DomainError CategoryGroup
 mkCategoryGroup gid name =
-  (\n -> CategoryGroup gid n Nothing 0) <$> nonEmptyName "category group" name
+  (\n -> CategoryGroup gid n Nothing 0 (inferGroupRoleFromName n)) <$> nonEmptyName "category group" name
 
 -- | Rebuilds a 'CategoryGroup' from data that's already valid — see
 -- 'Domain.Account.unsafeReconstructAccount' for why this exists instead
@@ -66,10 +97,11 @@ data CategoryGroupFields = CategoryGroupFields
   , name       :: Text
   , archivedAt :: Maybe UTCTime
   , sortOrder  :: Int
+  , role       :: GroupRole
   } deriving stock (Eq, Show)
 
 unsafeReconstructCategoryGroup :: CategoryGroupFields -> CategoryGroup
-unsafeReconstructCategoryGroup f = CategoryGroup f.id f.name f.archivedAt f.sortOrder
+unsafeReconstructCategoryGroup f = CategoryGroup f.id f.name f.archivedAt f.sortOrder f.role
 
 isArchivedGroup :: CategoryGroup -> Bool
 isArchivedGroup cg = case cg.archivedAt of

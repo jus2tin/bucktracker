@@ -279,6 +279,14 @@ spec = describe "Api.Mcp (bucktracker-exe --mcp, Track 9 Step API-4)" $ do
         length months `shouldBe` 3
         all (\m -> fieldInt "netWorthCents" m == Just 0) months `shouldBe` True
 
+    it "AUDIT-46 item 4: simulate_forecast rejects a negative extraMonthlySavingsCents as a domain error, not silently treating it as zero" $
+      withFixture $ \(pool, _, _) -> do
+        obj <-
+          call pool McpReadOnly $
+            toolCallReq 42 "simulate_forecast" (object ["horizonMonths" .= (3 :: Int), "extraMonthlySavingsCents" .= (-1 :: Int64)])
+        Just result <- pure (resultOf obj)
+        toolIsError result `shouldBe` Just True
+
     it "AUDIT-42: query_transactions with a payeeQuery and no \"month\" searches every month, not just the current one" $
       withFixture $ \(pool, accId, _) -> do
         day <- addGregorianMonthsClip (-2) <$> localToday

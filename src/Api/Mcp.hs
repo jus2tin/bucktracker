@@ -468,16 +468,19 @@ toolSimulateForecast args env = do
 -- and 'ForecastEventId' @0@ are synthetic, never written or looked up
 -- against storage (mirrors how 'Domain.Projection.syntheticBudgetTxs'
 -- already fabricates negative, never-persisted 'Domain.Types.TransactionId's
--- for the same reason). With no @extraMonthlySavingsCents@ this is
--- just the real ledger projected forward, byte-identical to passing an
--- empty-events Baseline. With some, it's modeled as a genuine monthly
--- 'PlannedInflow' event into the first active on-budget account found
--- (lowest id, deterministic) -- rejected as a domain error when no such
--- account exists, since there would then be nowhere for the extra
--- savings to land.
+-- for the same reason). With no @extraMonthlySavingsCents@ (zero or
+-- omitted) this is just the real ledger projected forward,
+-- byte-identical to passing an empty-events Baseline; a negative value
+-- is rejected as a domain error (AUDIT-46 item 4) rather than silently
+-- treated as zero. With a positive one, it's modeled as a genuine
+-- monthly 'PlannedInflow' event into the first active on-budget account
+-- found (lowest id, deterministic) -- also rejected as a domain error
+-- when no such account exists, since there would then be nowhere for
+-- the extra savings to land.
 buildAdHocScenario :: Day -> Int64 -> [Account] -> Either Text ForecastScenario
 buildAdHocScenario today extraCents accounts
-  | extraCents <= 0 = Right baseScenario
+  | extraCents < 0 = Left "extraMonthlySavingsCents must not be negative."
+  | extraCents == 0 = Right baseScenario
   | otherwise = case targetAccount of
       Nothing -> Left "No active on-budget account available to model extraMonthlySavingsCents."
       Just acc -> do

@@ -46,7 +46,9 @@ import Domain.Category
   , CategoryFields (..)
   , CategoryGroup
   , CategoryGroupFields (..)
+  , GroupRole
   , ReorderDirection (MoveDown, MoveUp)
+  , inferGroupRoleFromName
   , isArchivedCategory
   , isArchivedGroup
   , unsafeReconstructCategory
@@ -61,16 +63,17 @@ import Domain.Validation (nonEmptyName)
 -- | Plain row shape of the @category_groups@ table (AUDIT-45: replaces
 -- an orphan @FromRow CategoryGroup@ instance — mirrors 'Db.Assignment.RawAssignmentRow':
 -- no invariant of its own to re-validate, so 'toCategoryGroup' below is
--- a plain relabeling).
-data RawCategoryGroupRow = RawCategoryGroupRow CategoryGroupId Text (Maybe UTCTime) Int
+-- a plain relabeling). @is_savings_group@ (AUDIT-46) decodes straight
+-- via its own 'Db.Field.FromField' @GroupRole@ instance.
+data RawCategoryGroupRow = RawCategoryGroupRow CategoryGroupId Text (Maybe UTCTime) Int GroupRole
 
 instance FromRow RawCategoryGroupRow where
-  fromRow = RawCategoryGroupRow <$> field <*> field <*> field <*> field
+  fromRow = RawCategoryGroupRow <$> field <*> field <*> field <*> field <*> field
 
 toCategoryGroup :: RawCategoryGroupRow -> CategoryGroup
-toCategoryGroup (RawCategoryGroupRow cgid name' archivedAt' sortOrder') =
+toCategoryGroup (RawCategoryGroupRow cgid name' archivedAt' sortOrder' role') =
   unsafeReconstructCategoryGroup
-    CategoryGroupFields {id = cgid, name = name', archivedAt = archivedAt', sortOrder = sortOrder'}
+    CategoryGroupFields {id = cgid, name = name', archivedAt = archivedAt', sortOrder = sortOrder', role = role'}
 
 -- | Plain row shape of the @categories@ table, before 'assembleCategory'
 -- seals @surplus_policy@\/@surplus_cap_cents@ into a real
@@ -166,13 +169,18 @@ insertCategoryGroupConn conn name = case nonEmptyName "category group" name of
   Left err -> pure (Left err)
   Right validName -> do
     sortOrder <- nextCategoryGroupSortOrder conn
-    sqlExecute conn "INSERT INTO category_groups (name, archived_at, sort_order) VALUES (?, NULL, ?)" (validName, sortOrder)
+    let role = inferGroupRoleFromName validName
+    sqlExecute
+      conn
+      "INSERT INTO category_groups (name, archived_at, sort_order, is_savings_group) VALUES (?, NULL, ?, ?)"
+      (validName, sortOrder, role)
     rowId <- sqlLastInsertRowId conn
     pure $ Right $ unsafeReconstructCategoryGroup CategoryGroupFields
       { id = CategoryGroupId rowId
       , name = validName
       , archivedAt = Nothing
       , sortOrder = sortOrder
+      , role = role
       }
 
 -- | Like 'insertCategoryGroup', but inside a caller's own already-open
@@ -185,7 +193,7 @@ insertCategoryGroupTx tx = insertCategoryGroupConn (writeTxConn tx)
 listCategoryGroups :: DbConn -> IO [CategoryGroup]
 listCategoryGroups dbConn =
   map toCategoryGroup
-    <$> sqlQuery_ dbConn "SELECT id, name, archived_at, sort_order FROM category_groups ORDER BY sort_order, id"
+    <$> sqlQuery_ dbConn "SELECT id, name, archived_at, sort_order, is_savings_group FROM category_groups ORDER BY sort_order, id"
 
 -- | Like 'listCategoryGroups', but for a caller that already holds an
 -- open 'Db.Tx.ReadTx' and needs this read on that *exact* snapshot
@@ -193,17 +201,17 @@ listCategoryGroups dbConn =
 listCategoryGroupsTx :: ReadTx -> IO [CategoryGroup]
 listCategoryGroupsTx tx =
   map toCategoryGroup
-    <$> queryRead_ tx "SELECT id, name, archived_at, sort_order FROM category_groups ORDER BY sort_order, id"
+    <$> queryRead_ tx "SELECT id, name, archived_at, sort_order, is_savings_group FROM category_groups ORDER BY sort_order, id"
 
 getCategoryGroup :: DbConn -> CategoryGroupId -> IO (Maybe CategoryGroup)
 getCategoryGroup dbConn gid = do
-  rows <- sqlQuery dbConn "SELECT id, name, archived_at, sort_order FROM category_groups WHERE id = ?" (Only gid)
+  rows <- sqlQuery dbConn "SELECT id, name, archived_at, sort_order, is_savings_group FROM category_groups WHERE id = ?" (Only gid)
   pure (toCategoryGroup <$> listToMaybe rows)
 
 -- | Like 'getCategoryGroup', scoped to an open 'Db.Tx.ReadTx' (AUDIT-39).
 getCategoryGroupTx :: ReadTx -> CategoryGroupId -> IO (Maybe CategoryGroup)
 getCategoryGroupTx tx gid = do
-  rows <- queryRead tx "SELECT id, name, archived_at, sort_order FROM category_groups WHERE id = ?" (Only gid)
+  rows <- queryRead tx "SELECT id, name, archived_at, sort_order, is_savings_group FROM category_groups WHERE id = ?" (Only gid)
   pure (toCategoryGroup <$> listToMaybe rows)
 
 -- | Renames a category group in place, validated the same way
@@ -425,8 +433,8 @@ insertCategoryGroupWithId :: WriteTx -> CategoryGroup -> IO ()
 insertCategoryGroupWithId tx cg =
   sqlExecute
     (writeTxConn tx)
-    "INSERT INTO category_groups (id, name, archived_at, sort_order) VALUES (?, ?, ?, ?)"
-    (cg.id, cg.name, cg.archivedAt, cg.sortOrder)
+    "INSERT INTO category_groups (id, name, archived_at, sort_order, is_savings_group) VALUES (?, ?, ?, ?, ?)"
+    (cg.id, cg.name, cg.archivedAt, cg.sortOrder, cg.role)
 
 -- | Like 'insertCategoryGroupWithId', for @categories@ (AUDIT-40).
 insertCategoryWithId :: WriteTx -> Category -> IO ()

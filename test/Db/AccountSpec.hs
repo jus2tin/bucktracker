@@ -1,21 +1,58 @@
 module Db.AccountSpec (spec) where
 
+import Control.Exception (try)
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import Data.Time (fromGregorian)
 import Data.List (find)
 import Data.Text (Text)
+import Database.SQLite.Simple (execute_, open)
 import Db.Account (archiveAccount, archiveAccountIfClean, getAccount, insertAccount, listAccounts, setAccountIban, unarchiveAccount)
 import Db.Category (insertCategory, insertCategoryGroup, listCategoryGroups)
+import Db.Error (CorruptDatabaseRow (..))
+import Db.Handle (wrapDbConn)
 import Db.Setup (expectRight, withTestDbConn)
 import Db.Transaction (insertInflow, insertSpending, reconcileAccount, setTransactionCleared)
-import Domain.Account (isArchived)
+import Domain.Account (Account, isArchived)
 import Domain.Error (DomainError (AccountHasNonZeroBalance, AccountHasUnreconciledTransactions, DuplicateIban, EmptyName, InvalidIban))
 import Domain.Transaction (TransactionLine (TransactionLine))
-import Domain.Types (AccountType (Cash, Checking, CreditCard, Tracking), Iban, TransactionStatus (Uncleared), cents, mkIban)
+import Domain.Types (AccountId (AccountId), AccountType (Cash, Checking, CreditCard, Tracking), Iban, TransactionStatus (Uncleared), cents, mkIban)
 import Test.Hspec
 
 spec :: Spec
-spec = around withTestDbConn $
+spec = do
+  corruptAccountSpec
+  accountCrudSpec
+
+-- | AUDIT-46 item 4 (AUDIT-45-F3's own leftover): @migrations\/0012_credit_card_accounts.sql@'s
+-- own coupled @CHECK@ (a @credit_card@ row must carry a
+-- @payment_category_id@, and no other kind may) makes this pairing
+-- unreachable through the real schema, same reasoning as
+-- "Db.CategorySpec"'s own @corruptCategorySurplusSpec@ — so this builds
+-- its own ad-hoc, @CHECK@-free table to simulate a future migration
+-- relaxing it, or a maintenance script writing a bad row directly, same
+-- trick "Db.TransactionSpec"'s own @corruptRowSpec@ uses.
+corruptAccountSpec :: Spec
+corruptAccountSpec =
+  describe "assembleAccount (unreachable-through-the-real-schema type/payment_category_id pairing)" $
+    it "throws CorruptDatabaseRow { table = \"accounts\" } on (type = 'credit_card', payment_category_id = NULL)" $ do
+      conn <- open ":memory:"
+      execute_
+        conn
+        "CREATE TABLE accounts \
+        \(id INTEGER PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, archived_at TEXT, iban TEXT, \
+        \last_reconciled_at TEXT, payment_category_id INTEGER)"
+      execute_
+        conn
+        "INSERT INTO accounts (id, name, type, archived_at, iban, last_reconciled_at, payment_category_id) \
+        \VALUES (1, 'Credit Card', 'credit_card', NULL, NULL, NULL, NULL)"
+      result <- try (getAccount (wrapDbConn conn) (AccountId 1)) :: IO (Either CorruptDatabaseRow (Maybe Account))
+      result `shouldSatisfy` isLeftCorruptOn "accounts"
+  where
+    isLeftCorruptOn expectedTable (Left err) = err.table == expectedTable
+    isLeftCorruptOn _ (Right _)              = False
+
+accountCrudSpec :: Spec
+accountCrudSpec = around withTestDbConn $
   describe "Db.Account" $ do
     it "rejects an empty name without adding a row" $ \conn -> do
       result <- insertAccount conn "   " Checking ""

@@ -3,7 +3,9 @@
 -- @POST \/settings@ in a single submission, plus (Track 9 Step API-2)
 -- the @\/settings\/tokens@ API-token management section.
 module Api.View.Settings
-  ( settingsContent
+  ( SettingsPageView (..)
+  , OneTimeSecret (..)
+  , settingsContent
   ) where
 
 import Data.List (sortOn)
@@ -12,6 +14,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (UTCTime)
 import Lucid
+import Lucid.Base (makeAttribute)
 
 import Api.Html (csrfForm_, errorBanner, inputmode_, successBanner)
 import Api.Middleware (CsrfToken)
@@ -21,7 +24,7 @@ import Domain.Id (IdKey (idKeyInt64))
 import Domain.Money (centsToEuroText)
 import Domain.Webhook (Webhook, WebhookEventType, webhookEventTypesToText)
 import Domain.Settings
-  ( SurplusPolicy (CapCarryAt)
+  ( SurplusPolicy (CapCarryAt, KeepInCategory, SweepToRta)
   , UserSettings (..)
   , accentPaletteToText
   , defaultLandingToText
@@ -32,6 +35,33 @@ import Domain.Settings
   , uiDensityToText
   )
 
+-- | A freshly-minted @bt_pat_...@ token secret or webhook secret
+-- (AUDIT-46, replacing a positional @Maybe Text@): the hand-written
+-- 'Show' instance prints @"\<redacted\>"@ so one can never end up in a
+-- stray log line or test failure message carrying the real secret —
+-- see 'tokensSection'\/'webhooksSection', the only places this ever
+-- gets unwrapped back to 'Text' for rendering, right after the one
+-- request that minted it (§3.1's "shown exactly once" rule).
+newtype OneTimeSecret = OneTimeSecret Text
+
+instance Show OneTimeSecret where
+  show _ = "<redacted>"
+
+-- | Every argument 'settingsContent' needs, bundled so its own 8
+-- positional parameters (4 of them bare @Maybe Text@) can no longer be
+-- passed in the wrong order by mistake (AUDIT-46) — see
+-- 'Api.Settings.renderFragment', the one place this gets built.
+data SettingsPageView = SettingsPageView
+  { csrf :: CsrfToken
+  , settings :: UserSettings
+  , err :: Maybe Text
+  , successMsg :: Maybe Text
+  , tokens :: [ApiToken]
+  , newRawToken :: Maybe OneTimeSecret
+  , webhooks :: [Webhook]
+  , newWebhookSecret :: Maybe OneTimeSecret
+  }
+
 -- | The page\/fragment body for @\/settings@ — see 'Api.Settings.renderFragment'.
 -- @tokens@\/@newRawToken@ are Track 9 Step API-2's own addition: every
 -- currently-issued 'Domain.ApiToken.ApiToken' (never the raw secret —
@@ -40,10 +70,10 @@ import Domain.Settings
 -- the one raw @bt_pat_...@ secret this request's own token was just
 -- issued with (§3.1's "shown exactly once" rule — no page render ever
 -- shows a previously created token's secret again).
-settingsContent :: CsrfToken -> UserSettings -> Maybe Text -> Maybe Text -> [ApiToken] -> Maybe Text -> [Webhook] -> Maybe Text -> Html ()
-settingsContent csrf settings err successMsg tokens newRawToken webhooks newWebhookSecret = div_ [id_ "settings-content"] $ do
-  errorBanner err
-  successBanner successMsg
+settingsContent :: SettingsPageView -> Html ()
+settingsContent view = div_ [id_ "settings-content"] $ do
+  errorBanner view.err
+  successBanner view.successMsg
   h1_ "Settings"
   -- SET1-03: a plain full-page POST, deliberately *not* an HTMX
   -- fragment swap (unlike every other mutating form on this page) —
@@ -53,28 +83,28 @@ settingsContent csrf settings err successMsg tokens newRawToken webhooks newWebh
   -- theme/accent/density until a manual reload. A real full navigation
   -- re-renders the whole document, <html> attributes included.
   csrfForm_
-    csrf
+    view.csrf
     [method_ "post", action_ "/settings"]
     $ do
       fieldset_ $ do
         legend_ "Appearance"
-        selectField "theme" "Theme" themeModeToText settings.themeMode
-        selectField "accent" "Accent palette" accentPaletteToText settings.accentPalette
-        selectField "density" "Table density" uiDensityToText settings.uiDensity
+        selectField "theme" "Theme" themeModeToText view.settings.themeMode
+        selectField "accent" "Accent palette" accentPaletteToText view.settings.accentPalette
+        selectField "density" "Table density" uiDensityToText view.settings.uiDensity
       fieldset_ $ do
         legend_ "Locale"
-        selectField "locale" "Number format" numberLocaleToText settings.numberLocale
+        selectField "locale" "Number format" numberLocaleToText view.settings.numberLocale
       fieldset_ $ do
         legend_ "Navigation"
-        selectField "landing" "Default landing page" defaultLandingToText settings.defaultLanding
+        selectField "landing" "Default landing page" defaultLandingToText view.settings.defaultLanding
       fieldset_ $ do
         legend_ "Rollover defaults (applied starting Step SET-2)"
-        selectField "overspendPolicy" "When a category goes negative" overspendPolicyToText settings.defaultOverspendPolicy
-        surplusPolicyFields settings.defaultSurplusPolicy
+        selectField "overspendPolicy" "When a category goes negative" overspendPolicyToText view.settings.defaultOverspendPolicy
+        surplusPolicyFields view.settings.defaultSurplusPolicy
       button_ [type_ "submit"] "Save settings"
-  tokensSection csrf tokens newRawToken
-  webhooksSection csrf webhooks newWebhookSecret
-  dangerZone csrf
+  tokensSection view.csrf view.tokens view.newRawToken
+  webhooksSection view.csrf view.webhooks view.newWebhookSecret
+  dangerZone view.csrf
 
 -- | Track 9 Step API-2's @\/settings\/tokens@ section (@docs\/phases\/track-api-json-plugins-spec.md@
 -- §3.1): the one place a @bt_pat_...@ personal access token for the
@@ -83,12 +113,12 @@ settingsContent csrf settings err successMsg tokens newRawToken webhooks newWebh
 -- form, once, right after this very request's own @POST@ — reloading
 -- the page afterward never shows it again, since nothing but its hash
 -- was ever stored (see 'Domain.ApiToken.hashToken').
-tokensSection :: CsrfToken -> [ApiToken] -> Maybe Text -> Html ()
+tokensSection :: CsrfToken -> [ApiToken] -> Maybe OneTimeSecret -> Html ()
 tokensSection csrf tokens newRawToken =
   section_ [id_ "api-tokens"] $ do
     h2_ "API Tokens"
     p_ "Personal access tokens for the plugin API (/api/v1/*) — each is scoped to only the operations it was issued for."
-    maybe mempty newTokenBanner newRawToken
+    maybe mempty (\(OneTimeSecret raw) -> newTokenBanner raw) newRawToken
     if null tokens
       then p_ "No tokens yet."
       else table_ $ do
@@ -131,7 +161,7 @@ tokensSection csrf tokens newRawToken =
         td_ (toHtml (scopesToText tok.scopes))
         td_ (toHtml (formatTimestamp tok.createdAt))
         td_ (toHtml (maybe "never" formatTimestamp tok.lastUsedAt))
-        td_ (if isRevoked tok then "revoked" else "active")
+        td_ [dataTokenStatus_ (if isRevoked tok then "revoked" else "active")] (if isRevoked tok then "revoked" else "active")
         td_ $
           if isRevoked tok
             then mempty
@@ -147,6 +177,18 @@ tokensSection csrf tokens newRawToken =
     formatTimestamp :: UTCTime -> Text
     formatTimestamp = Text.pack . take 19 . show
 
+-- | AUDIT-46 item 4: a semantic hook for 'test/Api/SecuritySpec.hs' to
+-- assert against directly, instead of the loose @bodyContains "active"@
+-- it used before — "active" is also a plain English word that can
+-- appear anywhere else on the page by coincidence.
+dataTokenStatus_ :: Text -> Attribute
+dataTokenStatus_ = makeAttribute "data-token-status"
+
+-- | Same AUDIT-46 item 4 rationale as 'dataTokenStatus_', for
+-- @\/settings\/webhooks@'s own @"enabled"@\/@"disabled"@ cell.
+dataWebhookStatus_ :: Text -> Attribute
+dataWebhookStatus_ = makeAttribute "data-webhook-status"
+
 -- | Track 9 Step API-3's @\/settings\/webhooks@ section
 -- (@docs\/phases\/track-api-json-plugins-spec.md@ §4): the one place an
 -- outbound signed webhook is created, listed, toggled, and deleted.
@@ -156,12 +198,12 @@ tokensSection csrf tokens newRawToken =
 -- never shows it again (a webhook's secret is stored in the clear, so
 -- it could in principle be re-displayed, but never is, for the same
 -- "shown exactly once" discipline as a token's own raw secret).
-webhooksSection :: CsrfToken -> [Webhook] -> Maybe Text -> Html ()
+webhooksSection :: CsrfToken -> [Webhook] -> Maybe OneTimeSecret -> Html ()
 webhooksSection csrf webhooks newWebhookSecret =
   section_ [id_ "webhooks"] $ do
     h2_ "Webhooks"
     p_ "Outbound HTTPS webhooks for budget/ledger events — each delivery is signed with HMAC-SHA256 (X-Bucktracker-Signature)."
-    maybe mempty newSecretBanner newWebhookSecret
+    maybe mempty (\(OneTimeSecret raw) -> newSecretBanner raw) newWebhookSecret
     if null webhooks
       then p_ "No webhooks yet."
       else table_ $ do
@@ -200,7 +242,7 @@ webhooksSection csrf webhooks newWebhookSecret =
         td_ (toHtml hook.name)
         td_ (toHtml hook.targetUrl)
         td_ (toHtml (webhookEventTypesToText hook.eventTypes))
-        td_ (if hook.isEnabled then "enabled" else "disabled")
+        td_ [dataWebhookStatus_ (if hook.isEnabled then "enabled" else "disabled")] (if hook.isEnabled then "enabled" else "disabled")
         td_ $ do
           csrfForm_
             csrf
@@ -275,4 +317,5 @@ surplusPolicyFields surplus = do
       | otherwise = option_ [value_ v] lbl
     capText = case surplus of
       CapCarryAt c -> centsToEuroText c
-      _ -> ""
+      KeepInCategory -> ""
+      SweepToRta -> ""

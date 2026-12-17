@@ -244,6 +244,12 @@ spec = withTestApp $ do
       liftIO (bodyContains "Reconciled " afterReconcile `shouldBe` True)
       liftIO (bodyContains "Never reconciled" afterReconcile `shouldBe` False)
 
+    it "the strip's own reconcile drawer renders a hidden returnTo=accounts-strip field (AUDIT-46, 'Api.View.Common.ReturnAccountsStrip')" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      response <- get "/accounts"
+      liftIO (bodyContains "name=\"returnTo\"" response `shouldBe` True)
+      liftIO (bodyContains "value=\"accounts-strip\"" response `shouldBe` True)
+
     it "reconciling via the strip's own drawer (returnTo=accounts-strip) re-renders just #accounts-strip, with no <nav> and no #accounts-content" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
       today <- liftIO (showGregorian <$> localToday)

@@ -25,6 +25,7 @@ import Api.Html (ariaLabel_, csrfForm_, errorBanner, successBanner)
 import Api.Middleware (CsrfToken)
 import Domain.Money (centsToEuroText)
 import Api.View.Common (categoryIdText, categoryNameMap, kpiCard, lookupNameOrDash, monthNav, recurringRuleIdText)
+import Domain.Settings (NumberLocale, formatMoney)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Recurring
   ( RecurringMonthSummary (..)
@@ -51,20 +52,20 @@ import Domain.Types
 -- (always a full page on this one page, never an HTMX fragment — see
 -- the module header).
 recurringContent
-  :: CsrfToken -> YearMonth -> Maybe Int -> Maybe Text -> [Category] -> RecurringMonthSummary -> [RecurringRule]
+  :: NumberLocale -> CsrfToken -> YearMonth -> Maybe Int -> Maybe Text -> [Category] -> RecurringMonthSummary -> [RecurringRule]
   -> Html ()
-recurringContent csrf ym fundedParam err categories rms archivedRules = div_ [id_ "recurring-content"] $ do
+recurringContent locale csrf ym fundedParam err categories rms archivedRules = div_ [id_ "recurring-content"] $ do
   errorBanner err
   fundedBanner ym fundedParam
   monthNav "/recurring" ym
-  kpiCards rms
+  kpiCards locale rms
   fundingToolbar csrf ym
   newRuleForm csrf categories
   h2_ "Fixed Obligations"
-  rulesTable csrf categories rms.fixedRules
+  rulesTable locale csrf categories rms.fixedRules
   h2_ "Discretionary Subscriptions"
-  rulesTable csrf categories rms.discretionaryRules
-  archivedSection csrf categories archivedRules
+  rulesTable locale csrf categories rms.discretionaryRules
+  archivedSection locale csrf categories archivedRules
 
 -- | The one-click funding forms' own success message, read back off
 -- @?funded=N@ after their Post\/Redirect\/Get (see
@@ -80,12 +81,12 @@ fundedBanner ym (Just n)
   | n > 0 = successBanner (Just ("Funded " <> Text.pack (show n) <> " categories for " <> yearMonthToText ym <> "."))
   | otherwise = successBanner (Just ("All recurring categories already funded for " <> yearMonthToText ym <> "."))
 
-kpiCards :: RecurringMonthSummary -> Html ()
-kpiCards rms = div_ [class_ "kpi-grid"] $ do
-  kpiCard "Fixed Obligations / mo" (centsToEuroText rms.fixedBaseline)
-  kpiCard "Discretionary / mo" (centsToEuroText rms.discretionaryBaseline)
-  kpiCard "Combined Recurring / mo" (centsToEuroText rms.combinedBaseline)
-  kpiCard ("Remaining Unfunded (" <> yearMonthToText rms.month <> ")") (centsToEuroText rms.remainingUnfunded)
+kpiCards :: NumberLocale -> RecurringMonthSummary -> Html ()
+kpiCards locale rms = div_ [class_ "kpi-grid"] $ do
+  kpiCard "Fixed Obligations / mo" (formatMoney locale rms.fixedBaseline)
+  kpiCard "Discretionary / mo" (formatMoney locale rms.discretionaryBaseline)
+  kpiCard "Combined Recurring / mo" (formatMoney locale rms.combinedBaseline)
+  kpiCard ("Remaining Unfunded (" <> yearMonthToText rms.month <> ")") (formatMoney locale rms.remainingUnfunded)
 
 -- | Two separate one-click funding forms, both carrying the viewed
 -- month forward as a hidden field — see
@@ -161,9 +162,9 @@ fixedCheckbox isFixed =
     input_ (type_ "checkbox" : name_ "rfIsFixed" : value_ "true" : [checked_ | isFixed])
     " Fixed obligation"
 
-rulesTable :: CsrfToken -> [Category] -> [RecurringRuleView] -> Html ()
-rulesTable _ _ [] = p_ "None yet."
-rulesTable csrf categories views =
+rulesTable :: NumberLocale -> CsrfToken -> [Category] -> [RecurringRuleView] -> Html ()
+rulesTable _ _ _ [] = p_ "None yet."
+rulesTable locale csrf categories views =
   div_ [class_ "table-wrapper", tabindex_ "0", role_ "region", ariaLabel_ "Recurring rules"] $
     table_ $ do
       thead_ $
@@ -175,20 +176,20 @@ rulesTable csrf categories views =
           th_ [class_ "amount"] "Monthly Accrual"
           th_ "Status"
           th_ "Actions"
-      tbody_ (mapM_ (ruleRow csrf catMap categories) views)
+      tbody_ (mapM_ (ruleRow locale csrf catMap categories) views)
   where
     catMap = categoryNameMap categories
 
-ruleRow :: CsrfToken -> Map CategoryId Text -> [Category] -> RecurringRuleView -> Html ()
-ruleRow csrf catMap categories view = tr_ $ do
+ruleRow :: NumberLocale -> CsrfToken -> Map CategoryId Text -> [Category] -> RecurringRuleView -> Html ()
+ruleRow locale csrf catMap categories view = tr_ $ do
   td_ $ do
     toHtml rule.name
     unless (rule.payeeMatch == rule.name) $
       div_ [class_ "rule-payee-subtitle"] (toHtml rule.payeeMatch)
   td_ (toHtml (lookupNameOrDash catMap rule.categoryId))
   td_ (toHtml (cadenceText rule))
-  td_ [class_ "amount"] (toHtml (centsToEuroText (positiveCentsToCents rule.amount)))
-  td_ [class_ "amount"] (toHtml (centsToEuroText view.monthlyAccrual))
+  td_ [class_ "amount"] (toHtml (formatMoney locale (positiveCentsToCents rule.amount)))
+  td_ [class_ "amount"] (toHtml (formatMoney locale view.monthlyAccrual))
   td_ (statusBadge view.status)
   td_ (ruleActions csrf categories rule)
   where
@@ -244,9 +245,9 @@ recurringRulePath rule suffix = "/recurring/" <> recurringRuleIdText rule.id <> 
 -- | Collapsible, and only shown at all when there's at least one
 -- archived rule — matching 'Api.View.Accounts'\/'Api.View.Categories''s
 -- treatment of archived rows.
-archivedSection :: CsrfToken -> [Category] -> [RecurringRule] -> Html ()
-archivedSection _ _ [] = mempty
-archivedSection csrf categories archived =
+archivedSection :: NumberLocale -> CsrfToken -> [Category] -> [RecurringRule] -> Html ()
+archivedSection _ _ _ [] = mempty
+archivedSection locale csrf categories archived =
   details_ [] $ do
     summary_ [role_ "button", class_ "outline secondary"] "Archived Rules"
     div_ [class_ "table-wrapper", tabindex_ "0", role_ "region", ariaLabel_ "Archived recurring rules"] $
@@ -258,16 +259,16 @@ archivedSection csrf categories archived =
             th_ "Cadence"
             th_ [class_ "amount"] "Cycle Amount"
             th_ "Actions"
-        tbody_ (mapM_ (archivedRuleRow csrf catMap) archived)
+        tbody_ (mapM_ (archivedRuleRow locale csrf catMap) archived)
   where
     catMap = categoryNameMap categories
 
-archivedRuleRow :: CsrfToken -> Map CategoryId Text -> RecurringRule -> Html ()
-archivedRuleRow csrf catMap rule = tr_ $ do
+archivedRuleRow :: NumberLocale -> CsrfToken -> Map CategoryId Text -> RecurringRule -> Html ()
+archivedRuleRow locale csrf catMap rule = tr_ $ do
   td_ (toHtml rule.name)
   td_ (toHtml (lookupNameOrDash catMap rule.categoryId))
   td_ (toHtml (cadenceText rule))
-  td_ [class_ "amount"] (toHtml (centsToEuroText (positiveCentsToCents rule.amount)))
+  td_ [class_ "amount"] (toHtml (formatMoney locale (positiveCentsToCents rule.amount)))
   td_ (archiveToggleForm csrf rule)
 
 -- | @"Monthly · day 1"@, @"Quarterly · Jan, Apr, Jul, Oct"@,

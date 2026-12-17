@@ -74,10 +74,11 @@ import qualified Db.Account as Db
 import Db.Budget (BudgetHistorySnapshot (..))
 import qualified Db.Budget as Db
 import qualified Db.Category as Db
+import qualified Db.Settings as Db
 import qualified Db.Transaction as Db
 import Api.Transactions.Form (NewInflowForm (..), NewSpendingForm (..), NewTransferForm (..))
-import Api.View.Nudge (overspendingNudgeBanner, paydayCtaIfPositive)
-import Api.View.Transactions (TransactionsPageView (..), quickAddPanel, transactionsContent, triageBar)
+import Api.View.Nudge (PostWriteNudge (NoNudge), overspentNudgeFrom, paydayNudgeIfPositive)
+import Api.View.Transactions (TransactionsPageView (..), TriageSummary (..), quickAddPanel, transactionsContent)
 import Domain.Account (Account, buildAccountsStrip)
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
 import Domain.Category (Category, isArchivedCategory)
@@ -87,7 +88,7 @@ import Domain.Transaction
   ( Transaction
   , TransactionLine (..)
   )
-import Domain.Settings (UserSettings)
+import Domain.Settings (NumberLocale, UserSettings (..))
 import Domain.Transaction.Filter
   ( FilteredPage
   , StatusFilter (AnyStatus)
@@ -211,24 +212,37 @@ data TransactionsPagePayload
   | QuickAddView QuickAddPayload
 
 -- | The ordinary register — every route except the quick-add dialog
--- path.
+-- path. @triage@ (the always-on Step UX-4 triage bar) and @nudge@ (the
+-- conditional Payday\/Overspending banner, AUDIT-46) used to be one
+-- pre-rendered @cta :: Html ()@ blob; @nudge@'s own pure
+-- 'Api.View.Nudge.PostWriteNudge' needs @budgets@ alongside it so
+-- 'Api.View.Transactions.transactionsContent' can still render an
+-- 'Api.View.Nudge.OverspentNudge''s cover drawer against the *whole*
+-- ledger's 'Api.View.Nudge.coverSources', not just the categories named
+-- in the nudge itself.
 data RegisterPayload = RegisterPayload
-  { cta :: Html ()
+  { triage :: TriageSummary
+  , nudge :: PostWriteNudge
   , today :: Day
   , ym :: YearMonth
   , filters :: TransactionFilter
   , accounts :: [Account]
   , categories :: [Category]
+  , budgets :: [MonthlyBudget]
   , allTxsInMonth :: [Transaction]
   , resultPage :: FilteredPage Transaction
+  , locale :: NumberLocale
   }
 
--- | The global @+Transaction@ quick-add dialog's own panel.
+-- | The global @+Transaction@ quick-add dialog's own panel — see
+-- 'RegisterPayload' for why @nudge@ needs @budgets@ alongside it.
 data QuickAddPayload = QuickAddPayload
-  { cta :: Html ()
+  { nudge :: PostWriteNudge
   , today :: Day
   , accounts :: [Account]
   , categories :: [Category]
+  , budgets :: [MonthlyBudget]
+  , locale :: NumberLocale
   }
 
 instance RenderHtmlPage TransactionsPagePayload where
@@ -239,17 +253,20 @@ instance RenderHtmlPage TransactionsPagePayload where
       TransactionsPageView
         { csrf
         , err = flashErrorText flash
-        , cta = dto.cta
+        , triage = dto.triage
+        , nudge = dto.nudge
         , today = dto.today
         , ym = dto.ym
         , filters = dto.filters
         , accounts = dto.accounts
         , categories = dto.categories
+        , budgets = dto.budgets
         , allTxsInMonth = dto.allTxsInMonth
         , resultPage = dto.resultPage
+        , locale = dto.locale
         }
   renderMainHtml _ csrf flash (QuickAddView dto) =
-    quickAddPanel csrf (flashErrorText flash) (flashOkText flash) dto.cta dto.today dto.accounts dto.categories
+    quickAddPanel dto.locale csrf (flashErrorText flash) (flashOkText flash) dto.nudge dto.today dto.accounts dto.categories dto.budgets
 
   -- | A JSON caller never sets the quick-add dialog's own
   -- @quickAddSource@ form field (that's an HTML-form-only concept), so
@@ -494,7 +511,7 @@ validateInflowForm form = do
 
 -- | Unlike every other mutation here, a successful inflow doesn't just
 -- re-render @viewedCtx@'s own view — it also surfaces the Payday
--- Allocation CTA (Track UX Step UX-3, 'Api.View.Common.paydayCtaIfPositive')
+-- Allocation CTA (Track UX Step UX-3, 'Api.View.Nudge.paydayNudgeIfPositive')
 -- when this inflow's own month now has a positive Ready to Assign, see
 -- 'renderInflowOutcome'.
 createInflowHandler :: Maybe Text -> Maybe Text -> NewInflowForm -> AppM (PageOutcome TransactionsPagePayload)
@@ -509,7 +526,7 @@ createInflowHandler hx currentUrl form = do
 editInflowHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewInflowForm -> AppM (PageOutcome TransactionsPagePayload)
 editInflowHandler hx currentUrl txId' form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
-  runConnMutation (renderEditOutcome hx viewedCtx (\outcome -> pure (outcome.snapshot, mempty))) $ do
+  runConnMutation (renderEditOutcome hx viewedCtx (\outcome -> pure (outcome.snapshot, NoNudge))) $ do
     (aid, day, payee, amt) <- validateInflowForm form
     ledger (fst viewedCtx) (\env -> LedgerService.editInflow env txId' aid day payee amt)
 
@@ -543,7 +560,7 @@ createSpendingHandler hx currentUrl form = do
 editSpendingHandler :: Maybe Text -> Maybe Text -> TransactionId -> NewSpendingForm -> AppM (PageOutcome TransactionsPagePayload)
 editSpendingHandler hx currentUrl txId' form = do
   viewedCtx <- viewedContextFromCurrentUrl currentUrl
-  runConnMutation (renderEditOutcome hx viewedCtx (\outcome -> (outcome.snapshot,) <$> overspendingNudge outcome)) $ do
+  runConnMutation (renderEditOutcome hx viewedCtx (\outcome -> pure (outcome.snapshot, overspendingNudge outcome))) $ do
     (aid, day, payee, lines') <- validateSpendingForm form
     ledger (fst viewedCtx) (\env -> LedgerService.editSpending env txId' aid day payee lines')
 
@@ -614,9 +631,9 @@ renderDefault hx (ym, filters) _ = renderFragment hx ym filters Nothing
 renderInflowOutcome :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either AppError InflowOutcome -> ConnM (PageOutcome TransactionsPagePayload)
 renderInflowOutcome hx viewedCtx qas (Left err) = respondOutcome . Left =<< withError hx viewedCtx qas (appErrorText err)
 renderInflowOutcome hx viewedCtx qas (Right outcome) =
-  respondOutcome . Right =<< renderRecorded hx viewedCtx qas outcome.snapshot cta
+  respondOutcome . Right =<< renderRecorded hx viewedCtx qas outcome.snapshot nudge
   where
-    cta = paydayCtaIfPositive (dayToYearMonth outcome.transaction.date) outcome.snapshot.budgets
+    nudge = paydayNudgeIfPositive (dayToYearMonth outcome.transaction.date) outcome.snapshot.budgets
 
 -- | 'createSpendingHandler''s own entry point — like
 -- 'renderInflowOutcome', with the Contextual Overspending Nudge (Track
@@ -624,41 +641,39 @@ renderInflowOutcome hx viewedCtx qas (Right outcome) =
 renderSpendingOutcome :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either AppError SpendingOutcome -> ConnM (PageOutcome TransactionsPagePayload)
 renderSpendingOutcome hx viewedCtx qas (Left err) = respondOutcome . Left =<< withError hx viewedCtx qas (appErrorText err)
 renderSpendingOutcome hx viewedCtx qas (Right outcome) =
-  respondOutcome . Right =<< renderRecorded hx viewedCtx qas outcome.snapshot =<< overspendingNudge outcome
+  respondOutcome . Right =<< renderRecorded hx viewedCtx qas outcome.snapshot (overspendingNudge outcome)
 
--- | A newly recorded transaction's success page, with its banner.
-renderRecorded :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> BudgetHistorySnapshot -> Html () -> ConnM (PageResponse TransactionsPagePayload)
-renderRecorded _ _ (Just "quick-add") snapshot banner =
-  quickAddPageFrom (Just (FlashSuccess "Transaction added.")) banner snapshot.settings snapshot.accounts snapshot.transactions snapshot.categories
-renderRecorded hx (ym, filters) _ snapshot banner = renderRegisterFrom snapshot hx ym filters Nothing banner
+-- | A newly recorded transaction's success page, with its nudge.
+renderRecorded :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> BudgetHistorySnapshot -> PostWriteNudge -> ConnM (PageResponse TransactionsPagePayload)
+renderRecorded _ _ (Just "quick-add") snapshot nudge =
+  quickAddPageFrom (Just (FlashSuccess "Transaction added.")) nudge snapshot.settings snapshot.accounts snapshot.transactions snapshot.categories snapshot.budgets
+renderRecorded hx (ym, filters) _ snapshot nudge = renderRegisterFrom snapshot hx ym filters Nothing nudge
 
 -- | The two edits that hand back a snapshot: @present@ picks it out of
--- the outcome, with any banner to show. 'Nothing' is an edit of an
+-- the outcome, with any nudge to show. 'Nothing' is an edit of an
 -- unknown id, which changed nothing. Never reachable from the quick-add
 -- dialog. See 'renderReconciledOutcome' for the error wording.
 renderEditOutcome
   :: Maybe Text
   -> (YearMonth, TransactionFilter)
-  -> (a -> ConnM (BudgetHistorySnapshot, Html ()))
+  -> (a -> ConnM (BudgetHistorySnapshot, PostWriteNudge))
   -> Either AppError (Maybe a)
   -> ConnM (PageOutcome TransactionsPagePayload)
 renderEditOutcome hx viewedCtx@(ym, filters) present = \case
   Left err -> renderReconciledOutcome "edit" hx viewedCtx (Left err)
   Right Nothing -> renderReconciledOutcome "edit" hx viewedCtx (Right ())
   Right (Just outcome) -> do
-    (snapshot, banner) <- present outcome
-    respondOutcome . Right =<< renderRegisterFrom snapshot hx ym filters Nothing banner
+    (snapshot, nudge) <- present outcome
+    respondOutcome . Right =<< renderRegisterFrom snapshot hx ym filters Nothing nudge
 
--- | The Contextual Overspending Nudge (Track UX Step UX-4): for each
--- envelope on this transaction that is now below zero in its own month,
--- one "<Category> is overspent by €X" banner with an inline "Cover from
--- another category" drawer, worst shortfall first.
-overspendingNudge :: SpendingOutcome -> ConnM (Html ())
-overspendingNudge outcome = do
-  csrf <- askCsrfToken
-  pure (overspendingNudgeBanner csrf ym "/transactions" outcome.snapshot.categories (budgetFor ym outcome.snapshot.budgets) outcome.overspentEnvelopes)
-  where
-    ym = dayToYearMonth outcome.transaction.date
+-- | The Contextual Overspending Nudge (Track UX Step UX-4), as a pure
+-- 'PostWriteNudge' (AUDIT-46) — every envelope on this transaction
+-- that is now below zero in its own month, worst shortfall first;
+-- rendering (one "<Category> is overspent by €X" banner with an inline
+-- "Cover from another category" drawer, per entry) happens exclusively
+-- in 'Api.View.Nudge.renderPostWriteNudge'.
+overspendingNudge :: SpendingOutcome -> PostWriteNudge
+overspendingNudge outcome = overspentNudgeFrom (dayToYearMonth outcome.transaction.date) outcome.overspentEnvelopes
 
 -- | Renders the register, for both a freshly-viewed GET and a
 -- mutation's own search\/filter-context re-render, always on the one
@@ -679,16 +694,16 @@ overspendingNudge outcome = do
 renderFragment :: Maybe Text -> YearMonth -> TransactionFilter -> Maybe FlashBanner -> ConnM (PageResponse TransactionsPagePayload)
 renderFragment hx ym filters flash = do
   history <- db (`Db.loadBudgetHistorySnapshot` ym)
-  renderRegisterFrom history hx ym filters flash mempty
+  renderRegisterFrom history hx ym filters flash NoNudge
 
 -- | Like 'renderFragment', from a snapshot the caller already holds
 -- (AUDIT-44: a command's own, folded at least through @ym@), with an
--- extra slot for a CTA\/nudge banner, rendered inside @#transactions-content@ itself
--- (never as a sibling of it — see
+-- extra slot for a 'PostWriteNudge' (AUDIT-46), rendered inside
+-- @#transactions-content@ itself (never as a sibling of it — see
 -- 'Api.View.Transactions.transactionsContent'), right after the
 -- Step UX-4 triage bar — also computed here on *every* render (not
 -- just a mutation's), from the same 'Db.Budget.loadBudgetHistory' read
--- 'Api.View.Common.paydayCtaIfPositive' already needed.
+-- 'Api.View.Nudge.paydayNudgeIfPositive' already needed.
 --
 -- Track G Step G-1: @transactionsInMonth@ (used for the triage bar's
 -- own uncleared\/overspent counts, which always reflect the *viewed*
@@ -701,8 +716,8 @@ renderFragment hx ym filters flash = do
 -- needs (AUDIT-02.4) tracks that same scope: @transactionsInMonth@ when
 -- scoped to one month, the *whole* @allTxs@ when searching globally —
 -- see 'Api.View.Transactions.TransactionsPageView''s own Haddock.
-renderRegisterFrom :: BudgetHistorySnapshot -> Maybe Text -> YearMonth -> TransactionFilter -> Maybe FlashBanner -> Html () -> ConnM (PageResponse TransactionsPagePayload)
-renderRegisterFrom history hx ym filters flash banner = do
+renderRegisterFrom :: BudgetHistorySnapshot -> Maybe Text -> YearMonth -> TransactionFilter -> Maybe FlashBanner -> PostWriteNudge -> ConnM (PageResponse TransactionsPagePayload)
+renderRegisterFrom history hx ym filters flash nudge = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
   today <- localToday
@@ -725,7 +740,7 @@ renderRegisterFrom history hx ym filters flash banner = do
           , available cm < zeroCents
           , maybe False (not . isArchivedCategory) (lookupId cm.categoryId categoryIdx)
           ]
-      triage = triageBar unclearedCount overspentCount viewedBudget.readyToAssign ym
+      triage = TriageSummary {unclearedCount, overspentCount, readyToAssign = viewedBudget.readyToAssign}
       mode
         | hx == Just "true" = HxFragment
         | otherwise = FullPage
@@ -740,14 +755,17 @@ renderRegisterFrom history hx ym filters flash banner = do
       , payload =
           RegisterView
             RegisterPayload
-              { cta = triage <> banner
+              { triage
+              , nudge
               , today
               , ym
               , filters
               , accounts
               , categories
+              , budgets
               , allTxsInMonth = siblingCtx
               , resultPage
+              , locale = settings.numberLocale
               }
       }
 
@@ -771,12 +789,14 @@ renderQuickAddPanel :: Maybe Text -> Maybe Text -> ConnM (PageResponse Transacti
 renderQuickAddPanel err successMsg = do
   (settings, accounts, txs) <- db Db.loadAccountsSnapshot
   categories <- db Db.listCategories
-  quickAddPageFrom (fmap FlashError err <|> fmap FlashSuccess successMsg) mempty settings accounts txs categories
+  quickAddPageFrom (fmap FlashError err <|> fmap FlashSuccess successMsg) NoNudge settings accounts txs categories []
 
 -- | Like 'renderQuickAddPanel', from data the caller already holds, with
--- an extra slot for a banner inside @#quick-add-panel@ itself.
-quickAddPageFrom :: Maybe FlashBanner -> Html () -> UserSettings -> [Account] -> [Transaction] -> [Category] -> ConnM (PageResponse TransactionsPagePayload)
-quickAddPageFrom flash cta settings accounts txs categories = do
+-- an extra slot for a 'PostWriteNudge' inside @#quick-add-panel@ itself
+-- (AUDIT-46) — see 'RegisterPayload' for why @nudge@ needs @budgets@
+-- alongside it.
+quickAddPageFrom :: Maybe FlashBanner -> PostWriteNudge -> UserSettings -> [Account] -> [Transaction] -> [Category] -> [MonthlyBudget] -> ConnM (PageResponse TransactionsPagePayload)
+quickAddPageFrom flash nudge settings accounts txs categories budgets = do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
   today <- localToday
@@ -788,7 +808,7 @@ quickAddPageFrom flash cta settings accounts txs categories = do
       , flash
       , settings
       , manifest
-      , payload = QuickAddView QuickAddPayload {cta, today, accounts, categories}
+      , payload = QuickAddView QuickAddPayload {nudge, today, accounts, categories, budgets, locale = settings.numberLocale}
       }
 
 -- | @GET \/transactions\/quick-add@ (Track UX Step UX-2): the global
@@ -803,7 +823,8 @@ quickAddHandler = withConnEnv $ do
   today <- localToday
   accounts <- db Db.listAccounts
   categories <- db Db.listCategories
-  pure (quickAddPanel csrf Nothing Nothing mempty today accounts categories)
+  settings <- db Db.getUserSettings
+  pure (quickAddPanel settings.numberLocale csrf Nothing Nothing NoNudge today accounts categories [])
 
 -- | Parses every (category, amount) pair the split editor submitted;
 -- the amount is *signed* (a negative line is a refund/credit).

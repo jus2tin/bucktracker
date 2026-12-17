@@ -502,27 +502,52 @@ bodyText :: SResponse -> Text
 bodyText = TL.toStrict . TLE.decodeUtf8With TextEncodingError.lenientDecode . simpleBody
 
 -- | Every @(x, y)@ coordinate pair out of the one
--- @\<polyline points="..." class="cls"\>@ in @body@ — parses
--- 'Api.Svg.points_''s own rendering back out (attribute order is fixed:
--- @points_@ is always listed before @class_@ at every
--- 'Api.Svg.continuationChart' call site), so the chart-join-vertex
--- tests above can assert the actual\/projected\/compare polylines meet
--- at a shared @(x, y)@ instead of merely asserting a class name exists
--- somewhere in the page (TF2-02). Every chart coordinate is a
--- non-negative 'Integer' ('Api.Svg.scaleToRange'\'s own range is always
--- @[0, chartH]@ or @[0, chartW]@), so no sign handling is needed here.
--- Returns @[]@ on anything that doesn't parse (no such @class@, a
--- malformed @points@ attribute) rather than erroring, same "degrade
--- cleanly" shape as 'Api.Svg.continuationChart' itself.
+-- @\<polyline ... class="cls" ... points="..." ...\>@ in @body@ whose
+-- @class@ is exactly @cls@ — AUDIT-46 item 4: finds the whole
+-- @\<polyline ...\>@ tag first and reads its @points@ attribute out of
+-- that, rather than assuming (as the old implementation did) that
+-- 'Api.Svg.points_' is always listed before @class_@ at every
+-- 'Api.Svg.continuationChart' call site, so the chart-join-vertex tests
+-- above can assert the actual\/projected\/compare polylines meet at a
+-- shared @(x, y)@ regardless of future attribute reordering. Every
+-- chart coordinate is a non-negative 'Integer' ('Api.Svg.scaleToRange'\'s
+-- own range is always @[0, chartH]@ or @[0, chartW]@), so no sign
+-- handling is needed here. Returns @[]@ on anything that doesn't parse
+-- (no such @class@, a malformed @points@ attribute) rather than
+-- erroring, same "degrade cleanly" shape as 'Api.Svg.continuationChart'
+-- itself.
 chartPoints :: Text -> Text -> [(Integer, Integer)]
-chartPoints cls body
-  | Text.null markerAndAfter = []
-  | otherwise = case reverse (Text.splitOn "points=\"" beforeMarker) of
-      (raw : _) -> [pt | pair <- Text.words raw, Just pt <- [parsePair pair]]
-      []        -> []
+chartPoints cls body = case findPolylineTag body >>= extractAttr "points" of
+  Nothing  -> []
+  Just raw -> [pt | pair <- Text.words raw, Just pt <- [parsePair pair]]
   where
-    marker = "\" class=\"" <> cls <> "\""
-    (beforeMarker, markerAndAfter) = Text.breakOn marker body
+    classMarker = "class=\"" <> cls <> "\""
+
+    -- | The full text of the first @\<polyline ...\>@ tag (up to, but
+    -- not including, its closing @\>@) whose attributes contain
+    -- @class="cls"@ verbatim — re-tried against every later @\<polyline@
+    -- occurrence until one matches or the body runs out, so a
+    -- same-prefixed class elsewhere (@"chart-line-actual"@ vs.
+    -- @"chart-line-actual-compare"@) never false-matches, since the
+    -- trailing quote in @classMarker@ is itself part of the search key.
+    findPolylineTag :: Text -> Maybe Text
+    findPolylineTag remaining
+      | Text.null afterOpen = Nothing
+      | classMarker `Text.isInfixOf` tagContent = Just tagContent
+      | otherwise = findPolylineTag (Text.drop 1 afterCloseAngle)
+      where
+        afterOpen = snd (Text.breakOn "<polyline" remaining)
+        (tagContent, afterCloseAngle) = Text.breakOn ">" afterOpen
+
+    extractAttr :: Text -> Text -> Maybe Text
+    extractAttr name tag
+      | Text.null valueAndRest = Nothing
+      | otherwise = Just value
+      where
+        marker = name <> "=\""
+        valueAndRest = snd (Text.breakOn marker tag)
+        (value, _) = Text.breakOn "\"" (Text.drop (Text.length marker) valueAndRest)
+
     parsePair pair = case Text.breakOn "," pair of
       (xText, yRaw)
         | Text.null yRaw -> Nothing

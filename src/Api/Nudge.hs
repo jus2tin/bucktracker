@@ -10,20 +10,21 @@ module Api.Nudge
   ( overspendingBannerFor
   ) where
 
-import Data.Text (Text)
 import Lucid (Html)
 
 import Api.Middleware (CsrfToken)
+import Api.View.Common (ReturnTarget)
 import Api.View.Nudge (overspendingNudgeBanner)
 import Domain.Budget (MonthlyBudget, budgetFor, overspentAmong)
 import Domain.Category (Category)
+import Domain.Settings (NumberLocale)
 import Domain.Types (CategoryId, YearMonth)
 
 -- | 'overspentAmong' for @ym@'s own 'MonthlyBudget' out of an
 -- already-folded history ('Db.Budget.loadBudgetHistory'), rendered
 -- straight into 'Api.View.Nudge.overspendingNudgeBanner'.
-overspendingBannerFor :: CsrfToken -> Text -> [CategoryId] -> [Category] -> [MonthlyBudget] -> YearMonth -> Html ()
-overspendingBannerFor csrf returnTo cids categories budgets ym =
-  overspendingNudgeBanner csrf ym returnTo categories viewedBudget (overspentAmong cids categories viewedBudget)
+overspendingBannerFor :: NumberLocale -> CsrfToken -> ReturnTarget -> [CategoryId] -> [Category] -> [MonthlyBudget] -> YearMonth -> Html ()
+overspendingBannerFor locale csrf returnTarget cids categories budgets ym =
+  overspendingNudgeBanner locale csrf ym returnTarget categories viewedBudget (overspentAmong cids categories viewedBudget)
   where
     viewedBudget = budgetFor ym budgets

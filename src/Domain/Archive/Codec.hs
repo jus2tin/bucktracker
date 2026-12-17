@@ -52,6 +52,8 @@ import Domain.Category
   , CategoryFields (..)
   , CategoryGroup
   , CategoryGroupFields (..)
+  , GroupRole (SavingsGoalsGroup, StandardGroup)
+  , inferGroupRoleFromName
   , unsafeReconstructCategory
   , unsafeReconstructCategoryGroup
   )
@@ -292,17 +294,27 @@ categoryGroupToJSON cg =
     , "name" .= cg.name
     , "archivedAt" .= cg.archivedAt
     , "sortOrder" .= cg.sortOrder
+    , "isSavingsGroup" .= (cg.role == SavingsGoalsGroup)
     ]
 
+-- | @isSavingsGroup@ (AUDIT-46) is read with '.:?', not '.:': an archive
+-- written before @migrations\/0003_category_group_role.sql@ existed
+-- never had this key at all, and must still restore cleanly — falling
+-- back to the exact same case-insensitive @"Savings Goals"@ name match
+-- 'inferGroupRoleFromName' already applies to a freshly created group,
+-- so a pre-AUDIT-46 archive's own savings group round-trips into the
+-- same 'GroupRole' it would have gotten from the migration's backfill.
 categoryGroupFromJSON :: Value -> Parser CategoryGroup
 categoryGroupFromJSON = withObject "CategoryGroup" $ \o -> do
   gid <- CategoryGroupId . fromIntegral <$> (o .: "id" :: Parser Int)
   rawName <- o .: "name"
   archivedAt <- o .:? "archivedAt"
   sortOrder <- o .: "sortOrder"
+  isSavingsGroup <- o .:? "isSavingsGroup"
   name <- either (fail . show) pure (nonEmptyName "category group" rawName)
+  let role = maybe (inferGroupRoleFromName name) (\b -> if b then SavingsGoalsGroup else StandardGroup) isSavingsGroup
   pure $ unsafeReconstructCategoryGroup CategoryGroupFields
-    { id = gid, name = name, archivedAt = archivedAt, sortOrder = sortOrder }
+    { id = gid, name = name, archivedAt = archivedAt, sortOrder = sortOrder, role = role }
 
 -- ** Category
 
