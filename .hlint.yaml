@@ -24,11 +24,12 @@
     - -XDuplicateRecordFields
     - -XNoFieldSelectors
 
-# Disallow TemplateHaskell and TypeFamilies/UndecidableInstances repo-wide (GEMINI.md / CLAUDE.md / DECISIONS.md §17.6).
+# Disallow TemplateHaskell repo-wide; gate TypeFamilies & UndecidableInstances behind the opt-in Rent Test (DECISIONS.md §17.6 & §18.4).
 - extensions:
     - default: true
     - {name: [TemplateHaskell, TemplateHaskellQuotes], within: [], message: "TemplateHaskell is forbidden across Bucktracker (GEMINI.md / CLAUDE.md)."}
-    - {name: [TypeFamilies, UndecidableInstances], within: [], message: "TypeFamilies and UndecidableInstances are forbidden across Bucktracker (DECISIONS.md §17.6, AUDIT-43)."}
+    - {name: [TypeFamilies], within: [], message: "TypeFamilies is opt-in only (DECISIONS.md §18.4 Rent Test): prefer plain ADTs/newtypes/built-in Servant combinators, or request an explicit module allowlist."}
+    - {name: [UndecidableInstances], within: [], message: "UndecidableInstances is opt-in only (DECISIONS.md §18.4): requires a separate allowlist and a termination proof comment."}
 
 # Disallow debug traces, unsafe top-level IO, and SQLite/Tx leakage outside Db.*.
 - modules:

@@ -1073,23 +1073,24 @@ you're most likely to bump into early. That's the whole goal.
   `/settings/webhooks`, `1,528` passing tests; followed by `AccountKind`
   plain-ADT refactor to `1,535` tests).
 
-- **Hardening Wave 5 (`AUDIT-41`–`AUDIT-44` Complete; `AUDIT-45`–`AUDIT-48` In Progress):**
+- **Hardening Wave 5 (`AUDIT-41`–`AUDIT-45` Complete; `AUDIT-46`–`AUDIT-48` In Progress):**
   aligned `/forecast` & MCP rollover policies, closed 7 Archive verifier
   holes + SQLite `ARCH-1` `ioProperty`, made `--mcp` / `/api/v1` / IBAN /
   maintenance / webhooks crash-proof, closed all QuickCheck law gaps +
   upgraded `Domain.Gen` + universal `Db.Exec` SQL tracing + hot-path perf
-  (`parseCsvRows` & `?q=Transfer`), and unified all four write/query surfaces
+  (`parseCsvRows` & `?q=Transfer`), unified all four write/query surfaces
   behind `App.LedgerService` + pure `Domain.EnvelopeEvents` with verified
-  1-snapshot writes, `EnvelopeLowEvent`, and complete OpenAPI 3.0 (`1,717`
-  passing tests, `0` HLint hints).
+  1-snapshot writes, `EnvelopeLowEvent`, and complete OpenAPI 3.0, and
+  unified `Db.Error.CorruptDatabaseRow` (zero orphan `FromRow`s) + total
+  HTTP error-status mapping (`404`/`409`/`422`, zero `200` error responses,
+  `1,735` passing tests, `0` HLint hints).
 
 **Planned next, in order:**
 
-- **Hardening Wave 5 Remaining (`AUDIT-45`–`AUDIT-48`):** unified
-  `Db.Error.CorruptDatabaseRow` + total HTTP status mapping (`404`/`409`/`422`),
-  view Poka-Yoke (`PostWriteNudge`, `GroupRole`, full `nl-NL` locale,
-  Lighthouse A11y `96 -> 100`), full `ReadTx`/`WriteTx` capability lockdown,
-  and sealed domain scalars + stateful SQLite QuickCheck fuzzing. Spec:
+- **Hardening Wave 5 Remaining (`AUDIT-46`–`AUDIT-48`):** view Poka-Yoke
+  (`PostWriteNudge`, `GroupRole`, full `nl-NL` locale, Lighthouse A11y
+  `96 -> 100`), full `ReadTx`/`WriteTx` capability lockdown, and sealed
+  domain scalars + stateful SQLite QuickCheck fuzzing. Spec:
   [`hardening-wave-5-audit-41-48-spec.md`](../phases/hardening-wave-5-audit-41-48-spec.md).
 
 - **Storage Decoupling Level 2 (`DECOUPLE-04`..`DECOUPLE-08` — Postgres
