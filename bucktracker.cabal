@@ -283,6 +283,7 @@ test-suite bucktracker-test
       Api.V1Spec
       Api.View.NudgeSpec
       App.LedgerServiceSpec
+      App.LedgerStateMachineSpec
       CliSpec
       ConfigSpec
       Db.AccountSpec
