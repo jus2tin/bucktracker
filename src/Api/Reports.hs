@@ -21,7 +21,6 @@ import Api.Response (PageResponse (..), RenderHtmlPage (..), RenderMode (FullPag
 import Api.V1.Dto (toCashFlowMonthDto, toCategorySpendingDto, toNetWorthPointDto)
 import Api.View.Reports (ReportsPageView (..), reportsContent)
 import qualified Db.Budget as Db
-import qualified Db.Settings as Db
 import Domain.Account (buildAccountsStrip)
 import Domain.Parse (parseStrictInt)
 import Domain.Report
@@ -76,12 +75,15 @@ reportsHandler :: Maybe Text -> Maybe Text -> Maybe Text -> AppM (PageResponse R
 reportsHandler monthParam rangeParam excludeOpeningParam = withConnEnv $ do
   csrf <- askCsrfToken
   manifest <- askAssetManifest
-  settings <- db Db.getUserSettings
   ym <- resolveViewedMonth monthParam
   let range = parseRange rangeParam
       excludeOpening = parseExcludeOpening excludeOpeningParam
       months = monthsWindow ym range
-  (accounts, groups, categories, txs) <- db Db.loadReportsSnapshot
+  -- AUDIT-47: both reads now share one 'Db.Tx.ReadTx', via
+  -- 'Db.Budget.loadReportsPageSnapshot' (previously two separate,
+  -- unsynchronized snapshots — 'Db.getUserSettings' then
+  -- 'Db.loadReportsSnapshot' — a concurrent write could land between).
+  (settings, accounts, groups, categories, txs) <- db Db.loadReportsPageSnapshot
   let stripItems = buildAccountsStrip accounts txs
       netWorth = buildNetWorthSeries accounts months txs
       snapshots = buildAccountSnapshots accounts months txs

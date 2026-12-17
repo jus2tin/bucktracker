@@ -19,7 +19,7 @@ import Database.SQLite.Simple (FromRow (..), Only (Only), field)
 import Db.Field (yearMonthField)
 import Db.Handle (DbConn)
 import Db.Sql (queryRead, sqlExecute, sqlExecuteMany, sqlQuery, sqlQuery_)
-import Db.Tx (ReadTx, WriteTx, readTxConn, withImmediateTransactionE, withWriteTxE, writeTxAsReadTx, writeTxConn)
+import Db.Tx (ReadTx, WriteTx, readTxConn, withImmediateTransactionE, withWriteTxE, writeAsRead, writeTxConn)
 import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..), MoveSource (..), planMoveMoney)
 import Domain.Error (DomainError (ArchivedCategory, UnknownCategoryId))
 import Domain.Types (CategoryId, Cents, PositiveCents, YearMonth, zeroCents)
@@ -73,7 +73,7 @@ setAssignmentTx tx = setAssignment (writeTxConn tx)
 -- 'Db.Sql.isActiveCategory' — for exactly this one row).
 requireActiveCategoryTx :: WriteTx -> CategoryId -> ExceptT DomainError IO ()
 requireActiveCategoryTx tx cid = do
-  rows <- liftIO (queryRead (writeTxAsReadTx tx) "SELECT archived_at IS NULL FROM categories WHERE id = ?" (Only cid))
+  rows <- liftIO (queryRead (writeAsRead tx) "SELECT archived_at IS NULL FROM categories WHERE id = ?" (Only cid))
   case rows :: [Only Bool] of
     [] -> throwError (UnknownCategoryId cid)
     [Only True] -> pure ()

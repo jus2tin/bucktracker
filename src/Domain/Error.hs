@@ -311,4 +311,15 @@ data DomainError
     -- the former nested @Either DomainError (Either Cents ())@ return
     -- shape with one flat 'Either'.
     ReconcileBalanceMismatch Cents Cents
+  | -- | AUDIT-47: 'Db.ApiToken.insertApiToken' rejected an empty
+    -- @scopes@ set — a token that can do nothing is never a legitimate
+    -- one to create (mirrors 'WebhookRequiresAtLeastOneEventType').
+    ApiTokenRequiresAtLeastOneScope
+  | -- | AUDIT-47: 'Db.ApiToken.insertApiToken' rejected a token hash
+    -- that wasn't exactly 64 hex characters (migration
+    -- @0002_api_tokens_and_webhooks.sql@'s own
+    -- @CHECK (length(token_sha256) = 64)@) — defense in depth: every
+    -- hash this application itself computes ('Domain.ApiToken.hashToken')
+    -- already satisfies this, by construction (mirrors 'InvalidWebhookSecret').
+    InvalidApiTokenHash
   deriving stock (Eq, Show)

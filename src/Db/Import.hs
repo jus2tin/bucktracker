@@ -10,7 +10,10 @@ module Db.Import
   , commitImportBatch
   , commitImportBatchWithStatus
   , loadImportContext
+  , loadImportContextTx
   , loadImportPageSnapshot
+  , loadPreviewPageSnapshot
+  , loadCommitPageSnapshot
   , preparePreview
   ) where
 
@@ -21,14 +24,15 @@ import Data.List.NonEmpty (NonEmpty ((:|)))
 import qualified Data.Set as Set
 import Database.SQLite.Simple (Only (Only))
 import qualified Db.Account as Account
-import Db.Category (listCategories)
+import Db.Category (listCategories, listCategoriesTx)
 import Db.Handle (DbConn)
 import qualified Db.PayeeRule as PayeeRule
 import qualified Db.Settings as Settings
 import Db.Sql (sqlQuery)
 import qualified Db.Transaction as Transaction
+import qualified Db.Transaction.Write as Write
 import Db.Tx (ReadTx, WriteTx, readTxConn, withReadTx, withWriteTxE, writeTxConn)
-import Domain.Account (Account, isOnBudget)
+import Domain.Account (Account, AccountStripItem, isOnBudget)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (ArchivedCategory, CategorizedTransactionRequiresOnBudgetAccount))
 import Domain.Id (IdSet, fromListIdSet, memberIdSet)
@@ -83,6 +87,36 @@ classifyDuplicatesTx tx aid rows = do
 -- account" picker (DECOUPLE-01).
 loadImportContext :: DbConn -> IO [Account]
 loadImportContext = Account.listAccounts
+
+-- | Like 'loadImportContext', scoped to an open 'Db.Tx.ReadTx'
+-- (AUDIT-47) — for a handler ("Api.Import") that must fold this
+-- together with its own further reads into one consistent snapshot
+-- instead of each opening its own.
+loadImportContextTx :: ReadTx -> IO [Account]
+loadImportContextTx = Account.listAccountsTx
+
+-- | @POST \/import\/preview@'s own combined snapshot (AUDIT-47): the
+-- account choices, strip data and active locale, read inside one
+-- 'Db.Tx.ReadTx' instead of three separate, unsynchronized ones —
+-- "Api.*" itself must never import "Db.Tx" directly (Storage
+-- Decoupling Level 1), so this lives here rather than in "Api.Import".
+loadPreviewPageSnapshot :: DbConn -> IO ([Account], [AccountStripItem], UserSettings)
+loadPreviewPageSnapshot conn = withReadTx conn loadPreviewPageSnapshotTx
+
+-- | Like 'loadPreviewPageSnapshot', scoped to an open 'Db.Tx.ReadTx'.
+loadPreviewPageSnapshotTx :: ReadTx -> IO ([Account], [AccountStripItem], UserSettings)
+loadPreviewPageSnapshotTx tx =
+  (,,) <$> loadImportContextTx tx <*> Transaction.loadAccountsStripSnapshotTx tx <*> Settings.getUserSettingsTx tx
+
+-- | @POST \/import\/commit@'s own combined snapshot (AUDIT-47): adds
+-- the category list 'loadPreviewPageSnapshot' doesn't need.
+loadCommitPageSnapshot :: DbConn -> IO ([Account], [Category], [AccountStripItem], UserSettings)
+loadCommitPageSnapshot conn = withReadTx conn loadCommitPageSnapshotTx
+
+-- | Like 'loadCommitPageSnapshot', scoped to an open 'Db.Tx.ReadTx'.
+loadCommitPageSnapshotTx :: ReadTx -> IO ([Account], [Category], [AccountStripItem], UserSettings)
+loadCommitPageSnapshotTx tx =
+  (,,,) <$> loadImportContextTx tx <*> listCategoriesTx tx <*> Transaction.loadAccountsStripSnapshotTx tx <*> Settings.getUserSettingsTx tx
 
 -- | @GET \/import@'s own full page read, and every
 -- @\/import\/rules\/:id\/*@ mutation's own re-render afterward (TG2-02):
@@ -266,10 +300,13 @@ commitOneRow status tx targetAcc activeCategoryIds (booked, hashes) row
           -- means targetAccountId is the "from" (losing) side, positive
           -- means it's the "to" (receiving) side (AUDIT-09) — never the
           -- other way around, and never independently chosen. Still
-          -- goes through the fully-validated 'Transaction.insertTransferWithHashesInTx'
+          -- goes through the fully-validated 'Write.insertTransferWithHashesInTx'
           -- (unlike 'CommitInflow'\/'CommitCategory' above): @otherAccountId@
           -- varies per row and was never covered by the one,
-          -- whole-batch @targetAccountId@ check.
+          -- whole-batch @targetAccountId@ check. AUDIT-47: imported
+          -- straight from "Db.Transaction.Write" — this raw,
+          -- guard-bypassing primitive is no longer re-exported from the
+          -- "Db.Transaction" facade.
           let (fromAccountId, toAccountId, transferAmount, legHashes)
                 | row.criAmount < zeroCents =
                     (targetAcc.id, otherAccountId, negateCents row.criAmount, (Just row.criHash, Nothing))
@@ -277,7 +314,7 @@ commitOneRow status tx targetAcc activeCategoryIds (booked, hashes) row
           in do
                _ <-
                  ExceptT
-                   ( Transaction.insertTransferWithHashesInTx
+                   ( Write.insertTransferWithHashesInTx
                        (writeTxConn tx) (fromAccountId, toAccountId) row.criDay status transferAmount legHashes
                    )
                pure (row : booked, Set.insert row.criHash hashes)

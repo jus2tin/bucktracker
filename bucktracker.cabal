@@ -87,12 +87,14 @@ library
       Cli
       Config
       Db.Account
+      Db.Account.Internal
       Db.ApiToken
       Db.Archive
       Db.Assignment
       Db.Backup
       Db.Budget
       Db.Category
+      Db.Category.Internal
       Db.Error
       Db.Exec
       Db.Export
@@ -282,6 +284,7 @@ test-suite bucktracker-test
       CliSpec
       ConfigSpec
       Db.AccountSpec
+      Db.ApiTokenSpec
       Db.ArchiveSpec
       Db.AssignmentSpec
       Db.BackupSpec

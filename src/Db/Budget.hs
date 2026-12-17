@@ -35,6 +35,11 @@ module Db.Budget
   , loadBudgetPageSnapshotTx
   , archiveCategoryIfClean
   , loadReportsSnapshot
+  , loadReportsSnapshotTx
+  , loadReportsPageSnapshot
+  , loadReportsPageSnapshotTx
+  , loadQuickAddSnapshot
+  , loadQuickAddSnapshotTx
   , applyCopyPreviousMonth
   , applyCoverOverspent
   , applyFundUnderfunded
@@ -50,19 +55,19 @@ import qualified Data.Map.Strict as Map
 import Db.Account (listAccounts, listAccountsTx)
 import Db.Assignment (listAllAssignmentsTx, setAssignmentsBatchIfActiveTx)
 import Db.Category
-  ( archiveCategory
-  , hasActiveRecurringRules
+  ( hasActiveRecurringRules
   , listCategories
   , listCategoriesTx
   , listCategoryGroups
   , listCategoryGroupsTx
   )
+import Db.Category.Internal (archiveCategory)
 import Db.Goal (loadCategoryGoalsTx)
 import Db.Handle (DbConn)
 import Db.Recurring (listRecurringRulesTx)
 import Db.Settings (getUserSettingsTx)
 import Db.Transaction (listAllTransactionsTx)
-import Db.Tx (ReadTx, readTxConn, withReadTx, withWriteTxE, writeTxAsReadTx, writeTxConn)
+import Db.Tx (ReadTx, readTxConn, withReadTx, withWriteTxE, writeAsRead, writeTxConn)
 import Domain.Account (Account)
 import Domain.Budget
   ( Assignment
@@ -180,7 +185,7 @@ loadBudgetPageSnapshotTx tx ym = do
 archiveCategoryIfClean :: DbConn -> YearMonth -> CategoryId -> IO (Either DomainError ())
 archiveCategoryIfClean dbConn ym cid = withWriteTxE dbConn $ \tx -> do
   let conn = writeTxConn tx
-  history <- liftIO (loadBudgetHistorySnapshotTx (writeTxAsReadTx tx) ym)
+  history <- liftIO (loadBudgetHistorySnapshotTx (writeAsRead tx) ym)
   let fromNowOn = filter ((>= ym) . (.month)) history.budgets
       balanceIn mb = maybe zeroCents available (find ((== cid) . (.categoryId)) mb.categoryMonths)
   when (any ((/= zeroCents) . balanceIn) fromNowOn) (throwError CategoryHasNonZeroBalance)
@@ -193,13 +198,46 @@ archiveCategoryIfClean dbConn ym cid = withWriteTxE dbConn $ \tx -> do
 -- 'Db.Tx.withReadTx' — 'Domain.Report''s builders then fold these four
 -- lists however each chart needs, entirely in pure code.
 loadReportsSnapshot :: DbConn -> IO ([Account], [CategoryGroup], [Category], [Transaction])
-loadReportsSnapshot dbConn = withReadTx dbConn $ \tx -> do
+loadReportsSnapshot dbConn = withReadTx dbConn loadReportsSnapshotTx
+
+-- | Like 'loadReportsSnapshot', scoped to an open 'Db.Tx.ReadTx'
+-- (AUDIT-47) — for a handler ("Api.Reports") that must fold this
+-- together with its own further reads (e.g. 'Db.Settings.getUserSettingsTx')
+-- into one consistent snapshot instead of each opening its own.
+loadReportsSnapshotTx :: ReadTx -> IO ([Account], [CategoryGroup], [Category], [Transaction])
+loadReportsSnapshotTx tx = do
   let conn = readTxConn tx
   accounts <- listAccounts conn
   groups <- listCategoryGroups conn
   categories <- listCategories conn
   txs <- listAllTransactionsTx tx
   pure (accounts, groups, categories, txs)
+
+-- | @GET \/reports@'s own combined snapshot (AUDIT-47): the active
+-- locale ('Db.Settings.getUserSettingsTx') alongside 'loadReportsSnapshot',
+-- read inside one 'Db.Tx.ReadTx' instead of two separate, unsynchronized
+-- ones — "Api.*" itself must never import "Db.Tx" directly (Storage
+-- Decoupling Level 1), so this lives here rather than in "Api.Reports".
+loadReportsPageSnapshot :: DbConn -> IO (UserSettings, [Account], [CategoryGroup], [Category], [Transaction])
+loadReportsPageSnapshot conn = withReadTx conn loadReportsPageSnapshotTx
+
+-- | Like 'loadReportsPageSnapshot', scoped to an open 'Db.Tx.ReadTx'.
+loadReportsPageSnapshotTx :: ReadTx -> IO (UserSettings, [Account], [CategoryGroup], [Category], [Transaction])
+loadReportsPageSnapshotTx tx = do
+  settings <- getUserSettingsTx tx
+  (accounts, groups, categories, txs) <- loadReportsSnapshotTx tx
+  pure (settings, accounts, groups, categories, txs)
+
+-- | @POST \/transactions\/quick-add@'s own combined snapshot (AUDIT-47):
+-- the account\/category choices and the active locale, read inside one
+-- 'Db.Tx.ReadTx' instead of three separate, unsynchronized ones — same
+-- "Api.*" never imports "Db.Tx" reasoning as 'loadReportsPageSnapshot'.
+loadQuickAddSnapshot :: DbConn -> IO ([Account], [Category], UserSettings)
+loadQuickAddSnapshot conn = withReadTx conn loadQuickAddSnapshotTx
+
+-- | Like 'loadQuickAddSnapshot', scoped to an open 'Db.Tx.ReadTx'.
+loadQuickAddSnapshotTx :: ReadTx -> IO ([Account], [Category], UserSettings)
+loadQuickAddSnapshotTx tx = (,,) <$> listAccountsTx tx <*> listCategoriesTx tx <*> getUserSettingsTx tx
 
 -- | "Copy Last Month" (Track UX Step UX-3), made atomic (AUDIT-39):
 -- 'Api.Budget.copyPreviousHandler' used to read categories and
@@ -211,8 +249,8 @@ loadReportsSnapshot dbConn = withReadTx dbConn $ \tx -> do
 -- categories copied into.
 applyCopyPreviousMonth :: DbConn -> YearMonth -> CopyAssignmentMode -> IO (Either DomainError Int)
 applyCopyPreviousMonth dbConn ym mode = withWriteTxE dbConn $ \tx -> do
-  categories <- liftIO (listCategoriesTx (writeTxAsReadTx tx))
-  assignments <- liftIO (listAllAssignmentsTx (writeTxAsReadTx tx))
+  categories <- liftIO (listCategoriesTx (writeAsRead tx))
+  assignments <- liftIO (listAllAssignmentsTx (writeAsRead tx))
   let toCopy = Map.toList (copyAssignmentsFromPreviousMonth mode ym categories assignments)
   setAssignmentsBatchIfActiveTx tx ym toCopy
 
@@ -226,7 +264,7 @@ applyCopyPreviousMonth dbConn ym mode = withWriteTxE dbConn $ \tx -> do
 -- 'CoverOverspentPlan.uncovered' in its PRG flash message.
 applyCoverOverspent :: DbConn -> YearMonth -> IO (Either DomainError CoverOverspentPlan)
 applyCoverOverspent dbConn ym = withWriteTxE dbConn $ \tx -> do
-  history <- liftIO (loadBudgetHistorySnapshotTx (writeTxAsReadTx tx) ym)
+  history <- liftIO (loadBudgetHistorySnapshotTx (writeAsRead tx) ym)
   let plan = coverOverspentPlan history.categories (budgetFor ym history.budgets)
   _ <- setAssignmentsBatchIfActiveTx tx ym (Map.toList plan.assignments)
   pure plan
@@ -238,9 +276,9 @@ applyCoverOverspent dbConn ym = withWriteTxE dbConn $ \tx -> do
 -- on. Returns the number of categories funded.
 applyFundUnderfunded :: DbConn -> YearMonth -> IO (Either DomainError Int)
 applyFundUnderfunded dbConn ym = withWriteTxE dbConn $ \tx -> do
-  history <- liftIO (loadBudgetHistorySnapshotTx (writeTxAsReadTx tx) ym)
-  goals <- liftIO (loadCategoryGoalsTx (writeTxAsReadTx tx))
-  rules <- liftIO (listRecurringRulesTx (writeTxAsReadTx tx))
+  history <- liftIO (loadBudgetHistorySnapshotTx (writeAsRead tx) ym)
+  goals <- liftIO (loadCategoryGoalsTx (writeAsRead tx))
+  rules <- liftIO (listRecurringRulesTx (writeAsRead tx))
   let viewedBudget = budgetFor ym history.budgets
       plan = fundUnderfundedGoals ym history.categories goals viewedBudget.categoryMonths rules
   setAssignmentsBatchIfActiveTx tx ym (Map.toList plan)

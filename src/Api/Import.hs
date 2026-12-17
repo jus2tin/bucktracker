@@ -60,16 +60,14 @@ import Api.View.Nudge (paydayCtaIfPositive)
 import Api.View.Import (payeeRulesSection, previewTable, uploadForm, wrapPage)
 import App.LedgerService (ImportCounts (..), ImportOutcome (..), LedgerEnv (..), commitImportBatchWithWebhooks)
 import Db.Budget (BudgetHistorySnapshot (..))
-import qualified Db.Category as Db
 import Db.Handle (DbConn)
 import qualified Db.PayeeRule as PayeeRule
-import qualified Db.Settings as Db
-import qualified Db.Transaction as Db
 import Db.Import
   ( CommitAction (..)
   , CommitRowInput (..)
-  , loadImportContext
+  , loadCommitPageSnapshot
   , loadImportPageSnapshot
+  , loadPreviewPageSnapshot
   , preparePreview
   )
 import Api.Middleware (CsrfToken)
@@ -268,9 +266,11 @@ previewSteps manifest csrf hx (params, files) = do
 runPreviewSteps
   :: AssetManifest -> CsrfToken -> Maybe Text -> [Param] -> [File LBS.ByteString] -> DbConn -> IO (Either (Html ()) (Html ()))
 runPreviewSteps manifest csrf hx params files conn = runExceptT $ do
-  accounts <- liftIO (loadImportContext conn)
-  stripItems <- liftIO (Db.loadAccountsStripSnapshot conn)
-  settings <- liftIO (Db.getUserSettings conn)
+  -- AUDIT-47: all three reads now share one 'Db.Tx.ReadTx', via
+  -- 'Db.Import.loadPreviewPageSnapshot' (previously three separate,
+  -- unsynchronized snapshots — a concurrent write could land between
+  -- any two of them).
+  (accounts, stripItems, settings) <- liftIO (loadPreviewPageSnapshot conn)
   let errorForm msg = wrapPage manifest csrf settings hx stripItems mempty msg Nothing (uploadForm csrf accounts Nothing)
       reparseErrorPage parseErr = wrapPage manifest csrf settings hx stripItems mempty Nothing Nothing (uploadForm csrf accounts (Just parseErr))
   aid <- hoistMaybe (errorForm (Just "Choose a target account.")) (lookupParam "targetAccountId" params >>= parsePositiveAccountId)
@@ -331,10 +331,11 @@ commitSteps manifest csrf dispatcher hx (params, _files) = do
 runCommitSteps
   :: AssetManifest -> CsrfToken -> WebhookDispatcher -> Maybe Text -> [Param] -> DbConn -> IO (Either (Int, Html ()) (Html ()))
 runCommitSteps manifest csrf dispatcher hx params conn = runExceptT $ do
-  accounts <- liftIO (loadImportContext conn)
-  categories <- liftIO (Db.listCategories conn)
-  stripItems <- liftIO (Db.loadAccountsStripSnapshot conn)
-  settings <- liftIO (Db.getUserSettings conn)
+  -- AUDIT-47: all four reads now share one 'Db.Tx.ReadTx', via
+  -- 'Db.Import.loadCommitPageSnapshot' (previously four separate,
+  -- unsynchronized snapshots — a concurrent write could land between
+  -- any two of them, before the batch write even starts).
+  (accounts, categories, stripItems, settings) <- liftIO (loadCommitPageSnapshot conn)
   let errorForm msg = wrapPage manifest csrf settings hx stripItems mempty msg Nothing (uploadForm csrf accounts Nothing)
       invalidSubmission = (422, errorForm (Just "Invalid import submission."))
   aid <- maybe (throwError invalidSubmission) pure (lookupParam "targetAccountId" params >>= parsePositiveAccountId)

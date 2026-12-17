@@ -29,9 +29,11 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
 import Data.Time (Day, UTCTime (UTCTime), addGregorianMonthsClip, fromGregorian, secondsToDiffTime)
-import Db.Account (archiveAccount, insertAccount)
+import Db.Account (insertAccount)
+import Db.Account.Internal (archiveAccount)
 import Db.ApiToken (revokeApiToken)
-import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
+import Db.Category (insertCategory, insertCategoryGroup)
+import Db.Category.Internal (archiveCategory)
 import Db.Handle (DbPool, withDbConn)
 import Db.PayeeRule (insertPayeeRule)
 import Db.Setup (expectRight)
@@ -92,7 +94,7 @@ spec = describe "Api.V1 (/api/v1/* plugin surface, Track 9 Step API-2)" $ do
     it "rejects a revoked token with 401, even though it authenticated fine right up until the revoke" $
       withRawTestAppAndPool $ \(_csrf, app, pool) -> do
         rawTok <- withDbConn pool $ \conn -> do
-          (rawTok, tok) <- createApiToken conn "Soon Revoked" (Set.singleton ScopeReadLedger)
+          (rawTok, tok) <- createApiToken conn "Soon Revoked" (Set.singleton ScopeReadLedger) >>= expectRight
           revokeApiToken conn tok.id
           pure rawTok
         resp <- get1 app "/api/v1/accounts" [bearer rawTok]
@@ -279,7 +281,7 @@ spec = describe "Api.V1 (/api/v1/* plugin surface, Track 9 Step API-2)" $ do
           grp <- expectRight =<< insertCategoryGroup conn "Everyday"
           cat <- expectRight =<< insertCategory conn grp.id "Groceries"
           archiveCategory conn cat.id
-          (writeTok, _) <- createApiToken conn "Write Token" (Set.fromList [minBound .. maxBound])
+          (writeTok, _) <- createApiToken conn "Write Token" (Set.fromList [minBound .. maxBound]) >>= expectRight
           pure (idKeyInt64 acc.id, idKeyInt64 cat.id, writeTok)
         today <- localToday
         resp <- postJson app "/api/v1/transactions" [bearer writeTok] (encode (spendingBody accId catId today))
@@ -291,7 +293,7 @@ spec = describe "Api.V1 (/api/v1/* plugin surface, Track 9 Step API-2)" $ do
         (accId, writeTok) <- withDbConn pool $ \conn -> do
           acc <- expectRight =<< insertAccount conn "Old Checking" Checking ""
           archiveAccount conn acc.id
-          (writeTok, _) <- createApiToken conn "Write Token" (Set.fromList [minBound .. maxBound])
+          (writeTok, _) <- createApiToken conn "Write Token" (Set.fromList [minBound .. maxBound]) >>= expectRight
           pure (idKeyInt64 acc.id, writeTok)
         today <- localToday
         resp <- postJson app "/api/v1/transactions" [bearer writeTok] (encode (inflowOf accId today "Ghost" 100))
@@ -541,8 +543,8 @@ withFixtures action =
       acc <- expectRight =<< insertAccount conn "Checking" Checking ""
       grp <- expectRight =<< insertCategoryGroup conn "Everyday"
       cat <- expectRight =<< insertCategory conn grp.id "Groceries"
-      (readTok, _) <- createApiToken conn "Read Token" (Set.singleton ScopeReadLedger)
-      (writeTok, _) <- createApiToken conn "Write Token" (Set.fromList [minBound .. maxBound])
+      (readTok, _) <- createApiToken conn "Read Token" (Set.singleton ScopeReadLedger) >>= expectRight
+      (writeTok, _) <- createApiToken conn "Write Token" (Set.fromList [minBound .. maxBound]) >>= expectRight
       action pool app (idKeyInt64 acc.id) (idKeyInt64 cat.id) readTok writeTok
 
 -- | Like 'withFixture', plus a payee rule matching @"Albert Heijn"@ to
@@ -556,8 +558,8 @@ withFixtureAndRule action =
       grp <- expectRight =<< insertCategoryGroup conn "Everyday"
       cat <- expectRight =<< insertCategory conn grp.id "Groceries"
       _ <- expectRight =<< insertPayeeRule conn (PayeeRuleDraft "Albert Heijn" MatchContains (ActionCategory cat.id) 0)
-      (_readTok, _) <- createApiToken conn "Read Token" (Set.singleton ScopeReadLedger)
-      (writeTok, _) <- createApiToken conn "Write Token" (Set.fromList [minBound .. maxBound])
+      (_readTok, _) <- createApiToken conn "Read Token" (Set.singleton ScopeReadLedger) >>= expectRight
+      (writeTok, _) <- createApiToken conn "Write Token" (Set.fromList [minBound .. maxBound]) >>= expectRight
       action app (idKeyInt64 acc.id) (idKeyInt64 cat.id) writeTok
 
 -- | Like 'withFixtureAndRule', but for the Track 9 Step API-2 "archived
@@ -569,7 +571,7 @@ withFixtureAndArchivedAccount action =
     withDbConn pool $ \conn -> do
       acc <- expectRight =<< insertAccount conn "Old Checking" Checking ""
       archiveAccount conn acc.id
-      (writeTok, _) <- createApiToken conn "Write Token" (Set.fromList [minBound .. maxBound])
+      (writeTok, _) <- createApiToken conn "Write Token" (Set.fromList [minBound .. maxBound]) >>= expectRight
       action app (idKeyInt64 acc.id) writeTok
 
 -- * Request bodies

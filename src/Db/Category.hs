@@ -1,10 +1,14 @@
+-- AUDIT-47: no longer re-exports the raw, guard-bypassing
+-- 'Db.Category.Internal.archiveCategoryGroup'\/'archiveCategory' — a
+-- caller outside "Db.*" may now only reach the atomic, invariant-
+-- checked 'archiveCategoryGroupIfEmpty' (and, in "Db.Budget",
+-- 'Db.Budget.archiveCategoryIfClean').
 module Db.Category
   ( insertCategoryGroup
   , listCategoryGroups
   , listCategoryGroupsTx
   , getCategoryGroup
   , getCategoryGroupTx
-  , archiveCategoryGroup
   , archiveCategoryGroupIfEmpty
   , unarchiveCategoryGroup
   , renameCategoryGroup
@@ -15,13 +19,13 @@ module Db.Category
   , listCategories
   , listCategoriesTx
   , listCategoriesInGroup
-  , archiveCategory
   , hasActiveRecurringRules
   , unarchiveCategory
   , renameCategory
   , reorderCategory
   , setCategoryRolloverPolicy
   , loadCategoriesSnapshot
+  , loadCategoriesSnapshotTx
   , insertCategoryGroupWithId
   , insertCategoryWithId
   ) where
@@ -36,10 +40,11 @@ import Data.Text (Text)
 import Data.Time (UTCTime)
 import Database.SQLite.Simple (FromRow (..), Only (Only), Query, field, (:.) (..))
 import Database.SQLite.Simple.ToField (ToField)
+import Db.Category.Internal (archiveCategoryGroup)
 import qualified Db.Error as DbErr
 import Db.Field ()
 import Db.Handle (DbConn)
-import Db.Sql (archiveById, queryRead, queryRead_, sqlExecute, sqlLastInsertRowId, sqlQuery, sqlQuery_, unarchiveById)
+import Db.Sql (queryRead, queryRead_, sqlExecute, sqlLastInsertRowId, sqlQuery, sqlQuery_, unarchiveById)
 import Db.Tx (ReadTx, WriteTx, withImmediateTransaction, withImmediateTransactionE, withReadTx, writeTxConn)
 import Domain.Category
   ( Category
@@ -243,11 +248,6 @@ reorderCategoryGroup conn gid dir = withImmediateTransaction conn $ do
       :: IO [(CategoryGroupId, Int)]
   swapSortOrder conn "UPDATE category_groups SET sort_order = ? WHERE id = ?" dir gid rows
 
--- | Idempotent (@AND archived_at IS NULL@) — see 'Db.Account.archiveAccount'.
-archiveCategoryGroup :: DbConn -> CategoryGroupId -> IO ()
-archiveCategoryGroup dbConn =
-  archiveById dbConn "UPDATE category_groups SET archived_at = ? WHERE id = ? AND archived_at IS NULL"
-
 -- | Like 'archiveCategoryGroup', but atomically (AUDIT-22) rejects
 -- archiving a group that still has active (non-archived) categories in
 -- it (DECISIONS.md §11): otherwise those categories would stay
@@ -344,11 +344,6 @@ listCategoriesInGroup dbConn gid = do
       (Only gid)
   traverse assembleCategory rows
 
--- | Idempotent (@AND archived_at IS NULL@) — see 'Db.Account.archiveAccount'.
-archiveCategory :: DbConn -> CategoryId -> IO ()
-archiveCategory dbConn =
-  archiveById dbConn "UPDATE categories SET archived_at = ? WHERE id = ? AND archived_at IS NULL"
-
 -- | Renames a category in place — see 'renameCategoryGroup'.
 renameCategory :: DbConn -> CategoryId -> Text -> IO (Either DomainError ())
 renameCategory dbConn cid name = case nonEmptyName "category" name of
@@ -419,7 +414,13 @@ unarchiveCategory dbConn =
 -- one consistent point-in-time view of the ledger, instead of two
 -- separate, unsynchronized pool checkouts.
 loadCategoriesSnapshot :: DbConn -> IO ([CategoryGroup], [Category])
-loadCategoriesSnapshot dbConn = withReadTx dbConn $ \tx -> do
+loadCategoriesSnapshot dbConn = withReadTx dbConn loadCategoriesSnapshotTx
+
+-- | Like 'loadCategoriesSnapshot', scoped to an open 'Db.Tx.ReadTx'
+-- (AUDIT-47) — for a handler ("Api.Categories") that must fold this
+-- together with its own further reads into one consistent snapshot.
+loadCategoriesSnapshotTx :: ReadTx -> IO ([CategoryGroup], [Category])
+loadCategoriesSnapshotTx tx = do
   groups <- listCategoryGroupsTx tx
   categories <- listCategoriesTx tx
   pure (groups, categories)

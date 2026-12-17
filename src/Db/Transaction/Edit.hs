@@ -276,12 +276,17 @@ expectTransferLeg tx _ = case tx.categorization of
 -- @precheck@, inside 'withReplaceable''s single transaction.
 -- 'requireActiveAccountUnless' lets this edit *keep* an existing
 -- archived account (AUDIT-03.3), but never move onto a *different*,
--- newly chosen archived one.
+-- newly chosen archived one. AUDIT-47: returns the replaced
+-- transaction's prior state alongside its new one — 'withReplaceable'
+-- already looked it up (as @tx@, below) inside this same transaction,
+-- so 'App.LedgerService.editInflow' no longer needs its own separate,
+-- unlocked pre-read to compute its 'Domain.EnvelopeEvents.LedgerChange'.
 updateInflow
-  :: DbConn -> TransactionId -> AccountId -> Day -> Text -> Cents -> IO (Either DomainError (Maybe Transaction))
+  :: DbConn -> TransactionId -> AccountId -> Day -> Text -> Cents -> IO (Either DomainError (Maybe (Transaction, Transaction)))
 updateInflow conn txId' accId day payee amount =
-  withReplaceable conn txId' precheck $ \tx _siblings conn' ->
-    liftIO (insertInflowRows conn' accId day payee tx.status amount (preservedImportHash accId tx))
+  withReplaceable conn txId' precheck $ \tx _siblings conn' -> do
+    newTx <- liftIO (insertInflowRows conn' accId day payee tx.status amount (preservedImportHash accId tx))
+    pure (tx, newTx)
   where
     precheck tx siblings = do
       pureCheck expectInflow tx siblings
@@ -297,7 +302,8 @@ updateInflow conn txId' accId day payee amount =
 -- happens inside 'withReplaceable''s single transaction rather than
 -- before it. 'requireActiveAccountUnless' lets this edit *keep* an
 -- existing archived account (AUDIT-03.3), but never move onto a
--- *different*, newly chosen archived one (AUDIT-22).
+-- *different*, newly chosen archived one (AUDIT-22). AUDIT-47: returns
+-- @(old, new)@ — see 'updateInflow''s own Haddock.
 updateSpending
   :: DbConn
   -> TransactionId
@@ -305,10 +311,11 @@ updateSpending
   -> Day
   -> Text
   -> NonEmpty TransactionLine
-  -> IO (Either DomainError (Maybe Transaction))
+  -> IO (Either DomainError (Maybe (Transaction, Transaction)))
 updateSpending conn txId' accId day payee lines' =
-  withReplaceable conn txId' precheck $ \tx _siblings conn' ->
-    liftIO (insertSpendingRows conn' accId day payee tx.status lines' (preservedImportHash accId tx))
+  withReplaceable conn txId' precheck $ \tx _siblings conn' -> do
+    newTx <- liftIO (insertSpendingRows conn' accId day payee tx.status lines' (preservedImportHash accId tx))
+    pure (tx, newTx)
   where
     precheck tx siblings = do
       pureCheck expectCategorized tx siblings

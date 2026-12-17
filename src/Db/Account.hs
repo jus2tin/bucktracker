@@ -4,7 +4,6 @@ module Db.Account
   , getAccountTx
   , listAccounts
   , listAccountsTx
-  , archiveAccount
   , archiveAccountIfClean
   , unarchiveAccount
   , setAccountIban
@@ -18,12 +17,13 @@ import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import Data.Time (UTCTime)
 import Database.SQLite.Simple (FromRow (..), Only (Only), field)
+import Db.Account.Internal (archiveAccount)
 import qualified Db.Category as Category
 import qualified Db.Error as DbErr
 import Db.Field ()
 import Db.Handle (DbConn)
-import Db.Sql (archiveById, queryExistsRead, queryRead, queryRead_, queryScalar, sqlExecute, sqlLastInsertRowId, sqlQuery, sqlQuery_, unarchiveById)
-import Db.Tx (ReadTx, WriteTx, withImmediateTransactionE, withWriteTxE, writeTxAsReadTx, writeTxConn)
+import Db.Sql (queryExistsRead, queryRead, queryRead_, queryScalar, sqlExecute, sqlLastInsertRowId, sqlQuery, sqlQuery_, unarchiveById)
+import Db.Tx (ReadTx, WriteTx, withImmediateTransactionE, withWriteTxE, writeAsRead, writeTxConn)
 import Domain.Account (Account, AccountFields (..), AccountKind (..), accountKindPaymentCategoryId, mkAccountKind, parseOptionalIban, unsafeReconstructAccount)
 import Domain.Error (DomainError (..))
 import Domain.Id (idKeyInt64)
@@ -126,7 +126,7 @@ insertAccount dbConn name ty rawIban = case (,) <$> nonEmptyName "account" name 
 requireIbanUnused :: WriteTx -> Maybe AccountId -> Maybe Iban -> ExceptT DomainError IO ()
 requireIbanUnused _ _ Nothing = pure ()
 requireIbanUnused tx self (Just iban) = do
-  taken <- liftIO (queryExistsRead (writeTxAsReadTx tx) "SELECT 1 FROM accounts WHERE iban = ? AND id IS NOT ? LIMIT 1" (iban, self))
+  taken <- liftIO (queryExistsRead (writeAsRead tx) "SELECT 1 FROM accounts WHERE iban = ? AND id IS NOT ? LIMIT 1" (iban, self))
   when taken (throwError (DuplicateIban iban))
 
 -- | The @"Credit Card Payments"@ 'Domain.Category.CategoryGroup' name
@@ -163,7 +163,7 @@ ensureCreditCardPaymentCategory tx accountName = do
 
 ensureCreditCardPaymentGroup :: WriteTx -> IO (Either DomainError CategoryGroupId)
 ensureCreditCardPaymentGroup tx = do
-  existing <- queryRead (writeTxAsReadTx tx) "SELECT id FROM category_groups WHERE name = ? AND archived_at IS NULL LIMIT 1" (Only creditCardPaymentsGroupName)
+  existing <- queryRead (writeAsRead tx) "SELECT id FROM category_groups WHERE name = ? AND archived_at IS NULL LIMIT 1" (Only creditCardPaymentsGroupName)
   case existing of
     (Only gid : _) -> pure (Right gid)
     [] -> fmap (.id) <$> Category.insertCategoryGroupTx tx creditCardPaymentsGroupName
@@ -225,13 +225,6 @@ insertAccountWithId tx acc =
     "INSERT INTO accounts (id, name, type, archived_at, iban, last_reconciled_at, payment_category_id) \
       \VALUES (?, ?, ?, ?, ?, ?, ?)"
     (acc.id, acc.name, acc.accountType, acc.archivedAt, acc.iban, acc.lastReconciledAt, acc.paymentCategoryId)
-
--- | Idempotent (@AND archived_at IS NULL@): archiving an already-
--- archived account a second time is a no-op rather than overwriting its
--- original @archived_at@ timestamp with a later one (DECISIONS.md §11).
-archiveAccount :: DbConn -> AccountId -> IO ()
-archiveAccount dbConn =
-  archiveById dbConn "UPDATE accounts SET archived_at = ? WHERE id = ? AND archived_at IS NULL"
 
 -- | The undo for 'archiveAccount' (DECISIONS.md §11, "Archiving is a
 -- one-way trip" — now fixed): also idempotent, and a no-op on an

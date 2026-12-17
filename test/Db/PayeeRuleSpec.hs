@@ -3,8 +3,10 @@ module Db.PayeeRuleSpec (spec) where
 import Control.Exception (SomeException, try)
 import qualified Data.Text as Text
 import Database.SQLite.Simple (Only (Only), execute)
-import Db.Account (archiveAccount, insertAccount)
-import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
+import Db.Account (insertAccount)
+import Db.Account.Internal (archiveAccount)
+import Db.Category (insertCategory, insertCategoryGroup)
+import Db.Category.Internal (archiveCategory)
 import Db.Handle (DbConn, wrapDbConn)
 import Db.PayeeRule
 import Db.Setup (expectRight, withTestDb, withTestDbConn)

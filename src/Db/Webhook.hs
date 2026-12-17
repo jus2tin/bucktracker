@@ -4,11 +4,14 @@
 -- just-raised event.
 module Db.Webhook
   ( listWebhooks
+  , listWebhooksTx
   , listEnabledWebhooksForEvent
   , insertWebhook
   , setWebhookEnabled
   , toggleWebhookEnabled
   , deleteWebhook
+  , loadSettingsPageSnapshot
+  , loadSettingsPageSnapshotTx
   ) where
 
 import Data.Set (Set)
@@ -18,13 +21,19 @@ import Data.Time (UTCTime, getCurrentTime)
 import Database.SQLite.Simple (FromRow (..), Only (Only), Query, field)
 import Control.Monad.IO.Class (liftIO)
 
+import qualified Db.ApiToken as ApiToken
 import qualified Db.Error as DbErr
 import Db.Field ()
 import Db.Handle (DbConn)
-import Db.Sql (sqlExecute, sqlLastInsertRowId, sqlQuery_)
-import Db.Tx (withWriteTxE, writeTxConn)
+import Db.Sql (queryRead_, sqlExecute, sqlLastInsertRowId, sqlQuery_)
+import qualified Db.Transaction as Transaction
+import Db.Tx (ReadTx, withReadTx, withWriteTxE, writeTxConn)
+import Domain.Account (Account)
+import Domain.ApiToken (ApiToken)
 import Domain.Error (DomainError)
 import Domain.Id (WebhookId (WebhookId), idKeyInt64)
+import Domain.Settings (UserSettings)
+import Domain.Transaction (Transaction)
 import Domain.Validation (nonEmptyName)
 import Domain.Webhook
   ( Webhook
@@ -82,6 +91,29 @@ listWebhooks :: DbConn -> IO [Webhook]
 listWebhooks dbConn = do
   rows <- sqlQuery_ dbConn (webhookSelectColumns <> " ORDER BY id")
   traverse assembleWebhook rows
+
+-- | Like 'listWebhooks', scoped to an open 'Db.Tx.ReadTx' (AUDIT-47) —
+-- for a handler ("Api.Settings") that must fold this together with its
+-- own further reads into one consistent snapshot.
+listWebhooksTx :: ReadTx -> IO [Webhook]
+listWebhooksTx tx = do
+  rows <- queryRead_ tx (webhookSelectColumns <> " ORDER BY id")
+  traverse assembleWebhook rows
+
+-- | @GET \/settings@'s own combined snapshot (AUDIT-47): the accounts\/
+-- transactions strip data, every API token and every webhook, read
+-- inside one 'Db.Tx.ReadTx' instead of three separate, unsynchronized
+-- ones. Lives here (rather than in "Db.ApiToken" or "Db.Transaction")
+-- because this is the only one of the three not already depended on by
+-- either of the other two, and "Api.*" itself must never import
+-- "Db.Tx" directly (Storage Decoupling Level 1).
+loadSettingsPageSnapshot :: DbConn -> IO ((UserSettings, [Account], [Transaction]), [ApiToken], [Webhook])
+loadSettingsPageSnapshot conn = withReadTx conn loadSettingsPageSnapshotTx
+
+-- | Like 'loadSettingsPageSnapshot', scoped to an open 'Db.Tx.ReadTx'.
+loadSettingsPageSnapshotTx :: ReadTx -> IO ((UserSettings, [Account], [Transaction]), [ApiToken], [Webhook])
+loadSettingsPageSnapshotTx tx =
+  (,,) <$> Transaction.loadAccountsSnapshotTx tx <*> ApiToken.listApiTokensTx tx <*> listWebhooksTx tx
 
 -- | Every *enabled* webhook subscribed to @eventType@ — the one lookup
 -- "Infra.Webhook"'s delivery worker makes for each dequeued

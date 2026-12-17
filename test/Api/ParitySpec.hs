@@ -70,7 +70,7 @@ withWorld action = do
       groceries <- expectRight =<< insertCategory conn grp.id "Groceries"
       leisure <- expectRight =<< insertCategory conn grp.id "Leisure"
       setAssignment conn groceries.id ym (cents 1000)
-      (token, _) <- createApiToken conn "Plugin" (Set.fromList [minBound .. maxBound])
+      (token, _) <- expectRight =<< createApiToken conn "Plugin" (Set.fromList [minBound .. maxBound])
       pure (acc.id, groceries, leisure, token)
     let world =
           World

@@ -156,22 +156,27 @@ recordTransfer env accountIds day status amount hashes =
 -- | 'Nothing' for an unknown id, which is a no-op rather than an error.
 -- The inflow is reported again only when its money changed (amount, day
 -- or account): a subscriber acts on these events, and must not hand out
--- the same salary twice because a payee was corrected.
+-- the same salary twice because a payee was corrected. AUDIT-47:
+-- 'Db.updateInflow' now hands back the replaced row's prior state
+-- alongside its new one, both read\/written inside its own single
+-- transaction — this used to re-read the "old" state itself, via a
+-- separate 'Db.getTransaction' call *before* the update even started,
+-- a real TOCTOU a concurrent edit of the same row could land inside.
 editInflow :: LedgerEnv -> TransactionId -> AccountId -> Day -> Text -> Cents -> ExceptT DomainError IO (Maybe InflowOutcome)
 editInflow env txId accountId day payee amount = do
-  old <- liftIO (Db.getTransaction env.conn txId)
   edited <- ExceptT (Db.updateInflow env.conn txId accountId day payee amount)
-  liftIO (traverse (\tx -> inflowOutcome env (fmap money old /= Just (money tx)) tx) edited)
+  liftIO (traverse (\(old, tx) -> inflowOutcome env (money old /= money tx) tx) edited)
   where
     money tx = (tx.accountId, tx.date, transactionAmount tx)
 
 -- | 'Nothing' for an unknown id, which is a no-op rather than an error.
+-- AUDIT-47: see 'editInflow''s own Haddock — 'Db.updateSpending' now
+-- hands back @(old, new)@ atomically, closing the same TOCTOU.
 editSpending
   :: LedgerEnv -> TransactionId -> AccountId -> Day -> Text -> NonEmpty TransactionLine -> ExceptT DomainError IO (Maybe SpendingOutcome)
 editSpending env txId accountId day payee splitLines = do
-  old <- liftIO (Db.getTransaction env.conn txId)
   edited <- ExceptT (Db.updateSpending env.conn txId accountId day payee splitLines)
-  liftIO (traverse (\tx -> spendingOutcome env splitLines tx LedgerChange {added = [tx], removed = foldMap pure old}) edited)
+  liftIO (traverse (\(old, tx) -> spendingOutcome env splitLines tx LedgerChange {added = [tx], removed = [old]}) edited)
 
 editTransfer :: LedgerEnv -> TransactionId -> (AccountId, AccountId) -> Day -> Cents -> ExceptT DomainError IO ()
 editTransfer env txId accountIds day amount =

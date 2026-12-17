@@ -8,8 +8,10 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import Data.Time (Day, fromGregorian)
 import Database.SQLite.Simple (Connection, Only (Only), execute, execute_, query, query_)
-import Db.Account (archiveAccount, insertAccount)
-import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
+import Db.Account (insertAccount)
+import Db.Account.Internal (archiveAccount)
+import Db.Category (insertCategory, insertCategoryGroup)
+import Db.Category.Internal (archiveCategory)
 import Db.Error (CorruptDatabaseRow (..))
 import Db.Forecast
 import Db.Handle (wrapDbConn)
