@@ -1073,7 +1073,7 @@ you're most likely to bump into early. That's the whole goal.
   `/settings/webhooks`, `1,528` passing tests; followed by `AccountKind`
   plain-ADT refactor to `1,535` tests).
 
-- **Hardening Wave 5 (`AUDIT-41`–`AUDIT-46` Complete — Tiers 1 & 2 Done; `AUDIT-47`–`AUDIT-48` Next):**
+- **Hardening Wave 5 (`AUDIT-41`–`AUDIT-47` Complete; `AUDIT-48` Final PR Next):**
   aligned `/forecast` & MCP rollover policies, closed 7 Archive verifier
   holes + SQLite `ARCH-1` `ioProperty`, made `--mcp` / `/api/v1` / IBAN /
   maintenance / webhooks crash-proof, closed all QuickCheck law gaps +
@@ -1082,17 +1082,22 @@ you're most likely to bump into early. That's the whole goal.
   behind `App.LedgerService` + pure `Domain.EnvelopeEvents` with verified
   1-snapshot writes, `EnvelopeLowEvent`, and complete OpenAPI 3.0, unified
   `Db.Error.CorruptDatabaseRow` (zero orphan `FromRow`s) + total HTTP
-  error-status mapping (`404`/`409`/`422`, zero `200` error responses), and
+  error-status mapping (`404`/`409`/`422`, zero `200` error responses),
   hardened views with pure `PostWriteNudge`/`TriageSummary`, explicit
   `GroupRole` (`migrations/0003_category_group_role.sql`), redacted
   `OneTimeSecret`, sum-typed view flags, full `nl-NL` display formatting,
-  and Lighthouse A11y `96 -> 100` (`1,769` passing tests, `0` HLint hints).
+  Lighthouse A11y `96 -> 100`, and completed full `ReadTx`/`WriteTx`
+  capability lockdown (`Db.Pool`, `Db.Sql` `WriteTx` runners, atomic
+  `Db.Transaction.Edit`, 1-snapshot `GET` pages, and permanent `.hlint.yaml`
+  capability firewalls, `1,782` passing tests, `0` HLint hints).
 
 **Planned next, in order:**
 
-- **Hardening Wave 5 Tier 3 (`AUDIT-47`–`AUDIT-48`):** full
-  `ReadTx`/`WriteTx` capability lockdown across all `Db.*`, and sealed
-  domain scalars + stateful SQLite QuickCheck fuzzing. Spec:
+- **Hardening Wave 5 Final PR (`AUDIT-48`):** sealed domain scalars (all 11
+  IDs, `TransferLeg`, `PayeeText`, `BoundedDay`, `NonEmptyName`),
+  `Domain.Internal.Reconstruct` HLint firewall, stateful SQLite QuickCheck
+  command-sequence fuzzing (`LedgerStateMachineSpec`), and 50k-tx benchmark
+  sign-off. Spec:
   [`hardening-wave-5-audit-41-48-spec.md`](../phases/hardening-wave-5-audit-41-48-spec.md).
 
 - **Storage Decoupling Level 2 (`DECOUPLE-04`..`DECOUPLE-08` — Postgres

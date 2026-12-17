@@ -37,11 +37,15 @@
     - {name: System.IO.Unsafe, within: [], message: "System.IO.Unsafe is forbidden; allocate state in app/Main.hs or pass via AppEnv."}
     - {name: [Database.SQLite.Simple, Database.SQLite3], within: ["Db.*", Db.Transaction.Row, Db.Transaction.Query, Db.Transaction.Write, Db.Transaction.Edit, Db.Setup, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Keep SQLite imports strictly inside Db.* (Storage Decoupling Level 1)."}
     - {name: Db.Tx, within: ["Db.*", Db.Transaction.Row, Db.Transaction.Query, Db.Transaction.Write, Db.Transaction.Edit, Db.TxSpec], message: "Keep transaction coordination strictly inside Db.* (Storage Decoupling Level 1)."}
+    - {name: [Db.Account.Internal, Db.Category.Internal, Db.Transaction.Row, Db.Transaction.Query, Db.Transaction.Write, Db.Transaction.Edit], within: ["Db.*", Db.Transaction.Row, Db.Transaction.Query, Db.Transaction.Write, Db.Transaction.Edit, Db.Setup, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Internal Db submodules are private to Db.* — call the atomic, invariant-checked public Db.* facades instead (AUDIT-47)."}
 
-# Enforce Domain.Parse boundary (AUDIT-20), Db.Handle boundary, unsafe bans, and total functions in src/ and app/.
+# Enforce Domain.Parse boundary (AUDIT-20), Db.Handle/Db.Tx capability boundaries (AUDIT-47), unsafe bans, and total functions in src/ and app/.
 # Test specs and helpers remain exempt for concise assertions/fixtures.
 - functions:
-    - {name: [Db.Handle.unwrapDbConn, Db.Handle.wrapDbConn], within: ["Db.*", Db.Transaction.Row, Db.Transaction.Query, Db.Transaction.Write, Db.Transaction.Edit], message: "Never unwrap or construct raw DbConn outside Db.* (Storage Decoupling Level 1)."}
+    - {name: Db.Handle.unwrapDbConn, within: [Db.Handle, Db.Exec, Db.Backup, Db.Migrations, Db.Setup, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Never unwrap DbConn outside Db.Exec / Db.Backup / Db.Migrations (Storage Decoupling Level 1 & AUDIT-47)."}
+    - {name: Db.Handle.wrapDbConn, within: [Db.Handle, Db.Pool, Db.Backup, Db.Setup, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Never construct untraced DbConn outside Db.Handle / Db.Pool / Db.Backup (AUDIT-47)."}
+    - {name: [Db.Tx.readTxConn, Db.Tx.writeTxConn], within: [Db.Sql, Db.Tx], message: "Never unwrap ReadTx/WriteTx tokens outside Db.Sql / Db.Tx — use Db.Sql's queryRead*/executeWrite* or writeAsRead instead (AUDIT-47)."}
+    - {name: [Db.Tx.withImmediateTransaction, Db.Tx.withImmediateTransactionE, Db.Tx.withReadSnapshot], within: [Db.Tx, Db.Migrations, Db.TxSpec], message: "Use capability-typed withReadTx / withWriteTx / withWriteTxE instead of raw transaction wrappers (AUDIT-47)."}
     - {name: [Database.SQLite.Simple.query, Database.SQLite.Simple.query_, Database.SQLite.Simple.execute, Database.SQLite.Simple.execute_, Database.SQLite.Simple.executeMany], within: [Db.Exec, Db.Setup, "*Spec", "*.*Spec", "*.*.*Spec"], message: "Run all SQL through Db.Exec / Db.Sql (sqlQuery/sqlExecute) so BUCKTRACKER_SQL_TRACE_MS sees every statement (AUDIT-43)."}
     - {name: Data.Text.Read.decimal, within: [Domain.Parse], message: "Use Domain.Parse (parseBoundedInteger / parseStrictInt / parseStrictInt64) instead of raw Data.Text.Read.decimal (AUDIT-20)."}
     - {name: Data.Text.Read.signed, within: [Domain.Parse], message: "Use Domain.Parse / Domain.Money instead of raw Data.Text.Read.signed (AUDIT-20)."}

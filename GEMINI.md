@@ -65,6 +65,12 @@ This firewall eliminates duplicate token spend, prevents merge/working-tree coll
    - **Review Gate for Tautological Tests (`docs/reviews/*`):** Every adversarial review must explicitly audit new tests and flag any test that mocks the behavior under test, asserts only superficial success (`isRight` / `200`) without verifying persisted state or rendered invariants, or duplicates implementation logic into the assertion.
    - **QuickCheck Lawfulness on Non-Derived Type Class Instances:** Every hand-written (non-derived) type class instance carrying algebraic, bijection, or codec round-trip laws (`Eq`, `Ord`, `Semigroup`, `Monoid`, `Group`, `Abelian`, `Functor`, `Applicative`, `IdKey`, `TextEnum`, `FromHttpApiData`/`ToHttpApiData`, `FromField`/`ToField`, `FromJSON`/`ToJSON`, `HasCodec`) must have QuickCheck law/round-trip property tests (using `quickcheck-classes-base` in `test/Test/Laws.hs` where applicable); reject any PR in adversarial review that introduces a non-derived lawful instance without QuickCheck law tests.
    - **Optimization PR Gate (`stack test` + `stack bench`):** Reject any optimization PR unless both `stack test --fast --ghc-options="-Werror"` passes (preserving all sealed smart-constructor invariants and exact integer-cent money math) and `stack bench` (pinned 10k–50k realistic scale, end-to-end HTTP+Lucid+`gzip` paths, `nf`/`nfIO` anti-DCE evaluation) demonstrates a statistically significant improvement — never trade correctness or clarity for ~2% noise. Require `-ddump-simpl` (GHC Core) or concrete `tasty-bench` allocation metrics (`+RTS -T` allocated bytes, not wall-clock nanoseconds alone) to justify any performance pragma (`INLINE`, `INLINABLE`, `SPECIALIZE`, `UNPACK`); reject any pragma that does not measurably cut heap allocations or runtime.
+7. **Decisive, Binary Handoff Scope (No Discretionary "Optional" Tasks for Claude):**
+   - Never delegate scope calls to Claude with open-ended *"optional"* / *"feel free if convenient"* tasks in specs, reviews, or handoff prompts.
+   - For every non-trivial cleanup or polish item, Carbon must either:
+     1. **Decide cleanly** — include it as a direct **required** item, or leave it out of Claude's prompt completely and log it in `docs/ROADMAP.md`;
+     2. **Attach an objective technical condition** (e.g., *"do X only if it does not alter public signatures or break existing tests"*); or
+     3. **Ask the Product Owner (Justin)** to make the final call when the trade-off isn't obvious.
 
 ---
 
