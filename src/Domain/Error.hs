@@ -305,9 +305,10 @@ data DomainError
     DateOutOfRange Day
   | -- | AUDIT-45: 'Db.Transaction.Edit.reconcileAccountIfMatches' found
     -- the account's own 'Domain.Budget.clearedBalance' doesn't match
-    -- the statement balance the caller asserted — the 'Cents' carried
-    -- is that actual cleared balance, for the "doesn't match" message.
-    -- Replaces the former nested @Either DomainError (Either Cents ())@
-    -- return shape with one flat 'Either'.
-    ReconcileBalanceMismatch Cents
+    -- the statement balance the caller asserted — the first 'Cents' is
+    -- that actual cleared balance, the second is the statement balance
+    -- the caller entered, so "doesn't match" can name both. Replaces
+    -- the former nested @Either DomainError (Either Cents ())@ return
+    -- shape with one flat 'Either'.
+    ReconcileBalanceMismatch Cents Cents
   deriving stock (Eq, Show)

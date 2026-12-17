@@ -111,10 +111,11 @@ reconcileAccount conn aid =
 -- read, before ever calling this), 'Left ArchivedAccount' when it
 -- exists but is archived (AUDIT-45: previously unchecked here, so an
 -- archived account could still be reconciled), 'Left
--- (Domain.Error.ReconcileBalanceMismatch cleared)' carries the actual
--- cleared balance back, for the "doesn't match" message (AUDIT-45:
--- replaces the former nested @Either DomainError (Either Cents ())@
--- shape with this one flat 'Either'); 'Right ()' means the write
+-- (Domain.Error.ReconcileBalanceMismatch cleared statement)' carries
+-- both the actual cleared balance and the caller's own statement
+-- balance back, for the "doesn't match ..., not ..." message
+-- (AUDIT-45: replaces the former nested @Either DomainError (Either
+-- Cents ())@ shape with this one flat 'Either'); 'Right ()' means the write
 -- happened — which, from Track UX Step UX-1 onward, also stamps
 -- 'Domain.Account.Account''s @lastReconciledAt@
 -- (@accounts.last_reconciled_at@) in the same transaction, so the two
@@ -134,7 +135,7 @@ reconcileAccountIfMatches conn aid statementBalance = withImmediateTransaction c
           now <- getCurrentTime
           sqlExecute conn "UPDATE accounts SET last_reconciled_at = ? WHERE id = ?" (now, aid)
           pure (Right ())
-        else pure (Left (ReconcileBalanceMismatch cleared))
+        else pure (Left (ReconcileBalanceMismatch cleared statementBalance))
 
 -- | Deletes a transaction's row(s): both legs sharing a @transfer_id@
 -- plus the shared @transfers@ row for a transfer, otherwise just the

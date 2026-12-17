@@ -15,11 +15,13 @@ module Db.FieldSpec (spec) where
 
 import Control.Exception (bracket, try)
 import Data.Either (isLeft)
+import Data.List (isInfixOf)
 import qualified Data.Text as Text
 import Database.SQLite.Simple (Connection, Only (..), Query, close, execute, execute_, open, query_)
-import Database.SQLite.Simple.FromField (FromField, ResultError)
+import Database.SQLite.Simple.FromField (FromField, ResultError (..))
+import Database.SQLite.Simple.FromRow (FromRow (..))
 import Database.SQLite.Simple.ToField (ToField)
-import Db.Field ()
+import Db.Field (yearMonthField)
 import Domain.Gen (genCents)
 import Domain.Goal (GoalKind)
 import Domain.Import.Rules (PayeeMatchMode)
@@ -62,6 +64,14 @@ rejectsRawText createSql rawText = withOneColumnTable createSql $ \conn -> do
   execute conn "INSERT INTO t (v) VALUES (?)" (Only rawText)
   result <- try (query_ conn "SELECT v FROM t") :: IO (Either ResultError [Only a])
   pure (isLeft result)
+
+-- | Reads a @(year, month)@ column pair through 'yearMonthField' — the
+-- only way to exercise it (and its underlying 'Db.Field.monthField')
+-- outside of a full 'FromRow' for a real table (AUDIT-45-F3).
+newtype YM = YM YearMonth
+
+instance FromRow YM where
+  fromRow = YM <$> yearMonthField
 
 -- | An 'Iban' built from arbitrary uppercase alphanumeric text, always
 -- within 'Domain.Types.mkIban''s own non-empty\/@<=34@-char bound —
@@ -236,3 +246,20 @@ spec = do
 
     it "rejects a column holding an unknown enum value" $
       ioProperty (rejectsRawText @WebhookEventType "CREATE TABLE t (v TEXT)" "bogus-event-type")
+
+  describe "yearMonthField / monthField (AUDIT-45-F3)" $ do
+    it "reports \"invalid year\" (not \"invalid month\") on an out-of-range year" $
+      withOneColumnTable "CREATE TABLE t (year INTEGER, month INTEGER)" $ \conn -> do
+        execute conn "INSERT INTO t (year, month) VALUES (?, ?)" (1899 :: Int, 6 :: Int)
+        result <- try (query_ conn "SELECT year, month FROM t") :: IO (Either ResultError [YM])
+        case result of
+          Left err -> errMessage err `shouldSatisfy` ("invalid year" `isInfixOf`)
+          Right _  -> expectationFailure "expected a ResultError on year 1899"
+
+    it "reports \"invalid month\" on an out-of-range month" $
+      withOneColumnTable "CREATE TABLE t (year INTEGER, month INTEGER)" $ \conn -> do
+        execute conn "INSERT INTO t (year, month) VALUES (?, ?)" (2026 :: Int, 13 :: Int)
+        result <- try (query_ conn "SELECT year, month FROM t") :: IO (Either ResultError [YM])
+        case result of
+          Left err -> errMessage err `shouldSatisfy` ("invalid month" `isInfixOf`)
+          Right _  -> expectationFailure "expected a ResultError on month 13"

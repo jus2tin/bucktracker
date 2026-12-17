@@ -10,7 +10,7 @@ import Data.Time (Day, fromGregorian)
 import Database.SQLite.Simple (Connection, Only (Only), execute, execute_, query, query_)
 import Db.Account (archiveAccount, insertAccount)
 import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
-import Db.Error (CorruptDatabaseRow)
+import Db.Error (CorruptDatabaseRow (..))
 import Db.Forecast
 import Db.Handle (wrapDbConn)
 import Db.Recurring (insertRecurringRule)
@@ -58,7 +58,7 @@ spec = around withTestDb $ do
 corruptForecastRowSpec :: SpecWith Connection
 corruptForecastRowSpec =
   describe "AUDIT-36: loud corrupt-row detection (Db.Forecast)" $
-    it "throws CorruptDatabaseRow on a non-paused forecast_rule_overrides row with a NULL override_amount, instead of silently dropping it" $ \conn -> do
+    it "throws CorruptDatabaseRow { table = \"forecast_rule_overrides\" } on a non-paused row with a NULL override_amount, instead of silently dropping it (AUDIT-45-F3)" $ \conn -> do
       let dbConn = wrapDbConn conn
       baseId <- ensureBaselineScenario dbConn
       group <- insertCategoryGroup dbConn "Bills" >>= expectRight
@@ -82,10 +82,10 @@ corruptForecastRowSpec =
         "INSERT INTO forecast_rule_overrides (scenario_id, recurring_rule_id, is_paused, override_amount) VALUES (?, ?, 0, NULL)"
         (baseId, rule.id)
       result <- try (loadForecastSnapshot dbConn decemberYm) :: IO (Either CorruptDatabaseRow ForecastSnapshot)
-      result `shouldSatisfy` isLeftCorrupt
+      result `shouldSatisfy` isLeftCorruptOn "forecast_rule_overrides"
   where
-    isLeftCorrupt (Left _)  = True
-    isLeftCorrupt (Right _) = False
+    isLeftCorruptOn expectedTable (Left err) = err.table == expectedTable
+    isLeftCorruptOn _ (Right _)              = False
 
 ensureBaselineSpec :: SpecWith Connection
 ensureBaselineSpec =

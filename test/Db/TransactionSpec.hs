@@ -15,7 +15,7 @@ import Db.Assignment (setAssignment)
 import Db.Backup (checkIntegrity, createTimestampedBackup, offlineStepPages, offlineYieldMicros)
 import Db.Budget (BudgetHistorySnapshot (..), applyCoverOverspent, loadBudgetHistorySnapshot)
 import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
-import Db.Error (CorruptDatabaseRow)
+import Db.Error (CorruptDatabaseRow (..))
 import Db.Handle (wrapDbConn)
 import Db.Import (CommitAction (CommitCategory), CommitRowInput (..), classifyDuplicates, commitImportBatch)
 import Db.Pool (closePool, createPool, withConnection)
@@ -546,7 +546,7 @@ transactionCrudSpec = around withTestDbConn $
       tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 10000) Nothing >>= expectRight
       setTransactionCleared conn tx.id
       result <- reconcileAccountIfMatches conn acc.id (cents 9999)
-      result `shouldBe` Left (ReconcileBalanceMismatch (cents 10000))
+      result `shouldBe` Left (ReconcileBalanceMismatch (cents 10000) (cents 9999))
       afterAttempt <- getTransaction conn tx.id
       fmap (.status) afterAttempt `shouldBe` Just Cleared
 
@@ -566,7 +566,7 @@ transactionCrudSpec = around withTestDbConn $
       tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 10000) Nothing >>= expectRight
       setTransactionCleared conn tx.id
       result <- reconcileAccountIfMatches conn acc.id (cents 9999)
-      result `shouldBe` Left (ReconcileBalanceMismatch (cents 10000))
+      result `shouldBe` Left (ReconcileBalanceMismatch (cents 10000) (cents 9999))
       afterAttempt <- getAccount conn acc.id
       fmap (.lastReconciledAt) afterAttempt `shouldBe` Just Nothing
 
@@ -614,7 +614,7 @@ transactionCrudSpec = around withTestDbConn $
 corruptRowSpec :: Spec
 corruptRowSpec =
   describe "rowToTransaction (unknown transactions.kind)" $
-    it "throws CorruptDatabaseRow instead of silently treating it as categorized" $ do
+    it "throws CorruptDatabaseRow { table = \"transactions\" } instead of silently treating it as categorized (AUDIT-45-F3)" $ do
       conn <- open ":memory:"
       execute_
         conn
@@ -627,11 +627,11 @@ corruptRowSpec =
         "INSERT INTO transactions (id, account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
         \VALUES (1, 1, '2026-01-01', 'Bogus', 'uncleared', 'bogus-kind', NULL, NULL, NULL, NULL)"
       result <- try (getTransaction (wrapDbConn conn) (TransactionId 1)) :: IO (Either CorruptDatabaseRow (Maybe Transaction))
-      result `shouldSatisfy` isLeftCorruptRow
+      result `shouldSatisfy` isLeftCorruptRowOn "transactions"
 
-isLeftCorruptRow :: Either CorruptDatabaseRow (Maybe Transaction) -> Bool
-isLeftCorruptRow (Left _) = True
-isLeftCorruptRow (Right _) = False
+isLeftCorruptRowOn :: Text.Text -> Either CorruptDatabaseRow (Maybe Transaction) -> Bool
+isLeftCorruptRowOn expectedTable (Left err) = err.table == expectedTable
+isLeftCorruptRowOn _ (Right _) = False
 
 -- | Replaces a 'Transaction''s status, keeping every other field — used
 -- to build the expected value of an already-reconciled leg for

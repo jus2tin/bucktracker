@@ -10,7 +10,7 @@ import Control.Monad (forM_)
 import Api.Setup (bodyContains, bodyContainsCI, localThisMonth, postHtmlFormHx, withTestApp)
 import qualified Data.Text as Text
 import Domain.Types (yearMonthToText)
-import Network.HTTP.Types (status200, status400, status500)
+import Network.HTTP.Types (status200, status400, status422)
 import Network.Wai.Test (SResponse (simpleStatus))
 import Test.Hspec
 import Test.Hspec.Wai
@@ -65,25 +65,25 @@ spec = withTestApp $ do
       budgetPage <- get "/budget"
       liftIO (bodyContains "0,00" budgetPage `shouldBe` True)
 
-  describe "invalid field rejection (never a 500, DB unchanged)" $ do
-    it "rejects an unknown theme with a friendly error banner, not a 500" $ do
+  describe "invalid field rejection (AUDIT-45-F1: a real 422, never a 500, DB unchanged)" $ do
+    it "rejects an unknown theme with a friendly error banner at a real 422" $ do
       response <- postHtmlForm "/settings" (("theme", "neon") : drop 1 settingsForm)
-      liftIO (simpleStatus response `shouldNotBe` status500)
+      liftIO (simpleStatus response `shouldBe` status422)
       liftIO (bodyContains "Unknown theme" response `shouldBe` True)
       settingsPage <- get "/settings"
       liftIO (bodyContains "value=\"system\" selected" settingsPage `shouldBe` True)
 
-    it "rejects an open-redirect-shaped landing page value, not a 500" $ do
+    it "rejects an open-redirect-shaped landing page value at a real 422" $ do
       response <- postHtmlForm "/settings" (replaceField "landing" "//evil.com" settingsForm)
-      liftIO (simpleStatus response `shouldNotBe` status500)
+      liftIO (simpleStatus response `shouldBe` status422)
       liftIO (bodyContains "Unknown default landing page" response `shouldBe` True)
       settingsPage <- get "/settings"
       liftIO (bodyContains "value=\"/budget\" selected" settingsPage `shouldBe` True)
 
-    it "rejects a negative surplus cap without a 500 and without saving sweep_to_rta" $ do
+    it "rejects a negative surplus cap at a real 422, without saving sweep_to_rta" $ do
       let form = replaceField "surplusPolicy" "cap_carry_at" (replaceField "surplusCap" "-5.00" settingsForm)
       response <- postHtmlForm "/settings" form
-      liftIO (simpleStatus response `shouldNotBe` status500)
+      liftIO (simpleStatus response `shouldBe` status422)
       liftIO (bodyContains "Surplus cap must not be negative" response `shouldBe` True)
 
   describe "SET1-03: saving /settings must not leave <html>'s theme/accent/density stale" $
@@ -155,11 +155,54 @@ spec = withTestApp $ do
       liftIO (bodyContains "Groceries" categoriesPage `shouldBe` False)
       liftIO (bodyContains "Everyday Expenses" categoriesPage `shouldBe` False)
 
-  describe "POST /settings/tokens" $
-    it "AUDIT-42: rejects a token name containing a control character, issuing no token" $ do
+  describe "POST /settings/tokens" $ do
+    it "AUDIT-42/AUDIT-45-F1: rejects a token name containing a control character at a real 422, issuing no token" $ do
       response <- postHtmlForm "/settings/tokens" [("tokenName", "Bad\tname"), ("scopes", "read:ledger")]
+      liftIO (simpleStatus response `shouldBe` status422)
       liftIO (bodyContains "token contains invalid characters." response `shouldBe` True)
       liftIO (bodyContains "Token created" response `shouldBe` False)
+
+    it "AUDIT-45-F1: rejects an empty scope set at a real 422, issuing no token" $ do
+      response <- postHtmlForm "/settings/tokens" [("tokenName", "No Scopes")]
+      liftIO (simpleStatus response `shouldBe` status422)
+      liftIO (bodyContains "Select at least one scope." response `shouldBe` True)
+      liftIO (bodyContains "Token created" response `shouldBe` False)
+
+    it "AUDIT-45-F1: an HTMX POST (HX-Request: true) gets just the #settings-content fragment, even on success" $ do
+      response <- postHtmlFormHx "/settings/tokens" [("tokenName", "Fragment Token"), ("scopes", "read:ledger")]
+      liftIO (bodyContainsCI "<!doctype html" response `shouldBe` False)
+      liftIO (bodyContains "Token created" response `shouldBe` True)
+
+  describe "POST /settings/webhooks (AUDIT-45-F1)" $ do
+    it "rejects a non-HTTPS/non-loopback URL at a real 422, creating no webhook" $ do
+      response <-
+        postHtmlForm
+          "/settings/webhooks"
+          [("webhookName", "Bad Hook"), ("targetUrl", "http://evil.example/hook"), ("eventTypes", "budget.category_overspent")]
+      liftIO (simpleStatus response `shouldBe` status422)
+      liftIO (bodyContains "Webhook created" response `shouldBe` False)
+
+    it "rejects an empty event type set at a real 422, creating no webhook" $ do
+      response <- postHtmlForm "/settings/webhooks" [("webhookName", "No Events"), ("targetUrl", "https://example.com/hook")]
+      liftIO (simpleStatus response `shouldBe` status422)
+      liftIO (bodyContains "Webhook created" response `shouldBe` False)
+
+    it "an HTMX POST (HX-Request: true) gets just the #settings-content fragment on success, and toggle flips is_enabled" $ do
+      createResp <-
+        postHtmlFormHx
+          "/settings/webhooks"
+          [("webhookName", "Fragment Hook"), ("targetUrl", "https://example.com/hook"), ("eventTypes", "budget.category_overspent")]
+      liftIO (bodyContainsCI "<!doctype html" createResp `shouldBe` False)
+      liftIO (bodyContains "Webhook created" createResp `shouldBe` True)
+
+      afterCreate <- get "/settings"
+      liftIO (bodyContains "enabled" afterCreate `shouldBe` True)
+
+      toggleResp <- postHtmlFormHx "/settings/webhooks/1/toggle" []
+      liftIO (bodyContainsCI "<!doctype html" toggleResp `shouldBe` False)
+
+      afterToggle <- get "/settings"
+      liftIO (bodyContains "disabled" afterToggle `shouldBe` True)
 
   describe "POST /settings/tokens/:id/revoke" $
     it "AUDIT-43: rejects a zero, negative or non-numeric token id at the route itself" $

@@ -108,8 +108,9 @@ domainErrorText InvalidWebhookSecret = "Invalid webhook secret."
 domainErrorText InvalidIban = "Invalid IBAN."
 domainErrorText (DuplicateIban _) = "Another account is already linked to this IBAN."
 domainErrorText (DateOutOfRange _) = "Date must be between 1900-01-01 and 2200-12-31."
-domainErrorText (ReconcileBalanceMismatch cleared) =
+domainErrorText (ReconcileBalanceMismatch cleared stmt) =
   "Doesn't match: your cleared transactions add up to " <> centsToEuroText cleared
+    <> ", not " <> centsToEuroText stmt
     <> ". Nothing was changed — check for a missing, duplicate, or uncleared transaction."
 
 -- | AUDIT-45: the three honest HTTP status tiers every 'DomainError'
@@ -176,4 +177,4 @@ domainErrorStatus err@InvalidWebhookSecret = (StatusValidation, domainErrorText 
 domainErrorStatus err@InvalidIban = (StatusValidation, domainErrorText err)
 domainErrorStatus err@(DuplicateIban _) = (StatusConflict, domainErrorText err)
 domainErrorStatus err@(DateOutOfRange _) = (StatusValidation, domainErrorText err)
-domainErrorStatus err@(ReconcileBalanceMismatch _) = (StatusConflict, domainErrorText err)
+domainErrorStatus err@(ReconcileBalanceMismatch _ _) = (StatusConflict, domainErrorText err)

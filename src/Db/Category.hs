@@ -26,6 +26,7 @@ module Db.Category
   , insertCategoryWithId
   ) where
 
+import Control.Exception (throwIO)
 import Control.Monad.Except (throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.Int (Int64)
@@ -115,11 +116,18 @@ assembleCategory raw = do
 -- @(surplus_policy, surplus_cap_cents)@ column pair, re-validating via
 -- 'mkSurplusPolicy' on the way back out of storage (same defense-in-
 -- depth stance as 'Db.Settings.assembleUserSettings'): a @NULL@ tag
--- means no override at all; any tag/cap pair migration
--- @0010_category_rollover_policies.sql@'s own trigger should already
--- rule out instead throws 'Db.Error.CorruptDatabaseRow'.
+-- with a @NULL@ cap means no override at all; a @NULL@ tag with a
+-- non-@NULL@ cap is itself corrupt (AUDIT-45-F2: this used to silently
+-- discard that orphaned cap and report "no override" instead of
+-- throwing — violates migration @0001_initial.sql@'s own coupled
+-- @CHECK (surplus_policy IS NULL) = (surplus_cap_cents IS NULL)@); any
+-- other tag/cap pair that pairing's own @CHECK@ should already rule
+-- out instead throws 'Db.Error.CorruptDatabaseRow' via 'mkSurplusPolicy'
+-- re-validation below.
 resolveSurplusOverride :: CategoryId -> Maybe Text -> Maybe Int64 -> IO (Maybe SurplusPolicy)
-resolveSurplusOverride _ Nothing _ = pure Nothing
+resolveSurplusOverride _ Nothing Nothing = pure Nothing
+resolveSurplusOverride cid Nothing (Just _) =
+  throwIO (DbErr.CorruptDatabaseRow "categories" (Just (idKeyInt64 cid)) "surplus_policy/surplus_cap_cents")
 resolveSurplusOverride cid (Just tag) mCapRaw =
   Just
     <$> DbErr.requireRight
