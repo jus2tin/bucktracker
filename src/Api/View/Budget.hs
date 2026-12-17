@@ -41,7 +41,7 @@ import Api.Html
   )
 import Api.Middleware (CsrfToken)
 import Domain.Money (centsToEuroText)
-import Api.View.Common (categoryGroupIdText, categoryIdText, categoryNameMap, groupNameMap, lookupNameOrDash, monthNav)
+import Api.View.Common (RenderTarget (HtmxSwap), ReturnTarget (ReturnBudgetPage), categoryGroupIdText, categoryIdText, categoryNameMap, groupNameMap, lookupNameOrDash, monthNav)
 import Api.View.Nudge (coverDrawer, coverSources)
 import Domain.Budget (CategoryMonth (..), available)
 import Domain.Category
@@ -62,7 +62,7 @@ import Domain.Goal
 import Domain.Id (IdMap, fromListId, lookupId)
 import Domain.Settings
   ( NumberLocale
-  , SurplusPolicy (CapCarryAt)
+  , SurplusPolicy (CapCarryAt, KeepInCategory, SweepToRta)
   , formatMoney
   , overspendPolicyToText
   , surplusPolicyTag
@@ -452,7 +452,7 @@ availableCell :: NumberLocale -> CsrfToken -> YearMonth -> IdMap CategoryId Cate
 availableCell locale csrf ym catsById rta sources cm
   | avail < zeroCents = do
       span_ [class_ "avail-pill avail-neg"] (toHtml (formatMoney locale avail))
-      unless archived (coverDrawer True csrf ym "" rta sources cm.categoryId (negateCents avail))
+      unless archived (coverDrawer HtmxSwap csrf ym ReturnBudgetPage rta sources cm.categoryId (negateCents avail))
   | avail == zeroCents = span_ [class_ "avail-pill avail-zero"] (toHtml (formatMoney locale avail))
   | otherwise = span_ [class_ "avail-pill avail-pos"] (toHtml (formatMoney locale avail))
   where
@@ -525,9 +525,10 @@ categoryPolicyToggle csrf ym cat = do
     surplusOption v lbl
       | v == currentSurplusTag = option_ [value_ v, selected_ ""] lbl
       | otherwise = option_ [value_ v] lbl
-    capText = case cat.surplusOverride of
-      Just (CapCarryAt c) -> centsToEuroText c
-      _ -> ""
+    capText = maybe "" capTextOf cat.surplusOverride
+    capTextOf (CapCarryAt c) = centsToEuroText c
+    capTextOf KeepInCategory = ""
+    capTextOf SweepToRta = ""
 
 -- | Sets or clears @cat@'s own Step SET-3 funding goal (empty
 -- @formGoalKind@ clears any existing one, see
@@ -598,8 +599,9 @@ goalProgressPill locale ym cm (Just goal)
   where
     target = positiveCentsToCents (goalTarget goal)
     current = case goal of
-      MonthlyFundingGoal _ -> cm.assigned
-      _                    -> available cm
+      MonthlyFundingGoal _   -> cm.assigned
+      TargetBalanceGoal _    -> available cm
+      TargetByMonthGoal _ _  -> available cm
 
 reorderCategoryButton :: CsrfToken -> YearMonth -> CategoryId -> ReorderDirection -> Text -> Html ()
 reorderCategoryButton csrf ym cid dir label =

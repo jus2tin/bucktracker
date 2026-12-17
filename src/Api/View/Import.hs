@@ -21,7 +21,7 @@ import Api.Assets (AssetManifest)
 import Api.Html (ariaLabel_, csrfForm_, errorBanner, successBanner, xData_, xOn_)
 import Api.Middleware (CsrfToken)
 import Domain.Money (centsToEuroText)
-import Api.View.Common (pageOrFragmentWithStrip, tableWrapper)
+import Api.View.Common (pageOrFragmentWithStrip, renderTargetFromHx, tableWrapper)
 import Db.Transaction (AccountStripItem)
 import Domain.Account (Account, isArchived, isOnBudget, sameBudgetStatus)
 import Domain.Category (Category)
@@ -60,7 +60,7 @@ import Domain.Types
 -- 'Api.View.Common.paydayCtaIfPositive'.
 wrapPage :: AssetManifest -> CsrfToken -> UserSettings -> Maybe Text -> [AccountStripItem] -> Html () -> Maybe Text -> Maybe Text -> Html () -> Html ()
 wrapPage manifest csrf settings hx stripItems cta err successMsg content =
-  pageOrFragmentWithStrip manifest csrf settings hx "Import" stripItems fragment
+  pageOrFragmentWithStrip manifest csrf settings (renderTargetFromHx hx) "Import" stripItems fragment
   where
     fragment = div_ [id_ "import-content"] $ do
       errorBanner err

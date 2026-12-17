@@ -47,7 +47,7 @@ import Api.Form
 import Api.Html (errorBanner)
 import Api.Monad (AppError (..), AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, htmlStatus, localToday, withConnEnv)
 import Domain.Money (parsePercentToBasisPoints, parsePositiveEuros)
-import Api.View.Common (pageOrFragmentWithStrip)
+import Api.View.Common (pageOrFragmentWithStrip, renderTargetFromHx)
 import Api.View.Forecast (ForecastPageView (..), forecastContent)
 import App.LedgerService (simulateForecastWithSettings)
 import qualified Db.Forecast as Db
@@ -216,9 +216,10 @@ renderPage hx today scenarioParam compareParam horizonParam err = do
       (horizon, horizonText) = parseHorizonParam horizonParam
       stripItems = buildAccountsStrip snap.accounts snap.transactions
       project = simulateForecastWithSettings today horizon snap
+  let renderTarget = renderTargetFromHx hx
   case resolveScenario scenarioParam baseId scenarios of
     Nothing ->
-      pure (pageOrFragmentWithStrip manifest csrf settings hx "Forecast" stripItems (errorBanner (Just "No forecast scenario available.")))
+      pure (pageOrFragmentWithStrip manifest csrf settings renderTarget "Forecast" stripItems (errorBanner (Just "No forecast scenario available.")))
     Just viewed -> do
       let world = project viewed
           mCompareWorld = do
@@ -228,7 +229,7 @@ renderPage hx today scenarioParam compareParam horizonParam err = do
           diff = (\(_, cw) -> compareScenarios world cw) <$> mCompareWorld
           actualNetWorth = buildNetWorthSeries snap.accounts (trailingMonths today) snap.transactions
       pure
-        ( pageOrFragmentWithStrip manifest csrf settings hx "Forecast" stripItems
+        ( pageOrFragmentWithStrip manifest csrf settings renderTarget "Forecast" stripItems
             ( forecastContent
                 ForecastPageView
                   { csrf = csrf

@@ -39,8 +39,8 @@ import Api.Monad
   , restoreFailureStatusCode
   , withConnEnv
   )
-import Api.View.Common (pageOrFragmentWithStrip)
-import Api.View.Settings (settingsContent)
+import Api.View.Common (pageOrFragmentWithStrip, renderTargetFromHx)
+import Api.View.Settings (OneTimeSecret (OneTimeSecret), SettingsPageView (..), settingsContent)
 import qualified Db.ApiToken as ApiToken
 import qualified Db.Maintenance as Maintenance
 import qualified Db.Settings as Db
@@ -355,8 +355,19 @@ renderFragment hx err successMsg newRawToken newWebhookSecret = do
         manifest
         csrf
         settings
-        hx
+        (renderTargetFromHx hx)
         "Settings"
         stripItems
-        (settingsContent csrf settings err successMsg tokens newRawToken webhooks newWebhookSecret)
+        ( settingsContent
+            SettingsPageView
+              { csrf = csrf
+              , settings = settings
+              , err = err
+              , successMsg = successMsg
+              , tokens = tokens
+              , newRawToken = OneTimeSecret <$> newRawToken
+              , webhooks = webhooks
+              , newWebhookSecret = OneTimeSecret <$> newWebhookSecret
+              }
+        )
     )

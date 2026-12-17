@@ -20,15 +20,12 @@ module Api.View.Nudge
   , coverSources
   ) where
 
-import Control.Monad (unless)
-import Data.Text (Text)
-import qualified Data.Text as Text
 import Lucid
 
 import Api.Html (csrfForm_, hxPost_, hxSwap_, hxTarget_, popover_, popovertarget_)
 import Api.Middleware (CsrfToken)
 import Domain.Money (centsToEuroText)
-import Api.View.Common (categoryIdText)
+import Api.View.Common (RenderTarget (FullDocument, HtmxSwap), ReturnTarget, categoryIdText, returnTargetHiddenValue)
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Id (findWithDefaultId, fromListId)
@@ -73,10 +70,10 @@ overspentNudgeFrom ym overspent = OverspentNudge ym overspent
 -- 'OverspentNudge''s own 'coverDrawer' still needs the *whole* ledger's
 -- worth of 'coverSources' to offer every "move from" choice, not just
 -- the handful of categories that are actually overspent.
-renderPostWriteNudge :: CsrfToken -> Text -> [Category] -> [MonthlyBudget] -> PostWriteNudge -> Html ()
+renderPostWriteNudge :: CsrfToken -> ReturnTarget -> [Category] -> [MonthlyBudget] -> PostWriteNudge -> Html ()
 renderPostWriteNudge _ _ _ _ NoNudge = mempty
 renderPostWriteNudge _ _ _ _ (PaydayNudge ym rta) = paydayCtaBanner rta ym
-renderPostWriteNudge csrf returnTo categories budgets (OverspentNudge ym overspent) =
+renderPostWriteNudge csrf returnTarget categories budgets (OverspentNudge ym overspent) =
   mapM_ oneBanner overspent
   where
     mb = budgetFor ym budgets
@@ -84,7 +81,7 @@ renderPostWriteNudge csrf returnTo categories budgets (OverspentNudge ym overspe
     oneBanner (cat, avail) =
       div_ [class_ "banner warning", role_ "status"] $ do
         p_ (toHtml (cat.name <> " is overspent by " <> centsToEuroText (negateCents avail)))
-        coverDrawer False csrf ym returnTo mb.readyToAssign sources cat.id (negateCents avail)
+        coverDrawer FullDocument csrf ym returnTarget mb.readyToAssign sources cat.id (negateCents avail)
 
 -- * Payday Allocation CTA (Track UX Step UX-3)
 
@@ -127,14 +124,14 @@ paydayCtaBanner rta ym =
 -- non-HTMX form: a real browser POST, never an @hx-post@ targeting a
 -- swap target that only exists on \/budget. See 'coverDrawer''s own
 -- Haddock.
-overspendingNudgeBanner :: CsrfToken -> YearMonth -> Text -> [Category] -> MonthlyBudget -> [(Category, Cents)] -> Html ()
-overspendingNudgeBanner csrf ym returnTo categories mb = mapM_ oneBanner
+overspendingNudgeBanner :: CsrfToken -> YearMonth -> ReturnTarget -> [Category] -> MonthlyBudget -> [(Category, Cents)] -> Html ()
+overspendingNudgeBanner csrf ym returnTarget categories mb = mapM_ oneBanner
   where
     sources = coverSources categories mb.categoryMonths
     oneBanner (cat, avail) =
       div_ [class_ "banner warning", role_ "status"] $ do
         p_ (toHtml (cat.name <> " is overspent by " <> centsToEuroText (negateCents avail)))
-        coverDrawer False csrf ym returnTo mb.readyToAssign sources cat.id (negateCents avail)
+        coverDrawer FullDocument csrf ym returnTarget mb.readyToAssign sources cat.id (negateCents avail)
 
 -- | "Cover from another category" (Track UX Step UX-4): a native
 -- @popover="auto"@ (MOD-4b §3.2, replacing the old collapsed
@@ -143,11 +140,13 @@ overspendingNudgeBanner csrf ym returnTo categories mb = mapM_ oneBanner
 -- column it's anchored to just by opening. Opens onto a small form
 -- posting straight to @POST \/budget\/move@ — pre-filled with @amt@
 -- (the exact shortfall) and @targetCid@, offering every source
--- 'moveFromOptions' lists out of the page's shared 'coverSources'. @returnTo@, when non-empty, becomes the
--- hidden @moveReturnTo@ field ('Api.Budget.moveMoneyHandler''s
--- allowlisted redirect target); left empty for the \/budget page's
--- own inline trigger, which just wants @#budget-content@ re-rendered
--- in place. @popoverId@ is deterministic (@"cover-cat-\<targetCid\>-\<ym\>"@)
+-- 'moveFromOptions' lists out of the page's shared 'coverSources'.
+-- @returnTarget@ becomes the hidden @moveReturnTo@ field
+-- ('Api.Budget.moveMoneyHandler''s allowlisted redirect target) via
+-- 'Api.View.Common.returnTargetHiddenValue' — 'Api.View.Common.ReturnBudgetPage'
+-- omits it entirely for the \/budget page's own inline trigger, which
+-- just wants @#budget-content@ re-rendered in place. @popoverId@ is
+-- deterministic (@"cover-cat-\<targetCid\>-\<ym\>"@)
 -- — @ym@ is part of it (MOD4B-01), not just @targetCid@, because a
 -- single \/import commit can span several months
 -- ('Api.Import.touchedCategoriesByMonth'\/'Api.Import.nudgeBannerForTouchedMonth')
@@ -159,8 +158,9 @@ overspendingNudgeBanner csrf ym returnTo categories mb = mapM_ oneBanner
 -- stale @moveMonth@\/@moveAmount@ instead of the one actually
 -- clicked.
 --
--- @useHx@ (UX4-01) is 'True' only for that one \/budget inline trigger
--- ('Api.View.Budget.availableCell'): @#budget-content@, the only
+-- @renderTarget@ (UX4-01) is 'Api.View.Common.HtmxSwap' only for that
+-- one \/budget inline trigger ('Api.View.Budget.availableCell'):
+-- @#budget-content@, the only
 -- @hx-target@ this form could ever swap into, exists only on \/budget
 -- itself. Every other call site ('overspendingNudgeBanner', reachable
 -- from \/transactions, its quick-add dialog, and \/import) instead
@@ -170,22 +170,22 @@ overspendingNudgeBanner csrf ym returnTo categories mb = mapM_ oneBanner
 -- @moveReturnTo@ is that allowlisted target) or lands on a full
 -- \/budget page — never an HTMX swap into a target\/page that was
 -- never there.
-coverDrawer :: Bool -> CsrfToken -> YearMonth -> Text -> Cents -> [(Category, Cents)] -> CategoryId -> Cents -> Html ()
-coverDrawer useHx csrf ym returnTo rta sources targetCid amt = do
+coverDrawer :: RenderTarget -> CsrfToken -> YearMonth -> ReturnTarget -> Cents -> [(Category, Cents)] -> CategoryId -> Cents -> Html ()
+coverDrawer renderTarget csrf ym returnTarget rta sources targetCid amt = do
   button_ [type_ "button", class_ "secondary outline btn-sm", popovertarget_ popoverId] "Cover from another category"
   div_ [id_ popoverId, popover_ "auto", class_ "cover-popover"] $
     csrfForm_ csrf formAttrs $ do
       input_ [type_ "hidden", name_ "moveToCategoryId", value_ (categoryIdText targetCid)]
       input_ [type_ "hidden", name_ "moveMonth", value_ (yearMonthToText ym)]
-      unless (Text.null returnTo) (input_ [type_ "hidden", name_ "moveReturnTo", value_ returnTo])
+      mapM_ (\v -> input_ [type_ "hidden", name_ "moveReturnTo", value_ v]) (returnTargetHiddenValue returnTarget)
       select_ [name_ "moveFrom"] (moveFromOptions rta sources targetCid)
       input_ [type_ "text", name_ "moveAmount", value_ (centsToEuroText amt)]
       button_ [type_ "submit", class_ "btn-sm"] "Move"
   where
     popoverId = "cover-cat-" <> categoryIdText targetCid <> "-" <> yearMonthToText ym
-    formAttrs
-      | useHx = [method_ "post", action_ "/budget/move", hxPost_ "/budget/move", hxTarget_ "#budget-content", hxSwap_ "morph:outerHTML"]
-      | otherwise = [method_ "post", action_ "/budget/move"]
+    formAttrs = case renderTarget of
+      HtmxSwap -> [method_ "post", action_ "/budget/move", hxPost_ "/budget/move", hxTarget_ "#budget-content", hxSwap_ "morph:outerHTML"]
+      FullDocument -> [method_ "post", action_ "/budget/move"]
 
 -- | Every active category that currently has a positive 'available'
 -- balance to give up, with that balance. The same for every drawer on

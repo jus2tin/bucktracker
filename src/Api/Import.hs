@@ -55,6 +55,7 @@ import Api.Import.Form (invalidRowsMessage, lookupAccount, lookupParam, parseInt
 import Api.Monad (AppEnv (appMultipartVaultKey), AppM, askAssetManifest, askCsrfToken, askWebhookDispatcher, htmlStatus, localToday, withConn)
 import Api.Multipart (MultipartCaps (..), ParsedMultipart, lookupMultipart)
 import Api.Nudge (overspendingBannerFor)
+import Api.View.Common (ReturnTarget (ReturnBudgetPage))
 import Api.View.Nudge (paydayCtaIfPositive)
 import Api.View.Import (payeeRulesSection, previewTable, uploadForm, wrapPage)
 import App.LedgerService (ImportCounts (..), ImportOutcome (..), LedgerEnv (..), commitImportBatchWithWebhooks)
@@ -434,7 +435,7 @@ touchedCategoriesByMonth inputs =
 -- its own separate 'Db.loadBudgetHistory' read per touched month.
 nudgeBannerForTouchedMonth :: CsrfToken -> [Category] -> [MonthlyBudget] -> (YearMonth, [CategoryId]) -> Html ()
 nudgeBannerForTouchedMonth csrf categories budgets (ym, cids) =
-  overspendingBannerFor csrf "" cids categories budgets ym
+  overspendingBannerFor csrf ReturnBudgetPage cids categories budgets ym
 
 summaryText :: Int -> Int -> Text
 summaryText imported 0 = Text.pack (show imported) <> " row(s) imported."

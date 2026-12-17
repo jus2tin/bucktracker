@@ -36,7 +36,6 @@ module Api.Svg
   , y2_
   , rx_
   , points_
-  , ariaLabelledBy_
 
     -- * Geometry
   , scaleToRange
@@ -50,6 +49,8 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Lucid (Attribute, Html, class_, id_, role_, svg_, title_, toHtml)
 import Lucid.Base (makeAttribute, makeElement, with)
+
+import Api.Html (ariaLabelledby_)
 
 elementWith :: Text -> [Attribute] -> Html () -> Html ()
 elementWith name = with (makeElement name)
@@ -77,7 +78,7 @@ text_ = elementWith "text"
 -- module doesn't redefine it) — together they're what
 -- @role=\"img\" aria-labelledby=\"...\"@ on 'svg_' points at. Takes
 -- attributes (unlike a bare leaf element) so callers can give it the
--- @id@ that 'ariaLabelledBy_' needs to reference.
+-- @id@ that 'Api.Html.ariaLabelledby_' needs to reference.
 desc_ :: [Attribute] -> Html () -> Html ()
 desc_ = elementWith "desc"
 
@@ -111,11 +112,6 @@ rx_ = intAttr "rx"
 -- malformed @points@ attribute through this.
 points_ :: [(Integer, Integer)] -> Attribute
 points_ pts = makeAttribute "points" (Text.pack (unwords [show px <> "," <> show py | (px, py) <- pts]))
-
--- | @aria-labelledby@ — pairs an 'svg_' with the @id@s of its own
--- @\<title\>@\/'desc_' children (not a built-in Lucid attribute helper).
-ariaLabelledBy_ :: Text -> Attribute
-ariaLabelledBy_ = makeAttribute "aria-labelledby"
 
 intAttr :: Text -> Integer -> Attribute
 intAttr name = makeAttribute name . showInt
@@ -167,7 +163,7 @@ continuationChart
   -> Html ()
 continuationChart idPrefix titleText descText chartW chartH actualPts projectedPts mComparePts =
   svg_
-    [viewBox_ 0 0 chartW chartH, class_ "chart-forecast", role_ "img", ariaLabelledBy_ (titleId <> " " <> descId)]
+    [viewBox_ 0 0 chartW chartH, class_ "chart-forecast", role_ "img", ariaLabelledby_ (titleId <> " " <> descId)]
     $ do
       title_ [id_ titleId] (toHtml titleText)
       desc_ [id_ descId] (toHtml descText)

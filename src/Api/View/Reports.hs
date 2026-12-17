@@ -10,11 +10,10 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Lucid
 
-import Api.Html (ariaLabel_)
+import Api.Html (ariaLabel_, ariaLabelledby_)
 import Domain.Money (basisPointsToPercentText, centsToEuroText)
 import Api.Svg
-  ( ariaLabelledBy_
-  , desc_
+  ( desc_
   , g_
   , line_
   , points_
@@ -167,7 +166,7 @@ netWorthChart points
           [ viewBox_ 0 0 chartW chartH
           , class_ "chart-networth"
           , role_ "img"
-          , ariaLabelledBy_ "networth-chart-title networth-chart-desc"
+          , ariaLabelledby_ "networth-chart-title networth-chart-desc"
           ]
           $ do
             title_ [id_ "networth-chart-title"] "Net worth over time"
@@ -265,7 +264,7 @@ spendingBar :: Map CategoryGroupId Text -> [GroupSpending] -> Html ()
 spendingBar groupMap visibleGroups =
   figure_ $
     svg_
-      [viewBox_ 0 0 1000 32, class_ "chart-spend-bar", role_ "img", ariaLabelledBy_ "spend-bar-title"]
+      [viewBox_ 0 0 1000 32, class_ "chart-spend-bar", role_ "img", ariaLabelledby_ "spend-bar-title"]
       $ do
         title_ [id_ "spend-bar-title"] "Spending by category group"
         mapM_ segmentFor (zip3 [0 :: Int ..] visibleGroups offsets)

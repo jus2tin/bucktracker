@@ -39,10 +39,12 @@ import Network.HTTP.Types.URI (urlEncode)
 import Api.Html (ariaLabel_, csrfForm_, errorBanner, hxConfirm_, hxPost_, hxSwap_, hxTarget_, successBanner)
 import Api.Middleware (CsrfToken)
 import Domain.Money (centsToEuroText)
-import Api.View.Common (accountIdText, accountNameMap, categoryIdText, categoryNameMap, lookupNameOrDash, monthNavWithSuffix, tableWrapper, transactionIdText)
+import Api.View.Common (ReturnTarget (ReturnTransactionsPage), accountIdText, accountNameMap, categoryIdText, categoryNameMap, lookupNameOrDash, monthNavWithSuffix, tableWrapper, transactionIdText)
 import Api.View.Nudge (PostWriteNudge, renderPostWriteNudge)
 import Api.View.Transactions.Forms
-  ( accountChoices
+  ( AccountScope (AllActiveAccounts)
+  , EntrySurface (QuickAddDialog, RegisterToolbar)
+  , accountChoices
   , accountOption
   , categoryChoices
   , categoryOption
@@ -148,14 +150,14 @@ transactionsContent TransactionsPageView {..} =
   div_ [id_ "transactions-content"] $ do
     errorBanner err
     triage
-    renderPostWriteNudge csrf "/transactions" categories budgets nudge
+    renderPostWriteNudge csrf ReturnTransactionsPage categories budgets nudge
     monthNavWithSuffix "/transactions" (filterQuerySuffix filters) ym
     searchFilterToolbar filters accounts categories
     activeFiltersBanner ym accounts categories filters
     div_ [class_ "entry-toolbar"] $ do
-      newSpendingForm csrf False today accounts categories
-      newInflowForm csrf False today accounts
-      newTransferForm csrf False today accounts
+      newSpendingForm csrf RegisterToolbar today accounts categories
+      newInflowForm csrf RegisterToolbar today accounts
+      newTransferForm csrf RegisterToolbar today accounts
     transactionsTable csrf accounts categories allTxsInMonth resultPage.items
     paginationLinks filters resultPage
 
@@ -170,10 +172,10 @@ quickAddPanel csrf err successMsg nudge today accounts categories budgets =
   div_ [id_ "quick-add-panel"] $ do
     errorBanner err
     successBanner successMsg
-    renderPostWriteNudge csrf "/transactions" categories budgets nudge
-    newSpendingForm csrf True today accounts categories
-    newInflowForm csrf True today accounts
-    newTransferForm csrf True today accounts
+    renderPostWriteNudge csrf ReturnTransactionsPage categories budgets nudge
+    newSpendingForm csrf QuickAddDialog today accounts categories
+    newInflowForm csrf QuickAddDialog today accounts
+    newTransferForm csrf QuickAddDialog today accounts
 
 -- | A plain, zero-JS @GET \/transactions@ @\<form\>@ (Track G Step G-1):
 -- payee search, account\/category\/status pickers, a date range and an
@@ -204,7 +206,7 @@ searchFilterToolbar filters accounts categories =
     input_ [type_ "search", name_ "q", placeholder_ "Search payee", value_ (fromMaybe "" filters.queryText)]
     select_ [name_ "account"] $ do
       option_ [value_ ""] "All accounts"
-      mapM_ (accountOption filters.accountId) (accountChoices False filters.accountId accounts)
+      mapM_ (accountOption filters.accountId) (accountChoices AllActiveAccounts filters.accountId accounts)
     select_ [name_ "category"] $ do
       option_ [value_ ""] "All categories"
       mapM_ (categoryOption filters.categoryId) (categoryChoices filters.categoryId categories)

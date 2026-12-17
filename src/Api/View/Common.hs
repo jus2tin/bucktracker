@@ -14,6 +14,11 @@ module Api.View.Common
   , tableWrapper
 
     -- * Persistent Accounts Strip (Track UX Step UX-2)
+  , RenderTarget (..)
+  , renderTargetFromHx
+  , StripPlacement (..)
+  , ReturnTarget (..)
+  , returnTargetHiddenValue
   , accountsStripAside
   , accountsStripAsideWithBanner
   , pageWithStrip
@@ -155,34 +160,80 @@ tableWrapper label =
 
 -- * Persistent Accounts Strip (Track UX Step UX-2)
 
+-- | Whether a response renders as a full HTML document or just the
+-- triggering HTMX request's own swap target (AUDIT-46, replacing a
+-- positional @Header "HX-Request" Text@ pattern-matched against the
+-- literal @"true"@ deep inside view-rendering code) — see
+-- 'renderTargetFromHx' for the one place that raw header text is ever
+-- read.
+data RenderTarget = FullDocument | HtmxSwap
+  deriving stock (Eq, Show)
+
+-- | The one place @Header "HX-Request" Text@'s raw value is ever
+-- matched directly against @"true"@ — a caller still holding that raw
+-- header converts it through this as soon as it reaches
+-- 'pageOrFragmentWithStrip', instead of carrying the bare 'Maybe'
+-- 'Text' any further into view code.
+renderTargetFromHx :: Maybe Text -> RenderTarget
+renderTargetFromHx (Just "true") = HtmxSwap
+renderTargetFromHx _             = FullDocument
+
+-- | Where an Accounts Strip render lands (AUDIT-46, replacing a
+-- positional @Bool isOob@) — rendered in place, as part of a larger
+-- response body, or as a standalone out-of-band @hx-swap-oob@ sibling
+-- riding along inside an unrelated HTMX response — see
+-- 'accountsStripAside'.
+data StripPlacement = InlineStrip | OobStrip
+  deriving stock (Eq, Show)
+
+-- | Which page (or strip) a "move money"\/reconcile drawer's own
+-- mutation should land back on afterward (AUDIT-46, replacing a
+-- positional @Text@ hidden-field value, empty string meaning "no
+-- redirect") — shared by 'Api.View.Nudge.coverDrawer' (@moveReturnTo@)
+-- and 'reconcileForm' (@returnTo@). 'ReturnAccountsPage' and
+-- 'ReturnBudgetPage' both mean "no redirect, fall back to re-rendering
+-- that page's own content in place" — see 'returnTargetHiddenValue'.
+data ReturnTarget = ReturnAccountsPage | ReturnAccountsStrip | ReturnTransactionsPage | ReturnBudgetPage
+  deriving stock (Eq, Show)
+
+-- | The hidden-field value a 'ReturnTarget' becomes, or 'Nothing' to
+-- omit the field entirely — the one place any of this module's
+-- 'ReturnTarget'-accepting forms ever turns it back into 'Text', for
+-- 'Api.Accounts.reconcileAccountHandler'\/'Api.Budget.moveMoneyHandler'
+-- to read as a plain posted form field.
+returnTargetHiddenValue :: ReturnTarget -> Maybe Text
+returnTargetHiddenValue ReturnAccountsPage = Nothing
+returnTargetHiddenValue ReturnAccountsStrip = Just "accounts-strip"
+returnTargetHiddenValue ReturnTransactionsPage = Just "/transactions"
+returnTargetHiddenValue ReturnBudgetPage = Nothing
+
 -- | 'Api.Html.page', with the persistent Accounts Strip rendered
 -- between the header\/nav and @\<main\>@ — every full-page load on
 -- @\/budget@\/@\/transactions@\/@\/reports@\/@\/accounts@\/@\/recurring@\/
 -- @\/import@ goes through this instead of 'Api.Html.page' directly.
 pageWithStrip :: AssetManifest -> CsrfToken -> UserSettings -> Text -> [AccountStripItem] -> Html () -> Html ()
-pageWithStrip manifest csrf settings title items = pageShell manifest csrf settings title (accountsStripAside False csrf items)
+pageWithStrip manifest csrf settings title items = pageShell manifest csrf settings title (accountsStripAside InlineStrip csrf items)
 
 -- | Like 'Api.Html.pageOrFragment', but for a page that also carries
--- the Accounts Strip: a full (non-HTMX) load gets 'pageWithStrip';
--- an HTMX response gets just @content@ plus an out-of-band
--- @accountsStripAside True@ sibling, so a balance-mutating response
--- from @\/accounts\/*@\/@\/transactions\/*@\/@\/import\/commit@ keeps
--- @#accounts-strip@ in sync without that strip ever being the
--- triggering form's own @hx-target@.
-pageOrFragmentWithStrip :: AssetManifest -> CsrfToken -> UserSettings -> Maybe Text -> Text -> [AccountStripItem] -> Html () -> Html ()
-pageOrFragmentWithStrip _        csrf _        (Just "true") _     items content = content <> accountsStripAside True csrf items
-pageOrFragmentWithStrip manifest csrf settings _             title items content = pageWithStrip manifest csrf settings title items content
+-- the Accounts Strip: 'FullDocument' gets 'pageWithStrip'; 'HtmxSwap'
+-- gets just @content@ plus an out-of-band 'OobStrip' sibling, so a
+-- balance-mutating response from @\/accounts\/*@\/@\/transactions\/*@\/
+-- @\/import\/commit@ keeps @#accounts-strip@ in sync without that strip
+-- ever being the triggering form's own @hx-target@.
+pageOrFragmentWithStrip :: AssetManifest -> CsrfToken -> UserSettings -> RenderTarget -> Text -> [AccountStripItem] -> Html () -> Html ()
+pageOrFragmentWithStrip _        csrf _        HtmxSwap      _     items content = content <> accountsStripAside OobStrip csrf items
+pageOrFragmentWithStrip manifest csrf settings FullDocument title items content = pageWithStrip manifest csrf settings title items content
 
 -- | The @\<aside id="accounts-strip"\>@ itself — every active (and
 -- every archived-but-still-non-zero, per 'Db.Transaction.loadAccountsStripSnapshot')
 -- account, grouped under @On-Budget@\/@Tracking@\/@Archived@ (never a
 -- second @\<nav\>@: fragment-vs-page tests tell the two apart by that
--- element's absence). @isOob@ attaches @hx-swap-oob="outerHTML"@ so
+-- element's absence). 'OobStrip' attaches @hx-swap-oob="outerHTML"@ so
 -- this same markup can also ride along, out-of-band, inside an
 -- unrelated HTMX response (see 'pageOrFragmentWithStrip'). No banner
 -- slot of its own — see 'accountsStripAsideWithBanner'.
-accountsStripAside :: Bool -> CsrfToken -> [AccountStripItem] -> Html ()
-accountsStripAside isOob csrf = accountsStripAsideWithBanner isOob csrf Nothing Nothing
+accountsStripAside :: StripPlacement -> CsrfToken -> [AccountStripItem] -> Html ()
+accountsStripAside placement csrf = accountsStripAsideWithBanner placement csrf Nothing Nothing
 
 -- | Like 'accountsStripAside', but with @errorBanner err <> successBanner
 -- successMsg@ rendered *inside* @\<aside id="accounts-strip"\>@, before
@@ -200,9 +251,9 @@ accountsStripAside isOob csrf = accountsStripAsideWithBanner isOob csrf Nothing 
 -- something to show: with no accounts yet (or nothing else to say),
 -- @\<aside\>@ stays completely childless rather than rendering an empty,
 -- still-padded bar before the first account exists.
-accountsStripAsideWithBanner :: Bool -> CsrfToken -> Maybe Text -> Maybe Text -> [AccountStripItem] -> Html ()
-accountsStripAsideWithBanner isOob csrf err successMsg items =
-  aside_ (id_ "accounts-strip" : [hxSwapOob_ "morph:outerHTML" | isOob]) innerContent
+accountsStripAsideWithBanner :: StripPlacement -> CsrfToken -> Maybe Text -> Maybe Text -> [AccountStripItem] -> Html ()
+accountsStripAsideWithBanner placement csrf err successMsg items =
+  aside_ (id_ "accounts-strip" : [hxSwapOob_ "morph:outerHTML" | placement == OobStrip]) innerContent
   where
     onBudgetItems = filter (\i -> Account.isOnBudget i.account && not (Account.isArchived i.account)) items
     trackingItems = filter (\i -> not (Account.isOnBudget i.account) && not (Account.isArchived i.account)) items
@@ -246,7 +297,7 @@ stripChip csrf item = div_ [class_ "strip-acc account-chip"] $ do
   unless (Account.isArchived item.account) $ do
     button_ [type_ "button", class_ "secondary outline btn-sm", popovertarget_ popoverId] "Reconcile"
     div_ [id_ popoverId, popover_ "auto", class_ "strip-reconcile-popover"] $
-      reconcileForm csrf "#accounts-strip" "accounts-strip" item.clearedBalance item.account
+      reconcileForm csrf "#accounts-strip" ReturnAccountsStrip item.clearedBalance item.account
   where
     popoverId = "strip-reconcile-" <> accountIdText item.account.id
 
@@ -271,8 +322,8 @@ reconciledStatusText (Just t) = "Reconciled " <> Text.pack (formatTime defaultTi
 -- from 'Api.View.Accounts' (Track UX Step UX-2) purely so both call
 -- sites can share it without an import cycle (that module itself
 -- imports this one).
-reconcileForm :: CsrfToken -> Text -> Text -> Cents -> Account -> Html ()
-reconcileForm csrf hxTargetSel returnToValue cleared acc =
+reconcileForm :: CsrfToken -> Text -> ReturnTarget -> Cents -> Account -> Html ()
+reconcileForm csrf hxTargetSel returnTarget cleared acc =
   let routePath = "/accounts/" <> accountIdText acc.id <> "/reconcile"
   in csrfForm_
        csrf
@@ -285,7 +336,7 @@ reconcileForm csrf hxTargetSel returnToValue cleared acc =
        , dataClearedCents_ (Text.pack (show (centsValue cleared)))
        ]
        $ do
-         unless (Text.null returnToValue) (input_ [type_ "hidden", name_ "returnTo", value_ returnToValue])
+         mapM_ (\v -> input_ [type_ "hidden", name_ "returnTo", value_ v]) (returnTargetHiddenValue returnTarget)
          div_ [class_ "reconcile-inline"] $ do
            input_
              [ type_ "text"

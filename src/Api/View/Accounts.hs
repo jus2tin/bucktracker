@@ -10,7 +10,7 @@ import Lucid
 import Api.Html (errorBanner, hxPostForm_, successBanner)
 import Api.Middleware (CsrfToken)
 import Domain.Money (centsToEuroText)
-import Api.View.Common (accountIdText, archiveToggleButton, reconcileForm, tableWrapper)
+import Api.View.Common (ReturnTarget (ReturnAccountsPage), accountIdText, archiveToggleButton, reconcileForm, tableWrapper)
 import Domain.Account (Account, AccountStripItem (..), isArchived)
 import Domain.Id (fromListId, lookupId)
 import Domain.Types (AccountType (CreditCard), Cents, accountTypeToText, ibanToText, zeroCents)
@@ -126,4 +126,4 @@ ibanCell csrf acc =
 reconcileCell :: CsrfToken -> Cents -> Account -> Html ()
 reconcileCell csrf cleared acc
   | isArchived acc = mempty
-  | otherwise = reconcileForm csrf "#accounts-content" "" cleared acc
+  | otherwise = reconcileForm csrf "#accounts-content" ReturnAccountsPage cleared acc
