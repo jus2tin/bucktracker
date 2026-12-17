@@ -92,11 +92,12 @@ spec =
 
         bracket (createPool dbPath Nothing) closePool $ \pool -> do
           rows <- withConnection pool (`query_` "SELECT filename FROM schema_migrations") :: IO [Only String]
-          -- The placeholder (already there) plus the two real
-          -- migration files (0001_initial.sql, and now Track 9's own
-          -- 0002_api_tokens_and_webhooks.sql) createPool's runMigrations
+          -- The placeholder (already there) plus the three real
+          -- migration files (0001_initial.sql, Track 9's own
+          -- 0002_api_tokens_and_webhooks.sql, and AUDIT-46's
+          -- 0003_category_group_role.sql) createPool's runMigrations
           -- just applied.
-          length rows `shouldBe` 3
+          length rows `shouldBe` 4
 
         backupFiles <- listDirectory backupsDir
         filter ("pre-migration-" `isPrefixOf`) backupFiles `shouldSatisfy` (not . null)

@@ -4,8 +4,14 @@
 -- 'Api.Transactions' and 'Api.Import' — has one place to render into,
 -- instead of each page module owning its own copy.
 module Api.View.Nudge
-  ( -- * Payday Allocation CTA (Track UX Step UX-3)
-    paydayCtaIfPositive
+  ( -- * The pure post-write decision (AUDIT-46)
+    PostWriteNudge (..)
+  , paydayNudgeIfPositive
+  , overspentNudgeFrom
+  , renderPostWriteNudge
+
+    -- * Payday Allocation CTA (Track UX Step UX-3)
+  , paydayCtaIfPositive
   , paydayCtaBanner
 
     -- * Contextual Overspending Nudge (Track UX Step UX-4)
@@ -27,6 +33,58 @@ import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetF
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Id (findWithDefaultId, fromListId)
 import Domain.Types (Cents, CategoryId, YearMonth, negateCents, yearMonthToText, zeroCents)
+
+-- * The pure post-write decision (AUDIT-46)
+
+-- | What a mutating register\/import write might surface afterward —
+-- a plain data payload instead of a pre-rendered @Html ()@
+-- ('Api.Transactions.RegisterPayload'\/'QuickAddPayload', 'Api.View.Transactions.TransactionsPageView'
+-- used to each carry their own @cta :: Html ()@ field, decided once at
+-- write time and opaque from then on): a test can now inspect exactly
+-- which nudge a write produced without parsing rendered markup, and
+-- this module stays the one place that ever turns one into 'Html'
+-- ('renderPostWriteNudge').
+data PostWriteNudge
+  = NoNudge
+  | PaydayNudge YearMonth Cents
+  | OverspentNudge YearMonth [(Category, Cents)]
+  deriving stock (Eq, Show)
+
+-- | Pure core of 'paydayCtaIfPositive' (Track UX Step UX-3): @ym@'s own
+-- Ready to Assign, taken out of an already-folded 'MonthlyBudget'
+-- history, as a 'PostWriteNudge' instead of already-rendered 'Html'.
+paydayNudgeIfPositive :: YearMonth -> [MonthlyBudget] -> PostWriteNudge
+paydayNudgeIfPositive ym budgets
+  | rta > zeroCents = PaydayNudge ym rta
+  | otherwise = NoNudge
+  where
+    rta = (budgetFor ym budgets).readyToAssign
+
+-- | 'NoNudge' once there's nothing overspent — never an
+-- 'OverspentNudge' carrying an empty list, so 'renderPostWriteNudge'
+-- never has to re-check that itself.
+overspentNudgeFrom :: YearMonth -> [(Category, Cents)] -> PostWriteNudge
+overspentNudgeFrom _ [] = NoNudge
+overspentNudgeFrom ym overspent = OverspentNudge ym overspent
+
+-- | The one place a 'PostWriteNudge' becomes 'Html' — @returnTo@\/
+-- @categories@\/@budgets@ are rendering-time context the pure value
+-- itself deliberately doesn't carry (see 'PostWriteNudge'): an
+-- 'OverspentNudge''s own 'coverDrawer' still needs the *whole* ledger's
+-- worth of 'coverSources' to offer every "move from" choice, not just
+-- the handful of categories that are actually overspent.
+renderPostWriteNudge :: CsrfToken -> Text -> [Category] -> [MonthlyBudget] -> PostWriteNudge -> Html ()
+renderPostWriteNudge _ _ _ _ NoNudge = mempty
+renderPostWriteNudge _ _ _ _ (PaydayNudge ym rta) = paydayCtaBanner rta ym
+renderPostWriteNudge csrf returnTo categories budgets (OverspentNudge ym overspent) =
+  mapM_ oneBanner overspent
+  where
+    mb = budgetFor ym budgets
+    sources = coverSources categories mb.categoryMonths
+    oneBanner (cat, avail) =
+      div_ [class_ "banner warning", role_ "status"] $ do
+        p_ (toHtml (cat.name <> " is overspent by " <> centsToEuroText (negateCents avail)))
+        coverDrawer False csrf ym returnTo mb.readyToAssign sources cat.id (negateCents avail)
 
 -- * Payday Allocation CTA (Track UX Step UX-3)
 

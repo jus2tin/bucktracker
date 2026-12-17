@@ -4,7 +4,7 @@ import Data.List.NonEmpty (NonEmpty (..))
 import Data.Proxy (Proxy (Proxy))
 import Data.Time (fromGregorian)
 import Domain.Account (Account, AccountKind (CheckingAccount, TrackingAccount), isOnBudget, mkAccount)
-import Domain.Category (CategoryGroup, CategoryGroupFields (..), mkCategory, unsafeReconstructCategoryGroup)
+import Domain.Category (CategoryGroup, CategoryGroupFields (..), GroupRole (StandardGroup), mkCategory, unsafeReconstructCategoryGroup)
 import Domain.Gen
 import Domain.Report
 import Domain.Transaction
@@ -24,7 +24,7 @@ import Test.Laws (testLaws)
 -- | The one category group every 'World'/'MultiMonthWorld' category
 -- lives in ('Domain.Gen' hard-codes 'CategoryGroupId' 1).
 testGroup :: CategoryGroup
-testGroup = unsafeReconstructCategoryGroup CategoryGroupFields {id = CategoryGroupId 1, name = "Group", archivedAt = Nothing, sortOrder = 0}
+testGroup = unsafeReconstructCategoryGroup CategoryGroupFields {id = CategoryGroupId 1, name = "Group", archivedAt = Nothing, sortOrder = 0, role = StandardGroup}
 
 -- | Both legs of a valid same-status transfer between the two given
 -- (already distinct, same-budget-status) accounts, somewhere in @w@'s

@@ -27,7 +27,7 @@ import Data.Time (Day, UTCTime (..), addDays, fromGregorian)
 import Domain.Account (Account, AccountFields (..), AccountKind (CheckingAccount, CreditCardAccount, SavingsAccount, TrackingAccount), isOnBudget, mkAccount, sameBudgetStatus, unsafeReconstructAccount)
 import Domain.Archive
 import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..), available, defaultCategoryRolloverPolicy, rolloverMonthsWithDeltas)
-import Domain.Category (Category, CategoryGroup, mkCategory, mkCategoryGroup)
+import Domain.Category (Category, CategoryGroup, GroupRole (SavingsGoalsGroup, StandardGroup), mkCategory, mkCategoryGroup)
 import Domain.Gen
 import Domain.Goal (CategoryGoal, GoalKind (..), mkCategoryGoal)
 import Domain.Import.Rules (PayeeMatchMode (..), PayeeRule, PayeeRuleAction (..), PayeeRuleFields (..), unsafeReconstructPayeeRule)
@@ -693,5 +693,43 @@ spec = describe "Domain.Archive" $ do
             \\"categoryGroups\":[],\"categories\":[],\"categoryGoals\":[],\"assignments\":[],\
             \\"transactions\":[],\"recurringRules\":[],\"payeeRules\":[],\"forecastScenarios\":[]}"
       (Aeson.eitherDecode badJson :: Either String LedgerArchiveV1) `shouldSatisfy` isLeft
+
+    -- | AUDIT-46: a pre-AUDIT-46 archive never had an @isSavingsGroup@
+    -- key at all — 'Domain.Archive.Codec.categoryGroupFromJSON' must
+    -- still restore it cleanly, falling back to the same
+    -- case-insensitive @"Savings Goals"@ name match a freshly created
+    -- group would get from 'Domain.Category.inferGroupRoleFromName'.
+    it "defaults a missing isSavingsGroup key via a case-insensitive name match (pre-AUDIT-46 archive)" $ do
+      let json =
+            "{\"settings\":null,\"accounts\":[],\
+            \\"categoryGroups\":[{\"id\":1,\"name\":\"savings GOALS\",\"archivedAt\":null,\"sortOrder\":0}],\
+            \\"categories\":[],\"categoryGoals\":[],\"assignments\":[],\
+            \\"transactions\":[],\"recurringRules\":[],\"payeeRules\":[],\"forecastScenarios\":[]}"
+      case Aeson.eitherDecode json :: Either String LedgerArchiveV1 of
+        Left err -> expectationFailure err
+        Right ledger -> map (.role) ledger.categoryGroups `shouldBe` [SavingsGoalsGroup]
+
+    -- | An explicit @isSavingsGroup@ key (AUDIT-46) always wins over the
+    -- name match, in both directions — the persisted flag, once set, is
+    -- independent of the group's current name (DECISIONS.md §18.3).
+    it "honors an explicit isSavingsGroup over a non-matching name" $ do
+      let json =
+            "{\"settings\":null,\"accounts\":[],\
+            \\"categoryGroups\":[{\"id\":1,\"name\":\"Travel Fund\",\"archivedAt\":null,\"sortOrder\":0,\"isSavingsGroup\":true}],\
+            \\"categories\":[],\"categoryGoals\":[],\"assignments\":[],\
+            \\"transactions\":[],\"recurringRules\":[],\"payeeRules\":[],\"forecastScenarios\":[]}"
+      case Aeson.eitherDecode json :: Either String LedgerArchiveV1 of
+        Left err -> expectationFailure err
+        Right ledger -> map (.role) ledger.categoryGroups `shouldBe` [SavingsGoalsGroup]
+
+    it "honors an explicit false isSavingsGroup over a matching name" $ do
+      let json =
+            "{\"settings\":null,\"accounts\":[],\
+            \\"categoryGroups\":[{\"id\":1,\"name\":\"Savings Goals\",\"archivedAt\":null,\"sortOrder\":0,\"isSavingsGroup\":false}],\
+            \\"categories\":[],\"categoryGoals\":[],\"assignments\":[],\
+            \\"transactions\":[],\"recurringRules\":[],\"payeeRules\":[],\"forecastScenarios\":[]}"
+      case Aeson.eitherDecode json :: Either String LedgerArchiveV1 of
+        Left err -> expectationFailure err
+        Right ledger -> map (.role) ledger.categoryGroups `shouldBe` [StandardGroup]
   where
     isRightArchive = either (const False) (const True)

@@ -40,6 +40,7 @@ import Api.Html (ariaLabel_, csrfForm_, errorBanner, hxConfirm_, hxPost_, hxSwap
 import Api.Middleware (CsrfToken)
 import Domain.Money (centsToEuroText)
 import Api.View.Common (accountIdText, accountNameMap, categoryIdText, categoryNameMap, lookupNameOrDash, monthNavWithSuffix, tableWrapper, transactionIdText)
+import Api.View.Nudge (PostWriteNudge, renderPostWriteNudge)
 import Api.View.Transactions.Forms
   ( accountChoices
   , accountOption
@@ -53,6 +54,7 @@ import Api.View.Transactions.Forms
   , editTransferForm
   )
 import Domain.Account (Account)
+import Domain.Budget (MonthlyBudget)
 import Domain.Category (Category)
 import Domain.Transaction
   ( Categorization (Categorized, Inflow, TransferLeg)
@@ -129,12 +131,14 @@ encodeQueryValue = TextEncoding.decodeUtf8 . urlEncode True . TextEncoding.encod
 data TransactionsPageView = TransactionsPageView
   { csrf           :: CsrfToken
   , err            :: Maybe Text
-  , cta            :: Html ()
+  , triage         :: Html ()
+  , nudge          :: PostWriteNudge
   , today          :: Day
   , ym             :: YearMonth
   , filters        :: TransactionFilter
   , accounts       :: [Account]
   , categories     :: [Category]
+  , budgets        :: [MonthlyBudget]
   , allTxsInMonth  :: [Transaction]
   , resultPage     :: FilteredPage Transaction
   }
@@ -143,7 +147,8 @@ transactionsContent :: TransactionsPageView -> Html ()
 transactionsContent TransactionsPageView {..} =
   div_ [id_ "transactions-content"] $ do
     errorBanner err
-    cta
+    triage
+    renderPostWriteNudge csrf "/transactions" categories budgets nudge
     monthNavWithSuffix "/transactions" (filterQuerySuffix filters) ym
     searchFilterToolbar filters accounts categories
     activeFiltersBanner ym accounts categories filters
@@ -160,12 +165,12 @@ transactionsContent TransactionsPageView {..} =
 -- @#transactions-content@, which may not even exist in the DOM on
 -- whichever page the dialog was opened from. See
 -- 'Api.Transactions.quickAddHandler'\/'Api.Transactions.renderQuickAddPanel'.
-quickAddPanel :: CsrfToken -> Maybe Text -> Maybe Text -> Html () -> Day -> [Account] -> [Category] -> Html ()
-quickAddPanel csrf err successMsg cta today accounts categories =
+quickAddPanel :: CsrfToken -> Maybe Text -> Maybe Text -> PostWriteNudge -> Day -> [Account] -> [Category] -> [MonthlyBudget] -> Html ()
+quickAddPanel csrf err successMsg nudge today accounts categories budgets =
   div_ [id_ "quick-add-panel"] $ do
     errorBanner err
     successBanner successMsg
-    cta
+    renderPostWriteNudge csrf "/transactions" categories budgets nudge
     newSpendingForm csrf True today accounts categories
     newInflowForm csrf True today accounts
     newTransferForm csrf True today accounts

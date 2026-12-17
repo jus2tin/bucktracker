@@ -121,8 +121,8 @@ budgetContent BudgetPageView {..} = div_ [id_ "budget-content"] $ do
   budgetTable locale csrf ym groups categories categoryMonths rta goals
 
 -- | Step SET-4 §5.2's Dutch *Spaarpotjes* parity indicator — a single,
--- calm line once the user has a @"Savings Goals"@ category group
--- ('Api.Budget.savingsGoalsGroupName'), never an empty placeholder
+-- calm line once the user has an active 'Domain.Category.SavingsGoalsGroup'
+-- category group ('Api.Budget.savingsParity'), never an empty placeholder
 -- banner when they don't (clean, no clutter, matching every other
 -- optional banner on this page). A clean match gets a quiet
 -- confirmation; any mismatch gets the exact amount to transfer, signed
