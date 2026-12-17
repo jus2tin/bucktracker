@@ -14,6 +14,7 @@ import Data.Text (Text)
 import Data.Time (UTCTime, getCurrentTime)
 import Database.SQLite.Simple (FromRow (..), Only (Only), field)
 
+import qualified Db.Error as DbErr
 import Db.Field ()
 import Db.Handle (DbConn)
 import Db.Sql (archiveById, sqlExecute, sqlLastInsertRowId, sqlQuery, sqlQuery_)
@@ -26,7 +27,7 @@ import Domain.ApiToken
   , scopesToText
   , unsafeReconstructApiToken
   )
-import Domain.Id (ApiTokenId (ApiTokenId))
+import Domain.Id (ApiTokenId (ApiTokenId), idKeyInt64)
 
 -- | The plain row shape of @api_tokens@, before 'assembleApiToken'
 -- seals @scopes@'s own comma-joined text back into a @Set TokenScope@
@@ -43,17 +44,24 @@ data RawApiTokenRow = RawApiTokenRow
 instance FromRow RawApiTokenRow where
   fromRow = RawApiTokenRow <$> field <*> field <*> field <*> field <*> field <*> field
 
-assembleApiToken :: RawApiTokenRow -> ApiToken
-assembleApiToken raw =
-  unsafeReconstructApiToken
-    ApiTokenFields
-      { id = raw.rawId
-      , name = raw.rawName
-      , scopes = scopesFromText raw.rawScopes
-      , createdAt = raw.rawCreatedAt
-      , lastUsedAt = raw.rawLastUsedAt
-      , revokedAt = raw.rawRevokedAt
-      }
+-- | Seals a 'RawApiTokenRow' into a real 'ApiToken' — only ever throws
+-- 'Db.Error.CorruptDatabaseRow' if @scopes@ contains a segment
+-- 'Domain.ApiToken.scopesFromText' doesn't recognize (AUDIT-45: this
+-- used to silently drop it, quietly granting a token fewer scopes than
+-- its stored row actually names).
+assembleApiToken :: RawApiTokenRow -> IO ApiToken
+assembleApiToken raw = do
+  scopes <- DbErr.requireRight "api_tokens" (Just (idKeyInt64 raw.rawId)) "scopes" (scopesFromText raw.rawScopes)
+  pure $
+    unsafeReconstructApiToken
+      ApiTokenFields
+        { id = raw.rawId
+        , name = raw.rawName
+        , scopes = scopes
+        , createdAt = raw.rawCreatedAt
+        , lastUsedAt = raw.rawLastUsedAt
+        , revokedAt = raw.rawRevokedAt
+        }
 
 -- | Stores only @sha256(rawToken)@ (already computed by the caller via
 -- 'Domain.ApiToken.hashToken' — this module never sees the raw
@@ -87,7 +95,7 @@ listApiTokens dbConn = do
     sqlQuery_
       dbConn
       "SELECT id, name, scopes, created_at, last_used_at, revoked_at FROM api_tokens ORDER BY id"
-  pure (map assembleApiToken rows)
+  traverse assembleApiToken rows
 
 -- | Idempotent (@AND revoked_at IS NULL@) — see 'Db.Sql.archiveById'.
 revokeApiToken :: DbConn -> ApiTokenId -> IO ()
@@ -121,5 +129,5 @@ authenticateToken conn rawToken = do
     (raw : _) -> do
       now <- getCurrentTime
       sqlExecute conn "UPDATE api_tokens SET last_used_at = ? WHERE id = ?" (now, raw.rawId)
-      pure (Just (assembleApiToken raw {rawLastUsedAt = Just now}))
+      Just <$> assembleApiToken raw {rawLastUsedAt = Just now}
     [] -> pure Nothing

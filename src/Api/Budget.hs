@@ -619,7 +619,7 @@ validateMoveForm form = do
   source <- maybe (Left "Invalid move source.") Right (parseMoveSource form.moveFrom)
   targetCid <- maybe (Left "Unknown category.") Right (parsePositiveCategoryId form.moveToCategoryId)
   amt <- maybe (Left "Invalid amount.") Right (parsePositiveEuros form.moveAmount)
-  posAmt <- first domainErrorText (mkPositiveCents amt)
+  posAmt <- maybe (Left "Invalid amount.") Right (mkPositiveCents amt)
   pure (source, targetCid, posAmt)
 
 -- | A plain HTTP redirect — see 'Api.Recurring.redirectTo' (duplicated

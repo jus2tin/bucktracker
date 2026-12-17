@@ -12,7 +12,7 @@ import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
 import Data.Time.Calendar (addDays, showGregorian)
 import Domain.Parse (parseBoundedInteger)
-import Network.HTTP.Types (Header, hContentType, hCookie, hHost, methodGet, methodPost, status200, status403)
+import Network.HTTP.Types (Header, hContentType, hCookie, hHost, methodGet, methodPost, status200, status403, status422)
 import Network.HTTP.Types.URI (renderSimpleQuery)
 import Network.Wai (Application, Request, defaultRequest, requestHeaderHost, requestHeaders, requestMethod)
 import Network.Wai.Test (SRequest (SRequest), SResponse (simpleBody, simpleStatus), runSession, setPath, srequest)
@@ -170,11 +170,11 @@ spec = do
             [("newScenarioName", "Buy a Car"), ("ctxScenario", "1"), ("ctxHorizon", "6m")]
         liftIO (bodyContains "Buy a Car" response `shouldBe` True)
 
-      it "rejects a blank scenario name with an HTTP 200 and an error banner, without creating a scenario (TF2-03)" $ do
+      it "rejects a blank scenario name with an HTTP 422 and an error banner, without creating a scenario (AUDIT-45)" $ do
         _ <- get "/forecast"
         response <-
           postHtmlForm "/forecast/scenarios" [("newScenarioName", ""), ("ctxScenario", "1"), ("ctxHorizon", "6m")]
-        liftIO (simpleStatus response `shouldBe` status200)
+        liftIO (simpleStatus response `shouldBe` status422)
         liftIO (bodyContains "banner error" response `shouldBe` True)
         liftIO (bodyContains "scenario must not be empty." response `shouldBe` True)
 
@@ -211,10 +211,10 @@ spec = do
         liftIO (bodyContains "id=\"cmd-palette\"" response `shouldBe` False)
 
     describe "DELETE-via-POST /forecast/scenarios/:id/delete" $
-      it "refuses to delete the Baseline scenario with an HTTP 200 and an error banner (TF2-03)" $ do
+      it "refuses to delete the Baseline scenario with an HTTP 422 and an error banner (AUDIT-45)" $ do
         _ <- get "/forecast"
         response <- postHtmlForm "/forecast/scenarios/1/delete" [("ctxScenario", "1"), ("ctxHorizon", "6m")]
-        liftIO (simpleStatus response `shouldBe` status200)
+        liftIO (simpleStatus response `shouldBe` status422)
         liftIO (bodyContains "banner error" response `shouldBe` True)
         liftIO (bodyContains "Cannot delete the Baseline scenario." response `shouldBe` True)
         liftIO (bodyContains "Baseline" response `shouldBe` True)
@@ -238,7 +238,7 @@ spec = do
             ]
         liftIO (bodyContains "Bonus" response `shouldBe` True)
 
-      it "rejects an invalid amount with an HTTP 200 and an error banner, without adding a row (TF2-03)" $ do
+      it "rejects an invalid amount with an HTTP 422 and an error banner, without adding a row (AUDIT-45)" $ do
         _ <- get "/forecast"
         _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
         response <-
@@ -254,12 +254,12 @@ spec = do
             , ("ctxScenario", "1")
             , ("ctxHorizon", "6m")
             ]
-        liftIO (simpleStatus response `shouldBe` status200)
+        liftIO (simpleStatus response `shouldBe` status422)
         liftIO (bodyContains "banner error" response `shouldBe` True)
         liftIO (bodyContains "Invalid amount." response `shouldBe` True)
         liftIO (bodyContains "BadEvent" response `shouldBe` False)
 
-      it "rejects an unknown account with an HTTP 200 and an error banner, without adding a row (TF2-03)" $ do
+      it "rejects an unknown account with an HTTP 422 and an error banner, without adding a row (AUDIT-45)" $ do
         _ <- get "/forecast"
         response <-
           postHtmlForm
@@ -274,7 +274,7 @@ spec = do
             , ("ctxScenario", "1")
             , ("ctxHorizon", "6m")
             ]
-        liftIO (simpleStatus response `shouldBe` status200)
+        liftIO (simpleStatus response `shouldBe` status422)
         liftIO (bodyContains "banner error" response `shouldBe` True)
         liftIO (bodyContains "Unknown account." response `shouldBe` True)
         liftIO (bodyContains "GhostEvent" response `shouldBe` False)
@@ -295,7 +295,7 @@ spec = do
             , ("ctxScenario", "1")
             , ("ctxHorizon", "6m")
             ]
-        liftIO (simpleStatus response `shouldBe` status200)
+        liftIO (simpleStatus response `shouldBe` status422)
         liftIO (bodyContains "banner error" response `shouldBe` True)
         liftIO (bodyContains "Invalid amount." response `shouldBe` True)
         liftIO (bodyContains "ZeroEvent" response `shouldBe` False)
@@ -316,7 +316,7 @@ spec = do
             , ("ctxScenario", "1")
             , ("ctxHorizon", "6m")
             ]
-        liftIO (simpleStatus response `shouldBe` status200)
+        liftIO (simpleStatus response `shouldBe` status422)
         liftIO (bodyContains "banner error" response `shouldBe` True)
         liftIO (bodyContains "Invalid amount." response `shouldBe` True)
         liftIO (bodyContains "NegativeEvent" response `shouldBe` False)
@@ -339,7 +339,7 @@ spec = do
             , ("ctxScenario", "1")
             , ("ctxHorizon", "6m")
             ]
-        liftIO (simpleStatus response `shouldBe` status200)
+        liftIO (simpleStatus response `shouldBe` status422)
         liftIO (bodyContains "banner error" response `shouldBe` True)
         liftIO (bodyContains "Cannot transfer between an on-budget and a tracking account." response `shouldBe` True)
         liftIO (bodyContains "BadTransfer" response `shouldBe` False)
@@ -375,14 +375,14 @@ spec = do
             [("rateAccountId", "1"), ("ratePercent", "4.50"), ("ctxScenario", "1"), ("ctxHorizon", "6m")]
         liftIO (bodyContains "4.50%" response `shouldBe` True)
 
-      it "rejects an invalid rate with an HTTP 200 and an error banner (TF2-03)" $ do
+      it "rejects an invalid rate with an HTTP 422 and an error banner (AUDIT-45)" $ do
         _ <- get "/forecast"
         _ <- postHtmlForm "/accounts" [("name", "Savings"), ("accountType", "savings")]
         response <-
           postHtmlForm
             "/forecast/scenarios/1/rates"
             [("rateAccountId", "1"), ("ratePercent", "not-a-rate"), ("ctxScenario", "1"), ("ctxHorizon", "6m")]
-        liftIO (simpleStatus response `shouldBe` status200)
+        liftIO (simpleStatus response `shouldBe` status422)
         liftIO (bodyContains "banner error" response `shouldBe` True)
         liftIO (bodyContains "Invalid rate." response `shouldBe` True)
 
@@ -399,14 +399,14 @@ spec = do
             [("rateAccountId", "1"), ("ratePercent", ""), ("ctxScenario", "1"), ("ctxHorizon", "6m")]
         liftIO (bodyContains "4.50%" response `shouldBe` False)
 
-      it "rejects a rate outside [-50.00%, 50.00%], without saving it (TF2-04)" $ do
+      it "rejects a rate outside [-50.00%, 50.00%], without saving it (AUDIT-45)" $ do
         _ <- get "/forecast"
         _ <- postHtmlForm "/accounts" [("name", "Savings"), ("accountType", "savings")]
         response <-
           postHtmlForm
             "/forecast/scenarios/1/rates"
             [("rateAccountId", "1"), ("ratePercent", "55.00"), ("ctxScenario", "1"), ("ctxHorizon", "6m")]
-        liftIO (simpleStatus response `shouldBe` status200)
+        liftIO (simpleStatus response `shouldBe` status422)
         liftIO (bodyContains "banner error" response `shouldBe` True)
         liftIO (bodyContains "Growth rate must be between -50.00% and 50.00%." response `shouldBe` True)
         liftIO (bodyContains "55.00%" response `shouldBe` False)
@@ -426,13 +426,13 @@ spec = do
             [("ovRuleId", "1"), ("ovPaused", "true"), ("ctxScenario", "1"), ("ctxHorizon", "6m")]
         liftIO (bodyContains "Paused" response `shouldBe` True)
 
-      it "rejects an unknown recurring rule with an HTTP 200 and an error banner (TF2-03)" $ do
+      it "rejects an unknown recurring rule with an HTTP 422 and an error banner (AUDIT-45)" $ do
         _ <- get "/forecast"
         response <-
           postHtmlForm
             "/forecast/scenarios/1/rule-overrides"
             [("ovRuleId", "999"), ("ovPaused", "true"), ("ctxScenario", "1"), ("ctxHorizon", "6m")]
-        liftIO (simpleStatus response `shouldBe` status200)
+        liftIO (simpleStatus response `shouldBe` status422)
         liftIO (bodyContains "banner error" response `shouldBe` True)
         liftIO (bodyContains "Unknown recurring rule." response `shouldBe` True)
 

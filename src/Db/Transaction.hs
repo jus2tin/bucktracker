@@ -38,7 +38,6 @@ module Db.Transaction
   , updateInflow
   , updateSpending
   , updateTransfer
-  , CorruptRow (..)
   , loadAccountsSnapshot
   , loadTransactionsPage
   , AccountStripItem (..)
@@ -62,7 +61,6 @@ import qualified Db.Settings as Settings
 import Db.Sql (sqlQuery_)
 import qualified Db.Transaction.Edit as Edit
 import qualified Db.Transaction.Query as Query
-import Db.Transaction.Row (CorruptRow (..))
 import qualified Db.Transaction.Write as Write
 import Db.Tx (ReadTx, WriteTx, readTxConn, withReadTx, writeTxConn)
 import Domain.Account (Account, AccountStripItem (..), buildAccountsStrip)
@@ -102,7 +100,7 @@ countAllTransactions conn = do
 -- is itself two queries (the transaction rows, then their lines), and
 -- without a shared snapshot a transaction (and its lines) deleted by a
 -- *different* connection in between those two could otherwise throw
--- 'Db.Transaction.Row.CorruptRow'. No public, 'DbConn'-taking multi-query
+-- 'Db.Error.CorruptDatabaseRow'. No public, 'DbConn'-taking multi-query
 -- read in this module may skip this and run directly against a bare
 -- 'Connection' any more.
 listTransactionsForAccount :: DbConn -> AccountId -> IO [Transaction]
@@ -203,7 +201,7 @@ setTransactionCleared = Edit.setTransactionCleared
 reconcileAccount :: DbConn -> AccountId -> IO ()
 reconcileAccount = Edit.reconcileAccount
 
-reconcileAccountIfMatches :: DbConn -> AccountId -> Cents -> IO (Either DomainError (Either Cents ()))
+reconcileAccountIfMatches :: DbConn -> AccountId -> Cents -> IO (Either DomainError ())
 reconcileAccountIfMatches = Edit.reconcileAccountIfMatches
 
 deleteTransaction :: DbConn -> TransactionId -> IO (Either DomainError ())

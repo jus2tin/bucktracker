@@ -8,14 +8,14 @@ module Db.Goal
   , deleteCategoryGoal
   ) where
 
-import Control.Exception (Exception, throwIO)
+import Control.Exception (throwIO)
 import Control.Monad.Except (ExceptT)
 import Control.Monad.IO.Class (liftIO)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (listToMaybe)
-import Data.Text (Text)
 import Database.SQLite.Simple (FromRow (..), Only (Only), field)
+import Db.Error (CorruptDatabaseRow (CorruptDatabaseRow))
 import Db.Field ()
 import Db.Handle (DbConn)
 import qualified Db.Sql as Sql
@@ -30,6 +30,7 @@ import Domain.Goal
   , goalTargetMonth
   , mkCategoryGoal
   )
+import Domain.Id (idKeyInt64)
 import Domain.Types (CategoryId, Cents, positiveCentsToCents)
 
 -- | Plain row shape of the @category_goals@ table, before
@@ -47,22 +48,24 @@ data RawCategoryGoalRow = RawCategoryGoalRow
 instance FromRow RawCategoryGoalRow where
   fromRow = RawCategoryGoalRow <$> field <*> field <*> field <*> field <*> field
 
--- | Only ever thrown if a row has a shape that, given
--- @migrations/0011_category_goals.sql@'s own @CHECK@ constraint, should
--- be impossible — see 'Db.Recurring.CorruptRecurringRuleRow' for the
--- same reasoning applied there.
-newtype CorruptCategoryGoalRow = CorruptCategoryGoalRow Text deriving stock (Show)
-instance Exception CorruptCategoryGoalRow
-
 -- | Seals a 'RawCategoryGoalRow' into a real 'CategoryGoal' — the one
 -- place a stored row's columns are re-validated via 'mkCategoryGoal' on
 -- the way back out of storage (defense in depth, same stance as
--- 'Db.Recurring.assembleRecurringRule').
+-- 'Db.Recurring.assembleRecurringRule'). Only ever throws
+-- 'Db.Error.CorruptDatabaseRow' if a row has a shape that, given
+-- @migrations/0011_category_goals.sql@'s own @CHECK@ constraint,
+-- should be impossible.
 assembleCategoryGoal :: RawCategoryGoalRow -> IO (CategoryId, CategoryGoal)
 assembleCategoryGoal raw =
   case mkCategoryGoal raw.rawKind raw.rawTargetCents raw.rawTargetYear raw.rawTargetMonth of
     Right goal -> pure (raw.rawCategoryId, goal)
-    Left _     -> throwIO (CorruptCategoryGoalRow "category_goals row failed mkCategoryGoal re-validation")
+    Left _ ->
+      throwIO
+        ( CorruptDatabaseRow
+            "category_goals"
+            (Just (idKeyInt64 raw.rawCategoryId))
+            "row failed mkCategoryGoal re-validation"
+        )
 
 loadCategoryGoals :: DbConn -> IO (Map CategoryId CategoryGoal)
 loadCategoryGoals dbConn = do

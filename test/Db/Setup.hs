@@ -5,6 +5,7 @@ module Db.Setup
   ( withTestDb
   , withTestDbConn
   , expectRight
+  , expectJust
   ) where
 
 import Control.Exception (bracket)
@@ -40,3 +41,8 @@ openTestConnection = do
 -- exists only to make it typecheck as @IO a@.
 expectRight :: Show e => Either e a -> IO a
 expectRight = either (\e -> expectationFailure (show e) >> error "unreachable") pure
+
+-- | Like 'expectRight', for a 'Maybe' (AUDIT-45: 'Domain.Algebra.mkPositiveCents'
+-- itself reports failure this way).
+expectJust :: Maybe a -> IO a
+expectJust = maybe (expectationFailure "expected Just, got Nothing" >> error "unreachable") pure

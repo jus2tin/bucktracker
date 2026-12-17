@@ -31,7 +31,7 @@ import qualified Data.Text.Encoding as TextEncoding
 import Data.Time (Day, UTCTime (UTCTime), addGregorianMonthsClip, fromGregorian, secondsToDiffTime)
 import Db.Account (archiveAccount, insertAccount)
 import Db.ApiToken (revokeApiToken)
-import Db.Category (insertCategory, insertCategoryGroup)
+import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
 import Db.Handle (DbPool, withDbConn)
 import Db.PayeeRule (insertPayeeRule)
 import Db.Setup (expectRight)
@@ -51,6 +51,8 @@ import Network.HTTP.Types
   , status200
   , status401
   , status403
+  , status404
+  , status409
   , status422
   )
 import Network.Wai (Application, Request, defaultRequest, requestHeaders, requestMethod, requestHeaderHost)
@@ -261,6 +263,40 @@ spec = describe "Api.V1 (/api/v1/* plugin surface, Track 9 Step API-2)" $ do
         today <- localToday
         resp <- postJson app "/api/v1/transactions" [bearer writeTok] (encode (bogusKindBody accId today))
         simpleStatus resp `shouldBe` status422
+
+  describe "POST /api/v1/transactions honest 404/409 status codes (AUDIT-45-F3)" $ do
+    it "an unknown accountId is a 404, with nothing written" $
+      withFixtureAndPool $ \pool app _accId _catId writeTok -> do
+        today <- localToday
+        resp <- postJson app "/api/v1/transactions" [bearer writeTok] (encode (inflowOf 999999 today "Ghost" 100))
+        simpleStatus resp `shouldBe` status404
+        rowCount pool `shouldReturn` 0
+
+    it "a spending line against an archived category is a 409, with nothing written" $
+      withRawTestAppAndPool $ \(_csrf, app, pool) -> do
+        (accId, catId, writeTok) <- withDbConn pool $ \conn -> do
+          acc <- expectRight =<< insertAccount conn "Checking" Checking ""
+          grp <- expectRight =<< insertCategoryGroup conn "Everyday"
+          cat <- expectRight =<< insertCategory conn grp.id "Groceries"
+          archiveCategory conn cat.id
+          (writeTok, _) <- createApiToken conn "Write Token" (Set.fromList [minBound .. maxBound])
+          pure (idKeyInt64 acc.id, idKeyInt64 cat.id, writeTok)
+        today <- localToday
+        resp <- postJson app "/api/v1/transactions" [bearer writeTok] (encode (spendingBody accId catId today))
+        simpleStatus resp `shouldBe` status409
+        rowCount pool `shouldReturn` 0
+
+    it "a transaction against an archived account is a 409, with nothing written" $
+      withRawTestAppAndPool $ \(_csrf, app, pool) -> do
+        (accId, writeTok) <- withDbConn pool $ \conn -> do
+          acc <- expectRight =<< insertAccount conn "Old Checking" Checking ""
+          archiveAccount conn acc.id
+          (writeTok, _) <- createApiToken conn "Write Token" (Set.fromList [minBound .. maxBound])
+          pure (idKeyInt64 acc.id, writeTok)
+        today <- localToday
+        resp <- postJson app "/api/v1/transactions" [bearer writeTok] (encode (inflowOf accId today "Ghost" 100))
+        simpleStatus resp `shouldBe` status409
+        rowCount pool `shouldReturn` 0
 
     it "rejects a spending request missing lines with 422" $
       withFixture $ \app accId _catId _readTok writeTok -> do

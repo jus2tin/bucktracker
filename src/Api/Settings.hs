@@ -19,18 +19,26 @@ import qualified Data.Text as Text
 import qualified Data.UUID as UUID
 import Data.UUID.V4 (nextRandom)
 import GHC.Generics (Generic)
-import Lucid (Html, renderBS)
-import Network.HTTP.Types (hContentType)
+import Lucid (Html)
 import Servant
 import Servant.HTML.Lucid (HTML)
 import Web.FormUrlEncoded (FromForm)
 
-import Data.Bifunctor (first)
-
 import Api.Auth.Token (createApiToken)
-import Api.Error (appErrorText, domainErrorText)
-import Api.Form (hoistEither, parseSurplusPolicyFields)
-import Api.Monad (AppError (..), AppM, ConnM, askAssetManifest, askCsrfToken, askDbConn, db, dbE, runConnMutation, withConnEnv)
+import Api.Error (domainErrorText)
+import Api.Form (parseSurplusPolicyFields)
+import Api.Monad
+  ( AppM
+  , ConnM
+  , RestoreFailureStatus (RestoreBadRequest, RestoreServerError)
+  , askAssetManifest
+  , askCsrfToken
+  , askDbConn
+  , db
+  , htmlStatus
+  , restoreFailureStatusCode
+  , withConnEnv
+  )
 import Api.View.Common (pageOrFragmentWithStrip)
 import Api.View.Settings (settingsContent)
 import qualified Db.ApiToken as ApiToken
@@ -57,20 +65,20 @@ import Domain.Webhook (WebhookEventType)
 type SettingsApi =
   "settings" :> Get '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "settings" :> ReqBody '[FormUrlEncoded] UpdateSettingsForm :> Post '[HTML] (Html ())
-    :<|> "settings" :> "erase-ledger" :> ReqBody '[FormUrlEncoded] EraseLedgerForm :> Post '[HTML] (Html ())
-    :<|> "settings" :> "tokens" :> ReqBody '[FormUrlEncoded] CreateTokenForm :> Post '[HTML] (Html ())
-    :<|> "settings" :> "tokens" :> Capture "id" ApiTokenId :> "revoke" :> Post '[HTML] (Html ())
-    :<|> "settings" :> "webhooks" :> ReqBody '[FormUrlEncoded] CreateWebhookForm :> Post '[HTML] (Html ())
-    :<|> "settings" :> "webhooks" :> Capture "id" WebhookId :> "toggle" :> Post '[HTML] (Html ())
-    :<|> "settings" :> "webhooks" :> Capture "id" WebhookId :> "delete" :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> "settings" :> "erase-ledger" :> ReqBody '[FormUrlEncoded] EraseLedgerForm :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> "settings" :> "tokens" :> ReqBody '[FormUrlEncoded] CreateTokenForm :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> "settings" :> "tokens" :> Capture "id" ApiTokenId :> "revoke" :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> "settings" :> "webhooks" :> ReqBody '[FormUrlEncoded] CreateWebhookForm :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> "settings" :> "webhooks" :> Capture "id" WebhookId :> "toggle" :> Post '[HTML] (Html ())
+    :<|> Header "HX-Request" Text :> "settings" :> "webhooks" :> Capture "id" WebhookId :> "delete" :> Post '[HTML] (Html ())
 
 -- | Field names must match 'Api.View.Settings.settingsContent''s own
 -- @name@ attributes. Every enum field stays plain 'Data.Text.Text'
 -- here (never 'Domain.Settings.ThemeMode' etc. directly via
 -- 'Web.HttpApiData.FromHttpApiData') so an unrecognized value fails
--- inside 'updateSettingsHandler''s own 'Api.Monad.ActionM' pipeline as
--- a friendly error banner, never as Servant's generic, unstyled @400@
--- (Track Settings SET-1 §6.1.1).
+-- inside 'updateSettingsHandler''s own pipeline as a friendly error
+-- banner (AUDIT-45-F1: at a real @422@), never as Servant's generic,
+-- unstyled @400@ (Track Settings SET-1 §6.1.1).
 data UpdateSettingsForm = UpdateSettingsForm
   { theme :: Text
   , accent :: Text
@@ -139,11 +147,29 @@ settingsServer =
 listSettingsHandler :: AppM (Html ())
 listSettingsHandler = withConnEnv (renderFragment Nothing Nothing Nothing Nothing Nothing)
 
+-- | AUDIT-45-F1: an invalid field, or a 'Db.updateUserSettings'
+-- rejection, now answers with a real @422@ (via 'htmlStatus') and
+-- leaves persisted settings untouched, instead of the former
+-- 'Api.Monad.runConnMutation''s generic @200@-with-banner — mirrors
+-- 'Api.Forecast.createScenarioHandler''s own single-@withConnEnv@
+-- @Either (Int, Html ()) (Html ())@ shape.
 updateSettingsHandler :: Maybe Text -> UpdateSettingsForm -> AppM (Html ())
-updateSettingsHandler hx form = runConnMutation (renderOutcome hx) $ do
-  settings' <- hoistEither (first ErrForm (parseUpdateSettingsForm form))
-  _ <- dbE (`Db.updateUserSettings` settings')
-  pure (Just "Settings saved.")
+updateSettingsHandler hx form = do
+  outcome <- withConnEnv steps
+  either (throwError . uncurry htmlStatus) pure outcome
+  where
+    steps :: ConnM (Either (Int, Html ()) (Html ()))
+    steps = case parseUpdateSettingsForm form of
+      Left err -> do
+        html <- renderFragment hx (Just err) Nothing Nothing Nothing
+        pure (Left (422, html))
+      Right settings' -> do
+        result <- db (`Db.updateUserSettings` settings')
+        case result of
+          Left domErr -> do
+            html <- renderFragment hx (Just (domainErrorText domErr)) Nothing Nothing Nothing
+            pure (Left (422, html))
+          Right () -> Right <$> renderFragment hx Nothing (Just "Settings saved.") Nothing Nothing
 
 -- | AUDIT-38: pure extraction of 'updateSettingsHandler''s whole
 -- field-by-field parse — every field here is a total parse against
@@ -178,9 +204,8 @@ parseUpdateSettingsForm form = do
 -- | @docs\/phases\/gdpr-portable-bundle-spec.md@ §4's web GDPR hard
 -- erasure: requires the exact confirmation phrase @"ERASE"@ before a
 -- single row is touched, rejecting a missing\/wrong phrase with a real
--- @400@ (not merely a friendly-but-@200@ banner the way
--- 'updateSettingsHandler''s own 'Api.Monad.runConnMutation' renders an
--- invalid field — the spec calls for an explicit @400@ here) — mirrors
+-- @400@ (the spec calls for an explicit @400@ here, not merely a
+-- friendly-but-@200@ banner) — mirrors
 -- 'Api.Import.importCommitHandler''s own @(Int, Html ())@-carrying
 -- 'ExceptT' shape. 'Db.Maintenance.eraseAllLedgerData' is never
 -- called on that rejecting path, so a missing\/wrong phrase changes
@@ -191,53 +216,58 @@ parseUpdateSettingsForm form = do
 -- committed). A 'Db.Maintenance.WalCheckpointBusy' is a @503@ banner,
 -- never a success message: erased bytes may still sit in the @-wal@ file
 -- (AUDIT-42).
-eraseLedgerHandler :: EraseLedgerForm -> AppM (Html ())
-eraseLedgerHandler form = do
+eraseLedgerHandler :: Maybe Text -> EraseLedgerForm -> AppM (Html ())
+eraseLedgerHandler hx form = do
   outcome <- runExceptT eraseSteps
   case outcome of
     Right html -> pure html
-    Left (200, html) -> pure html
-    Left (code, html) ->
-      throwError
-        err400
-          { errHTTPCode = code
-          , errBody = renderBS html
-          , errHeaders = [(hContentType, "text/html; charset=utf-8")]
-          }
+    Left (status, html) -> throwError (htmlStatus (restoreFailureStatusCode status) html)
   where
-    eraseSteps :: ExceptT (Int, Html ()) AppM (Html ())
+    eraseSteps :: ExceptT (RestoreFailureStatus, Html ()) AppM (Html ())
     eraseSteps
       | form.confirmPhrase /= "ERASE" = do
-          html <- lift (withConnEnv (renderFragment Nothing (Just "Type ERASE to confirm.") Nothing Nothing Nothing))
-          throwError (400, html)
+          html <- lift (withConnEnv (renderFragment hx (Just "Type ERASE to confirm.") Nothing Nothing Nothing))
+          throwError (RestoreBadRequest, html)
       | otherwise = do
           outcome <- lift $ withConnEnv $ do
             conn <- askDbConn
             erased <- liftIO (try (Maintenance.eraseAllLedgerData conn))
             case erased of
-              Right () -> Right <$> renderFragment Nothing Nothing (Just "All ledger data has been erased.") Nothing Nothing
-              Left busy -> Left <$> renderFragment Nothing (Just (incompleteErasureText busy)) Nothing Nothing Nothing
-          either (\html -> throwError (503, html)) pure outcome
+              Right () -> Right <$> renderFragment hx Nothing (Just "All ledger data has been erased.") Nothing Nothing
+              Left busy -> Left <$> renderFragment hx (Just (incompleteErasureText busy)) Nothing Nothing Nothing
+          either (\html -> throwError (RestoreServerError, html)) pure outcome
 
     incompleteErasureText :: Maintenance.WalCheckpointBusy -> Text
     incompleteErasureText busy = "Erasure incomplete: " <> Text.pack (displayException busy)
 
 -- | Track 9 Step API-2's own @POST \/settings\/tokens@: creates a
 -- scoped token and shows its raw secret exactly once, directly in the
--- re-rendered page (never via 'runConnMutation''s generic
--- success\/error banner, which has no slot for a one-time secret).
-createTokenHandler :: CreateTokenForm -> AppM (Html ())
-createTokenHandler form = withConnEnv $ do
-  conn <- askDbConn
-  case nonEmptyName "token" form.tokenName of
-    Left err -> renderFragment Nothing (Just (domainErrorText err)) Nothing Nothing Nothing
-    Right name'
-      | Set.null scopeSet -> renderFragment Nothing (Just "Select at least one scope.") Nothing Nothing Nothing
-      | otherwise -> do
-          (raw, _tok) <- liftIO (createApiToken conn name' scopeSet)
-          renderFragment Nothing Nothing (Just "Token created.") (Just raw) Nothing
-      where
-        scopeSet = parseScopeSet form.scopes
+-- re-rendered page (a generic success\/error banner has no slot for a
+-- one-time secret).
+-- | AUDIT-45: an invalid name\/empty scope set now rejects at a real
+-- @422@ (via 'htmlStatus'), not a friendly-but-@200@ banner — mirrors
+-- 'eraseLedgerHandler''s own @ExceptT (Int, Html ())@ shape.
+createTokenHandler :: Maybe Text -> CreateTokenForm -> AppM (Html ())
+createTokenHandler hx form = do
+  outcome <- runExceptT steps
+  either (throwError . uncurry htmlStatus) pure outcome
+  where
+    scopeSet = parseScopeSet form.scopes
+
+    reject :: Text -> ExceptT (Int, Html ()) AppM a
+    reject msg = do
+      html <- lift (withConnEnv (renderFragment hx (Just msg) Nothing Nothing Nothing))
+      throwError (422, html)
+
+    steps :: ExceptT (Int, Html ()) AppM (Html ())
+    steps = case nonEmptyName "token" form.tokenName of
+      Left err -> reject (domainErrorText err)
+      Right name'
+        | Set.null scopeSet -> reject "Select at least one scope."
+        | otherwise -> lift $ withConnEnv $ do
+            conn <- askDbConn
+            (raw, _tok) <- liftIO (createApiToken conn name' scopeSet)
+            renderFragment hx Nothing (Just "Token created.") (Just raw) Nothing
 
 -- | Every checked scope checkbox that parses as a real
 -- 'Domain.ApiToken.TokenScope' — an unrecognized value (never possible
@@ -247,29 +277,39 @@ createTokenHandler form = withConnEnv $ do
 parseScopeSet :: [Text] -> Set TokenScope
 parseScopeSet = Set.fromList . mapMaybe textEnumFromText
 
-revokeTokenHandler :: ApiTokenId -> AppM (Html ())
-revokeTokenHandler tid = withConnEnv $ do
+revokeTokenHandler :: Maybe Text -> ApiTokenId -> AppM (Html ())
+revokeTokenHandler hx tid = withConnEnv $ do
   conn <- askDbConn
   liftIO (ApiToken.revokeApiToken conn tid)
-  renderFragment Nothing Nothing (Just "Token revoked.") Nothing Nothing
+  renderFragment hx Nothing (Just "Token revoked.") Nothing Nothing
 
 -- | Track 9 Step API-3's own @POST \/settings\/webhooks@: creates a
 -- webhook and shows its raw secret exactly once, mirroring
--- 'createTokenHandler' exactly — @eventTypes@ validation and the
--- 256-bit CSPRNG secret both happen here (the Api layer), since
+-- 'createTokenHandler' exactly (AUDIT-45: including its real @422@ on
+-- a validation failure) — @eventTypes@ validation and the 256-bit
+-- CSPRNG secret both happen here (the Api layer), since
 -- @\/settings\/webhooks@'s own name\/URL validation already happens one
 -- layer down, inside 'Db.Webhook.insertWebhook''s own 'withWriteTxE'.
-createWebhookHandler :: CreateWebhookForm -> AppM (Html ())
-createWebhookHandler form = withConnEnv $ do
-  conn <- askDbConn
+-- AUDIT-45-F1: the write and the re-render now share one 'withConnEnv'
+-- checkout per request (previously two: one for 'Webhook.insertWebhook',
+-- a second for 'renderFragment'), matching every other handler here.
+createWebhookHandler :: Maybe Text -> CreateWebhookForm -> AppM (Html ())
+createWebhookHandler hx form = do
   secret <- liftIO generateWebhookSecret
-  outcome <- liftIO (Webhook.insertWebhook conn form.webhookName form.targetUrl eventTypeSet secret)
-  case outcome of
-    Left err -> renderFragment Nothing (Just (domainErrorText err)) Nothing Nothing Nothing
-    Right _webhook -> renderFragment Nothing Nothing (Just "Webhook created.") Nothing (Just secret)
+  outcome <- withConnEnv (steps secret)
+  either (throwError . uncurry htmlStatus) pure outcome
   where
     eventTypeSet :: Set WebhookEventType
     eventTypeSet = Set.fromList (mapMaybe textEnumFromText form.eventTypes)
+
+    steps :: Text -> ConnM (Either (Int, Html ()) (Html ()))
+    steps secret = do
+      inserted <- db (\conn -> Webhook.insertWebhook conn form.webhookName form.targetUrl eventTypeSet secret)
+      case inserted of
+        Left err -> do
+          html <- renderFragment hx (Just (domainErrorText err)) Nothing Nothing Nothing
+          pure (Left (422, html))
+        Right _webhook -> Right <$> renderFragment hx Nothing (Just "Webhook created.") Nothing (Just secret)
 
 -- | A fresh 256-bit CSPRNG hex secret (two 'Data.UUID.V4.nextRandom'
 -- values, hyphens stripped and concatenated — 64 lowercase hex chars)
@@ -284,27 +324,17 @@ generateWebhookSecret = do
   where
     stripHyphens = Text.filter (/= '-')
 
-toggleWebhookHandler :: WebhookId -> AppM (Html ())
-toggleWebhookHandler wid = withConnEnv $ do
+toggleWebhookHandler :: Maybe Text -> WebhookId -> AppM (Html ())
+toggleWebhookHandler hx wid = withConnEnv $ do
   conn <- askDbConn
-  webhooks <- liftIO (Webhook.listWebhooks conn)
-  case filter ((== wid) . (.id)) webhooks of
-    (hook : _) -> do
-      liftIO (Webhook.setWebhookEnabled conn wid (not hook.isEnabled))
-      renderFragment Nothing Nothing (Just "Webhook updated.") Nothing Nothing
-    [] -> renderFragment Nothing Nothing (Just "Webhook updated.") Nothing Nothing
+  liftIO (Webhook.toggleWebhookEnabled conn wid)
+  renderFragment hx Nothing (Just "Webhook updated.") Nothing Nothing
 
-deleteWebhookHandler :: WebhookId -> AppM (Html ())
-deleteWebhookHandler wid = withConnEnv $ do
+deleteWebhookHandler :: Maybe Text -> WebhookId -> AppM (Html ())
+deleteWebhookHandler hx wid = withConnEnv $ do
   conn <- askDbConn
   liftIO (Webhook.deleteWebhook conn wid)
-  renderFragment Nothing Nothing (Just "Webhook deleted.") Nothing Nothing
-
--- | Every mutating handler's single entry point (AUDIT-28) — same
--- shape as 'Api.Accounts.renderOutcome'.
-renderOutcome :: Maybe Text -> Either AppError (Maybe Text) -> ConnM (Html ())
-renderOutcome hx (Left err) = renderFragment hx (Just (appErrorText err)) Nothing Nothing Nothing
-renderOutcome hx (Right successMsg) = renderFragment hx Nothing successMsg Nothing Nothing
+  renderFragment hx Nothing (Just "Webhook deleted.") Nothing Nothing
 
 -- | A plain (non-HTMX) request gets a full page back — the
 -- progressive-enhancement fallback for when HTMX didn't load — an

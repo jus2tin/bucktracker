@@ -46,7 +46,7 @@ spec = do
         txsAfter = new : others
         budgetsAfter = foldMap (\day -> budgetHistory defaultUserSettings [account] categories (dayToYearMonth day) assignments txsAfter) horizon
 
-    goals = either (const Map.empty) (Map.singleton groceries . TargetBalanceGoal) (mkPositiveCents (cents 5000))
+    goals = maybe Map.empty (Map.singleton groceries . TargetBalanceGoal) (mkPositiveCents (cents 5000))
     categories = [category groceries "Groceries", category leisure "Leisure"]
     category cid name =
       unsafeReconstructCategory

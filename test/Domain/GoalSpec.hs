@@ -4,6 +4,7 @@ import Data.Either (fromRight)
 import Data.List (find)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
+import Data.Maybe (fromMaybe)
 import Data.Time (UTCTime (UTCTime), fromGregorian)
 import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..), budgetBalancesAccounts, buildCategoryMonth, readyToAssign)
 import Domain.Category (Category, CategoryFields (..), isArchivedCategory, unsafeReconstructCategory)
@@ -22,7 +23,7 @@ jan2026 = fromRight jan2026 (mkYearMonth 2026 1)
 -- 'Domain.Gen.genPositiveCents' — every literal passed here is already
 -- strictly positive, so the 'Left' branch never actually fires.
 unsafePositive :: Cents -> PositiveCents
-unsafePositive c = fromRight (unsafePositive (cents 1)) (mkPositiveCents c)
+unsafePositive c = fromMaybe (unsafePositive (cents 1)) (mkPositiveCents c)
 
 spec :: Spec
 spec = do

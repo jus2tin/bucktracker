@@ -1,6 +1,9 @@
 module Db.CategorySpec (spec) where
 
+import Control.Exception (try)
 import Data.Either (fromRight)
+import Data.Maybe (fromMaybe)
+import Database.SQLite.Simple (Only (Only), execute, execute_)
 import Db.Assignment (setAssignment)
 import Db.Budget (archiveCategoryIfClean)
 import Db.Category
@@ -20,9 +23,11 @@ import Db.Category
   , unarchiveCategory
   , unarchiveCategoryGroup
   )
+import Db.Error (CorruptDatabaseRow (..))
+import Db.Handle (DbConn, wrapDbConn)
 import Db.Recurring (archiveRecurringRule, insertRecurringRule)
-import Db.Setup (expectRight, withTestDbConn)
-import Domain.Category (ReorderDirection (MoveDown, MoveUp), isArchivedCategory, isArchivedGroup)
+import Db.Setup (expectRight, withTestDb, withTestDbConn)
+import Domain.Category (Category, ReorderDirection (MoveDown, MoveUp), isArchivedCategory, isArchivedGroup)
 import Domain.Error
   ( DomainError
       ( ArchivedCategoryGroup
@@ -71,13 +76,19 @@ simpleRuleDraft :: CategoryId -> RecurringRuleDraft
 simpleRuleDraft cid =
   RecurringRuleDraft "Netflix" "Netflix" cid (toPositiveCents (cents 1500)) toSchedule (toDayOfMonth 15) False
   where
-    toPositiveCents c = fromRight (toPositiveCents (cents 1)) (mkPositiveCents c)
+    toPositiveCents c = fromMaybe (toPositiveCents (cents 1)) (mkPositiveCents c)
     toDayOfMonth d = fromRight (toDayOfMonth 1) (mkDayOfMonth d)
     toSchedule = fromRight toSchedule (mkRecurringSchedule CadenceMonthly Nothing)
 
 spec :: Spec
-spec = around withTestDbConn $
-  describe "Db.Category" $ do
+spec = do
+  around withTestDbConn $
+    describe "Db.Category" $ do
+      categorySpecBody
+  corruptCategorySurplusSpec
+
+categorySpecBody :: SpecWith DbConn
+categorySpecBody = do
     it "rejects an empty group name" $ \conn -> do
       result <- insertCategoryGroup conn ""
       result `shouldBe` Left (EmptyName "category group")
@@ -383,3 +394,53 @@ spec = around withTestDbConn $
         reorderCategory conn catB.id MoveDown
         catsAfter <- listCategoriesInGroup conn group.id
         map (.name) catsAfter `shouldBe` ["A", "B", "C"]
+
+-- | 'Db.Category.resolveSurplusOverride' (AUDIT-45-F2, AUDIT-45-F3):
+-- the migrated schema's own composite @CHECK@ on @categories@ already
+-- rules out a corrupt @(surplus_policy, surplus_cap_cents)@ pairing at
+-- insert\/update time, so reaching the defensive 'CorruptDatabaseRow'
+-- guard needs a throwaway, @CHECK@-free replacement table — same trick
+-- 'Db.ForecastSpec.corruptForecastRowSpec' and
+-- 'Db.TransactionSpec.corruptRowSpec' already use. Uses 'withTestDb'
+-- (a raw 'Database.SQLite.Simple.Connection') rather than this
+-- module's own 'Db.Setup.withTestDbConn', since only a raw connection
+-- can run the @DROP TABLE@\/@CREATE TABLE@\/@UPDATE@ needed to corrupt
+-- a row underneath the real schema's own guards.
+corruptCategorySurplusSpec :: Spec
+corruptCategorySurplusSpec =
+  describe "assembleCategory / resolveSurplusOverride (AUDIT-45-F2)" $ do
+    it "throws CorruptDatabaseRow { table = \"categories\" } on (surplus_policy = NULL, surplus_cap_cents = -1)" $
+      withTestDb $ \conn -> do
+        dbConn <- corruptedCategoryConn conn
+        group <- insertCategoryGroup dbConn "Bills" >>= expectRight
+        cat <- insertCategory dbConn group.id "Rent" >>= expectRight
+        execute conn "UPDATE categories SET surplus_policy = NULL, surplus_cap_cents = -1 WHERE id = ?" (Only cat.id)
+        result <- try (listCategories dbConn) :: IO (Either CorruptDatabaseRow [Category])
+        result `shouldSatisfy` isLeftCorruptOn "categories"
+
+    it "throws CorruptDatabaseRow { table = \"categories\" } on (surplus_policy = 'cap_carry_at', surplus_cap_cents = -1)" $
+      withTestDb $ \conn -> do
+        dbConn <- corruptedCategoryConn conn
+        group <- insertCategoryGroup dbConn "Bills" >>= expectRight
+        cat <- insertCategory dbConn group.id "Rent" >>= expectRight
+        execute conn "UPDATE categories SET surplus_policy = 'cap_carry_at', surplus_cap_cents = -1 WHERE id = ?" (Only cat.id)
+        result <- try (listCategories dbConn) :: IO (Either CorruptDatabaseRow [Category])
+        result `shouldSatisfy` isLeftCorruptOn "categories"
+  where
+    isLeftCorruptOn expectedTable (Left err) = err.table == expectedTable
+    isLeftCorruptOn _ (Right _)              = False
+
+    -- | Drops the real @categories@ table's composite coupling @CHECK@
+    -- (keeping every column, and the @category_groups@ foreign key, so
+    -- 'insertCategoryGroup'\/'insertCategory' keep working unmodified)
+    -- so a later raw 'execute' can write the otherwise-unreachable
+    -- corrupt pairing straight past it.
+    corruptedCategoryConn conn = do
+      execute_ conn "DROP TABLE categories"
+      execute_
+        conn
+        "CREATE TABLE categories \
+        \(id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL REFERENCES category_groups (id) ON DELETE RESTRICT, \
+        \name TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, overspend_policy TEXT, \
+        \surplus_policy TEXT, surplus_cap_cents INTEGER, archived_at TEXT)"
+      pure (wrapDbConn conn)

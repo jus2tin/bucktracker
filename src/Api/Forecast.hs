@@ -8,15 +8,16 @@
 -- convention: 'Api.Html.hxPostForm_' against @#forecast-content@
 -- (@morph:outerHTML@), with 'Api.View.Common.pageOrFragmentWithStrip'
 -- deciding full-page-vs-fragment, and every validation failure
--- re-rendering that same fragment with an 'Api.Html.errorBanner' under
--- an ordinary HTTP @200@ (TF2-03) — matching 'Api.Budget''s own
--- intentional "render the error banner in place" convention, never an
--- uncaught @500@, and never a @400@ either: a @400@ would make HTMX's
--- default @innerHTML@ swap skip the response body on error, forcing an
--- @hx-on::response-error@ workaround every other mutating form on this
--- page already avoids by succeeding at @200@ with the banner inside
--- @#forecast-content@ — on an invalid amount, rate, event, or a
--- baseline-scenario deletion (Track F §1).
+-- re-rendering that same fragment with an 'Api.Html.errorBanner' — on
+-- an invalid amount, rate, event, or a baseline-scenario deletion
+-- (Track F §1). AUDIT-45: this now returns a real @422@ (via
+-- 'Api.Monad.htmlStatus'), not the plain @200@ TF2-03 originally chose
+-- here out of concern for HTMX's default @innerHTML@ swap skipping the
+-- response body on an error status — 'Api.Html.pageShell''s own
+-- @htmx-config@ meta tag now opts every response on this page into
+-- @responseHandling@ for @422@ (@{"code":"422","swap":true}@), so the
+-- fragment still swaps in exactly the same way, with an honest status
+-- code besides.
 
 module Api.Forecast
   ( ForecastApi
@@ -44,7 +45,7 @@ import Api.Form
   , parsePositiveScenarioId
   )
 import Api.Html (errorBanner)
-import Api.Monad (AppError (..), AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, localToday, withConnEnv)
+import Api.Monad (AppError (..), AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, htmlStatus, localToday, withConnEnv)
 import Domain.Money (parsePercentToBasisPoints, parsePositiveEuros)
 import Api.View.Common (pageOrFragmentWithStrip)
 import Api.View.Forecast (ForecastPageView (..), forecastContent)
@@ -291,13 +292,19 @@ resolveScenario scenarioParam baseId scenarios =
 -- @ctxScenario@ (see 'ForecastContextForm'\'s own Haddock) — carrying
 -- forward only the comparison scenario and horizon the toolbar had
 -- selected.
-renderOutcome :: Maybe Text -> ScenarioId -> Maybe Text -> Text -> Either AppError () -> ConnM (Html ())
+-- | 'Right' carries the rendered fragment back at a plain success; AUDIT-45:
+-- 'Left' now also carries it (alongside the real @422@ status to answer
+-- with) rather than a handler getting back a bare 'Html' () with no way
+-- to tell the two apart.
+renderOutcome :: Maybe Text -> ScenarioId -> Maybe Text -> Text -> Either AppError () -> ConnM (Either (Int, Html ()) (Html ()))
 renderOutcome hx sid ctxCompareRaw ctxHorizonRaw outcome = do
   today <- localToday
   let compareId = ctxCompareRaw >>= parsePositiveScenarioId
   case outcome of
-    Left err -> renderPage hx today (Just sid) compareId (Just ctxHorizonRaw) (Just (appErrorText err))
-    Right () -> renderPage hx today (Just sid) compareId (Just ctxHorizonRaw) Nothing
+    Left err -> do
+      html <- renderPage hx today (Just sid) compareId (Just ctxHorizonRaw) (Just (appErrorText err))
+      pure (Left (422, html))
+    Right () -> Right <$> renderPage hx today (Just sid) compareId (Just ctxHorizonRaw) Nothing
 
 nonBlank :: Text -> Maybe Text
 nonBlank t = if Text.null (Text.strip t) then Nothing else Just t
@@ -308,13 +315,17 @@ nonBlank t = if Text.null (Text.strip t) then Nothing else Just t
 -- (rather than whatever was previously viewed), so the toolbar
 -- immediately reflects what was just made.
 createScenarioHandler :: Maybe Text -> NewScenarioForm -> AppM (Html ())
-createScenarioHandler hx form = withConnEnv $ do
-  today <- localToday
-  let compareId = form.ctxCompare >>= parsePositiveScenarioId
-  outcome <- runCreate
-  case outcome of
-    Left err -> renderPage hx today (parsePositiveScenarioId form.ctxScenario) compareId (Just form.ctxHorizon) (Just (appErrorText err))
-    Right newId -> renderPage hx today (Just newId) compareId (Just form.ctxHorizon) Nothing
+createScenarioHandler hx form = do
+  outcome <- withConnEnv $ do
+    today <- localToday
+    let compareId = form.ctxCompare >>= parsePositiveScenarioId
+    result <- runCreate
+    case result of
+      Left err -> do
+        html <- renderPage hx today (parsePositiveScenarioId form.ctxScenario) compareId (Just form.ctxHorizon) (Just (appErrorText err))
+        pure (Left (422, html))
+      Right newId -> Right <$> renderPage hx today (Just newId) compareId (Just form.ctxHorizon) Nothing
+  either (throwError . uncurry htmlStatus) pure outcome
   where
     runCreate :: ConnM (Either AppError ScenarioId)
     runCreate = case nonBlank =<< form.cloneFromId of
@@ -331,9 +342,11 @@ createScenarioHandler hx form = withConnEnv $ do
         pure (either (Left . ErrDomain) Right result)
 
 toggleDiscretionaryHandler :: Maybe Text -> ScenarioId -> ForecastContextForm -> AppM (Html ())
-toggleDiscretionaryHandler hx sid form = withConnEnv $ do
-  db (`Db.toggleExcludeDiscretionary` sid)
-  renderOutcome hx sid form.ctxCompare form.ctxHorizon (Right ())
+toggleDiscretionaryHandler hx sid form = do
+  outcome <- withConnEnv $ do
+    db (`Db.toggleExcludeDiscretionary` sid)
+    renderOutcome hx sid form.ctxCompare form.ctxHorizon (Right ())
+  either (throwError . uncurry htmlStatus) pure outcome
 
 -- | Deleting the scenario currently being viewed (the only one this
 -- button ever targets, see 'Api.View.Forecast.deleteScenarioForm')
@@ -341,14 +354,18 @@ toggleDiscretionaryHandler hx sid form = withConnEnv $ do
 -- @scenarioParam = Just sid@, and 'resolveScenario' falls back to
 -- Baseline once @sid@ no longer resolves to anything.
 deleteScenarioHandler :: Maybe Text -> ScenarioId -> ForecastContextForm -> AppM (Html ())
-deleteScenarioHandler hx sid form = withConnEnv $ do
-  result <- db (`Db.deleteScenario` sid)
-  renderOutcome hx sid form.ctxCompare form.ctxHorizon (either (Left . ErrDomain) Right result)
+deleteScenarioHandler hx sid form = do
+  outcome <- withConnEnv $ do
+    result <- db (`Db.deleteScenario` sid)
+    renderOutcome hx sid form.ctxCompare form.ctxHorizon (either (Left . ErrDomain) Right result)
+  either (throwError . uncurry htmlStatus) pure outcome
 
 addEventHandler :: Maybe Text -> ScenarioId -> NewEventForm -> AppM (Html ())
-addEventHandler hx sid form = withConnEnv $ do
-  outcome <- runExceptT (parseAndInsertEvent sid form)
-  renderOutcome hx sid form.ctxCompare form.ctxHorizon outcome
+addEventHandler hx sid form = do
+  outcome <- withConnEnv $ do
+    result <- runExceptT (parseAndInsertEvent sid form)
+    renderOutcome hx sid form.ctxCompare form.ctxHorizon result
+  either (throwError . uncurry htmlStatus) pure outcome
 
 -- | AUDIT-38: parses every 'NewEventForm' field and resolves the right
 -- 'ForecastAction' from @evActionKind@ ('parseEventAction') — both
@@ -398,14 +415,18 @@ parseEventAction form = case form.evActionKind of
   _ -> Left "Invalid action kind."
 
 deleteEventHandler :: Maybe Text -> ScenarioId -> ForecastEventId -> ForecastContextForm -> AppM (Html ())
-deleteEventHandler hx sid eid form = withConnEnv $ do
-  db (\conn -> Db.deleteForecastEvent conn sid eid)
-  renderOutcome hx sid form.ctxCompare form.ctxHorizon (Right ())
+deleteEventHandler hx sid eid form = do
+  outcome <- withConnEnv $ do
+    db (\conn -> Db.deleteForecastEvent conn sid eid)
+    renderOutcome hx sid form.ctxCompare form.ctxHorizon (Right ())
+  either (throwError . uncurry htmlStatus) pure outcome
 
 upsertRateHandler :: Maybe Text -> ScenarioId -> RateForm -> AppM (Html ())
-upsertRateHandler hx sid form = withConnEnv $ do
-  outcome <- runExceptT (parseAndUpsertRate sid form)
-  renderOutcome hx sid form.ctxCompare form.ctxHorizon outcome
+upsertRateHandler hx sid form = do
+  outcome <- withConnEnv $ do
+    result <- runExceptT (parseAndUpsertRate sid form)
+    renderOutcome hx sid form.ctxCompare form.ctxHorizon result
+  either (throwError . uncurry htmlStatus) pure outcome
 
 -- | A blank 'RateForm.ratePercent' clears the rate
 -- ('Db.Forecast.deleteAccountRate') rather than erroring — the "Save"
@@ -432,9 +453,11 @@ parseRateForm form = do
       Right (aid, Just bp)
 
 upsertRuleOverrideHandler :: Maybe Text -> ScenarioId -> RuleOverrideForm -> AppM (Html ())
-upsertRuleOverrideHandler hx sid form = withConnEnv $ do
-  outcome <- runExceptT (parseAndUpsertOverride sid form)
-  renderOutcome hx sid form.ctxCompare form.ctxHorizon outcome
+upsertRuleOverrideHandler hx sid form = do
+  outcome <- withConnEnv $ do
+    result <- runExceptT (parseAndUpsertOverride sid form)
+    renderOutcome hx sid form.ctxCompare form.ctxHorizon result
+  either (throwError . uncurry htmlStatus) pure outcome
 
 -- | @ovPaused@ checked wins over @ovAmount@ (pausing a rule is the one
 -- action that makes the amount field moot); otherwise a blank
@@ -471,6 +494,6 @@ parseRuleOverrideForm form = do
         Nothing -> Right ClearRuleOverride
         Just t -> do
           amt <- maybe (Left "Invalid amount.") Right (parsePositiveEuros t)
-          posAmt <- first domainErrorText (mkPositiveCents amt)
+          posAmt <- maybe (Left "Invalid amount.") Right (mkPositiveCents amt)
           Right (SetRuleOverrideAmount posAmt)
   Right (rid, choice)

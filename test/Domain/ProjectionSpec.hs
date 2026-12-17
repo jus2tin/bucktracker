@@ -176,7 +176,7 @@ smartConstructorSpec = describe "mkForecastEvent / mkAccountGrowthRate (§6.1.1 
 
         mkForecastEvent (ForecastEventId 1) (ScenarioId 1) checkingAcc Nothing
           (ForecastEventDraft "Event" PlannedInflow (cents 0) ForecastMonthly day1 Nothing dom)
-          `shouldBe` Left RecurringAmountMustBePositive
+          `shouldBe` Left AmountMustBePositive
 
         mkForecastEvent (ForecastEventId 1) (ScenarioId 1) checkingAcc Nothing
           (ForecastEventDraft "   " PlannedInflow (cents 1000) ForecastMonthly day1 Nothing dom)
@@ -253,7 +253,7 @@ earlyPaidRuleSpec = describe "TF1-01: an early-paid current-month rule is not do
          , mkDayOfMonth 25
          , mkPositiveCents (cents 100000)
          ) of
-      (Right acc, Right cat, Right expDay, Right amt) ->
+      (Right acc, Right cat, Right expDay, Just amt) ->
         case mkRecurringRule
                (RecurringRuleId 1)
                RecurringRuleDraft

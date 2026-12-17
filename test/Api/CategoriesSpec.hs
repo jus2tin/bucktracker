@@ -1,11 +1,12 @@
 module Api.CategoriesSpec (spec) where
 
-import Api.Setup (bodyContains, bodyContainsCI, localThisMonth, postHtmlFormHx, withTestApp)
+import Api.Setup (bodyContains, bodyContainsCI, expectJsonEnvelope, getAcceptJson, localThisMonth, postHtmlFormHx, withTestApp)
 import qualified Data.Text as Text
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
 import Domain.Types (nextYearMonth, yearMonthToText)
-import Network.Wai.Test (SResponse (simpleBody))
+import Network.HTTP.Types (status200, status422)
+import Network.Wai.Test (SResponse (simpleBody, simpleStatus))
 import Test.Hspec
 import Test.Hspec.Wai
 
@@ -30,6 +31,21 @@ spec = withTestApp $ do
       liftIO (bodyContains "/static/pico.min.css" response `shouldBe` True)
       liftIO (bodyContainsCI "<!doctype html" response `shouldBe` True)
 
+    it "renders the persistent #accounts-strip sidebar (AUDIT-45-F3: Api.Categories joined the PageResponse/UVerb pattern)" $ do
+      response <- get "/categories"
+      liftIO (bodyContains "id=\"accounts-strip\"" response `shouldBe` True)
+
+  describe "content negotiation (AUDIT-45-F3)" $
+    it "GET /categories with Accept: application/json returns the PageResponse envelope with groups and categories" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      response <- getAcceptJson "/categories"
+      _ <- liftIO (expectJsonEnvelope status200 response)
+      liftIO (bodyContains "\"groups\"" response `shouldBe` True)
+      liftIO (bodyContains "\"categories\"" response `shouldBe` True)
+      liftIO (bodyContains "Everyday Expenses" response `shouldBe` True)
+      liftIO (bodyContains "Groceries" response `shouldBe` True)
+
   describe "fragment vs. full page (S-1 fix)" $ do
     it "a plain (non-HTMX) POST gets a full page back, not a bare fragment" $ do
       response <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
@@ -49,6 +65,10 @@ spec = withTestApp $ do
       response <- postHtmlForm "/category-groups" [("name", "")]
       liftIO (bodyContains "Name must not be empty" response `shouldBe` True)
 
+    it "rejects an empty name with a real 422, not a 200 (AUDIT-45-F3)" $ do
+      response <- postHtmlForm "/category-groups" [("name", "")]
+      liftIO (simpleStatus response `shouldBe` status422)
+
   describe "POST /category-groups/:id/archive" $ do
     it "archives the group: the button disappears, the status changes" $ do
       _ <- postHtmlForm "/category-groups" [("name", "Old Group")]
@@ -63,6 +83,12 @@ spec = withTestApp $ do
       response <- postHtmlForm "/category-groups/1/archive" []
       liftIO (bodyContains "still has active categories" response `shouldBe` True)
       liftIO (bodyContains "Archived" response `shouldBe` False)
+
+    it "rejects archiving a group that still has an active category in it with a real 422 (AUDIT-45-F3)" $ do
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      response <- postHtmlForm "/category-groups/1/archive" []
+      liftIO (simpleStatus response `shouldBe` status422)
 
   describe "POST /category-groups/:id/unarchive" $
     it "unarchives the group: the status reverts, Archive comes back" $ do
@@ -88,6 +114,10 @@ spec = withTestApp $ do
     it "rejects an unknown group id with an error message, without adding a row" $ do
       response <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "999")]
       liftIO (bodyContains "Unknown category group" response `shouldBe` True)
+
+    it "rejects an unknown group id with a real 422, not a 200 (AUDIT-45-F3)" $ do
+      response <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "999")]
+      liftIO (simpleStatus response `shouldBe` status422)
 
     it "rejects an empty name with an error message, without adding a row" $ do
       _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]

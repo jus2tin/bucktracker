@@ -40,6 +40,9 @@ module Api.Monad
   , runConnMutation
   , localToday
   , resolveViewedMonth
+  , RestoreFailureStatus (..)
+  , restoreFailureStatusCode
+  , htmlStatus
   ) where
 
 import Api.Assets (AssetManifest)
@@ -57,7 +60,9 @@ import Db.Handle (DbConn, DbPool, withDbConn)
 import Domain.Error (DomainError)
 import Domain.Types (YearMonth, dayToYearMonth, parseYearMonth)
 import Infra.Webhook (WebhookDispatcher)
-import Servant (Handler, ServerError)
+import Lucid (Html, renderBS)
+import Network.HTTP.Types (hContentType)
+import Servant (Handler, ServerError (..), err400)
 
 data AppEnv = AppEnv
   { appPool      :: DbPool
@@ -272,3 +277,49 @@ resolveViewedMonth :: MonadIO m => Maybe Text -> m YearMonth
 resolveViewedMonth monthParam = case monthParam >>= parseYearMonth of
   Just ym -> pure ym
   Nothing -> dayToYearMonth <$> localToday
+
+-- | The honest HTTP status behind a rejected GDPR restore\/erase
+-- action (AUDIT-45) — 'Api.Export.restoreSteps' and
+-- 'Api.Settings.eraseLedgerHandler' both short-circuit through an
+-- @ExceptT (RestoreFailureStatus, Html ())@ rather than a bare 'Int',
+-- so every reject site names one of exactly three outcomes instead of
+-- a magic number a reviewer has to cross-reference against
+-- 'restoreFailureStatusCode' by hand. Closed (no wildcard caller could
+-- silently keep compiling against a status that no longer exists).
+data RestoreFailureStatus
+  = -- | The request itself never got far enough to touch the database:
+    -- a missing\/wrong confirmation phrase, a missing upload, or a
+    -- file that doesn't even parse as a Bucktracker archive.
+    RestoreBadRequest
+  | -- | The request parsed, but the archive\/erase it names can't be
+    -- applied as-is (a tampered\/invalid archive, a non-empty restore
+    -- target, a wrong confirmation phrase on erase).
+    RestoreUnprocessable
+  | -- | The request was valid, but the server-side step that must
+    -- happen first (the pre-restore backup, the @WAL@ checkpoint)
+    -- failed — the caller's own data was never touched.
+    RestoreServerError
+  deriving stock (Eq, Show)
+
+-- | The one place a 'RestoreFailureStatus' becomes an actual HTTP
+-- status code.
+restoreFailureStatusCode :: RestoreFailureStatus -> Int
+restoreFailureStatusCode RestoreBadRequest = 400
+restoreFailureStatusCode RestoreUnprocessable = 422
+restoreFailureStatusCode RestoreServerError = 503
+
+-- | Overrides a plain @Post '[HTML] (Html ())@ route's status code
+-- away from the @200@ Servant would otherwise send — the same
+-- lightweight mechanism 'Api.Import.importCommitHandler' and
+-- 'Api.Export.exportRestoreJsonHandler' already used for their own
+-- non-200 responses (AUDIT-45: now shared, rather than each handler
+-- re-deriving its own 'Servant.ServerError'-override literal), so a
+-- route can return an honest status (most often @422@, on a
+-- validation failure) without adopting 'Servant.API.UVerb'.
+htmlStatus :: Int -> Html () -> ServerError
+htmlStatus code html =
+  err400
+    { errHTTPCode = code
+    , errBody = renderBS html
+    , errHeaders = [(hContentType, "text/html; charset=utf-8")]
+    }

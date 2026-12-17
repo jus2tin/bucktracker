@@ -25,9 +25,9 @@ import qualified Data.Text as Text
 import qualified Data.UUID as UUID
 import Data.UUID.V4 (nextRandom)
 import Network.HTTP.Types (hContentType)
-import Servant (ServerError (errBody, errHeaders), err401, err403, err422)
+import Servant (ServerError (errBody, errHeaders), err401, err403, err404, err409, err422)
 
-import Api.Error (domainErrorText)
+import Api.Error (ErrorStatus (StatusConflict, StatusNotFound, StatusValidation), domainErrorStatus)
 import Api.Monad (AppM, ConnM, askDbConn, withConnEnv)
 import qualified Db.ApiToken as Db
 import Db.Handle (DbConn)
@@ -122,11 +122,17 @@ unauthorized msg = base {errHeaders = ("WWW-Authenticate", "Bearer") : errHeader
     base = jsonError err401 msg
 
 -- | Lifts a @Db.*@ write's 'Either' 'DomainError' outcome into 'V1M',
--- as a @422 Unprocessable Entity@ JSON body — the @\/api\/v1\/*@
--- counterpart to 'Api.Monad.dbE', which targets 'Api.Monad.AppError'
--- instead.
+-- as a @404@\/@409@\/@422@ JSON body chosen by 'Api.Error.domainErrorStatus'
+-- (AUDIT-45: this used to flatten every 'DomainError' to @422@
+-- regardless, even an unknown id or a reconciled-transaction conflict)
+-- — the @\/api\/v1\/*@ counterpart to 'Api.Monad.dbE', which targets
+-- 'Api.Monad.AppError' instead.
 hoistDomainError :: Either DomainError a -> V1M a
-hoistDomainError = either (throwError . jsonError err422 . domainErrorText) pure
+hoistDomainError = either (throwError . uncurry statusError . domainErrorStatus) pure
+  where
+    statusError StatusNotFound = jsonError err404
+    statusError StatusConflict = jsonError err409
+    statusError StatusValidation = jsonError err422
 
 -- | A plain @{"error": "..."}@ JSON body on top of a bare Servant
 -- 'ServerError' (e.g. 'Servant.err401'\/'Servant.err403'\/'Servant.err422') —

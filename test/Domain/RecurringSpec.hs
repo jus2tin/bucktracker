@@ -4,6 +4,7 @@ import Data.Either (fromRight)
 import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (UTCTime (UTCTime), fromGregorian, toGregorian)
@@ -54,7 +55,7 @@ testRule rid name payee cid amt cadence day mAnchor isFixed archivedAt =
       , archivedAt = archivedAt
       }
   where
-    toPositiveCents c = fromRight (toPositiveCents (cents 1)) (mkPositiveCents c)
+    toPositiveCents c = fromMaybe (toPositiveCents (cents 1)) (mkPositiveCents c)
     toDayOfMonth d = fromRight (toDayOfMonth 1) (mkDayOfMonth d)
     toSchedule cad anchor = fromRight (toSchedule CadenceMonthly Nothing) (mkRecurringSchedule cad anchor)
 
@@ -317,15 +318,15 @@ spec = do
     it "trims and accepts a valid name/payee pair" $
       validateRecurringInputs "  Netflix  " "  Netflix  " `shouldBe` Right ("Netflix", "Netflix")
 
-  describe "mkPositiveCents (AUDIT-29/35: amount sealing)" $ do
+  describe "mkPositiveCents (AUDIT-29/35/45: amount sealing)" $ do
     it "rejects a zero amount" $
-      mkPositiveCents zeroCents `shouldBe` Left RecurringAmountMustBePositive
+      mkPositiveCents zeroCents `shouldBe` Nothing
 
     it "rejects a negative amount" $
-      mkPositiveCents (cents (-1)) `shouldBe` Left RecurringAmountMustBePositive
+      mkPositiveCents (cents (-1)) `shouldBe` Nothing
 
     it "accepts a strictly positive amount" $
-      (positiveCentsToCents <$> mkPositiveCents (cents 1500)) `shouldBe` Right (cents 1500)
+      (positiveCentsToCents <$> mkPositiveCents (cents 1500)) `shouldBe` Just (cents 1500)
 
   describe "mkDayOfMonth (AUDIT-29/35: expected-day sealing)" $ do
     it "rejects day 0" $
@@ -360,7 +361,7 @@ spec = do
   describe "mkRecurringRule (AUDIT-29/35: construction through the sanctioned draft path)" $ do
     it "builds a fresh, unarchived rule from a valid draft" $
       case (mkPositiveCents (cents 1500), mkDayOfMonth 1) of
-        (Right amt, Right day) ->
+        (Just amt, Right day) ->
           let draft = RecurringRuleDraft "Netflix" "Netflix" (CategoryId 1) amt ScheduleMonthly day False
           in case mkRecurringRule (RecurringRuleId 1) draft of
                Right rule -> do
@@ -372,7 +373,7 @@ spec = do
 
     it "rejects a draft with an empty name" $
       case (mkPositiveCents (cents 1500), mkDayOfMonth 1) of
-        (Right amt, Right day) ->
+        (Just amt, Right day) ->
           let draft = RecurringRuleDraft "" "Netflix" (CategoryId 1) amt ScheduleMonthly day False
           in mkRecurringRule (RecurringRuleId 1) draft `shouldBe` Left (EmptyName "recurring rule")
         _ -> expectationFailure "mkPositiveCents/mkDayOfMonth should succeed for valid input"

@@ -12,7 +12,7 @@ import Data.Either (rights)
 import Data.List (nub, sort)
 import Data.List.NonEmpty (toList)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, maybeToList)
 import Domain.Account (Account, isArchived, isOnBudget)
 import Domain.Budget (Assignment (..))
 import Domain.Calendar (Months (..))
@@ -64,7 +64,7 @@ spec = do
 
     it "each of them actually has something simpler to offer" $ do
       shrink (cents 500) `shouldNotBe` []
-      map (not . null . shrink) (rights [mkPositiveCents (cents 500)]) `shouldBe` [True]
+      map (not . null . shrink) (maybeToList (mkPositiveCents (cents 500))) `shouldBe` [True]
       map (not . null . shrink) (rights [mkYearMonth 2026 11]) `shouldBe` [True]
       shrink (Months 12) `shouldNotBe` []
       shrink (mkRawBasisPoints 250) `shouldNotBe` []

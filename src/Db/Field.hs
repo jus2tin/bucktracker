@@ -30,6 +30,7 @@ import Database.SQLite.Simple.FromRow (RowParser, fieldWith)
 import Database.SQLite.Simple.Ok (Ok (Errors, Ok))
 import Database.SQLite.Simple.ToField (ToField (..))
 import Domain.Codec (AsTextEnum (..), TextEnum (..), textEnumFromText)
+import Domain.Error (DomainError (InvalidMonth, InvalidYear))
 import Domain.Goal (GoalKind (..))
 import Domain.Import.Rules (PayeeMatchMode (..))
 import Domain.Projection (ForecastCadence (..))
@@ -199,4 +200,6 @@ monthField y f = case (fromField f :: Ok Int) of
   Errors es -> Errors es
   Ok m -> case mkYearMonth y m of
     Right ym -> Ok ym
-    Left _ -> returnError ConversionFailed f "invalid month in (year, month) pair"
+    Left (InvalidYear _) -> returnError ConversionFailed f ("invalid year in (year, month) pair: " ++ show y)
+    Left (InvalidMonth _) -> returnError ConversionFailed f ("invalid month in (year, month) pair: " ++ show m)
+    Left _ -> returnError ConversionFailed f "invalid (year, month) pair"

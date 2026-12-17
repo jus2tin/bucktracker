@@ -42,7 +42,7 @@ import qualified Data.ByteString.Lazy.Char8 as LBS8
 import Data.List (nub)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Lucid (Html, renderBS)
+import Lucid (Html)
 import Network.HTTP.Types (hContentType)
 import Network.Wai.Parse (File, FileInfo (fileContent), Param)
 import Servant hiding (Param)
@@ -52,7 +52,7 @@ import Api.Assets (AssetManifest)
 import Api.Error (domainErrorText)
 import Api.Form (hoistMaybe, parsePositiveAccountId)
 import Api.Import.Form (invalidRowsMessage, lookupAccount, lookupParam, parseIntParam, resolveCommitBatch)
-import Api.Monad (AppEnv (appMultipartVaultKey), AppM, askAssetManifest, askCsrfToken, askWebhookDispatcher, localToday, withConn)
+import Api.Monad (AppEnv (appMultipartVaultKey), AppM, askAssetManifest, askCsrfToken, askWebhookDispatcher, htmlStatus, localToday, withConn)
 import Api.Multipart (MultipartCaps (..), ParsedMultipart, lookupMultipart)
 import Api.Nudge (overspendingBannerFor)
 import Api.View.Nudge (paydayCtaIfPositive)
@@ -297,22 +297,16 @@ importCommitHandler hx requestVault = do
   outcome <- runExceptT (commitSteps manifest csrf dispatcher hx multipart)
   case outcome of
     Right html -> pure html
-    Left (200, html) -> pure html
-    Left (code, html) ->
-      throwError
-        err400
-          { errHTTPCode = code
-          , errBody = renderBS html
-          , errHeaders = [(hContentType, "text/html; charset=utf-8")]
-          }
+    Left (code, html) -> throwError (htmlStatus code html)
 
 -- | 'importCommitHandler''s body, as a flat early-exit chain — see the
 -- module header. @invalidSubmission@ (a malformed or unrecognizable
 -- submission shape: a missing/unparseable field, an unknown or
--- archived target account) always renders at a plain @200@, matching
--- this page's own long-standing convention of reserving @400@ for a
--- submission that *did* parse but whose row-level contents fail
--- re-validation (AUDIT-23) or whose batch write itself rolls back.
+-- archived target account) renders at @422@ (AUDIT-45: previously a
+-- plain @200@, which told the browser this request had actually
+-- succeeded), while @400@ stays reserved for a submission that *did*
+-- parse but whose row-level contents fail re-validation (AUDIT-23) or
+-- whose batch write itself rolls back.
 -- @stripItems@ is this request's *pre-commit* snapshot, accurate for
 -- every early-exit branch below (none of which have written anything
 -- yet) — the one success branch re-fetches a fresh one (folded into
@@ -340,7 +334,7 @@ runCommitSteps manifest csrf dispatcher hx params conn = runExceptT $ do
   stripItems <- liftIO (Db.loadAccountsStripSnapshot conn)
   settings <- liftIO (Db.getUserSettings conn)
   let errorForm msg = wrapPage manifest csrf settings hx stripItems mempty msg Nothing (uploadForm csrf accounts Nothing)
-      invalidSubmission = (200, errorForm (Just "Invalid import submission."))
+      invalidSubmission = (422, errorForm (Just "Invalid import submission."))
   aid <- maybe (throwError invalidSubmission) pure (lookupParam "targetAccountId" params >>= parsePositiveAccountId)
   rowCount <- maybe (throwError invalidSubmission) pure (lookupParam "rowCount" params >>= parseIntParam)
   targetAccount <- maybe (throwError invalidSubmission) pure (lookupAccount aid accounts)

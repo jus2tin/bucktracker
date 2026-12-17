@@ -17,14 +17,13 @@ module Db.Forecast
   , loadForecastSnapshot
   , ScenarioFilter (..)
   , listForecastScenariosTx
-  , CorruptForecastRow (..)
   , insertForecastScenarioRowWithId
   , insertForecastEventWithId
   , insertRuleOverrideRowWithId
   , insertAccountRateRowWithId
   ) where
 
-import Control.Exception (Exception, throwIO)
+import Control.Exception (throwIO)
 import Control.Monad (unless, when)
 import Control.Monad.Except (ExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
@@ -35,6 +34,8 @@ import Data.Time (Day, UTCTime, getCurrentTime)
 import Database.SQLite.Simple (FromRow (..), Only (Only), field, (:.) (..))
 import Db.Account (getAccount)
 import Db.Budget (BudgetHistorySnapshot (..), loadBudgetHistorySnapshotTx)
+import Db.Error (CorruptDatabaseRow (CorruptDatabaseRow))
+import qualified Db.Error as DbErr
 import Db.Field ()
 import Db.Handle (DbConn)
 import Db.Recurring (listRecurringRulesTx)
@@ -44,6 +45,7 @@ import Domain.Account (Account, isArchived)
 import Domain.Budget (Assignment, MonthlyBudget)
 import Domain.Category (Category, CategoryGroup)
 import Domain.Error (DomainError (..))
+import Domain.Id (idKeyInt64)
 import Domain.Percentage (BasisPoints, basisPointsValue, mkRawBasisPoints)
 import Domain.Projection
   ( ForecastAction (..)
@@ -415,16 +417,14 @@ instance FromRow RawForecastEventRow where
       <*> field <*> field <*> field <*> field <*> field
       <*> field <*> field
 
--- | Only ever thrown if a row has a shape that, given migration 0007's
--- own @CHECK@ constraints, should be impossible — see
--- 'Db.Recurring.CorruptRecurringRuleRow' for the same reasoning applied
--- there.
-newtype CorruptForecastEventRow = CorruptForecastEventRow Text deriving stock (Show)
-instance Exception CorruptForecastEventRow
-
+-- | Seals a 'RawForecastEventRow' into a real 'ForecastEvent' — only
+-- ever throws 'CorruptDatabaseRow' if a row has a shape that, given
+-- migration 0007's own @CHECK@ constraints, should be impossible (see
+-- "Db.Recurring"'s own @assembleRecurringRule@ for the same reasoning
+-- applied there).
 assembleForecastEvent :: RawForecastEventRow -> IO ForecastEvent
 assembleForecastEvent raw = do
-  amt <- requireRight "amount" (mkPositiveCents raw.rawAmount)
+  amt <- requireJust "amount" (mkPositiveCents raw.rawAmount)
   dom <- requireRight "expected_day" (mkDayOfMonth raw.rawExpectedDay)
   nm <- requireRight "name" (mkNonEmptyName "forecast event" raw.rawName)
   action <- requireJust "kind/category_id/counterpart_account_id" (assembleAction raw.rawKind raw.rawCategoryId raw.rawCounterpartAccountId)
@@ -441,19 +441,11 @@ assembleForecastEvent raw = do
     , expectedDay = dom
     }
   where
-    requireRight label = either (\_ -> throwIO (CorruptForecastEventRow label)) pure
-    requireJust label = maybe (throwIO (CorruptForecastEventRow label)) pure
-
--- | Only ever thrown if a 'forecast_rule_overrides'\/'forecast_account_rates'
--- row has a shape that should be unreachable through the real, already-
--- validated write paths ('upsertRuleOverride'\/'upsertAccountRate',
--- AUDIT-36) — e.g. a non-paused override with no (or a non-positive)
--- @override_amount@, or an @annual_rate_bp@ 'mkAccountGrowthRate' would
--- reject — rather than silently dropping the row or skipping the
--- bounds check entirely. See 'CorruptForecastEventRow' for the same
--- reasoning applied to @forecast_events@.
-newtype CorruptForecastRow = CorruptForecastRow Text deriving stock (Show)
-instance Exception CorruptForecastRow
+    rowId = Just (idKeyInt64 raw.rawId)
+    requireRight :: Text -> Either e a -> IO a
+    requireRight = DbErr.requireRight "forecast_events" rowId
+    requireJust :: Text -> Maybe a -> IO a
+    requireJust = DbErr.requireJust "forecast_events" rowId
 
 -- | Which scenarios 'listForecastScenariosTx' returns: every
 -- @\/forecast@ page only ever shows the unarchived ones, but a full
@@ -516,16 +508,16 @@ foldOverridesBySid rows = Map.fromListWith Map.union <$> traverse toEntry rows
   where
     toEntry (sid, rid, isPaused, mAmt)
       | isPaused = pure (sid, Map.singleton rid PauseRule)
-      | otherwise = case mAmt >>= (either (const Nothing) Just . mkPositiveCents) of
+      | otherwise = case mAmt >>= mkPositiveCents of
           Just amt -> pure (sid, Map.singleton rid (OverrideAmount amt))
-          Nothing -> throwIO (CorruptForecastRow "forecast_rule_overrides.override_amount")
+          Nothing -> throwIO (CorruptDatabaseRow "forecast_rule_overrides" (Just (idKeyInt64 rid)) "override_amount")
 
 foldRatesBySid :: [(ScenarioId, AccountId, Int64)] -> IO (Map.Map ScenarioId (Map.Map AccountId BasisPoints))
 foldRatesBySid rows = Map.fromListWith Map.union <$> traverse toEntry rows
   where
     toEntry (sid, aid, bp) = case mkAccountGrowthRate aid (mkRawBasisPoints bp) of
       Right _  -> pure (sid, Map.singleton aid (mkRawBasisPoints bp))
-      Left _   -> throwIO (CorruptForecastRow "forecast_account_rates.annual_rate_bp")
+      Left _   -> throwIO (CorruptDatabaseRow "forecast_account_rates" (Just (idKeyInt64 aid)) "annual_rate_bp")
 
 -- | 'Api.Forecast''s one read-snapshot (TF1-02): a plain view record
 -- (no cross-field invariant of its own — each piece inside it is

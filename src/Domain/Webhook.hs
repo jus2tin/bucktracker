@@ -69,10 +69,15 @@ webhookEventTypesToText :: Set WebhookEventType -> Text
 webhookEventTypesToText = Text.intercalate "," . map textEnumToText . Set.toAscList
 
 -- | The inverse of 'webhookEventTypesToText' — mirrors
--- 'Domain.ApiToken.scopesFromText': an unrecognized comma-separated
--- segment is silently dropped rather than failing the whole parse.
-webhookEventTypesFromText :: Text -> Set WebhookEventType
-webhookEventTypesFromText raw = Set.fromList [t | seg <- Text.splitOn "," raw, Just t <- [textEnumFromText (Text.strip seg)]]
+-- 'Domain.ApiToken.scopesFromText' (AUDIT-45): 'Left' the first
+-- unrecognized segment rather than silently dropping it, except an
+-- all-blank @raw@, which is 'Right' the empty set.
+webhookEventTypesFromText :: Text -> Either Text (Set WebhookEventType)
+webhookEventTypesFromText raw
+  | Text.null (Text.strip raw) = Right Set.empty
+  | otherwise = Set.fromList <$> traverse parseSegment (Text.splitOn "," raw)
+  where
+    parseSegment seg = let s = Text.strip seg in maybe (Left s) Right (textEnumFromText s)
 
 -- | A registered outbound webhook, as issued from @\/settings\/webhooks@.
 -- Never carries anything but the already-generated 64-hex-character

@@ -36,7 +36,6 @@ import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import Data.Maybe (fromMaybe)
-import Domain.Error (DomainError (RecurringAmountMustBePositive))
 
 -- | A money amount in whole cents. Never 'Double'\/'Float'.
 newtype Cents = Cents Int64
@@ -141,10 +140,17 @@ newtype PositiveCents = PositiveCents Cents
 instance Semigroup PositiveCents where
   PositiveCents a <> PositiveCents b = PositiveCents (a <> b)
 
-mkPositiveCents :: Cents -> Either DomainError PositiveCents
+-- | AUDIT-45: returns 'Nothing' rather than a hardcoded 'DomainError' —
+-- "Domain.Error" itself depends on "Domain.Algebra" for 'Cents' (the
+-- 'Domain.Error.ReconcileBalanceMismatch' payload), so this leaf module
+-- cannot depend back on it without a cycle. Every caller maps 'Nothing'
+-- to whichever 'DomainError' fits its own context (plain
+-- 'Domain.Error.AmountMustBePositive', or a more specific one such as
+-- 'Domain.Error.GoalTargetMustBePositive').
+mkPositiveCents :: Cents -> Maybe PositiveCents
 mkPositiveCents c
-  | c <= zeroCents = Left RecurringAmountMustBePositive
-  | otherwise = Right (PositiveCents c)
+  | c <= zeroCents = Nothing
+  | otherwise = Just (PositiveCents c)
 
 positiveCentsToCents :: PositiveCents -> Cents
 positiveCentsToCents (PositiveCents c) = c

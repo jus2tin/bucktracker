@@ -2,7 +2,7 @@ module Db.AssignmentSpec (spec) where
 
 import Db.Assignment (listAssignmentsForMonth, moveAssignment, setAssignment, setAssignmentIfActive, setAssignmentsBatchIfActive)
 import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
-import Db.Setup (expectRight, withTestDbConn)
+import Db.Setup (expectJust, expectRight, withTestDbConn)
 import Domain.Budget (Assignment (..), MoveSource (..))
 import Domain.Error (DomainError (ArchivedCategory, MoveRequiresDistinctCategories, UnknownCategoryId))
 import Domain.Types (CategoryId (CategoryId), cents, mkPositiveCents, mkYearMonth)
@@ -97,7 +97,7 @@ spec = around withTestDbConn $
         groceries <- insertCategory conn group.id "Groceries" >>= expectRight
         january <- expectRight (mkYearMonth 2026 1)
         setAssignment conn rent.id january (cents 90000)
-        amt <- expectRight (mkPositiveCents (cents 20000))
+        amt <- expectJust (mkPositiveCents (cents 20000))
         result <- moveAssignment conn january (MoveFromCategory rent.id) groceries.id amt
         result `shouldBe` Right ()
         results <- listAssignmentsForMonth conn january
@@ -109,7 +109,7 @@ spec = around withTestDbConn $
         group <- insertCategoryGroup conn "Fixed Costs" >>= expectRight
         groceries <- insertCategory conn group.id "Groceries" >>= expectRight
         january <- expectRight (mkYearMonth 2026 1)
-        amt <- expectRight (mkPositiveCents (cents 5000))
+        amt <- expectJust (mkPositiveCents (cents 5000))
         result <- moveAssignment conn january MoveFromReadyToAssign groceries.id amt
         result `shouldBe` Right ()
         results <- listAssignmentsForMonth conn january
@@ -120,7 +120,7 @@ spec = around withTestDbConn $
         rent <- insertCategory conn group.id "Rent" >>= expectRight
         january <- expectRight (mkYearMonth 2026 1)
         setAssignment conn rent.id january (cents 90000)
-        amt <- expectRight (mkPositiveCents (cents 1000))
+        amt <- expectJust (mkPositiveCents (cents 1000))
         result <- moveAssignment conn january (MoveFromCategory rent.id) rent.id amt
         result `shouldBe` Left MoveRequiresDistinctCategories
         results <- listAssignmentsForMonth conn january
@@ -133,7 +133,7 @@ spec = around withTestDbConn $
         archiveCategory conn groceries.id
         january <- expectRight (mkYearMonth 2026 1)
         setAssignment conn rent.id january (cents 90000)
-        amt <- expectRight (mkPositiveCents (cents 1000))
+        amt <- expectJust (mkPositiveCents (cents 1000))
         result <- moveAssignment conn january (MoveFromCategory rent.id) groceries.id amt
         result `shouldBe` Left ArchivedCategory
         results <- listAssignmentsForMonth conn january
@@ -146,7 +146,7 @@ spec = around withTestDbConn $
         archiveCategory conn rent.id
         january <- expectRight (mkYearMonth 2026 1)
         setAssignment conn groceries.id january (cents 30000)
-        amt <- expectRight (mkPositiveCents (cents 1000))
+        amt <- expectJust (mkPositiveCents (cents 1000))
         result <- moveAssignment conn january (MoveFromCategory rent.id) groceries.id amt
         result `shouldBe` Left ArchivedCategory
         results <- listAssignmentsForMonth conn january
@@ -154,6 +154,6 @@ spec = around withTestDbConn $
 
       it "rejects a target category that doesn't exist at all" $ \conn -> do
         january <- expectRight (mkYearMonth 2026 1)
-        amt <- expectRight (mkPositiveCents (cents 1000))
+        amt <- expectJust (mkPositiveCents (cents 1000))
         result <- moveAssignment conn january MoveFromReadyToAssign (CategoryId 999999) amt
         result `shouldBe` Left (UnknownCategoryId (CategoryId 999999))

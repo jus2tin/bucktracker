@@ -42,7 +42,7 @@ import Api.Response
   , respondOutcome
   )
 import Api.V1.Dto (AccountsResponseDto (AccountsResponseDto), toAccountDto)
-import Domain.Money (centsToEuroText, parseSignedEuros)
+import Domain.Money (parseSignedEuros)
 import Api.View.Accounts (accountsContent)
 import qualified Db.Account as Db
 import qualified Db.Transaction as Db
@@ -195,19 +195,8 @@ unarchiveAccountHandler hx aid = runConnMutation (renderOutcome hx) $ do
 reconcileAccountHandler :: Maybe Text -> AccountId -> ReconcileForm -> AppM (PageOutcome AccountsPageDto)
 reconcileAccountHandler hx aid form = runConnMutation (renderReconcileOutcome hx form.returnTo) $ do
   stmt <- hoistMaybe (ErrForm "Invalid statement balance.") (parseSignedEuros form.statementBalance)
-  result <- dbE (\conn -> Db.reconcileAccountIfMatches conn aid stmt)
-  case result of
-    Right () -> pure (Just "Account reconciled.")
-    Left cleared ->
-      throwError
-        ( ErrForm
-            ( "Doesn't match: your cleared transactions add up to "
-                <> centsToEuroText cleared
-                <> ", not "
-                <> centsToEuroText stmt
-                <> ". Nothing was changed — check for a missing, duplicate, or uncleared transaction."
-            )
-        )
+  dbE (\conn -> Db.reconcileAccountIfMatches conn aid stmt)
+  pure (Just "Account reconciled.")
 
 -- | Links (or, on a blank submission, unlinks) an account's IBAN
 -- after the fact (Track C §4.1); an invalid one is rejected instead of

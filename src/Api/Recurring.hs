@@ -319,7 +319,7 @@ parseRecurringForm categories form = do
   cat <- maybe (Left "Unknown category.") Right (find ((== cid) . (.id)) categories)
   when (isArchivedCategory cat) (Left "Cannot target an archived category.")
   amt <- maybe (Left "Invalid amount.") Right (parsePositiveEuros form.rfAmount)
-  posAmt <- first domainErrorText (mkPositiveCents amt)
+  posAmt <- maybe (Left "Invalid amount.") Right (mkPositiveCents amt)
   cadence <- maybe (Left "Invalid cadence.") Right (cadenceFromText form.rfCadence)
   day <- maybe (Left "Invalid expected day.") Right (parseDayText form.rfExpectedDay)
   dom <- first domainErrorText (mkDayOfMonth day)

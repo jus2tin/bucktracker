@@ -1,14 +1,14 @@
 module Db.GoalSpec (spec) where
 
 import Control.Exception (SomeException, try)
-import Data.Either (fromRight)
+import Data.Maybe (fromMaybe)
 import qualified Data.Map.Strict as Map
 import Database.SQLite.Simple (Only (Only), execute)
 import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
 import Db.Goal
 import Db.Handle (DbConn, wrapDbConn)
 import Db.Setup (expectRight, withTestDb, withTestDbConn)
-import Domain.Error (DomainError (ArchivedCategory))
+import Domain.Error (DomainError (ArchivedCategory, UnknownCategoryId))
 import Domain.Goal (CategoryGoal (..))
 import Domain.Types
 import Test.Hspec
@@ -31,7 +31,7 @@ withCategory conn = do
   pure cat.id
 
 five :: PositiveCents
-five = fromRight five (mkPositiveCents (cents 500))
+five = fromMaybe five (mkPositiveCents (cents 500))
 
 spec :: Spec
 spec = do
@@ -131,9 +131,9 @@ categoryGoalSpec = around withTestDbConn $
         goals <- loadCategoryGoals conn
         goals `shouldBe` Map.fromList [(cid1, MonthlyFundingGoal five), (cat2.id, TargetBalanceGoal five)]
 
-      it "rejects a target category that doesn't exist" $ \conn -> do
+      it "rejects a target category that doesn't exist (AUDIT-45: no longer conflated with archived)" $ \conn -> do
         result <- setCategoryGoal conn (CategoryId 999) (MonthlyFundingGoal five)
-        result `shouldBe` Left ArchivedCategory
+        result `shouldBe` Left (UnknownCategoryId (CategoryId 999))
 
       it "rejects a target category that's already archived" $ \conn -> do
         cid <- withCategory conn

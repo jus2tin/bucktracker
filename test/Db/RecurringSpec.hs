@@ -2,6 +2,7 @@ module Db.RecurringSpec (spec) where
 
 import Control.Exception (SomeException, try)
 import Data.Either (fromRight)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Database.SQLite.Simple (Only (Only), execute)
 import Db.Assignment (listAllAssignments, setAssignment)
@@ -26,7 +27,7 @@ draft :: Text -> Text -> CategoryId -> Cents -> RecurringCadence -> Int -> Maybe
 draft name payeeMatch cid amt cadence day mAnchor =
   RecurringRuleDraft name payeeMatch cid (toPositiveCents amt) (toSchedule cadence mAnchor) (toDayOfMonth day)
   where
-    toPositiveCents c = fromRight (toPositiveCents (cents 1)) (mkPositiveCents c)
+    toPositiveCents c = fromMaybe (toPositiveCents (cents 1)) (mkPositiveCents c)
     toDayOfMonth d = fromRight (toDayOfMonth 1) (mkDayOfMonth d)
     toSchedule cad anchor = fromRight (toSchedule CadenceMonthly Nothing) (mkRecurringSchedule cad anchor)
 

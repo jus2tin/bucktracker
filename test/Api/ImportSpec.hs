@@ -30,6 +30,7 @@ import Network.HTTP.Types
   , status404
   , status405
   , status413
+  , status422
   )
 import Network.HTTP.Types.URI (renderSimpleQuery)
 import Network.Wai (Application, Request, defaultRequest, requestHeaderHost, requestHeaders, requestMethod)
@@ -457,7 +458,7 @@ spec = describe "Api.Import (Track C §4.2)" $ do
           srequest'
             app
             (commitRequest [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf] [("targetAccountId", "1"), ("rowCount", "100000000")])
-        simpleStatus resp `shouldBe` status200
+        simpleStatus resp `shouldBe` status422
         bodyContains "Invalid import submission" resp `shouldBe` True
 
     it "rejects a negative rowCount" $
@@ -467,7 +468,7 @@ spec = describe "Api.Import (Track C §4.2)" $ do
           srequest'
             app
             (commitRequest [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf] [("targetAccountId", "1"), ("rowCount", "-1")])
-        simpleStatus resp `shouldBe` status200
+        simpleStatus resp `shouldBe` status422
         bodyContains "Invalid import submission" resp `shouldBe` True
 
     it "rejects a commit against a target account that's since been archived" $
@@ -478,7 +479,7 @@ spec = describe "Api.Import (Track C §4.2)" $ do
           srequest'
             app
             (commitRequest [hostHeader "localhost:8080", cookieHeader csrf, csrfHeader csrf] [("targetAccountId", "1"), ("rowCount", "0")])
-        simpleStatus resp `shouldBe` status200
+        simpleStatus resp `shouldBe` status422
         bodyContains "Invalid import submission" resp `shouldBe` True
 
     it "AUDIT-23: a checked row whose chosen category has since been archived aborts the whole commit with a 400, instead of silently importing 0 rows as if nothing were wrong" $

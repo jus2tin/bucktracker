@@ -11,6 +11,8 @@ module Api.Error
   , appErrorText
   , filterRangeErrorText
   , moveSourceErrorText
+  , ErrorStatus (..)
+  , domainErrorStatus
   ) where
 
 import Data.Text (Text)
@@ -18,6 +20,7 @@ import qualified Data.Text as Text
 
 import Api.Monad (AppError (..))
 import Domain.Error (DomainError (..))
+import Domain.Money (centsToEuroText)
 import Domain.Transaction.Filter (InvalidFilterRange (..))
 
 -- | Renders any 'AppError' for display (AUDIT-40): an 'ErrForm'
@@ -62,7 +65,7 @@ domainErrorText (InvalidCharacters kind) = kind <> " contains invalid characters
 domainErrorText (NameTooLong kind maxLen) =
   kind <> " is longer than " <> Text.pack (show maxLen) <> " characters."
 domainErrorText TransferAmountMustBePositive = "Transfer amount must be a positive euro value."
-domainErrorText RecurringAmountMustBePositive = "Amount must be a positive euro value."
+domainErrorText AmountMustBePositive = "Amount must be a positive euro value."
 domainErrorText (InvalidExpectedDay _) = "Expected day must be between 1 and 31."
 domainErrorText (InvalidAnchorMonth _) =
   "Anchor month must be between 1 and 12 for a quarterly or annual rule, and absent for a monthly one."
@@ -105,3 +108,73 @@ domainErrorText InvalidWebhookSecret = "Invalid webhook secret."
 domainErrorText InvalidIban = "Invalid IBAN."
 domainErrorText (DuplicateIban _) = "Another account is already linked to this IBAN."
 domainErrorText (DateOutOfRange _) = "Date must be between 1900-01-01 and 2200-12-31."
+domainErrorText (ReconcileBalanceMismatch cleared stmt) =
+  "Doesn't match: your cleared transactions add up to " <> centsToEuroText cleared
+    <> ", not " <> centsToEuroText stmt
+    <> ". Nothing was changed — check for a missing, duplicate, or uncleared transaction."
+
+-- | AUDIT-45: the three honest HTTP status tiers every 'DomainError'
+-- maps onto for @\/api\/v1\/*@ ('Api.Auth.Token.hoistDomainError') — an
+-- unknown id is a 404, a state conflict (reconciled, archived-target,
+-- duplicate) is a 409, and every other rejection is a 422 validation
+-- failure. Deliberately no wildcard @_ ->@ case on 'DomainError' here
+-- either (see the module header): a newly added constructor must pick
+-- a tier explicitly, not fall through to whichever tier happens to be
+-- last.
+data ErrorStatus = StatusNotFound | StatusConflict | StatusValidation
+  deriving stock (Eq, Show)
+
+-- | Pairs the chosen 'ErrorStatus' with the exact 'domainErrorText'
+-- wording, so a caller never re-derives the message separately from
+-- the status.
+domainErrorStatus :: DomainError -> (ErrorStatus, Text)
+domainErrorStatus err@(EmptyName _) = (StatusValidation, domainErrorText err)
+domainErrorStatus err@(InvalidMonth _) = (StatusValidation, domainErrorText err)
+domainErrorStatus err@(InvalidYear _) = (StatusValidation, domainErrorText err)
+domainErrorStatus err@TransferRequiresDistinctAccounts = (StatusValidation, domainErrorText err)
+domainErrorStatus err@TransferRequiresDistinctTransactionIds = (StatusValidation, domainErrorText err)
+domainErrorStatus err@TransferRequiresMatchingBudgetStatus = (StatusValidation, domainErrorText err)
+domainErrorStatus err@CategorizedTransactionRequiresOnBudgetAccount = (StatusValidation, domainErrorText err)
+domainErrorStatus err@CannotModifyReconciledTransaction = (StatusConflict, domainErrorText err)
+domainErrorStatus err@ArchivedCategoryGroup = (StatusConflict, domainErrorText err)
+domainErrorStatus err@TransactionKindMismatch = (StatusConflict, domainErrorText err)
+domainErrorStatus err@(InvalidCharacters _) = (StatusValidation, domainErrorText err)
+domainErrorStatus err@(NameTooLong _ _) = (StatusValidation, domainErrorText err)
+domainErrorStatus err@TransferAmountMustBePositive = (StatusValidation, domainErrorText err)
+domainErrorStatus err@AmountMustBePositive = (StatusValidation, domainErrorText err)
+domainErrorStatus err@(InvalidExpectedDay _) = (StatusValidation, domainErrorText err)
+domainErrorStatus err@(InvalidAnchorMonth _) = (StatusValidation, domainErrorText err)
+domainErrorStatus err@ArchivedTargetCategory = (StatusConflict, domainErrorText err)
+domainErrorStatus err@(UnknownAccountId _) = (StatusNotFound, domainErrorText err)
+domainErrorStatus err@ArchivedAccount = (StatusConflict, domainErrorText err)
+domainErrorStatus err@ArchivedCategory = (StatusConflict, domainErrorText err)
+domainErrorStatus err@AccountHasNonZeroBalance = (StatusConflict, domainErrorText err)
+domainErrorStatus err@AccountHasUnreconciledTransactions = (StatusConflict, domainErrorText err)
+domainErrorStatus err@CategoryGroupHasActiveCategories = (StatusConflict, domainErrorText err)
+domainErrorStatus err@CategoryHasActiveRecurringRules = (StatusConflict, domainErrorText err)
+domainErrorStatus err@CategoryHasNonZeroBalance = (StatusConflict, domainErrorText err)
+domainErrorStatus err@MoveRequiresDistinctCategories = (StatusValidation, domainErrorText err)
+domainErrorStatus err@(InvalidGrowthRateBp _) = (StatusValidation, domainErrorText err)
+domainErrorStatus err@ForecastEventEndBeforeStart = (StatusValidation, domainErrorText err)
+domainErrorStatus err@CannotDeleteBaselineScenario = (StatusConflict, domainErrorText err)
+domainErrorStatus err@DuplicateScenarioName = (StatusConflict, domainErrorText err)
+domainErrorStatus err@(UnknownScenarioId _) = (StatusNotFound, domainErrorText err)
+domainErrorStatus err@(UnknownRecurringRuleId _) = (StatusNotFound, domainErrorText err)
+domainErrorStatus err@InvalidPayeeRuleAction = (StatusValidation, domainErrorText err)
+domainErrorStatus err@ArchivedTargetAccount = (StatusConflict, domainErrorText err)
+domainErrorStatus err@InvalidSurplusPolicy = (StatusValidation, domainErrorText err)
+domainErrorStatus err@SurplusCapMustBeNonNegative = (StatusValidation, domainErrorText err)
+domainErrorStatus err@GoalTargetMustBePositive = (StatusValidation, domainErrorText err)
+domainErrorStatus err@InvalidGoalTargetMonth = (StatusValidation, domainErrorText err)
+domainErrorStatus err@(UnknownCategoryGroupId _) = (StatusNotFound, domainErrorText err)
+domainErrorStatus err@(UnknownCategoryId _) = (StatusNotFound, domainErrorText err)
+domainErrorStatus err@MovesOntoArchivedAccount = (StatusConflict, domainErrorText err)
+domainErrorStatus err@MovesOntoArchivedCategory = (StatusConflict, domainErrorText err)
+domainErrorStatus err@MovesOntoArchivedTransferAccount = (StatusConflict, domainErrorText err)
+domainErrorStatus err@InvalidWebhookUrl = (StatusValidation, domainErrorText err)
+domainErrorStatus err@WebhookRequiresAtLeastOneEventType = (StatusValidation, domainErrorText err)
+domainErrorStatus err@InvalidWebhookSecret = (StatusValidation, domainErrorText err)
+domainErrorStatus err@InvalidIban = (StatusValidation, domainErrorText err)
+domainErrorStatus err@(DuplicateIban _) = (StatusConflict, domainErrorText err)
+domainErrorStatus err@(DateOutOfRange _) = (StatusValidation, domainErrorText err)
+domainErrorStatus err@(ReconcileBalanceMismatch _ _) = (StatusConflict, domainErrorText err)

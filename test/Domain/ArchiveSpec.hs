@@ -20,6 +20,7 @@ import Data.List (find)
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
 import qualified Data.Text as Text
 import Data.Time (Day, UTCTime (..), addDays, fromGregorian)
 
@@ -389,7 +390,7 @@ rawForecastEvent aid action startDate endDate =
       }
   where
     eventName = fromRight eventName (mkNonEmptyName "forecast event" "Event")
-    eventAmount = fromRight eventAmount (mkPositiveCents (cents 1000))
+    eventAmount = fromMaybe eventAmount (mkPositiveCents (cents 1000))
     firstOfMonth = fromRight firstOfMonth (mkDayOfMonth 1)
 
 scenarioWith :: [ForecastEvent] -> ForecastScenario
