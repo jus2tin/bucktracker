@@ -6,8 +6,11 @@ module Db.Transaction.Query
   ( getTransaction
   , getTransactionByImportHash
   , listTransactionsForAccount
+  , listTransactionsForAccountTx
   , listTransactionsInMonth
+  , listTransactionsInMonthTx
   , listAllTransactions
+  , listAllTransactionsTx
   , transferSiblingsOf
   ) where
 
@@ -15,8 +18,16 @@ import Data.Time (fromGregorian)
 import Database.SQLite.Simple (Only (Only))
 import Db.Field ()
 import Db.Handle (DbConn)
-import Db.Sql (sqlQuery, sqlQuery_)
-import Db.Transaction.Row (allRowsToTransactions, rowToTransaction, rowsToTransactions, transactionColumnsSelect)
+import Db.Sql (queryRead, queryRead_, sqlQuery, sqlQuery_)
+import Db.Transaction.Row
+  ( allRowsToTransactions
+  , allRowsToTransactionsTx
+  , rowToTransaction
+  , rowsToTransactions
+  , rowsToTransactionsTx
+  , transactionColumnsSelect
+  )
+import Db.Tx (ReadTx)
 import Domain.Transaction (Categorization (TransferLeg), Transaction)
 import Domain.Types (AccountId, ImportHash, TransactionId, YearMonth, nextYearMonth)
 
@@ -64,6 +75,20 @@ listTransactionsForAccount conn accId = do
   where
     predicateClause = "account_id = ?"
 
+-- | Like 'listTransactionsForAccount', scoped to an open 'Db.Tx.ReadTx'
+-- (AUDIT-47-F1) — for a caller ('Db.Import.classifyDuplicatesTx') that
+-- must run this on an already-open snapshot instead of opening its own.
+listTransactionsForAccountTx :: ReadTx -> AccountId -> IO [Transaction]
+listTransactionsForAccountTx tx accId = do
+  rows <-
+    queryRead
+      tx
+      ("SELECT " <> transactionColumnsSelect <> " FROM transactions WHERE " <> predicateClause <> " ORDER BY date, id")
+      (Only accId)
+  rowsToTransactionsTx tx predicateClause (Only accId) rows
+  where
+    predicateClause = "account_id = ?"
+
 -- | All transactions dated within the given calendar month. Needed to
 -- feed 'Domain.Budget.categoryActivity'/'accountInflows' (the Db layer
 -- delivers rows, the actual rollover calculation stays in Domain.Budget
@@ -77,6 +102,24 @@ listTransactionsInMonth conn ym = do
       ("SELECT " <> transactionColumnsSelect <> " FROM transactions WHERE " <> predicateClause <> " ORDER BY date, id")
       (firstDay, firstDayNextMonth)
   rowsToTransactions conn predicateClause (firstDay, firstDayNextMonth) rows
+  where
+    predicateClause = "date >= ? AND date < ?"
+    firstDay = fromGregorian (fromIntegral ym.year) ym.month 1
+    nextYm = nextYearMonth ym
+    firstDayNextMonth = fromGregorian (fromIntegral nextYm.year) nextYm.month 1
+
+-- | Like 'listTransactionsInMonth', scoped to an open 'Db.Tx.ReadTx'
+-- (AUDIT-47-F1) — also used by "Db.Transaction"'s own
+-- @loadTransactionsPage@ (MOD2-03), which must run this on the 'ReadTx'
+-- it already holds open rather than nesting a second @BEGIN@.
+listTransactionsInMonthTx :: ReadTx -> YearMonth -> IO [Transaction]
+listTransactionsInMonthTx tx ym = do
+  rows <-
+    queryRead
+      tx
+      ("SELECT " <> transactionColumnsSelect <> " FROM transactions WHERE " <> predicateClause <> " ORDER BY date, id")
+      (firstDay, firstDayNextMonth)
+  rowsToTransactionsTx tx predicateClause (firstDay, firstDayNextMonth) rows
   where
     predicateClause = "date >= ? AND date < ?"
     firstDay = fromGregorian (fromIntegral ym.year) ym.month 1
@@ -98,6 +141,16 @@ listAllTransactions :: DbConn -> IO [Transaction]
 listAllTransactions conn = do
   rows <- sqlQuery_ conn ("SELECT " <> transactionColumnsSelect <> " FROM transactions ORDER BY date, id")
   allRowsToTransactions conn rows
+
+-- | Like 'listAllTransactions', scoped to an open 'Db.Tx.ReadTx'
+-- (AUDIT-47-F1) — also used by "Db.Transaction"'s own
+-- @loadAccountsSnapshotTx@\/@loadAccountsStripSnapshotTx@ (MOD2-03),
+-- which must run this on the 'ReadTx' they already hold open rather
+-- than nesting a second @BEGIN@.
+listAllTransactionsTx :: ReadTx -> IO [Transaction]
+listAllTransactionsTx tx = do
+  rows <- queryRead_ tx ("SELECT " <> transactionColumnsSelect <> " FROM transactions ORDER BY date, id")
+  allRowsToTransactionsTx tx rows
 
 -- | For a 'TransferLeg', every *other* row still sharing the same
 -- 'Domain.Types.TransferId' (there's exactly one: the other leg) —

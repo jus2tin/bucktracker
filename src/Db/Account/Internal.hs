@@ -2,11 +2,15 @@
 -- idempotent, with no balance\/reconciliation check of its own — never
 -- exported from "Db.Account"'s own public facade, so a caller outside
 -- "Db.*" can only reach the atomic, invariant-checked
--- 'Db.Account.archiveAccountIfClean'. "Db.Account" itself still uses
--- this (that guarded wrapper's own write step); @test\/Db\/*Spec.hs@
--- imports it directly too, to set up already-archived fixture rows
--- without going through the guard it's testing around.
-module Db.Account.Internal (archiveAccount) where
+-- 'Db.Account.archiveAccountIfClean' (which uses its own
+-- 'WriteTx'-scoped @archiveAccountTx@ sibling, kept in "Db.Account"
+-- itself rather than here — a 'Db.Tx.WriteTx' import is restricted to
+-- single-segment @Db.*@ modules, AUDIT-47-F1). @test\/Db\/*Spec.hs@
+-- imports 'archiveAccount' directly too, to set up already-archived
+-- fixture rows without going through the guard it's testing around.
+module Db.Account.Internal
+  ( archiveAccount
+  ) where
 
 import Db.Handle (DbConn)
 import Db.Sql (archiveById)

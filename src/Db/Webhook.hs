@@ -25,9 +25,9 @@ import qualified Db.ApiToken as ApiToken
 import qualified Db.Error as DbErr
 import Db.Field ()
 import Db.Handle (DbConn)
-import Db.Sql (queryRead_, sqlExecute, sqlLastInsertRowId, sqlQuery_)
+import Db.Sql (executeWrite, lastInsertRowIdWrite, queryRead_, sqlExecute, sqlQuery_)
 import qualified Db.Transaction as Transaction
-import Db.Tx (ReadTx, withReadTx, withWriteTxE, writeTxConn)
+import Db.Tx (ReadTx, withReadTx, withWriteTxE)
 import Domain.Account (Account)
 import Domain.ApiToken (ApiToken)
 import Domain.Error (DomainError)
@@ -140,13 +140,12 @@ insertWebhook dbConn rawNm rawUrl rawEventTypes rawSecret =
     Right (validName, validUrl, validEventTypes, validSecret) ->
       withWriteTxE dbConn $ \tx -> liftIO $ do
         now <- getCurrentTime
-        let conn = writeTxConn tx
-        sqlExecute
-          conn
+        executeWrite
+          tx
           "INSERT INTO webhooks (name, target_url, secret_hex, event_types, is_enabled, created_at) \
           \VALUES (?, ?, ?, ?, 1, ?)"
           (validName, validUrl, validSecret, webhookEventTypesToText validEventTypes, now)
-        rowId <- sqlLastInsertRowId conn
+        rowId <- lastInsertRowIdWrite tx
         pure
           ( unsafeReconstructWebhook
               WebhookFields

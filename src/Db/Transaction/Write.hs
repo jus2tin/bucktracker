@@ -21,6 +21,12 @@ module Db.Transaction.Write
   , requireActiveCategoryUnless
   , insertTransferRowWithId
   , insertTransactionWithId
+  , insertInflowRowsTx
+  , insertSpendingRowsTx
+  , requireActiveAccountTx
+  , attachImportHashTx
+  , insertTransferRowsTx
+  , insertTransferWithHashesTx
   ) where
 
 import Control.Monad (unless, when)
@@ -30,11 +36,12 @@ import Data.List.NonEmpty (NonEmpty, toList)
 import Data.Text (Text)
 import Data.Time (Day, UTCTime, getCurrentTime)
 import Database.SQLite.Simple (Only (Only), (:.) (..))
+import qualified Db.Account as Account
 import Db.Account (getAccount)
 import Db.Handle (DbConn)
 import qualified Db.Sql as Sql
 import Db.Sql (sqlChanges, sqlExecute, sqlExecuteMany, sqlLastInsertRowId)
-import Db.Tx (WriteTx, withImmediateTransactionE, writeTxConn)
+import Db.Tx (WriteTx, withWriteTxE, writeAsRead)
 import Domain.Account (Account, isArchived, isOnBudget, sameBudgetStatus)
 import Domain.Error (DomainError (..))
 import Domain.Transaction
@@ -87,7 +94,7 @@ insertInflow
   -> Maybe ImportHash
   -> IO (Either DomainError Transaction)
 insertInflow conn accId day payee status amount importHash =
-  withImmediateTransactionE conn (insertInflowE conn accId day payee status amount importHash)
+  withWriteTxE conn (\_tx -> insertInflowE conn accId day payee status amount importHash)
 
 -- | 'insertInflow''s body, without the 'withImmediateTransactionE'
 -- wrapper — see 'insertSpendingInTx' for why this exists (AUDIT-10):
@@ -168,7 +175,7 @@ insertSpending
   -> Maybe ImportHash
   -> IO (Either DomainError Transaction)
 insertSpending conn accId day payee status lines' importHash =
-  withImmediateTransactionE conn (insertSpendingE conn accId day payee status lines' importHash)
+  withWriteTxE conn (\_tx -> insertSpendingE conn accId day payee status lines' importHash)
 
 -- | 'insertSpending''s body, without the 'withImmediateTransactionE'
 -- wrapper (AUDIT-10) — for a caller (@\/import\/commit@'s
@@ -251,7 +258,7 @@ insertTransfer
 insertTransfer conn pair@(fromAccId, toAccId) day status amount
   | fromAccId == toAccId = pure (Left TransferRequiresDistinctAccounts)
   | amount <= zeroCents = pure (Left TransferAmountMustBePositive)
-  | otherwise = withImmediateTransactionE conn (insertTransferWithHashesE conn pair day status amount (Nothing, Nothing))
+  | otherwise = withWriteTxE conn (\_tx -> insertTransferWithHashesE conn pair day status amount (Nothing, Nothing))
 
 -- | Like 'insertTransfer', but places an independent, caller-chosen
 -- 'ImportHash' on each leg (AUDIT-09: the caller — @\/import\/commit@
@@ -274,7 +281,7 @@ insertTransferWithHashes
 insertTransferWithHashes conn pair@(fromAccId, toAccId) day status amount hashes
   | fromAccId == toAccId = pure (Left TransferRequiresDistinctAccounts)
   | amount <= zeroCents = pure (Left TransferAmountMustBePositive)
-  | otherwise = withImmediateTransactionE conn (insertTransferWithHashesE conn pair day status amount hashes)
+  | otherwise = withWriteTxE conn (\_tx -> insertTransferWithHashesE conn pair day status amount hashes)
 
 -- | 'insertTransferWithHashes''s body, without the
 -- 'withImmediateTransactionE' wrapper — see 'insertSpendingInTx' for
@@ -416,7 +423,7 @@ requireActiveCategoryUnless onArchived False conn cid = do
 -- shares when restoring a portable archive (Track 8 @schema-squash-v1@).
 insertTransferRowWithId :: WriteTx -> TransferId -> UTCTime -> IO ()
 insertTransferRowWithId tx tid asOf =
-  sqlExecute (writeTxConn tx) "INSERT INTO transfers (id, created_at) VALUES (?, ?)" (tid, asOf)
+  Sql.executeWrite tx "INSERT INTO transfers (id, created_at) VALUES (?, ?)" (tid, asOf)
 
 -- | Inserts @t@ (and, for a 'Categorized' transaction, its split lines)
 -- with its own already-known id, instead of letting SQLite allocate a
@@ -425,10 +432,9 @@ insertTransferRowWithId tx tid asOf =
 -- @transaction_lines@.
 insertTransactionWithId :: WriteTx -> Transaction -> IO ()
 insertTransactionWithId tx t = do
-  let conn = writeTxConn tx
-      (kindText, amt, transferId, counterpartId) = categorizationColumns t.categorization
-  sqlExecute
-    conn
+  let (kindText, amt, transferId, counterpartId) = categorizationColumns t.categorization
+  Sql.executeWrite
+    tx
     "INSERT INTO transactions \
       \(id, account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
       \VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -437,8 +443,8 @@ insertTransactionWithId tx t = do
     )
   case t.categorization of
     Categorized ls ->
-      sqlExecuteMany
-        conn
+      Sql.executeWriteMany
+        tx
         "INSERT INTO transaction_lines (transaction_id, category_id, amount) VALUES (?, ?, ?)"
         [(t.id, line.categoryId, line.amount) | line <- toList ls]
     _ -> pure ()
@@ -451,6 +457,161 @@ categorizationColumns :: Categorization -> (Text, Maybe Cents, Maybe TransferId,
 categorizationColumns (Categorized _) = ("categorized", Nothing, Nothing, Nothing)
 categorizationColumns (Inflow amt) = ("inflow", Just amt, Nothing, Nothing)
 categorizationColumns (TransferLeg tid otherAcc amt) = ("transfer", Just amt, Just tid, Just otherAcc)
+
+-- | Like 'insertInflowRows', scoped to an open 'Db.Tx.WriteTx'
+-- (AUDIT-47-F1) — for 'Db.Transaction.insertInflowRowsTx', which used
+-- to downgrade via 'Db.Tx.writeTxConn' instead.
+insertInflowRowsTx
+  :: WriteTx
+  -> AccountId
+  -> Day
+  -> Text
+  -> TransactionStatus
+  -> Cents
+  -> Maybe ImportHash
+  -> IO Transaction
+insertInflowRowsTx tx accId day payee status amount importHash = do
+  Sql.executeWrite
+    tx
+    "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
+      \VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)"
+    (accId, day, payee, status, "inflow" :: Text, amount, importHash)
+  txId' <- TransactionId <$> Sql.lastInsertRowIdWrite tx
+  pure (mkInflowTransaction txId' accId day payee status amount importHash)
+
+-- | Like 'insertSpendingRows', scoped to an open 'Db.Tx.WriteTx'
+-- (AUDIT-47-F1) — for 'Db.Transaction.insertSpendingRowsTx'.
+insertSpendingRowsTx
+  :: WriteTx
+  -> AccountId
+  -> Day
+  -> Text
+  -> TransactionStatus
+  -> NonEmpty TransactionLine
+  -> Maybe ImportHash
+  -> IO Transaction
+insertSpendingRowsTx tx accId day payee status lines' importHash = do
+  Sql.executeWrite
+    tx
+    "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
+      \VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?)"
+    (accId, day, payee, status, "categorized" :: Text, importHash)
+  txId' <- TransactionId <$> Sql.lastInsertRowIdWrite tx
+  Sql.executeWriteMany
+    tx
+    "INSERT INTO transaction_lines (transaction_id, category_id, amount) VALUES (?, ?, ?)"
+    [(txId', line.categoryId, line.amount) | line <- toList lines']
+  pure (mkSpendingTransaction txId' accId day payee status lines' importHash)
+
+-- | Like 'requireActiveAccount', scoped to an open 'Db.Tx.WriteTx'
+-- (AUDIT-47-F1) — for 'Db.Transaction.requireActiveAccountTx'.
+requireActiveAccountTx :: WriteTx -> AccountId -> ExceptT DomainError IO Account
+requireActiveAccountTx tx aid = do
+  maybeAcc <- liftIO (Account.getAccountTx (writeAsRead tx) aid)
+  case maybeAcc of
+    Nothing -> throwError (UnknownAccountId aid)
+    Just acc
+      | isArchived acc -> throwError ArchivedAccount
+      | otherwise -> pure acc
+
+-- | Like 'attachImportHash', scoped to an open 'Db.Tx.WriteTx'
+-- (AUDIT-47-F1) — for 'Db.Transaction.attachImportHashTx', which
+-- 'Db.Import.commitOneRow' calls from inside its own already-open
+-- batch 'Db.Tx.WriteTx'.
+attachImportHashTx :: WriteTx -> AccountId -> TransactionId -> ImportHash -> IO Bool
+attachImportHashTx tx aid txId' importHash = do
+  Sql.executeWrite
+    tx
+    "UPDATE transactions SET import_hash = ? WHERE id = ? AND account_id = ? AND kind = 'transfer' AND import_hash IS NULL"
+    (importHash, txId', aid)
+  changedRows <- Sql.changesWrite tx
+  pure (changedRows > 0)
+
+-- | Like 'insertTransferRows', scoped to an open 'Db.Tx.WriteTx'
+-- (AUDIT-47-F1).
+insertTransferRowsTx
+  :: WriteTx
+  -> (AccountId, AccountId)
+  -> Day
+  -> (TransactionStatus, TransactionStatus)
+  -> (Maybe ImportHash, Maybe ImportHash)
+  -> Cents
+  -> IO (Transaction, Transaction)
+insertTransferRowsTx tx (fromAccId, toAccId) day (fromStatus, toStatus) (fromHash, toHash) =
+  insertBothLegsTx tx fromAccId toAccId day fromStatus toStatus fromHash toHash
+
+-- | Like 'insertTransferWithHashesInTx', scoped to an open
+-- 'Db.Tx.WriteTx' (AUDIT-47-F1) — for 'Db.Import.commitOneRow', which
+-- used to downgrade via 'Db.Tx.writeTxConn' to reach the 'DbConn'-scoped
+-- original instead.
+insertTransferWithHashesTx
+  :: WriteTx
+  -> (AccountId, AccountId)
+  -> Day
+  -> TransactionStatus
+  -> Cents
+  -> (Maybe ImportHash, Maybe ImportHash)
+  -> IO (Either DomainError (Transaction, Transaction))
+insertTransferWithHashesTx tx pair@(fromAccId, toAccId) day status amount hashes
+  | fromAccId == toAccId = pure (Left TransferRequiresDistinctAccounts)
+  | amount <= zeroCents = pure (Left TransferAmountMustBePositive)
+  | otherwise = runExceptT (insertTransferWithHashesETx tx pair day status amount hashes)
+
+insertTransferWithHashesETx
+  :: WriteTx
+  -> (AccountId, AccountId)
+  -> Day
+  -> TransactionStatus
+  -> Cents
+  -> (Maybe ImportHash, Maybe ImportHash)
+  -> ExceptT DomainError IO (Transaction, Transaction)
+insertTransferWithHashesETx tx (fromAccId, toAccId) day status amount (fromHash, toHash) = do
+  fromAcc <- requireActiveAccountTx tx fromAccId
+  toAcc <- requireActiveAccountTx tx toAccId
+  unless (sameBudgetStatus fromAcc toAcc) (throwError TransferRequiresMatchingBudgetStatus)
+  liftIO (insertTransferRowsTx tx (fromAccId, toAccId) day (status, status) (fromHash, toHash) amount)
+
+insertBothLegsTx
+  :: WriteTx
+  -> AccountId
+  -> AccountId
+  -> Day
+  -> TransactionStatus
+  -> TransactionStatus
+  -> Maybe ImportHash
+  -> Maybe ImportHash
+  -> Cents
+  -> IO (Transaction, Transaction)
+insertBothLegsTx tx fromAccId toAccId day fromStatus toStatus fromHash toHash amount = do
+  transferId <- allocateTransferIdTx tx
+  fromTxId <- insertTransferLegTx tx transferId fromAccId day fromStatus (negateCents amount) toAccId fromHash
+  toTxId <- insertTransferLegTx tx transferId toAccId day toStatus amount fromAccId toHash
+  pure
+    ( unsafeReconstructTransaction TransactionFields
+        { id = fromTxId, accountId = fromAccId, date = day, payee = "Transfer", status = fromStatus
+        , categorization = TransferLeg transferId toAccId (negateCents amount), importHash = fromHash
+        }
+    , unsafeReconstructTransaction TransactionFields
+        { id = toTxId, accountId = toAccId, date = day, payee = "Transfer", status = toStatus
+        , categorization = TransferLeg transferId fromAccId amount, importHash = toHash
+        }
+    )
+
+allocateTransferIdTx :: WriteTx -> IO TransferId
+allocateTransferIdTx tx = do
+  now <- getCurrentTime
+  Sql.executeWrite tx "INSERT INTO transfers (created_at) VALUES (?)" (Only now)
+  TransferId <$> Sql.lastInsertRowIdWrite tx
+
+insertTransferLegTx
+  :: WriteTx -> TransferId -> AccountId -> Day -> TransactionStatus -> Cents -> AccountId -> Maybe ImportHash -> IO TransactionId
+insertTransferLegTx tx transferId accId day status amount counterpartId importHash = do
+  Sql.executeWrite
+    tx
+    "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
+      \VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    (accId, day, "Transfer" :: Text, status, "transfer" :: Text, amount, transferId, counterpartId, importHash)
+  TransactionId <$> Sql.lastInsertRowIdWrite tx
 
 insertBothLegs
   :: DbConn

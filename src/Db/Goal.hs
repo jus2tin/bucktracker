@@ -9,7 +9,6 @@ module Db.Goal
   ) where
 
 import Control.Exception (throwIO)
-import Control.Monad.Except (ExceptT)
 import Control.Monad.IO.Class (liftIO)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -20,7 +19,7 @@ import Db.Field ()
 import Db.Handle (DbConn)
 import qualified Db.Sql as Sql
 import Db.Sql (sqlExecute, sqlQuery, sqlQuery_)
-import Db.Tx (ReadTx, withImmediateTransactionE)
+import Db.Tx (ReadTx, withWriteTxE)
 import Domain.Error (DomainError)
 import Domain.Goal
   ( CategoryGoal
@@ -96,26 +95,18 @@ getCategoryGoal dbConn cid = do
       (Only cid)
   fmap snd <$> traverse assembleCategoryGoal (listToMaybe rows)
 
--- | Rejects a target category that doesn't exist, or that's already
--- archived (both as 'Domain.Error.ArchivedCategory') — a thin 'DbConn'
--- wrapper (mirrors 'Db.Assignment.requireActiveCategory') around the
--- one @Db.*@-wide copy of this check, 'Db.Sql.requireActiveCategory'.
--- Always runs inside the caller's own 'withImmediateTransactionE', so a
--- concurrent archive can never land in the gap between this check and
--- the write that follows it.
-requireActiveCategory :: DbConn -> CategoryId -> ExceptT DomainError IO ()
-requireActiveCategory = Sql.requireActiveCategory
-
 -- | "Upsert": sets (or overwrites) @cid@'s goal, atomically (AUDIT-22
 -- style) rejecting a target category that doesn't exist or is already
 -- archived — never a raw @FOREIGN KEY@\/@500@, mirrors
--- 'Db.Recurring.insertRecurringRule''s own active-category guard.
+-- 'Db.Recurring.insertRecurringRule''s own active-category guard. The
+-- check and the write share one 'Db.Tx.WriteTx' (AUDIT-47-F1), so a
+-- concurrent archive can never land in the gap between them.
 setCategoryGoal :: DbConn -> CategoryId -> CategoryGoal -> IO (Either DomainError ())
-setCategoryGoal dbConn cid goal = withImmediateTransactionE dbConn $ do
-  requireActiveCategory dbConn cid
+setCategoryGoal dbConn cid goal = withWriteTxE dbConn $ \tx -> do
+  Sql.requireActiveCategoryTx tx cid
   liftIO $
-    sqlExecute
-      dbConn
+    Sql.executeWrite
+      tx
       "INSERT INTO category_goals (category_id, goal_kind, target_cents, target_year, target_month) \
         \VALUES (?, ?, ?, ?, ?) \
         \ON CONFLICT (category_id) DO UPDATE SET \

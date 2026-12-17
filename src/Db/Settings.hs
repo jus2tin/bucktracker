@@ -20,8 +20,8 @@ import Database.SQLite.Simple ((:.) (..))
 import qualified Db.Error as DbErr
 import Db.Field ()
 import Db.Handle (DbConn)
-import Db.Sql (queryRead_, sqlExecute, sqlQuery_)
-import Db.Tx (ReadTx, withImmediateTransactionE)
+import Db.Sql (executeWrite, queryRead_, sqlQuery_)
+import Db.Tx (ReadTx, withWriteTxE)
 import Domain.Error (DomainError)
 import Domain.Settings
   ( AccentPalette
@@ -106,12 +106,12 @@ assembleUserSettings ((theme, accent, density, locale, landing) :. (overspend, s
 -- defensively, the same stance 'Db.Field.AsTextEnum'\/'Iban''s
 -- 'FromField' instance already take on the way back out of storage.
 updateUserSettings :: DbConn -> UserSettings -> IO (Either DomainError ())
-updateUserSettings conn settings = withImmediateTransactionE conn $ do
+updateUserSettings conn settings = withWriteTxE conn $ \tx -> do
   validatedSurplus <-
     either throwError pure (mkSurplusPolicy (surplusPolicyTag settings.defaultSurplusPolicy) (surplusPolicyCap settings.defaultSurplusPolicy))
   liftIO $
-    sqlExecute
-      conn
+    executeWrite
+      tx
       "INSERT INTO user_settings \
         \(id, theme_mode, accent_palette, ui_density, number_locale, default_landing, \
           \default_overspend_policy, default_surplus_policy, default_surplus_cap_cents) \

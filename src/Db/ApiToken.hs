@@ -11,7 +11,7 @@ module Db.ApiToken
   ) where
 
 import Control.Monad.IO.Class (liftIO)
-import Data.Char (isHexDigit)
+import Data.Char (isDigit)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
@@ -22,8 +22,8 @@ import Database.SQLite.Simple (FromRow (..), Only (Only), field)
 import qualified Db.Error as DbErr
 import Db.Field ()
 import Db.Handle (DbConn)
-import Db.Sql (archiveById, queryRead_, sqlExecute, sqlLastInsertRowId, sqlQuery, sqlQuery_)
-import Db.Tx (ReadTx, withWriteTxE, writeTxConn)
+import Db.Sql (archiveById, executeWrite, lastInsertRowIdWrite, queryRead_, sqlExecute, sqlQuery, sqlQuery_)
+import Db.Tx (ReadTx, withWriteTxE)
 import Domain.ApiToken
   ( ApiToken
   , ApiTokenFields (..)
@@ -91,14 +91,13 @@ insertApiToken conn rawName scopes rawTokenHash =
     Right (validName, validHash) ->
       withWriteTxE conn $ \tx -> do
         now <- liftIO getCurrentTime
-        let dbConn = writeTxConn tx
         liftIO $
-          sqlExecute
-            dbConn
+          executeWrite
+            tx
             "INSERT INTO api_tokens (name, token_sha256, scopes, created_at, last_used_at, revoked_at) \
             \VALUES (?, ?, ?, ?, NULL, NULL)"
             (validName, validHash, scopesToText scopes, now)
-        rowId <- liftIO (ApiTokenId <$> sqlLastInsertRowId dbConn)
+        rowId <- liftIO (ApiTokenId <$> lastInsertRowIdWrite tx)
         pure
           ( unsafeReconstructApiToken
               ApiTokenFields
@@ -124,15 +123,24 @@ validateApiTokenScopes scopes
   | Set.null scopes = Left ApiTokenRequiresAtLeastOneScope
   | otherwise = Right scopes
 
--- | 64 hex characters — migration @0002_api_tokens_and_webhooks.sql@'s
--- own @CHECK (length(token_sha256) = 64)@, enforced in Haskell first so
--- a caller's mistake surfaces as a typed 'DomainError' rather than a
--- raw 'Database.SQLite.Simple.SQLError' — mirrors
--- 'Domain.Webhook.validateWebhookSecretHex'.
+-- | 64 *lowercase* hex characters — migration
+-- @0002_api_tokens_and_webhooks.sql@'s own
+-- @CHECK (length(token_sha256) = 64)@, enforced in Haskell first so a
+-- caller's mistake surfaces as a typed 'DomainError' rather than a raw
+-- 'Database.SQLite.Simple.SQLError' — mirrors
+-- 'Domain.Webhook.validateWebhookSecretHex'. Lowercase-only
+-- (AUDIT-47-F2), not 'Data.Char.isHexDigit' (which also accepts
+-- uppercase @\'A\'..\'F\'@): 'Domain.ApiToken.hashToken' always emits
+-- lowercase SHA-256 hex, and @WHERE token_sha256 = ?@ in
+-- 'authenticateToken' is a case-sensitive comparison, so a hash with
+-- any uppercase character could be accepted here yet never
+-- successfully authenticate again.
 validateApiTokenHash :: Text -> Either DomainError Text
 validateApiTokenHash raw
-  | Text.length raw == 64 && Text.all isHexDigit raw = Right raw
+  | Text.length raw == 64 && Text.all isLowerHexDigit raw = Right raw
   | otherwise = Left InvalidApiTokenHash
+  where
+    isLowerHexDigit c = isDigit c || (c >= 'a' && c <= 'f')
 
 listApiTokens :: DbConn -> IO [ApiToken]
 listApiTokens dbConn = do

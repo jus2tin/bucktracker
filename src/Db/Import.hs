@@ -24,15 +24,15 @@ import Data.List.NonEmpty (NonEmpty ((:|)))
 import qualified Data.Set as Set
 import Database.SQLite.Simple (Only (Only))
 import qualified Db.Account as Account
-import Db.Category (listCategories, listCategoriesTx)
+import Db.Category (listCategoriesTx)
 import Db.Handle (DbConn)
 import qualified Db.PayeeRule as PayeeRule
 import qualified Db.Settings as Settings
-import Db.Sql (sqlQuery)
+import Db.Sql (queryRead)
 import qualified Db.Transaction as Transaction
 import qualified Db.Transaction.Write as Write
-import Db.Tx (ReadTx, WriteTx, readTxConn, withReadTx, withWriteTxE, writeTxConn)
-import Domain.Account (Account, AccountStripItem, isOnBudget)
+import Db.Tx (ReadTx, WriteTx, withReadTx, withWriteTxE, writeAsRead)
+import Domain.Account (Account, AccountStripItem, buildAccountsStrip, isOnBudget)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Error (DomainError (ArchivedCategory, CategorizedTransactionRequiresOnBudgetAccount))
 import Domain.Id (IdSet, fromListIdSet, memberIdSet)
@@ -104,9 +104,16 @@ loadPreviewPageSnapshot :: DbConn -> IO ([Account], [AccountStripItem], UserSett
 loadPreviewPageSnapshot conn = withReadTx conn loadPreviewPageSnapshotTx
 
 -- | Like 'loadPreviewPageSnapshot', scoped to an open 'Db.Tx.ReadTx'.
+-- Fetches @accounts@ once and folds 'Domain.Account.buildAccountsStrip'
+-- in directly (AUDIT-47 polish), rather than via
+-- 'Transaction.loadAccountsStripSnapshotTx' — which would otherwise
+-- re-query @accounts@ a second time on this same snapshot.
 loadPreviewPageSnapshotTx :: ReadTx -> IO ([Account], [AccountStripItem], UserSettings)
-loadPreviewPageSnapshotTx tx =
-  (,,) <$> loadImportContextTx tx <*> Transaction.loadAccountsStripSnapshotTx tx <*> Settings.getUserSettingsTx tx
+loadPreviewPageSnapshotTx tx = do
+  accounts <- loadImportContextTx tx
+  txs <- Transaction.listAllTransactionsTx tx
+  settings <- Settings.getUserSettingsTx tx
+  pure (accounts, buildAccountsStrip accounts txs, settings)
 
 -- | @POST \/import\/commit@'s own combined snapshot (AUDIT-47): adds
 -- the category list 'loadPreviewPageSnapshot' doesn't need.
@@ -114,9 +121,15 @@ loadCommitPageSnapshot :: DbConn -> IO ([Account], [Category], [AccountStripItem
 loadCommitPageSnapshot conn = withReadTx conn loadCommitPageSnapshotTx
 
 -- | Like 'loadCommitPageSnapshot', scoped to an open 'Db.Tx.ReadTx'.
+-- Avoids re-querying @accounts@ a second time, for the same reason as
+-- 'loadPreviewPageSnapshotTx' (AUDIT-47 polish).
 loadCommitPageSnapshotTx :: ReadTx -> IO ([Account], [Category], [AccountStripItem], UserSettings)
-loadCommitPageSnapshotTx tx =
-  (,,,) <$> loadImportContextTx tx <*> listCategoriesTx tx <*> Transaction.loadAccountsStripSnapshotTx tx <*> Settings.getUserSettingsTx tx
+loadCommitPageSnapshotTx tx = do
+  accounts <- loadImportContextTx tx
+  categories <- listCategoriesTx tx
+  txs <- Transaction.listAllTransactionsTx tx
+  settings <- Settings.getUserSettingsTx tx
+  pure (accounts, categories, buildAccountsStrip accounts txs, settings)
 
 -- | @GET \/import@'s own full page read, and every
 -- @\/import\/rules\/:id\/*@ mutation's own re-render afterward (TG2-02):
@@ -132,9 +145,9 @@ loadCommitPageSnapshotTx tx =
 loadImportPageSnapshot :: DbConn -> IO (UserSettings, [Account], [Transaction], [Category], [PayeeRule])
 loadImportPageSnapshot dbConn = withReadTx dbConn $ \tx -> do
   settings <- Settings.getUserSettingsTx tx
-  accounts <- Account.listAccounts (readTxConn tx)
+  accounts <- Account.listAccountsTx tx
   txs <- Transaction.listAllTransactionsTx tx
-  categories <- listCategories (readTxConn tx)
+  categories <- listCategoriesTx tx
   rules <- PayeeRule.listPayeeRulesTx tx
   pure (settings, accounts, txs, categories, rules)
 
@@ -149,7 +162,7 @@ loadImportPageSnapshot dbConn = withReadTx dbConn $ \tx -> do
 preparePreview :: DbConn -> AccountId -> [ImportedRow] -> IO ([Category], [PayeeRule], [(ImportedRow, DuplicateStatus)])
 preparePreview dbConn aid rows = withReadTx dbConn $ \tx -> do
   classified <- classifyDuplicatesTx tx aid rows
-  categories <- filter (not . isArchivedCategory) <$> listCategories (readTxConn tx)
+  categories <- filter (not . isArchivedCategory) <$> listCategoriesTx tx
   rules <- PayeeRule.listPayeeRulesTx tx
   pure (categories, rules, classified)
 
@@ -208,16 +221,19 @@ commitImportBatchWithStatus dbConn status targetAccountId rows =
   withSpanIO "import:commit-batch" $
     withWriteTxE dbConn $ \tx -> do
       targetAcc <- Transaction.requireActiveAccountTx tx targetAccountId
-      categories <- liftIO (listCategories (writeTxConn tx))
+      categories <- liftIO (listCategoriesTx (writeAsRead tx))
       let activeCategoryIds = fromListIdSet [c.id | c <- categories, not (isArchivedCategory c)]
-      existingHashes <- liftIO (fetchExistingHashes (writeTxConn tx) targetAccountId)
+      existingHashes <- liftIO (fetchExistingHashesTx (writeAsRead tx) targetAccountId)
       (booked, _) <- foldM (commitOneRow status tx targetAcc activeCategoryIds) ([], existingHashes) rows
       pure (reverse booked)
 
-fetchExistingHashes :: DbConn -> AccountId -> IO (Set.Set ImportHash)
-fetchExistingHashes conn aid = do
+-- | Every already-imported 'ImportHash' on @aid@, scoped to an open
+-- 'Db.Tx.ReadTx' (AUDIT-47-F1) — for 'commitImportBatchWithStatus''s
+-- own already-open batch 'Db.Tx.WriteTx' (via 'Db.Tx.writeAsRead').
+fetchExistingHashesTx :: ReadTx -> AccountId -> IO (Set.Set ImportHash)
+fetchExistingHashesTx tx aid = do
   rows <-
-    sqlQuery conn "SELECT import_hash FROM transactions WHERE account_id = ? AND import_hash IS NOT NULL" (Only aid)
+    queryRead tx "SELECT import_hash FROM transactions WHERE account_id = ? AND import_hash IS NOT NULL" (Only aid)
       :: IO [Only ImportHash]
   pure (Set.fromList [h | Only h <- rows])
 
@@ -289,7 +305,7 @@ commitOneRow status tx targetAcc activeCategoryIds (booked, hashes) row
           pure (row : booked, Set.insert row.criHash hashes)
         CommitTransfer _otherAccountId (Just existingLegId) -> do
           changed <-
-            liftIO (Transaction.attachImportHash (writeTxConn tx) targetAcc.id existingLegId row.criHash)
+            liftIO (Transaction.attachImportHashTx tx targetAcc.id existingLegId row.criHash)
           pure
             ( if changed then row : booked else booked
             , if changed then Set.insert row.criHash hashes else hashes
@@ -300,7 +316,7 @@ commitOneRow status tx targetAcc activeCategoryIds (booked, hashes) row
           -- means targetAccountId is the "from" (losing) side, positive
           -- means it's the "to" (receiving) side (AUDIT-09) — never the
           -- other way around, and never independently chosen. Still
-          -- goes through the fully-validated 'Write.insertTransferWithHashesInTx'
+          -- goes through the fully-validated 'Write.insertTransferWithHashesTx'
           -- (unlike 'CommitInflow'\/'CommitCategory' above): @otherAccountId@
           -- varies per row and was never covered by the one,
           -- whole-batch @targetAccountId@ check. AUDIT-47: imported
@@ -314,9 +330,9 @@ commitOneRow status tx targetAcc activeCategoryIds (booked, hashes) row
           in do
                _ <-
                  ExceptT
-                   ( Write.insertTransferWithHashesInTx
-                       (writeTxConn tx) (fromAccountId, toAccountId) row.criDay status transferAmount legHashes
+                   ( Write.insertTransferWithHashesTx
+                       tx (fromAccountId, toAccountId) row.criDay status transferAmount legHashes
                    )
                pure (row : booked, Set.insert row.criHash hashes)
-      when row.criSaveRule (liftIO (PayeeRule.upsertPayeeRuleForPayeeTx (writeTxConn tx) row.criPayee (commitActionToRuleAction row.criAction)))
+      when row.criSaveRule (liftIO (PayeeRule.upsertPayeeRuleForPayeeTx tx row.criPayee (commitActionToRuleAction row.criAction)))
       pure result

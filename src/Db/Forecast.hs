@@ -39,8 +39,9 @@ import qualified Db.Error as DbErr
 import Db.Field ()
 import Db.Handle (DbConn)
 import Db.Recurring (listRecurringRulesTx)
-import Db.Sql (queryExists, requireActiveCategory, sqlExecute, sqlLastInsertRowId, sqlQuery, sqlQuery_)
-import Db.Tx (ReadTx, WriteTx, readTxConn, withImmediateTransaction, withImmediateTransactionE, withReadTx, writeTxConn)
+import qualified Db.Sql as Sql
+import Db.Sql (queryExists, queryRead_, requireActiveCategory, sqlExecute, sqlLastInsertRowId, sqlQuery, sqlQuery_)
+import Db.Tx (ReadTx, WriteTx, withReadTx, withWriteTx, withWriteTxE)
 import Domain.Account (Account, isArchived)
 import Domain.Budget (Assignment, MonthlyBudget)
 import Domain.Category (Category, CategoryGroup)
@@ -81,7 +82,7 @@ import Domain.Validation (mkNonEmptyName, nonEmptyName, nonEmptyNameToText)
 -- seeds exactly one @is_baseline = 1@ row named @"Baseline"@; every
 -- later call just returns its existing id (Track F §4).
 ensureBaselineScenario :: DbConn -> IO ScenarioId
-ensureBaselineScenario conn = withImmediateTransaction conn $ do
+ensureBaselineScenario conn = withWriteTx conn $ \_tx -> do
   existing <- sqlQuery_ conn "SELECT id FROM forecast_scenarios WHERE is_baseline = 1 LIMIT 1"
   case existing of
     (Only sid : _) -> pure sid
@@ -99,7 +100,7 @@ ensureBaselineScenario conn = withImmediateTransaction conn $ do
 -- a catchable 'DuplicateScenarioName', not a raw SQLite constraint
 -- exception.
 insertScenario :: DbConn -> Text -> IO (Either DomainError ScenarioId)
-insertScenario conn rawName = withImmediateTransactionE conn $ do
+insertScenario conn rawName = withWriteTxE conn $ \_tx -> do
   validName <- either throwError pure (nonEmptyName "scenario" rawName)
   requireUniqueName conn validName
   liftIO $ do
@@ -122,7 +123,7 @@ requireUniqueName conn validName = do
 -- 'Db.Recurring.updateRecurringRule''s "no such id" convention, rather
 -- than inventing a dedicated 'DomainError' for it).
 cloneScenario :: DbConn -> ScenarioId -> Text -> IO (Either DomainError (Maybe ScenarioId))
-cloneScenario conn srcId rawName = withImmediateTransactionE conn $ do
+cloneScenario conn srcId rawName = withWriteTxE conn $ \_tx -> do
   validName <- either throwError pure (nonEmptyName "scenario" rawName)
   requireUniqueName conn validName
   srcRows <- liftIO (sqlQuery conn "SELECT exclude_discretionary FROM forecast_scenarios WHERE id = ?" (Only srcId))
@@ -161,7 +162,7 @@ cloneScenario conn srcId rawName = withImmediateTransactionE conn $ do
 -- convention. @ON DELETE CASCADE@ on every child table takes the
 -- scenario's events\/overrides\/rates with it.
 deleteScenario :: DbConn -> ScenarioId -> IO (Either DomainError ())
-deleteScenario conn sid = withImmediateTransactionE conn $ do
+deleteScenario conn sid = withWriteTxE conn $ \_tx -> do
   rows <- liftIO (sqlQuery conn "SELECT is_baseline FROM forecast_scenarios WHERE id = ?" (Only sid))
   case rows of
     [] -> pure ()
@@ -213,8 +214,8 @@ assembleAction _ _ _ = Nothing
 -- @schema-squash-v1@).
 insertForecastScenarioRowWithId :: WriteTx -> UTCTime -> ForecastScenario -> IO ()
 insertForecastScenarioRowWithId tx asOf scenario =
-  sqlExecute
-    (writeTxConn tx)
+  Sql.executeWrite
+    tx
     "INSERT INTO forecast_scenarios (id, name, is_baseline, exclude_discretionary, created_at, archived_at) \
       \VALUES (?, ?, ?, ?, ?, ?)"
     (scenario.id, scenario.name, scenario.isBaseline, scenario.excludeDiscretionary, asOf, scenario.archivedAt)
@@ -223,8 +224,8 @@ insertForecastScenarioRowWithId tx asOf scenario =
 -- row (AUDIT-40).
 insertForecastEventWithId :: WriteTx -> ForecastEvent -> IO ()
 insertForecastEventWithId tx ev =
-  sqlExecute
-    (writeTxConn tx)
+  Sql.executeWrite
+    tx
     "INSERT INTO forecast_events \
       \(id, scenario_id, name, account_id, kind, category_id, counterpart_account_id, amount, cadence, start_date, end_date, expected_day) \
       \VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -239,8 +240,8 @@ insertForecastEventWithId tx ev =
 -- pair.
 insertRuleOverrideRowWithId :: WriteTx -> ScenarioId -> (RecurringRuleId, ForecastRuleOverride) -> IO ()
 insertRuleOverrideRowWithId tx scenarioId (rid, ov) =
-  sqlExecute
-    (writeTxConn tx)
+  Sql.executeWrite
+    tx
     "INSERT INTO forecast_rule_overrides (scenario_id, recurring_rule_id, is_paused, override_amount) VALUES (?, ?, ?, ?)"
     (scenarioId, rid, isPaused, overrideAmt)
   where
@@ -254,8 +255,8 @@ insertRuleOverrideRowWithId tx scenarioId (rid, ov) =
 -- 'upsertAccountRate''s upsert.
 insertAccountRateRowWithId :: WriteTx -> ScenarioId -> (AccountId, BasisPoints) -> IO ()
 insertAccountRateRowWithId tx scenarioId (aid, bp) =
-  sqlExecute
-    (writeTxConn tx)
+  Sql.executeWrite
+    tx
     "INSERT INTO forecast_account_rates (scenario_id, account_id, annual_rate_bp) VALUES (?, ?, ?)"
     (scenarioId, aid, basisPointsValue bp)
 
@@ -306,7 +307,7 @@ requireExistingRecurringRule conn rid = do
 -- 'Db.Recurring.insertRecurringRule', which likewise never calls
 -- 'Domain.Recurring.mkRecurringRule' pre-insert for the same reason).
 insertForecastEvent :: DbConn -> ScenarioId -> AccountId -> ForecastEventDraft -> IO (Either DomainError ForecastEvent)
-insertForecastEvent conn sid aid draft = withImmediateTransactionE conn $ do
+insertForecastEvent conn sid aid draft = withWriteTxE conn $ \_tx -> do
   requireActiveScenario conn sid
   acc <- requireActiveAccount conn aid
   mCounterpart <- case draft.action of
@@ -354,7 +355,7 @@ deleteForecastEvent dbConn sid eid =
 -- storage (migration 0007's own @CHECK@ is the same bound, enforced a
 -- second time at the schema level).
 upsertAccountRate :: DbConn -> ScenarioId -> AccountId -> BasisPoints -> IO (Either DomainError ())
-upsertAccountRate conn sid aid bp = withImmediateTransactionE conn $ do
+upsertAccountRate conn sid aid bp = withWriteTxE conn $ \_tx -> do
   requireActiveScenario conn sid
   _ <- requireActiveAccount conn aid
   _ <- either throwError pure (mkAccountGrowthRate aid bp)
@@ -372,7 +373,7 @@ deleteAccountRate dbConn sid aid =
 -- | Upserts a scenario-local tweak ('PauseRule' or an 'OverrideAmount')
 -- for @rid@ inside scenario @sid@.
 upsertRuleOverride :: DbConn -> ScenarioId -> RecurringRuleId -> ForecastRuleOverride -> IO (Either DomainError ())
-upsertRuleOverride conn sid rid override = withImmediateTransactionE conn $ do
+upsertRuleOverride conn sid rid override = withWriteTxE conn $ \_tx -> do
   requireActiveScenario conn sid
   requireExistingRecurringRule conn rid
   liftIO $
@@ -465,21 +466,21 @@ data ScenarioFilter = ActiveScenariosOnly | AllScenarios deriving stock (Eq, Sho
 listForecastScenariosTx :: ScenarioFilter -> ReadTx -> IO [ForecastScenario]
 listForecastScenariosTx filt tx = do
   scenarioRows <-
-    sqlQuery_ (readTxConn tx) (scenarioListQuery filt) ::
+    queryRead_ tx (scenarioListQuery filt) ::
       IO [(ScenarioId, Text, Bool, Bool, Maybe UTCTime)]
   eventRows <-
-    sqlQuery_
-      (readTxConn tx)
+    queryRead_
+      tx
       "SELECT id, scenario_id, name, account_id, kind, category_id, counterpart_account_id, amount, cadence, start_date, end_date, expected_day \
         \FROM forecast_events ORDER BY id"
   events <- traverse assembleForecastEvent eventRows
   let eventsBySid = Map.fromListWith (flip (++)) [(e.scenarioId, [e]) | e <- events]
   overrideRows <-
-    sqlQuery_ (readTxConn tx) "SELECT scenario_id, recurring_rule_id, is_paused, override_amount FROM forecast_rule_overrides" ::
+    queryRead_ tx "SELECT scenario_id, recurring_rule_id, is_paused, override_amount FROM forecast_rule_overrides" ::
       IO [(ScenarioId, RecurringRuleId, Bool, Maybe Cents)]
   overridesBySid <- foldOverridesBySid overrideRows
   rateRows <-
-    sqlQuery_ (readTxConn tx) "SELECT scenario_id, account_id, annual_rate_bp FROM forecast_account_rates" ::
+    queryRead_ tx "SELECT scenario_id, account_id, annual_rate_bp FROM forecast_account_rates" ::
       IO [(ScenarioId, AccountId, Int64)]
   ratesBySid <- foldRatesBySid rateRows
   pure

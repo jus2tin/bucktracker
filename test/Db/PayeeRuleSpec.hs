@@ -206,10 +206,10 @@ payeeRuleSpec = around withTestDbConn $
         deletePayeeRule conn rule.id
         getPayeeRule conn rule.id `shouldReturn` Nothing
 
-    describe "upsertPayeeRuleForPayeeTx" $ do
+    describe "upsertPayeeRuleForPayee" $ do
       it "inserts a fresh MatchExact rule when none existed for that payee" $ \conn -> do
         cid <- withCategory conn
-        upsertPayeeRuleForPayeeTx conn "Jumbo" (ActionCategory cid)
+        upsertPayeeRuleForPayee conn "Jumbo" (ActionCategory cid)
         rules <- listPayeeRules conn
         map (.rulePattern) rules `shouldBe` ["Jumbo"]
         map (.matchMode) rules `shouldBe` [MatchExact]
@@ -219,23 +219,23 @@ payeeRuleSpec = around withTestDbConn $
         cid1 <- withCategory conn
         group2 <- insertCategoryGroup conn "Transport" >>= expectRight
         cat2 <- insertCategory conn group2.id "Fuel" >>= expectRight
-        upsertPayeeRuleForPayeeTx conn "Shell" (ActionCategory cid1)
-        upsertPayeeRuleForPayeeTx conn "SHELL" (ActionCategory cat2.id)
+        upsertPayeeRuleForPayee conn "Shell" (ActionCategory cid1)
+        upsertPayeeRuleForPayee conn "SHELL" (ActionCategory cat2.id)
         rules <- listPayeeRules conn
         map (.action) rules `shouldBe` [ActionCategory cat2.id]
 
       it "un-archives the matched rule it updates" $ \conn -> do
         cid <- withCategory conn
-        upsertPayeeRuleForPayeeTx conn "Jumbo" (ActionCategory cid)
+        upsertPayeeRuleForPayee conn "Jumbo" (ActionCategory cid)
         rules1 <- listPayeeRules conn
         case rules1 of
           [rule] -> archivePayeeRule conn rule.id
           _ -> expectationFailure "expected exactly one rule"
-        upsertPayeeRuleForPayeeTx conn "Jumbo" (ActionCategory cid)
+        upsertPayeeRuleForPayee conn "Jumbo" (ActionCategory cid)
         rules2 <- listPayeeRules conn
         map isArchivedPayeeRule rules2 `shouldBe` [False]
 
       it "silently no-ops on a pattern that's over 120 characters, rather than failing the surrounding commit" $ \conn -> do
-        upsertPayeeRuleForPayeeTx conn (Text.replicate 121 "x") ActionInflow
+        upsertPayeeRuleForPayee conn (Text.replicate 121 "x") ActionInflow
         rules <- listPayeeRules conn
         rules `shouldBe` []

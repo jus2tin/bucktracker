@@ -52,22 +52,20 @@ import Data.List (find)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 
-import Db.Account (listAccounts, listAccountsTx)
+import Db.Account (listAccountsTx)
 import Db.Assignment (listAllAssignmentsTx, setAssignmentsBatchIfActiveTx)
 import Db.Category
-  ( hasActiveRecurringRules
-  , listCategories
+  ( hasActiveRecurringRulesTx
   , listCategoriesTx
-  , listCategoryGroups
   , listCategoryGroupsTx
   )
-import Db.Category.Internal (archiveCategory)
 import Db.Goal (loadCategoryGoalsTx)
 import Db.Handle (DbConn)
 import Db.Recurring (listRecurringRulesTx)
+import Db.Sql (archiveByIdWrite)
 import Db.Settings (getUserSettingsTx)
 import Db.Transaction (listAllTransactionsTx)
-import Db.Tx (ReadTx, readTxConn, withReadTx, withWriteTxE, writeAsRead, writeTxConn)
+import Db.Tx (ReadTx, withReadTx, withWriteTxE, writeAsRead)
 import Domain.Account (Account)
 import Domain.Budget
   ( Assignment
@@ -184,14 +182,13 @@ loadBudgetPageSnapshotTx tx ym = do
 -- separate check.
 archiveCategoryIfClean :: DbConn -> YearMonth -> CategoryId -> IO (Either DomainError ())
 archiveCategoryIfClean dbConn ym cid = withWriteTxE dbConn $ \tx -> do
-  let conn = writeTxConn tx
   history <- liftIO (loadBudgetHistorySnapshotTx (writeAsRead tx) ym)
   let fromNowOn = filter ((>= ym) . (.month)) history.budgets
       balanceIn mb = maybe zeroCents available (find ((== cid) . (.categoryId)) mb.categoryMonths)
   when (any ((/= zeroCents) . balanceIn) fromNowOn) (throwError CategoryHasNonZeroBalance)
-  active <- liftIO (hasActiveRecurringRules conn cid)
+  active <- liftIO (hasActiveRecurringRulesTx (writeAsRead tx) cid)
   when active (throwError CategoryHasActiveRecurringRules)
-  liftIO (archiveCategory conn cid)
+  liftIO (archiveByIdWrite tx "UPDATE categories SET archived_at = ? WHERE id = ? AND archived_at IS NULL" cid)
 
 -- | 'Api.Reports''s one read-snapshot (DECOUPLE-01): every account,
 -- category group, category and transaction ever recorded, all on one
@@ -206,10 +203,9 @@ loadReportsSnapshot dbConn = withReadTx dbConn loadReportsSnapshotTx
 -- into one consistent snapshot instead of each opening its own.
 loadReportsSnapshotTx :: ReadTx -> IO ([Account], [CategoryGroup], [Category], [Transaction])
 loadReportsSnapshotTx tx = do
-  let conn = readTxConn tx
-  accounts <- listAccounts conn
-  groups <- listCategoryGroups conn
-  categories <- listCategories conn
+  accounts <- listAccountsTx tx
+  groups <- listCategoryGroupsTx tx
+  categories <- listCategoriesTx tx
   txs <- listAllTransactionsTx tx
   pure (accounts, groups, categories, txs)
 

@@ -10,8 +10,11 @@ module Db.Transaction.Row
   , transactionColumnsSelect
   , assembleTransaction
   , rowToTransaction
+  , rowToTransactionTx
   , rowsToTransactions
+  , rowsToTransactionsTx
   , allRowsToTransactions
+  , allRowsToTransactionsTx
   , fetchLines
   , fetchLinesGrouped
   , fetchAllLinesGrouped
@@ -27,7 +30,8 @@ import Database.SQLite.Simple (FromRow (..), Only (Only), Query, ToRow, field)
 import Db.Error (CorruptDatabaseRow (CorruptDatabaseRow))
 import Db.Field ()
 import Db.Handle (DbConn)
-import Db.Sql (sqlQuery, sqlQuery_)
+import Db.Sql (queryRead, queryRead_, sqlQuery, sqlQuery_)
+import Db.Tx (ReadTx)
 import Domain.Id (IdMap, emptyIdMap, fromDistinctAscListId, idKeyInt64, lookupId)
 import Domain.Transaction
   ( Categorization (Categorized, Inflow, TransferLeg)
@@ -144,11 +148,34 @@ assembleTransaction fetchCategorizedLines row = do
 rowToTransaction :: DbConn -> TransactionRow -> IO Transaction
 rowToTransaction conn row = assembleTransaction (fetchLines conn row.trId) row
 
+-- | Like 'rowToTransaction', scoped to an open 'Db.Tx.ReadTx'
+-- (AUDIT-47-F1) — for "Db.Transaction.Query"'s own @*Tx@ siblings.
+rowToTransactionTx :: ReadTx -> TransactionRow -> IO Transaction
+rowToTransactionTx tx row = assembleTransaction (fetchLinesTx tx row.trId) row
+
 fetchLines :: DbConn -> TransactionId -> IO (NonEmpty TransactionLine)
 fetchLines conn txId' = do
   rows <-
     sqlQuery
       conn
+      "SELECT category_id, amount FROM transaction_lines WHERE transaction_id = ? ORDER BY id"
+      (Only txId')
+  case map toTransactionLine rows of
+    (x : xs) -> pure (x :| xs)
+    [] ->
+      throwIO
+        ( CorruptDatabaseRow
+            "transaction_lines"
+            (Just (idKeyInt64 txId'))
+            ("none for kind='categorized' transaction " <> Text.pack (show txId'))
+        )
+
+-- | Like 'fetchLines', scoped to an open 'Db.Tx.ReadTx' (AUDIT-47-F1).
+fetchLinesTx :: ReadTx -> TransactionId -> IO (NonEmpty TransactionLine)
+fetchLinesTx tx txId' = do
+  rows <-
+    queryRead
+      tx
       "SELECT category_id, amount FROM transaction_lines WHERE transaction_id = ? ORDER BY id"
       (Only txId')
   case map toTransactionLine rows of
@@ -185,6 +212,17 @@ rowsToTransactions conn predicateClause predicateParams rows =
 -- "no scoping at all").
 allRowsToTransactions :: DbConn -> [TransactionRow] -> IO [Transaction]
 allRowsToTransactions conn rows = rowsToTransactionsWith rows (fetchAllLinesGrouped conn)
+
+-- | Like 'rowsToTransactions', scoped to an open 'Db.Tx.ReadTx'
+-- (AUDIT-47-F1).
+rowsToTransactionsTx :: ToRow q => ReadTx -> Query -> q -> [TransactionRow] -> IO [Transaction]
+rowsToTransactionsTx tx predicateClause predicateParams rows =
+  rowsToTransactionsWith rows (fetchLinesGroupedTx tx predicateClause predicateParams)
+
+-- | Like 'allRowsToTransactions', scoped to an open 'Db.Tx.ReadTx'
+-- (AUDIT-47-F1).
+allRowsToTransactionsTx :: ReadTx -> [TransactionRow] -> IO [Transaction]
+allRowsToTransactionsTx tx rows = rowsToTransactionsWith rows (fetchAllLinesGroupedTx tx)
 
 -- | Shared by 'rowsToTransactions'\/'allRowsToTransactions': assembles
 -- every row, fetching 'Categorized' lines via whichever @IdMap@-producing
@@ -235,6 +273,28 @@ fetchLinesGrouped conn predicateClause predicateParams = do
 fetchAllLinesGrouped :: DbConn -> IO (IdMap TransactionId (NonEmpty TransactionLine))
 fetchAllLinesGrouped conn = do
   rows <- sqlQuery_ conn "SELECT transaction_id, category_id, amount FROM transaction_lines ORDER BY transaction_id, id"
+  pure (groupLines rows)
+
+-- | Like 'fetchLinesGrouped', scoped to an open 'Db.Tx.ReadTx'
+-- (AUDIT-47-F1).
+fetchLinesGroupedTx
+  :: ToRow q => ReadTx -> Query -> q -> IO (IdMap TransactionId (NonEmpty TransactionLine))
+fetchLinesGroupedTx tx predicateClause predicateParams = do
+  rows <-
+    queryRead
+      tx
+      ( "SELECT transaction_id, category_id, amount FROM transaction_lines"
+          <> " WHERE transaction_id IN (SELECT id FROM transactions WHERE " <> predicateClause <> ")"
+          <> " ORDER BY transaction_id, id"
+      )
+      predicateParams
+  pure (groupLines rows)
+
+-- | Like 'fetchAllLinesGrouped', scoped to an open 'Db.Tx.ReadTx'
+-- (AUDIT-47-F1).
+fetchAllLinesGroupedTx :: ReadTx -> IO (IdMap TransactionId (NonEmpty TransactionLine))
+fetchAllLinesGroupedTx tx = do
+  rows <- queryRead_ tx "SELECT transaction_id, category_id, amount FROM transaction_lines ORDER BY transaction_id, id"
   pure (groupLines rows)
 
 -- | @O(L)@ (MOD-2, replacing an @O(N)@ fold through 'Data.Map.Strict'):

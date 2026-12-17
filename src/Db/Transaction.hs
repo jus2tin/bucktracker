@@ -8,7 +8,7 @@
 -- "Db.Transaction.Query" (reads), "Db.Transaction.Write" (inserts) and
 -- "Db.Transaction.Edit" (clear\/reconcile\/delete\/edit) — every one of
 -- those is only ever imported inside "Db.*", never past this facade
--- (AUDIT-47: except "Db.Import", which needs 'Write.insertTransferWithHashesInTx'
+-- (AUDIT-47: except "Db.Import", which needs 'Write.insertTransferWithHashesTx'
 -- directly for the same already-open-transaction reason, and
 -- @test\/Db\/*Spec.hs@, which white-box-tests a few of these raw,
 -- guard-bypassing primitives directly). Most functions here take a
@@ -29,6 +29,7 @@ module Db.Transaction
   , insertTransfer
   , insertTransferWithHashes
   , attachImportHash
+  , attachImportHashTx
   , getTransaction
   , getTransactionByImportHash
   , listTransactionsForAccount
@@ -71,7 +72,7 @@ import Db.Sql (sqlQuery_)
 import qualified Db.Transaction.Edit as Edit
 import qualified Db.Transaction.Query as Query
 import qualified Db.Transaction.Write as Write
-import Db.Tx (ReadTx, WriteTx, readTxConn, withReadTx, writeTxConn)
+import Db.Tx (ReadTx, WriteTx, withReadTx)
 import Domain.Account (Account, AccountStripItem (..), buildAccountsStrip)
 import Domain.Category (Category, CategoryGroup)
 import Domain.Error (DomainError)
@@ -121,7 +122,7 @@ listTransactionsForAccount conn aid = withReadTx conn (`listTransactionsForAccou
 -- refuses a nested @BEGIN@. Taking a 'ReadTx' makes "already inside a
 -- snapshot" a type-level requirement instead of a caller convention.
 listTransactionsForAccountTx :: ReadTx -> AccountId -> IO [Transaction]
-listTransactionsForAccountTx tx = Query.listTransactionsForAccount (readTxConn tx)
+listTransactionsForAccountTx = Query.listTransactionsForAccountTx
 
 -- | MOD2-03: snapshotted via 'withReadTx', same reasoning as
 -- 'listTransactionsForAccount'.
@@ -133,7 +134,7 @@ listTransactionsInMonth conn ym = withReadTx conn (`listTransactionsInMonthTx` y
 -- on the 'ReadTx' it already holds open rather than nesting a second
 -- @BEGIN@.
 listTransactionsInMonthTx :: ReadTx -> YearMonth -> IO [Transaction]
-listTransactionsInMonthTx tx = Query.listTransactionsInMonth (readTxConn tx)
+listTransactionsInMonthTx = Query.listTransactionsInMonthTx
 
 -- | MOD2-03: snapshotted via 'withReadTx', same reasoning as
 -- 'listTransactionsForAccount'.
@@ -145,7 +146,7 @@ listAllTransactions conn = withReadTx conn listAllTransactionsTx
 -- (MOD2-03), which must run this on the 'ReadTx' they already hold
 -- open rather than nesting a second @BEGIN@.
 listAllTransactionsTx :: ReadTx -> IO [Transaction]
-listAllTransactionsTx = Query.listAllTransactions . readTxConn
+listAllTransactionsTx = Query.listAllTransactionsTx
 
 insertInflow
   :: DbConn -> AccountId -> Day -> Text -> TransactionStatus -> Cents -> Maybe ImportHash -> IO (Either DomainError Transaction)
@@ -178,6 +179,12 @@ insertTransferWithHashes = Write.insertTransferWithHashes
 
 attachImportHash :: DbConn -> AccountId -> TransactionId -> ImportHash -> IO Bool
 attachImportHash = Write.attachImportHash
+
+-- | Like 'attachImportHash', scoped to an open 'Db.Tx.WriteTx'
+-- (AUDIT-47-F1) — for 'Db.Import.commitOneRow', which runs this from
+-- inside its own already-open batch 'Db.Tx.WriteTx'.
+attachImportHashTx :: WriteTx -> AccountId -> TransactionId -> ImportHash -> IO Bool
+attachImportHashTx = Write.attachImportHashTx
 
 setTransactionCleared :: DbConn -> TransactionId -> IO ()
 setTransactionCleared = Edit.setTransactionCleared
@@ -232,7 +239,7 @@ loadAccountsSnapshot conn = withReadTx conn loadAccountsSnapshotTx
 loadAccountsSnapshotTx :: ReadTx -> IO (UserSettings, [Account], [Transaction])
 loadAccountsSnapshotTx tx = do
   settings <- Settings.getUserSettingsTx tx
-  accounts <- Account.listAccounts (readTxConn tx)
+  accounts <- Account.listAccountsTx tx
   txs <- listAllTransactionsTx tx
   pure (settings, accounts, txs)
 
@@ -242,8 +249,8 @@ loadAccountsSnapshotTx tx = do
 loadTransactionsPage :: DbConn -> YearMonth -> IO ([Transaction], [Account], [Category])
 loadTransactionsPage conn ym = withReadTx conn $ \tx -> do
   txs <- listTransactionsInMonthTx tx ym
-  accounts <- Account.listAccounts (readTxConn tx)
-  categories <- Category.listCategories (readTxConn tx)
+  accounts <- Account.listAccountsTx tx
+  categories <- Category.listCategoriesTx tx
   pure (txs, accounts, categories)
 
 -- | 'Domain.Account.AccountStripItem' re-exported for Track UX Step
@@ -258,7 +265,7 @@ loadAccountsStripSnapshot conn = withReadTx conn loadAccountsStripSnapshotTx
 -- together with its own further reads into one consistent snapshot.
 loadAccountsStripSnapshotTx :: ReadTx -> IO [AccountStripItem]
 loadAccountsStripSnapshotTx tx = do
-  accounts <- Account.listAccounts (readTxConn tx)
+  accounts <- Account.listAccountsTx tx
   txs <- listAllTransactionsTx tx
   pure (buildAccountsStrip accounts txs)
 
@@ -287,15 +294,15 @@ loadCategoriesPageSnapshotTx tx = do
 -- 'insertInflowInTx''s own per-row re-validation.
 insertInflowRowsTx
   :: WriteTx -> AccountId -> Day -> Text -> TransactionStatus -> Cents -> Maybe ImportHash -> IO Transaction
-insertInflowRowsTx tx = Write.insertInflowRows (writeTxConn tx)
+insertInflowRowsTx = Write.insertInflowRowsTx
 
--- | Like 'insertInflowRowsTx', for 'Db.Transaction.Write.insertSpendingRows'.
+-- | Like 'insertInflowRowsTx', for 'Db.Transaction.Write.insertSpendingRowsTx'.
 insertSpendingRowsTx
   :: WriteTx -> AccountId -> Day -> Text -> TransactionStatus -> NonEmpty TransactionLine -> Maybe ImportHash -> IO Transaction
-insertSpendingRowsTx tx = Write.insertSpendingRows (writeTxConn tx)
+insertSpendingRowsTx = Write.insertSpendingRowsTx
 
--- | 'Db.Transaction.Write.requireActiveAccount', gated behind a
+-- | 'Db.Transaction.Write.requireActiveAccountTx', gated behind a
 -- 'WriteTx' (MOD-2) — 'Db.Import.commitImportBatch''s one,
 -- whole-batch account check.
 requireActiveAccountTx :: WriteTx -> AccountId -> ExceptT DomainError IO Account
-requireActiveAccountTx tx = Write.requireActiveAccount (writeTxConn tx)
+requireActiveAccountTx = Write.requireActiveAccountTx

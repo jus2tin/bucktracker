@@ -4,13 +4,13 @@
 -- "Db.Category"'s own public facade, so a caller outside "Db.*" can
 -- only reach the atomic, invariant-checked
 -- 'Db.Category.archiveCategoryGroupIfEmpty' and
--- 'Db.Budget.archiveCategoryIfClean'. "Db.Category" itself still uses
--- 'archiveCategoryGroup' (that guarded wrapper's own write step), and
--- "Db.Budget" uses 'archiveCategory' for the same reason (checking
--- "zero balance from now on" needs a rollover fold "Db.Category" has
--- no business importing just for one write path); @test\/Db\/*Spec.hs@
--- imports both directly too, to set up already-archived fixture rows
--- without going through the guard they're testing around.
+-- 'Db.Budget.archiveCategoryIfClean' (each of which keeps its own
+-- 'WriteTx'-scoped @archiveCategoryGroupTx@\/@archiveCategoryTx@
+-- sibling in that very module instead of here — a 'Db.Tx.WriteTx'
+-- import is restricted to single-segment @Db.*@ modules, AUDIT-47-F1).
+-- @test\/Db\/*Spec.hs@ imports the 'DbConn'-scoped 'archiveCategoryGroup'\/
+-- 'archiveCategory' directly too, to set up already-archived fixture
+-- rows without going through the guard they're testing around.
 module Db.Category.Internal
   ( archiveCategoryGroup
   , archiveCategory

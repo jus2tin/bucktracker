@@ -8,6 +8,7 @@ module Db.Assignment
   , requireActiveCategoryTx
   , moveAssignment
   , listAssignmentsForMonth
+  , listAssignmentsForMonthTx
   , listAllAssignments
   , listAllAssignmentsTx
   ) where
@@ -18,8 +19,8 @@ import Control.Monad.IO.Class (liftIO)
 import Database.SQLite.Simple (FromRow (..), Only (Only), field)
 import Db.Field (yearMonthField)
 import Db.Handle (DbConn)
-import Db.Sql (queryRead, sqlExecute, sqlExecuteMany, sqlQuery, sqlQuery_)
-import Db.Tx (ReadTx, WriteTx, readTxConn, withImmediateTransactionE, withWriteTxE, writeAsRead, writeTxConn)
+import Db.Sql (executeWrite, executeWriteMany, queryRead, queryRead_, sqlExecute, sqlQuery, sqlQuery_)
+import Db.Tx (ReadTx, WriteTx, withWriteTxE, writeAsRead)
 import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..), MoveSource (..), planMoveMoney)
 import Domain.Error (DomainError (ArchivedCategory, UnknownCategoryId))
 import Domain.Types (CategoryId, Cents, PositiveCents, YearMonth, zeroCents)
@@ -53,7 +54,12 @@ setAssignment conn cid ym amount =
 -- 'Db.Tx.WriteTx' (AUDIT-39) — for 'Db.Budget''s atomic @\/budget@
 -- batch writes.
 setAssignmentTx :: WriteTx -> CategoryId -> YearMonth -> Cents -> IO ()
-setAssignmentTx tx = setAssignment (writeTxConn tx)
+setAssignmentTx tx cid ym amount =
+  executeWrite
+    tx
+    "INSERT INTO assignments (year, month, category_id, amount) VALUES (?, ?, ?, ?) \
+      \ON CONFLICT (year, month, category_id) DO UPDATE SET amount = excluded.amount"
+    (ym.year, ym.month, cid, amount)
 
 -- | Rejects a target category that doesn't exist at all
 -- ('Domain.Error.UnknownCategoryId', AUDIT-39 — distinct from
@@ -74,16 +80,6 @@ setAssignmentTx tx = setAssignment (writeTxConn tx)
 requireActiveCategoryTx :: WriteTx -> CategoryId -> ExceptT DomainError IO ()
 requireActiveCategoryTx tx cid = do
   rows <- liftIO (queryRead (writeAsRead tx) "SELECT archived_at IS NULL FROM categories WHERE id = ?" (Only cid))
-  case rows :: [Only Bool] of
-    [] -> throwError (UnknownCategoryId cid)
-    [Only True] -> pure ()
-    _ -> throwError ArchivedCategory
-
--- | 'requireActiveCategoryTx' on a plain 'DbConn' — for
--- 'moveAssignment', which isn't itself yet 'Db.Tx.WriteTx'-scoped.
-requireActiveCategory :: DbConn -> CategoryId -> ExceptT DomainError IO ()
-requireActiveCategory conn cid = do
-  rows <- liftIO (sqlQuery conn "SELECT archived_at IS NULL FROM categories WHERE id = ?" (Only cid))
   case rows :: [Only Bool] of
     [] -> throwError (UnknownCategoryId cid)
     [Only True] -> pure ()
@@ -129,8 +125,8 @@ setAssignmentsBatchIfActiveTx tx ym assignmentsBatch = do
   liftIO $
     unless
       (null assignmentsBatch)
-      ( sqlExecuteMany
-          (writeTxConn tx)
+      ( executeWriteMany
+          tx
           "INSERT INTO assignments (year, month, category_id, amount) VALUES (?, ?, ?, ?) \
             \ON CONFLICT (year, month, category_id) DO UPDATE SET amount = excluded.amount"
           [(ym.year, ym.month, cid, amount) | (cid, amount) <- assignmentsBatch]
@@ -150,12 +146,12 @@ setAssignmentsBatchIfActiveTx tx ym assignmentsBatch = do
 -- write can reuse that same pure plan instead of duplicating its
 -- arithmetic here.
 moveAssignment :: DbConn -> YearMonth -> MoveSource -> CategoryId -> PositiveCents -> IO (Either DomainError ())
-moveAssignment dbConn ym source targetCid amt = withImmediateTransactionE dbConn $ do
-  requireActiveCategory dbConn targetCid
+moveAssignment dbConn ym source targetCid amt = withWriteTxE dbConn $ \tx -> do
+  requireActiveCategoryTx tx targetCid
   case source of
-    MoveFromCategory srcCid -> requireActiveCategory dbConn srcCid
+    MoveFromCategory srcCid -> requireActiveCategoryTx tx srcCid
     MoveFromReadyToAssign -> pure ()
-  assignments <- liftIO (listAssignmentsForMonth dbConn ym)
+  assignments <- liftIO (listAssignmentsForMonthTx (writeAsRead tx) ym)
   let relevantCids = targetCid : [srcCid | MoveFromCategory srcCid <- [source]]
       assignedIn cid = mconcat [a.amount | a <- assignments, a.categoryId == cid]
       -- Record syntax now that this module enables 'DuplicateRecordFields'
@@ -170,13 +166,24 @@ moveAssignment dbConn ym source targetCid amt = withImmediateTransactionE dbConn
           }
   case planMoveMoney source targetCid amt miniBudget of
     Left err -> throwError err
-    Right plan -> liftIO (mapM_ (\(cid, newAmt) -> setAssignment dbConn cid ym newAmt) plan)
+    Right plan -> liftIO (mapM_ (\(cid, newAmt) -> setAssignmentTx tx cid ym newAmt) plan)
 
 listAssignmentsForMonth :: DbConn -> YearMonth -> IO [Assignment]
 listAssignmentsForMonth dbConn ym =
   map toAssignment
     <$> sqlQuery
       dbConn
+      "SELECT category_id, year, month, amount FROM assignments WHERE year = ? AND month = ?"
+      (ym.year, ym.month)
+
+-- | Like 'listAssignmentsForMonth', scoped to an open 'Db.Tx.ReadTx'
+-- (AUDIT-47-F1) — for 'moveAssignment''s own check, which already
+-- holds one (via 'Db.Tx.writeAsRead').
+listAssignmentsForMonthTx :: ReadTx -> YearMonth -> IO [Assignment]
+listAssignmentsForMonthTx tx ym =
+  map toAssignment
+    <$> queryRead
+      tx
       "SELECT category_id, year, month, amount FROM assignments WHERE year = ? AND month = ?"
       (ym.year, ym.month)
 
@@ -193,4 +200,4 @@ listAllAssignments conn = map toAssignment <$> sqlQuery_ conn "SELECT category_i
 -- fresh unsnapshotted one — the same reasoning as
 -- 'Db.Recurring.listRecurringRulesTx'.
 listAllAssignmentsTx :: ReadTx -> IO [Assignment]
-listAllAssignmentsTx tx = listAllAssignments (readTxConn tx)
+listAllAssignmentsTx tx = map toAssignment <$> queryRead_ tx "SELECT category_id, year, month, amount FROM assignments"

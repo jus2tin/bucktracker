@@ -19,7 +19,7 @@ import qualified Db.PayeeRule as PayeeRule
 import qualified Db.Recurring as Recurring
 import qualified Db.Settings as Settings
 import qualified Db.Transaction as Transaction
-import Db.Tx (readTxConn, withReadTx)
+import Db.Tx (withReadTx)
 import Domain.Account (Account)
 import Domain.Budget (Assignment)
 import Domain.Category (Category, CategoryGroup)
@@ -52,11 +52,10 @@ data ExportSnapshot = ExportSnapshot
 -- 'Db.Settings.getUserSettings' call.
 loadExportSnapshot :: DbConn -> IO ExportSnapshot
 loadExportSnapshot dbConn = withReadTx dbConn $ \tx -> do
-  let txConn = readTxConn tx
   settings' <- Settings.getUserSettingsTx tx
-  accs <- Account.listAccounts txConn
-  groups <- Category.listCategoryGroups txConn
-  cats <- Category.listCategories txConn
+  accs <- Account.listAccountsTx tx
+  groups <- Category.listCategoryGroupsTx tx
+  cats <- Category.listCategoriesTx tx
   assigns <- Assignment.listAllAssignmentsTx tx
   txs <- Transaction.listAllTransactionsTx tx
   rules <- Recurring.listRecurringRulesTx tx

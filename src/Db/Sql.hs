@@ -26,10 +26,22 @@ module Db.Sql
   , queryRead_
   , queryScalarRead
   , queryExistsRead
+  , isActiveCategoryTx
+
+    -- * 'Db.Tx.WriteTx'-typed statement runners (AUDIT-47-F1)
+  , executeWrite
+  , executeWrite_
+  , executeWriteMany
+  , lastInsertRowIdWrite
+  , changesWrite
+  , archiveByIdWrite
+  , unarchiveByIdWrite
+  , requireActiveCategoryTx
   ) where
 
 import Control.Monad.Except (ExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
+import Data.Int (Int64)
 import Data.Time (getCurrentTime)
 import Database.SQLite.Simple (FromRow, Only (Only), Query, ToRow)
 import Database.SQLite.Simple.FromField (FromField)
@@ -37,7 +49,7 @@ import Database.SQLite.Simple.ToField (ToField)
 import Db.Exec (sqlChanges, sqlExecute, sqlExecuteMany, sqlExecute_, sqlLastInsertRowId, sqlQuery, sqlQuery_)
 import Db.Field ()
 import Db.Handle (DbConn)
-import Db.Tx (ReadTx, readTxConn)
+import Db.Tx (ReadTx, WriteTx, readTxConn, writeTxConn)
 import Domain.Error (DomainError (ArchivedCategory, UnknownCategoryId))
 import Domain.Types (CategoryId)
 
@@ -122,3 +134,48 @@ queryScalarRead tx = queryScalar (readTxConn tx)
 -- | Like 'queryExists', scoped to an open 'Db.Tx.ReadTx'.
 queryExistsRead :: ToRow q => ReadTx -> Query -> q -> IO Bool
 queryExistsRead tx = queryExists (readTxConn tx)
+
+-- | Like 'isActiveCategory', scoped to an open 'Db.Tx.ReadTx'
+-- (AUDIT-47-F1).
+isActiveCategoryTx :: ReadTx -> CategoryId -> IO Bool
+isActiveCategoryTx tx = isActiveCategory (readTxConn tx)
+
+-- | 'sqlExecute', scoped to an open 'Db.Tx.WriteTx' instead of a bare
+-- 'DbConn' (AUDIT-47-F1) — the write-side mirror of 'queryRead': with
+-- this, and 'queryRead' via 'Db.Tx.writeAsRead', a table module never
+-- needs 'Db.Tx.writeTxConn' itself, so that stays private to "Db.Tx"
+-- and this module alone (per the planned @.hlint.yaml@ lockdown).
+executeWrite :: ToRow q => WriteTx -> Query -> q -> IO ()
+executeWrite tx = sqlExecute (writeTxConn tx)
+
+-- | Like 'executeWrite', for 'sqlExecute_''s no-parameter shape.
+executeWrite_ :: WriteTx -> Query -> IO ()
+executeWrite_ tx = sqlExecute_ (writeTxConn tx)
+
+-- | Like 'executeWrite', for 'sqlExecuteMany''s batched shape.
+executeWriteMany :: ToRow q => WriteTx -> Query -> [q] -> IO ()
+executeWriteMany tx = sqlExecuteMany (writeTxConn tx)
+
+-- | Like 'sqlLastInsertRowId', scoped to an open 'Db.Tx.WriteTx'.
+lastInsertRowIdWrite :: WriteTx -> IO Int64
+lastInsertRowIdWrite = sqlLastInsertRowId . writeTxConn
+
+-- | Like 'sqlChanges', scoped to an open 'Db.Tx.WriteTx'.
+changesWrite :: WriteTx -> IO Int
+changesWrite = sqlChanges . writeTxConn
+
+-- | Like 'archiveById', scoped to an open 'Db.Tx.WriteTx'.
+archiveByIdWrite :: ToField idType => WriteTx -> Query -> idType -> IO ()
+archiveByIdWrite tx = archiveById (writeTxConn tx)
+
+-- | Like 'unarchiveById', scoped to an open 'Db.Tx.WriteTx'.
+unarchiveByIdWrite :: ToField idType => WriteTx -> Query -> idType -> IO ()
+unarchiveByIdWrite tx = unarchiveById (writeTxConn tx)
+
+-- | Like 'requireActiveCategory', scoped to an open 'Db.Tx.WriteTx' —
+-- every call site already holds one (it's always this check immediately
+-- ahead of the write it guards), so this takes a 'WriteTx' directly
+-- rather than asking the caller to downgrade via 'Db.Tx.writeAsRead'
+-- first.
+requireActiveCategoryTx :: WriteTx -> CategoryId -> ExceptT DomainError IO ()
+requireActiveCategoryTx tx = requireActiveCategory (writeTxConn tx)

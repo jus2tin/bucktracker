@@ -36,10 +36,10 @@ import qualified Db.Maintenance as Maintenance
 import qualified Db.PayeeRule as PayeeRule
 import qualified Db.Recurring as Recurring
 import qualified Db.Settings as Settings
-import Db.Sql (sqlExecute, sqlQuery_)
+import qualified Db.Sql as Sql
 import qualified Db.Transaction as Transaction
 import qualified Db.Transaction.Write as TransactionWrite
-import Db.Tx (WriteTx, readTxConn, withReadTx, withWriteTxE, writeTxConn)
+import Db.Tx (ReadTx, WriteTx, withReadTx, withWriteTxE, writeAsRead)
 
 import Domain.Archive
   ( ArchiveEnvelope (..)
@@ -83,16 +83,15 @@ import Domain.Types (CategoryId, TransferId, centsValue, positiveCentsToCents)
 exportLedgerArchive :: DbConn -> UTCTime -> IO ArchiveEnvelope
 exportLedgerArchive conn exportedAt = do
   ledger' <- withReadTx conn $ \tx -> do
-    let txConn = readTxConn tx
-    accounts' <- Account.listAccounts txConn
-    groups' <- Category.listCategoryGroups txConn
-    cats' <- Category.listCategories txConn
-    goalsMap <- Goal.loadCategoryGoals txConn
+    accounts' <- Account.listAccountsTx tx
+    groups' <- Category.listCategoryGroupsTx tx
+    cats' <- Category.listCategoriesTx tx
+    goalsMap <- Goal.loadCategoryGoalsTx tx
     assigns <- Assignment.listAllAssignmentsTx tx
     txs <- Transaction.listAllTransactionsTx tx
     rules <- Recurring.listRecurringRulesTx tx
     payeeRulesList <- PayeeRule.listPayeeRulesTx tx
-    settings' <- Settings.getUserSettings txConn
+    settings' <- Settings.getUserSettingsTx tx
     scenarios <- Forecast.listForecastScenariosTx Forecast.AllScenarios tx
     pure
       LedgerArchiveV1
@@ -179,7 +178,7 @@ restoreLedgerArchive conn dbPath mode envelope
     insertIntoEmptiedTarget ledger' tx = do
       case mode of
         IntoEmpty -> do
-          isEmpty <- liftIO (isLedgerEmpty (writeTxConn tx))
+          isEmpty <- liftIO (isLedgerEmptyTx (writeAsRead tx))
           unless isEmpty (throwError RestoreTargetNotEmpty)
         ReplaceWithBackup -> pure ()
       liftIO (insertVerifiedLedger tx envelope.exportedAt ledger')
@@ -187,11 +186,14 @@ restoreLedgerArchive conn dbPath mode envelope
 -- | 'True' iff every ledger table 'exportLedgerArchive' reads is empty
 -- — a single scalar aggregate query, so there is nothing to parse
 -- besides the one row @COUNT(*)@ (with no grouping) always returns.
-isLedgerEmpty :: DbConn -> IO Bool
-isLedgerEmpty conn = do
+-- Scoped to an open 'Db.Tx.ReadTx' (AUDIT-47-F1) — for
+-- 'restoreLedgerArchive''s own 'IntoEmpty' check, which already holds
+-- one (via 'Db.Tx.writeAsRead').
+isLedgerEmptyTx :: ReadTx -> IO Bool
+isLedgerEmptyTx tx = do
   rows <-
-    sqlQuery_
-      conn
+    Sql.queryRead_
+      tx
       "SELECT (SELECT COUNT(*) FROM accounts) + (SELECT COUNT(*) FROM category_groups) + \
         \(SELECT COUNT(*) FROM categories) + (SELECT COUNT(*) FROM transactions) + \
         \(SELECT COUNT(*) FROM recurring_rules) + (SELECT COUNT(*) FROM payee_rules) + \
@@ -230,8 +232,6 @@ insertVerifiedLedger tx asOf ledger' = do
   forM_ ledger'.forecastScenarios insertForecastScenario
   forM_ ledger'.settings insertUserSettings
   where
-    conn = writeTxConn tx
-
     -- Not delegated to a shared @Db.Assignment@\/@Db.Goal@\/@Db.Settings@
     -- helper (unlike every table above): none of those three tables has
     -- its own surrogate @id@ column for this restore to preserve, so
@@ -239,15 +239,15 @@ insertVerifiedLedger tx asOf ledger' = do
     -- existing upsert-oriented write path to delegate to.
     insertAssignment :: Assignment -> IO ()
     insertAssignment a =
-      sqlExecute
-        conn
+      Sql.executeWrite
+        tx
         "INSERT INTO assignments (category_id, year, month, amount) VALUES (?, ?, ?, ?)"
         (a.categoryId, a.month.year, a.month.month, a.amount)
 
     insertCategoryGoal :: (CategoryId, CategoryGoal) -> IO ()
     insertCategoryGoal (cid, goal) =
-      sqlExecute
-        conn
+      Sql.executeWrite
+        tx
         "INSERT INTO category_goals (category_id, goal_kind, target_cents, target_year, target_month) VALUES (?, ?, ?, ?, ?)"
         ( (cid, goalKind goal, centsValue (positiveCentsToCents (goalTarget goal)))
             :. (fmap (.year) (goalTargetMonth goal), fmap (.month) (goalTargetMonth goal))
@@ -262,8 +262,8 @@ insertVerifiedLedger tx asOf ledger' = do
 
     insertUserSettings :: UserSettings -> IO ()
     insertUserSettings s =
-      sqlExecute
-        conn
+      Sql.executeWrite
+        tx
         "INSERT INTO user_settings \
           \(id, theme_mode, accent_palette, ui_density, number_locale, default_landing, \
             \default_overspend_policy, default_surplus_policy, default_surplus_cap_cents) \

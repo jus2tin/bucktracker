@@ -44,7 +44,7 @@ import Db.Transaction.Write
   , requireActiveAccountUnless
   , requireActiveCategoryUnless
   )
-import Db.Tx (withImmediateTransaction, withImmediateTransactionE)
+import Db.Tx (withWriteTx, withWriteTxE)
 import Domain.Account (isOnBudget, sameBudgetStatus)
 import Domain.Budget (clearedBalance)
 import Domain.Error (DomainError (..))
@@ -121,7 +121,7 @@ reconcileAccount conn aid =
 -- (@accounts.last_reconciled_at@) in the same transaction, so the two
 -- never drift apart. Left untouched on a mismatch.
 reconcileAccountIfMatches :: DbConn -> AccountId -> Cents -> IO (Either DomainError ())
-reconcileAccountIfMatches conn aid statementBalance = withImmediateTransaction conn $ do
+reconcileAccountIfMatches conn aid statementBalance = withWriteTx conn $ \_tx -> do
   rows <- sqlQuery conn "SELECT archived_at IS NULL FROM accounts WHERE id = ?" (Only aid)
   case rows :: [Only Bool] of
     [] -> pure (Left (UnknownAccountId aid))
@@ -202,22 +202,24 @@ lockCheck tx siblings
 -- (AUDIT-03.2), or 'updateSpending'\/'updateTransfer''s own account
 -- existence/active/type checks, Track B §1.2) *before* touching any
 -- row, and only once both pass delete the old row(s) and run
--- @replaceWith@. Built entirely on 'ExceptT' over
--- 'Db.Tx.withImmediateTransactionE' (AUDIT-22): a 'Left' from
--- @lockCheck@, @precheck@ *or* @replaceWith@ now always rolls back the
--- whole transaction via 'Db.Tx.withImmediateTransactionE' itself —
--- previously, running this under plain 'Db.Tx.withImmediateTransaction'
--- meant a 'Left' returned (not thrown) from @replaceWith@ would still
--- @COMMIT@, keeping 'deleteRowsFor''s delete while silently discarding
--- its replacement. 'Nothing' means the id doesn't exist: a no-op, not
--- an error.
+-- @replaceWith@. Built entirely on 'ExceptT' over 'Db.Tx.withWriteTxE'
+-- (AUDIT-22, AUDIT-47-F1): a 'Left' from @lockCheck@, @precheck@ *or*
+-- @replaceWith@ now always rolls back the whole transaction via
+-- 'Db.Tx.withWriteTxE' itself — previously, running this under plain
+-- 'Db.Tx.withImmediateTransaction' meant a 'Left' returned (not thrown)
+-- from @replaceWith@ would still @COMMIT@, keeping 'deleteRowsFor''s
+-- delete while silently discarding its replacement. The 'Db.Tx.WriteTx'
+-- 'withWriteTxE' hands this is unused here: every helper this body
+-- calls (@conn@, passed through unchanged) already operates on a bare
+-- 'DbConn' with no 'Db.Tx' dependency of its own. 'Nothing' means the
+-- id doesn't exist: a no-op, not an error.
 withReplaceable
   :: DbConn
   -> TransactionId
   -> (Transaction -> [Transaction] -> ExceptT DomainError IO ())
   -> (Transaction -> [Transaction] -> DbConn -> ExceptT DomainError IO a)
   -> IO (Either DomainError (Maybe a))
-withReplaceable conn txId' precheck replaceWith = withImmediateTransactionE conn $ do
+withReplaceable conn txId' precheck replaceWith = withWriteTxE conn $ \_tx -> do
   maybeTarget <- loadModifiableTarget conn txId'
   case maybeTarget of
     Nothing -> pure Nothing

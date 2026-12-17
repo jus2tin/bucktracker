@@ -7,6 +7,7 @@ module Db.SqlTraceSpec (spec) where
 import Api.Setup (postFormAs, withTracedTestApp)
 import Control.Exception (bracket, finally)
 import Control.Monad (forM_, void)
+import Data.ByteString (ByteString)
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -24,8 +25,9 @@ import Db.Transaction (insertSpending)
 import Domain.Transaction (TransactionLine (..))
 import Domain.Types (AccountType (Checking), TransactionStatus (Cleared, Uncleared), cents, dayToYearMonth)
 import GHC.IO.Handle (hDuplicate, hDuplicateTo)
-import Network.HTTP.Types (status200)
-import Network.Wai.Test (SResponse (simpleStatus))
+import Network.HTTP.Types (hHost, methodGet, status200)
+import Network.Wai (Application, Request, defaultRequest, requestHeaderHost, requestHeaders, requestMethod)
+import Network.Wai.Test (SRequest (SRequest), SResponse (simpleStatus), runSession, setPath, srequest)
 import System.FilePath ((</>))
 import System.IO (IOMode (WriteMode), hClose, hFlush, stderr, withFile)
 import System.IO.Temp (withSystemTempDirectory)
@@ -95,6 +97,23 @@ spec = describe "SQL tracing at a 0 ms threshold" $ do
               trace <- Text.readFile (dir </> "trace.log")
               Text.count "FROM assignments" trace `shouldBe` 1
 
+  -- | AUDIT-47-F2: a read-only @GET@ page handler that doesn't fold its
+  -- own reads onto one 'Db.Tx.ReadTx' would instead open several
+  -- separate pool checkouts, each its own @BEGIN DEFERRED@ (the same
+  -- "load the ledger at most once" regression this file's AUDIT-44
+  -- block already guards for mutations, here for the plain page reads
+  -- themselves).
+  describe "a read-only GET page opens exactly one BEGIN DEFERRED transaction (AUDIT-47-F2)" $
+    forM_ ["/categories", "/reports", "/settings", "/transactions/quick-add"] $ \path ->
+      it (show path) $
+        withTracedTestApp $ \(_csrf, app, pool) ->
+          withSystemTempDirectory "bucktracker-sql-trace" $ \dir -> do
+            _ <- quietly (dir </> "prepare.log") $ withDbConn pool (void . seed)
+            resp <- quietly (dir </> "trace.log") (getAs app path)
+            simpleStatus resp `shouldBe` status200
+            trace <- Text.readFile (dir </> "trace.log")
+            Text.count "BEGIN DEFERRED" trace `shouldBe` 1
+
   it "reports nothing at all when the threshold is unset" $ do
     trace <- tracingWith Nothing (\conn -> pure (void (loadBudgetPageSnapshot conn (dayToYearMonth day))))
     trace `shouldBe` ""
@@ -110,6 +129,20 @@ shouldMention :: Text -> Text -> Expectation
 shouldMention trace fragment
   | fragment `Text.isInfixOf` trace = pure ()
   | otherwise = expectationFailure ("no traced statement mentions " <> show fragment)
+
+-- | A plain, unauthenticated @GET@ — unlike 'Api.Setup.postFormAs', this
+-- needs no CSRF cookie\/token at all, since CSRF only ever guards a
+-- mutation (AUDIT-47-F2).
+getAs :: Application -> ByteString -> IO SResponse
+getAs app path = runSession (srequest (SRequest req "")) app
+  where
+    req =
+      (setPath defaultRequest path)
+        { requestMethod = methodGet
+        , requestHeaders = [(hHost, "localhost:8080")]
+        , requestHeaderHost = Just "localhost:8080"
+        } ::
+        Request
 
 -- | What the action returned by @prepare@ writes to stderr — not what
 -- @prepare@ itself does, so fixtures can't satisfy an assertion about
