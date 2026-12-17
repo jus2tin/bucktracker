@@ -62,10 +62,15 @@ validatePayee = fmap payeeTextToText . mkPayeeText
 
 -- | A sealed, already-'validatePayee'-checked payee (AUDIT-48): the
 -- constructor is deliberately not exported, same convention as
--- 'NonEmptyName'. Threaded through 'Domain.Transaction.mkInflowTransaction'\/
--- 'mkSpendingTransaction' so an unvalidated payee string can never reach
--- a 'Domain.Transaction.Transaction' from any transport surface
--- (HTML form, @\/api\/v1@, @--mcp@, an import row).
+-- 'NonEmptyName'. Every transport surface that can set a payee (an
+-- HTML form, @\/api\/v1@, @--mcp@, an import row, 'Domain.Archive.Codec')
+-- goes through 'validatePayee' before ever reaching
+-- 'Domain.Transaction.mkInflowTransaction'\/'mkSpendingTransaction' —
+-- but (AUDIT-48) those two constructors themselves still take a plain
+-- 'Text', not this sealed wrapper, so that's enforced by convention at
+-- each boundary, not by the type system on the 'Domain.Transaction.Transaction'
+-- constructors; see their own Haddock for why closing that last gap is
+-- a deliberately deferred, separate decision.
 newtype PayeeText = PayeeText Text
   deriving stock (Eq, Ord, Show)
 
@@ -90,10 +95,14 @@ payeeTextToText (PayeeText t) = t
 validateDayBounds :: Day -> Either DomainError Day
 validateDayBounds = fmap boundedDayToDay . mkBoundedDay
 
--- | A sealed, already-'validateDayBounds'-checked 'Day' (AUDIT-48):
--- threaded through 'Domain.Transaction.mkInflowTransaction'\/
--- 'mkSpendingTransaction' so an out-of-range date can never reach a
--- 'Domain.Transaction.Transaction' from any transport surface.
+-- | A sealed, already-'validateDayBounds'-checked 'Day' (AUDIT-48): see
+-- 'PayeeText''s own Haddock — the same "checked by convention at each
+-- transport boundary, not yet by the type system on
+-- 'Domain.Transaction.mkInflowTransaction'\/'mkSpendingTransaction'
+-- themselves" caveat applies here too.
+-- 'Domain.Transaction.mkTransferPair' is the one 'Domain.Transaction.Transaction'
+-- constructor that does call 'validateDayBounds' directly, since it has
+-- no transport-surface caller of its own to rely on instead.
 newtype BoundedDay = BoundedDay Day
   deriving stock (Eq, Ord, Show)
 
