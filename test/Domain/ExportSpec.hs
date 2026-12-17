@@ -5,6 +5,7 @@ import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy.Char8 as LBS8
 import Data.Time (fromGregorian)
 import Domain.Export
+import Domain.Gen (testId)
 import Domain.Id (fromListId)
 import Domain.Transaction
   ( TransactionLine (..)
@@ -12,7 +13,7 @@ import Domain.Transaction
   , mkSpendingTransaction
   , mkTransferPair
   )
-import Domain.Types (AccountId (..), CategoryId (..), TransactionId (..), TransactionStatus (Cleared), TransferId (..), cents)
+import Domain.Types (TransactionStatus (Cleared), cents)
 import Test.Hspec
 
 spec :: Spec
@@ -70,12 +71,12 @@ spec = do
       take 2 (drop 5 fields) `shouldBe` ["'=HYPERLINK(\"https://evil.example\",\"Fake Promo\")", "-25.50"]
 
   describe "transactionsToLedgerRows" $ do
-    let accountNames = fromListId [(AccountId 1, "Checking"), (AccountId 2, "Savings")]
-        categoryNames = fromListId [(CategoryId 1, "Groceries"), (CategoryId 2, "Dining")]
+    let accountNames = fromListId [(testId 1, "Checking"), (testId 2, "Savings")]
+        categoryNames = fromListId [(testId 1, "Groceries"), (testId 2, "Dining")]
         day = fromGregorian 2026 11 15
 
     it "flattens an Inflow transaction with no category and a positive amount" $ do
-      let tx = mkInflowTransaction (TransactionId 1) (AccountId 1) day "Salary" Cleared (cents 10000) Nothing
+      let tx = mkInflowTransaction (testId 1) (testId 1) day "Salary" Cleared (cents 10000) Nothing
       case transactionsToLedgerRows accountNames categoryNames [tx] of
         [row] -> do
           row.kind `shouldBe` "inflow"
@@ -85,8 +86,8 @@ spec = do
         rows -> expectationFailure ("expected exactly 1 row, got " <> show (length rows))
 
     it "joins a split Categorized transaction's several category names with '; '" $ do
-      let linesNE = TransactionLine (CategoryId 1) (cents (-500)) :| [TransactionLine (CategoryId 2) (cents (-300))]
-          tx = mkSpendingTransaction (TransactionId 2) (AccountId 1) day "Supermarket" Cleared linesNE Nothing
+      let linesNE = TransactionLine (testId 1) (cents (-500)) :| [TransactionLine (testId 2) (cents (-300))]
+          tx = mkSpendingTransaction (testId 2) (testId 1) day "Supermarket" Cleared linesNE Nothing
       case transactionsToLedgerRows accountNames categoryNames [tx] of
         [row] -> do
           row.kind `shouldBe` "categorized"
@@ -95,7 +96,7 @@ spec = do
         rows -> expectationFailure ("expected exactly 1 row, got " <> show (length rows))
 
     it "carries the transfer id and a signed amount on both legs of a transfer" $ do
-      case mkTransferPair (TransferId 7) (TransactionId 3, AccountId 1) (TransactionId 4, AccountId 2) day Cleared (cents 20000) of
+      case mkTransferPair (testId 7) (testId 3, testId 1) (testId 4, testId 2) day Cleared (cents 20000) of
         Left err -> expectationFailure ("expected a successful transfer pair, got " <> show err)
         Right (legFrom, legTo) -> case transactionsToLedgerRows accountNames categoryNames [legFrom, legTo] of
           [rowFrom, rowTo] -> do
@@ -115,6 +116,6 @@ spec = do
       LBS8.unpack (Aeson.encode ledger) `shouldContain` "\"exportVersion\":1"
 
     it "passes every collection's own length straight through, unchanged" $ do
-      let tx = mkInflowTransaction (TransactionId 1) (AccountId 1) (fromGregorian 2026 11 1) "Salary" Cleared (cents 100) Nothing
+      let tx = mkInflowTransaction (testId 1) (testId 1) (fromGregorian 2026 11 1) "Salary" Cleared (cents 100) Nothing
           ledger = buildLedgerExport [] [] [] [] [tx] [] [] []
       length ledger.transactions `shouldBe` 1

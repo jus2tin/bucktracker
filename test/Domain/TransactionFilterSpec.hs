@@ -10,6 +10,7 @@ import Data.Time (Day, fromGregorian)
 -- unlike '.'-field access, isn't disambiguated by the updated value's
 -- type) — this module never needs to read a 'TransactionLine''s own
 -- fields.
+import Domain.Gen (testId)
 import Domain.Transaction (Transaction, TransactionLine (TransactionLine), mkInflowTransaction, mkSpendingTransaction)
 import Domain.Transaction.Filter
   ( FilteredPage (..)
@@ -25,10 +26,7 @@ import Domain.Transaction.Filter
   , validateFilterRanges
   )
 import Domain.Types
-  ( AccountId (AccountId)
-  , CategoryId (CategoryId)
-  , Cents
-  , TransactionId (TransactionId)
+  ( Cents
   , TransactionStatus (Cleared, Uncleared)
   , YearMonth
   , cents
@@ -56,7 +54,7 @@ janDay :: Int -> Day
 janDay = fromGregorian 2026 1
 
 mkInflowSt :: TransactionStatus -> Int -> Text.Text -> Day -> Cents -> Transaction
-mkInflowSt status n payee day amt = mkInflowTransaction (TransactionId (fromIntegral n)) (AccountId 1) day payee status amt Nothing
+mkInflowSt status n payee day amt = mkInflowTransaction (testId n) (testId 1) day payee status amt Nothing
 
 mkInflow :: Int -> Text.Text -> Day -> Cents -> Transaction
 mkInflow = mkInflowSt Uncleared
@@ -64,12 +62,12 @@ mkInflow = mkInflowSt Uncleared
 mkSpend :: Int -> Int -> Text.Text -> Day -> Cents -> Transaction
 mkSpend n catId payee day amt =
   mkSpendingTransaction
-    (TransactionId (fromIntegral n))
-    (AccountId 1)
+    (testId n)
+    (testId 1)
     day
     payee
     Uncleared
-    (TransactionLine (CategoryId (fromIntegral catId)) amt :| [])
+    (TransactionLine (testId catId) amt :| [])
     Nothing
 
 -- | Every cross-month facet off, scoped to no particular month —
@@ -150,7 +148,7 @@ spec = do
 
   describe "matchesFilter — account/category/status facets" $ do
     it "categoryId matches any Categorized line naming that category" $ do
-      let flt = globalFilter {categoryId = Just (CategoryId 7)}
+      let flt = globalFilter {categoryId = Just (testId 7)}
           matching = mkSpend 1 7 "Groceries" (novDay 5) (cents 4000)
           rejecting = mkSpend 2 8 "Household" (novDay 5) (cents 1000)
       matchesFilter flt matching `shouldBe` True
@@ -189,7 +187,7 @@ spec = do
 
     it "stays False for account/category/status alone" $
       hasCrossMonthFacet
-        (defaultTransactionFilter nov2026) {accountId = Just (AccountId 1), categoryId = Just (CategoryId 1), status = OnlyCleared}
+        (defaultTransactionFilter nov2026) {accountId = Just (testId 1), categoryId = Just (testId 1), status = OnlyCleared}
         `shouldBe` False
 
   describe "paginateMatches — clamping & empty edge" $ do

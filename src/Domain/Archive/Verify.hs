@@ -40,12 +40,12 @@ import Domain.Category (Category)
 import Domain.Import.Rules (PayeeRuleAction (..))
 import Domain.Projection (ForecastAction (..), ForecastEvent, ForecastScenario (..))
 import Domain.Settings (UserSettings, defaultUserSettings)
-import Domain.Transaction (Categorization (..), Transaction, TransactionLine (..), transactionAmount)
+import Domain.Transaction (Categorization (Categorized), pattern TransferLeg, Transaction, TransactionLine (..), transactionAmount)
 import Domain.Types
   ( AccountId
   , AccountType (CreditCard, Tracking)
   , CategoryId
-  , ImportHash (ImportHash)
+  , importHashToText
   , TransactionId
   , TransferId
   , dayToYearMonth
@@ -289,7 +289,7 @@ checkDuplicateAssignments as =
 checkDuplicateImportHashes :: [Transaction] -> [ArchiveError]
 checkDuplicateImportHashes txs =
   [ ArchiveDuplicateImportHash aid h
-  | grp <- NE.group (sort [(tx.accountId, h) | tx <- txs, Just (ImportHash h) <- [tx.importHash]])
+  | grp <- NE.group (sort [(tx.accountId, h) | tx <- txs, Just h <- [importHashToText <$> tx.importHash]])
   , length grp > 1
   , let (aid, h) = NE.head grp
   ]

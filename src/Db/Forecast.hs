@@ -46,19 +46,18 @@ import Domain.Account (Account, isArchived)
 import Domain.Budget (Assignment, MonthlyBudget)
 import Domain.Category (Category, CategoryGroup)
 import Domain.Error (DomainError (..))
-import Domain.Id (idKeyInt64)
+import Domain.Id (idKeyInt64, mkPositiveId, unsafeSyntheticId)
+import Domain.Internal.Reconstruct (ForecastEventFields (..), unsafeReconstructForecastEvent)
 import Domain.Percentage (BasisPoints, basisPointsValue, mkRawBasisPoints)
 import Domain.Projection
   ( ForecastAction (..)
   , ForecastCadence
   , ForecastEvent
   , ForecastEventDraft (..)
-  , ForecastEventFields (..)
   , ForecastRuleOverride (..)
   , ForecastScenario (..)
   , mkAccountGrowthRate
   , mkForecastEvent
-  , unsafeReconstructForecastEvent
   )
 import Domain.Recurring (RecurringRule)
 import Domain.Settings (UserSettings)
@@ -67,9 +66,9 @@ import Domain.Types
   ( AccountId
   , CategoryId
   , Cents
-  , ForecastEventId (ForecastEventId)
+  , ForecastEventId
   , RecurringRuleId
-  , ScenarioId (ScenarioId)
+  , ScenarioId
   , YearMonth
   , dayOfMonthToInt
   , mkDayOfMonth
@@ -77,6 +76,12 @@ import Domain.Types
   , positiveCentsToCents
   )
 import Domain.Validation (mkNonEmptyName, nonEmptyName, nonEmptyNameToText)
+
+-- | Re-validates a freshly-inserted @forecast_scenarios@ rowid as a
+-- positive 'ScenarioId' (AUDIT-48) — shared by every insert site below
+-- that used to build one via the now-hidden raw constructor.
+requireScenarioId :: Int64 -> IO ScenarioId
+requireScenarioId n = DbErr.requireJust "forecast_scenarios" (Just n) "id" (mkPositiveId n)
 
 -- | Idempotent: the very first @\/forecast@ load on a fresh database
 -- seeds exactly one @is_baseline = 1@ row named @"Baseline"@; every
@@ -92,7 +97,7 @@ ensureBaselineScenario conn = withWriteTx conn $ \_tx -> do
         conn
         "INSERT INTO forecast_scenarios (name, is_baseline, exclude_discretionary, created_at) VALUES ('Baseline', 1, 0, ?)"
         (Only now)
-      ScenarioId <$> sqlLastInsertRowId conn
+      sqlLastInsertRowId conn >>= requireScenarioId
 
 -- | A fresh, blank (no events\/overrides\/rates) scenario. Rejects a
 -- blank\/control-char name, or one already in use (@forecast_scenarios.name@
@@ -109,7 +114,7 @@ insertScenario conn rawName = withWriteTxE conn $ \_tx -> do
       conn
       "INSERT INTO forecast_scenarios (name, is_baseline, exclude_discretionary, created_at) VALUES (?, 0, 0, ?)"
       (validName, now)
-    ScenarioId <$> sqlLastInsertRowId conn
+    sqlLastInsertRowId conn >>= requireScenarioId
 
 requireUniqueName :: DbConn -> Text -> ExceptT DomainError IO ()
 requireUniqueName conn validName = do
@@ -135,7 +140,7 @@ cloneScenario conn srcId rawName = withWriteTxE conn $ \_tx -> do
         conn
         "INSERT INTO forecast_scenarios (name, is_baseline, exclude_discretionary, created_at) VALUES (?, 0, ?, ?)"
         (validName, excl :: Bool, now)
-      newId <- ScenarioId <$> sqlLastInsertRowId conn
+      newId <- sqlLastInsertRowId conn >>= requireScenarioId
       sqlExecute
         conn
         "INSERT INTO forecast_events \
@@ -316,7 +321,7 @@ insertForecastEvent conn sid aid draft = withWriteTxE conn $ \_tx -> do
   case draft.action of
     PlannedExpense cid -> requireActiveCategory conn cid
     _ -> pure ()
-  validated <- either throwError pure (mkForecastEvent (ForecastEventId 0) sid acc mCounterpart draft)
+  validated <- either throwError pure (mkForecastEvent (unsafeSyntheticId 1) sid acc mCounterpart draft)
   liftIO $ do
     sqlExecute
       conn
@@ -327,8 +332,9 @@ insertForecastEvent conn sid aid draft = withWriteTxE conn $ \_tx -> do
           :. (validated.cadence, validated.startDate, validated.endDate, dayOfMonthToInt validated.expectedDay)
       )
     rowId <- sqlLastInsertRowId conn
+    eid <- DbErr.requireJust "forecast_events" (Just rowId) "id" (mkPositiveId rowId)
     pure $ unsafeReconstructForecastEvent ForecastEventFields
-      { id = ForecastEventId rowId
+      { id = eid
       , scenarioId = sid
       , name = validated.name
       , accountId = acc.id

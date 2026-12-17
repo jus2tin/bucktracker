@@ -40,7 +40,7 @@ import Domain.Account (Account, isOnBudget)
 import Domain.Category (Category, CategoryGroup)
 import Domain.Id (CategoryGroupId, CategoryId, IdMap, findWithDefaultId, fromListId, fromListIdSet, fromListWithId, lookupId, memberIdSet)
 import Domain.Percentage (BasisPoints, allocateBasisPoints, basisPointsValue, ratioBasisPoints, zeroBp)
-import Domain.Transaction (Categorization (..), Transaction, TransactionLine (..), transactionAmount)
+import Domain.Transaction (Categorization (Categorized, Inflow), Transaction, TransactionLine (..), transactionAmount)
 import Domain.Types
   ( AccountId
   , Cents

@@ -24,7 +24,7 @@ import Lucid
 import Api.Html (ariaLabel_, csrfForm_, errorBanner, successBanner)
 import Api.Middleware (CsrfToken)
 import Domain.Money (centsToEuroText)
-import Api.View.Common (categoryIdText, categoryNameMap, kpiCard, lookupNameOrDash, monthNav, recurringRuleIdText)
+import Api.View.Common (idKeyText, categoryNameMap, kpiCard, lookupNameOrDash, monthNav)
 import Domain.Settings (NumberLocale, formatMoney)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Recurring
@@ -121,7 +121,7 @@ activeCategories :: [Category] -> [Category]
 activeCategories = filter (not . isArchivedCategory)
 
 categoryOption :: Category -> Html ()
-categoryOption cat = option_ [value_ (categoryIdText cat.id)] (toHtml cat.name)
+categoryOption cat = option_ [value_ (idKeyText cat.id)] (toHtml cat.name)
 
 -- | Categories offered in 'editRuleForm''s picker: active categories,
 -- plus — same reasoning as 'Api.View.Transactions.Forms.categoryChoices'
@@ -144,7 +144,7 @@ categoryChoicesFor selected categories = eligible ++ extra
 -- 'Api.View.Transactions.Forms.accountOption'\/'categoryOption'.
 categoryOptionSelected :: CategoryId -> Category -> Html ()
 categoryOptionSelected selectedCid cat =
-  option_ (value_ (categoryIdText cat.id) : [selected_ "" | cat.id == selectedCid]) (toHtml label)
+  option_ (value_ (idKeyText cat.id) : [selected_ "" | cat.id == selectedCid]) (toHtml label)
   where
     label = cat.name <> (if isArchivedCategory cat then " (archived)" else "")
 
@@ -228,7 +228,7 @@ editRuleForm csrf categories rule =
       fixedCheckbox rule.isFixedObligation
       button_ [type_ "submit"] "Save"
   where
-    editPath = "/recurring/" <> recurringRuleIdText rule.id <> "/edit"
+    editPath = "/recurring/" <> idKeyText rule.id <> "/edit"
 
 archiveToggleForm :: CsrfToken -> RecurringRule -> Html ()
 archiveToggleForm csrf rule
@@ -240,7 +240,7 @@ archiveToggleForm csrf rule
         button_ [type_ "submit", class_ "secondary outline btn-sm"] "Archive"
 
 recurringRulePath :: RecurringRule -> Text -> Text
-recurringRulePath rule suffix = "/recurring/" <> recurringRuleIdText rule.id <> "/" <> suffix
+recurringRulePath rule suffix = "/recurring/" <> idKeyText rule.id <> "/" <> suffix
 
 -- | Collapsible, and only shown at all when there's at least one
 -- archived rule — matching 'Api.View.Accounts'\/'Api.View.Categories''s

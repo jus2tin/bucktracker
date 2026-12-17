@@ -30,7 +30,7 @@ import Domain.Id (AccountId, CategoryId, IdMap, TransactionId, lookupId)
 import Domain.Import (CommitAction (..), CommitRowInput (..))
 import Domain.Money (parseSignedEuros)
 import Domain.Parse (parseIsoDashedDate, parseStrictInt)
-import Domain.Types (ImportHash (ImportHash), zeroCents)
+import Domain.Types (mkImportHash, zeroCents)
 import Domain.Validation (validatePayee)
 
 -- | The upper bound on how many rows a single commit will ever process
@@ -108,7 +108,7 @@ resolveOneRow targetAccount accountsById categoriesById paramIndex i
       actionText <- maybe (Left "missing action") Right (field "action")
       action <- resolveAction actionText
       let saveRule = field "saveRule" == Just "on"
-      pure (CommitRowInput day amount payee (ImportHash hashRaw) action saveRule)
+      pure (CommitRowInput day amount payee (mkImportHash hashRaw) action saveRule)
 
     resolveAction :: Text -> Either Text CommitAction
     resolveAction actionText

@@ -18,10 +18,13 @@ module Domain.ApiToken
 
     -- * The token itself
   , ApiToken
-  , ApiTokenFields (..)
-  , unsafeReconstructApiToken
+  , unsafeApiTokenCtor
   , isRevoked
   , hasScope
+
+    -- * The validating constructor (AUDIT-48)
+  , ApiTokenDraft (..)
+  , mkApiToken
   ) where
 
 import Data.Maybe (isJust)
@@ -32,8 +35,10 @@ import qualified Data.Text as Text
 import Data.Text.Encoding (encodeUtf8)
 import Data.Time (UTCTime)
 import Domain.Codec (TextEnum (..), textEnumFromText)
+import Domain.Error (DomainError (ApiTokenRequiresAtLeastOneScope, InvalidApiTokenHash))
 import Domain.Id (ApiTokenId)
 import Domain.Import (sha256Hex)
+import Domain.Validation (Sha256Hex, mkSha256Hex, nonEmptyName)
 import GHC.Records (HasField (getField))
 
 -- | The four scopes a token can be granted (§3.1) — never finer- or
@@ -128,30 +133,41 @@ instance HasField "revokedAt" ApiToken (Maybe UTCTime) where
   {-# INLINE getField #-}
   getField ApiToken {_atRevokedAt = x} = x
 
--- | Named (AUDIT-40 style), not positional: 'ApiToken' carries three
--- adjacent 'Data.Time.UTCTime'-shaped fields that a positional call
--- could silently transpose.
-data ApiTokenFields = ApiTokenFields
-  { id         :: ApiTokenId
-  , name       :: Text
-  , scopes     :: Set TokenScope
-  , createdAt  :: UTCTime
-  , lastUsedAt :: Maybe UTCTime
-  , revokedAt  :: Maybe UTCTime
-  }
-  deriving stock (Eq, Show)
-
--- | Rebuilds an 'ApiToken' from data that's already valid — a row read
--- back from storage. No ordinary smart constructor exists (unlike
--- every invariant-bearing 'Domain.*' type): a token's own name\/scopes
--- have no cross-field invariant of their own left to validate once
--- migration @0002_api_tokens_and_webhooks.sql@'s own @CHECK@
--- constraints have already run, so "Db.ApiToken" is the only caller.
-unsafeReconstructApiToken :: ApiTokenFields -> ApiToken
-unsafeReconstructApiToken f = ApiToken f.id f.name f.scopes f.createdAt f.lastUsedAt f.revokedAt
+-- | The real 'ApiToken' constructor, exported only so
+-- "Domain.Internal.Reconstruct" can rebuild one from data that's
+-- already valid — a row read back from storage (AUDIT-48, replacing
+-- the old @ApiTokenFields@\/@unsafeReconstructApiToken@ pair that used
+-- to live in this module, mirroring 'Domain.Account.unsafeAccountCtor').
+unsafeApiTokenCtor :: ApiTokenId -> Text -> Set TokenScope -> UTCTime -> Maybe UTCTime -> Maybe UTCTime -> ApiToken
+unsafeApiTokenCtor = ApiToken
 
 isRevoked :: ApiToken -> Bool
 isRevoked tok = isJust tok.revokedAt
 
 hasScope :: TokenScope -> ApiToken -> Bool
 hasScope s tok = Set.member s tok.scopes
+
+-- | A token's name\/scopes\/hash, each already validated (AUDIT-48) —
+-- the one bundle 'mkApiToken' assembles and "Db.ApiToken" unwraps right
+-- before the insert, instead of its own ad hoc @do@ block of two
+-- separate validators (mirrors 'Domain.Webhook.WebhookDraft').
+data ApiTokenDraft = ApiTokenDraft
+  { name      :: Text
+  , scopes    :: Set TokenScope
+  , tokenHash :: Sha256Hex
+  }
+  deriving stock (Eq, Show)
+
+-- | Validates a token registration's three raw inputs in one call
+-- (AUDIT-48, replacing "Db.ApiToken.insertApiToken"'s own hand-rolled
+-- @do@ block of separate validators): the name (non-empty, @<= 80@
+-- chars), the scope set (at least one), and the hash (exactly 64
+-- lowercase hex characters, via 'Domain.Validation.mkSha256Hex' — every
+-- hash this application itself computes, via 'hashToken', already
+-- satisfies this).
+mkApiToken :: Text -> Set TokenScope -> Text -> Either DomainError ApiTokenDraft
+mkApiToken rawName scopes rawHash = do
+  validName <- nonEmptyName "token" rawName
+  validScopes <- if Set.null scopes then Left ApiTokenRequiresAtLeastOneScope else Right scopes
+  validHash <- maybe (Left InvalidApiTokenHash) Right (mkSha256Hex rawHash)
+  pure (ApiTokenDraft validName validScopes validHash)

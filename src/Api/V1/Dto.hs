@@ -95,7 +95,7 @@ import Domain.Id (CategoryId, IdKey (idKeyInt64), IdMap, lookupId)
 import Domain.Percentage (basisPointsValue)
 import Domain.Report (CashFlowMonth (..), CategorySpending (..), NetWorthPoint (..))
 import Domain.Settings (overspendPolicyToText, surplusPolicyCap, surplusPolicyTag)
-import Domain.Transaction (Categorization (Categorized, Inflow, TransferLeg), Transaction, TransactionLine (..), transactionAmount)
+import Domain.Transaction (Categorization (Categorized, Inflow), Transaction, TransactionLine (..), pattern TransferLeg, transactionAmount)
 import Domain.Transaction.Filter (FilteredPage (..))
 import Domain.Types
   ( YearMonth

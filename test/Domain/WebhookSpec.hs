@@ -13,8 +13,9 @@ import Data.Time (fromGregorian)
 import Test.Hspec
 
 import Domain.Codec (TextEnum (textEnumToText))
+import Domain.Gen (testId)
 import Domain.Error (DomainError (InvalidWebhookUrl))
-import Domain.Types (AccountId (AccountId), CategoryId (CategoryId), YearMonth, cents, mkYearMonth)
+import Domain.Types (YearMonth, cents, mkYearMonth)
 import Domain.Webhook
   ( WebhookEvent (CategoryOverspentEvent, EnvelopeLowEvent, ImportSyncCompletedEvent, InflowReceivedEvent)
   , signWebhookPayload
@@ -84,16 +85,16 @@ spec = do
 
   describe "webhookEventType" $ do
     it "maps CategoryOverspentEvent to EventCategoryOverspent" $
-      textEnumToText (webhookEventType (CategoryOverspentEvent january2026 (CategoryId 1) "Groceries" (cents 1000) (cents 500)))
+      textEnumToText (webhookEventType (CategoryOverspentEvent january2026 (testId 1) "Groceries" (cents 1000) (cents 500)))
         `shouldBe` "budget.category_overspent"
 
     it "maps InflowReceivedEvent to EventInflowReceived" $
-      textEnumToText (webhookEventType (InflowReceivedEvent (fromGregorian 2026 1 15) (AccountId 1) (cents 1000) (cents 500)))
+      textEnumToText (webhookEventType (InflowReceivedEvent (fromGregorian 2026 1 15) (testId 1) (cents 1000) (cents 500)))
         `shouldBe` "ledger.inflow_received"
 
   describe "webhookEventPayload" $ do
     it "serializes CategoryOverspentEvent with exactly §4's fields" $
-      webhookEventPayload (CategoryOverspentEvent january2026 (CategoryId 7) "Groceries" (cents 1234) (cents 5678))
+      webhookEventPayload (CategoryOverspentEvent january2026 (testId 7) "Groceries" (cents 1234) (cents 5678))
         `shouldBe` Aeson.object
           [ "month" Aeson..= ("2026-01" :: Text)
           , "categoryId" Aeson..= (7 :: Int)
@@ -103,7 +104,7 @@ spec = do
           ]
 
     it "serializes EnvelopeLowEvent with exactly §4's fields" $
-      webhookEventPayload (EnvelopeLowEvent january2026 (CategoryId 3) "Rent" (cents 100) (cents 2000))
+      webhookEventPayload (EnvelopeLowEvent january2026 (testId 3) "Rent" (cents 100) (cents 2000))
         `shouldBe` Aeson.object
           [ "month" Aeson..= ("2026-01" :: Text)
           , "categoryId" Aeson..= (3 :: Int)
@@ -113,7 +114,7 @@ spec = do
           ]
 
     it "serializes InflowReceivedEvent with exactly §4's fields" $
-      webhookEventPayload (InflowReceivedEvent (fromGregorian 2026 1 15) (AccountId 2) (cents 9999) (cents 1111))
+      webhookEventPayload (InflowReceivedEvent (fromGregorian 2026 1 15) (testId 2) (cents 9999) (cents 1111))
         `shouldBe` Aeson.object
           [ "date" Aeson..= ("2026-01-15" :: Text)
           , "accountId" Aeson..= (2 :: Int)
@@ -122,7 +123,7 @@ spec = do
           ]
 
     it "serializes ImportSyncCompletedEvent with exactly §4's fields" $
-      webhookEventPayload (ImportSyncCompletedEvent (AccountId 5) 12 3)
+      webhookEventPayload (ImportSyncCompletedEvent (testId 5) 12 3)
         `shouldBe` Aeson.object
           [ "accountId" Aeson..= (5 :: Int)
           , "importedCount" Aeson..= (12 :: Int)

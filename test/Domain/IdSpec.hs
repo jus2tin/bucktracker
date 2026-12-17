@@ -29,17 +29,17 @@ idKeyIsBijective ctor i =
 
 spec :: Spec
 spec = describe "IdKey (Int64 <-> Int bijection)" $ do
-  it "AccountId" $ property (idKeyIsBijective AccountId)
-  it "CategoryGroupId" $ property (idKeyIsBijective CategoryGroupId)
-  it "CategoryId" $ property (idKeyIsBijective CategoryId)
-  it "TransactionId" $ property (idKeyIsBijective TransactionId)
-  it "TransferId" $ property (idKeyIsBijective TransferId)
-  it "RecurringRuleId" $ property (idKeyIsBijective RecurringRuleId)
-  it "ScenarioId" $ property (idKeyIsBijective ScenarioId)
-  it "ForecastEventId" $ property (idKeyIsBijective ForecastEventId)
-  it "PayeeRuleId" $ property (idKeyIsBijective PayeeRuleId)
-  it "ApiTokenId" $ property (idKeyIsBijective ApiTokenId)
-  it "WebhookId" $ property (idKeyIsBijective WebhookId)
+  it "AccountId" $ property (idKeyIsBijective (unsafeSyntheticId :: Int64 -> AccountId))
+  it "CategoryGroupId" $ property (idKeyIsBijective (unsafeSyntheticId :: Int64 -> CategoryGroupId))
+  it "CategoryId" $ property (idKeyIsBijective (unsafeSyntheticId :: Int64 -> CategoryId))
+  it "TransactionId" $ property (idKeyIsBijective (unsafeSyntheticId :: Int64 -> TransactionId))
+  it "TransferId" $ property (idKeyIsBijective (unsafeSyntheticId :: Int64 -> TransferId))
+  it "RecurringRuleId" $ property (idKeyIsBijective (unsafeSyntheticId :: Int64 -> RecurringRuleId))
+  it "ScenarioId" $ property (idKeyIsBijective (unsafeSyntheticId :: Int64 -> ScenarioId))
+  it "ForecastEventId" $ property (idKeyIsBijective (unsafeSyntheticId :: Int64 -> ForecastEventId))
+  it "PayeeRuleId" $ property (idKeyIsBijective (unsafeSyntheticId :: Int64 -> PayeeRuleId))
+  it "ApiTokenId" $ property (idKeyIsBijective (unsafeSyntheticId :: Int64 -> ApiTokenId))
+  it "WebhookId" $ property (idKeyIsBijective (unsafeSyntheticId :: Int64 -> WebhookId))
 
   -- AUDIT-40: pointwise 'Semigroup'\/'Monoid' on 'IdMap' (an
   -- 'Data.IntMap.Strict.unionWith' @(<>)@ per entity id) and on the

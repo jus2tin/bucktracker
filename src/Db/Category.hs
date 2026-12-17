@@ -48,21 +48,23 @@ import Db.Sql (archiveByIdWrite, executeWrite, lastInsertRowIdWrite, queryExists
 import Db.Tx (ReadTx, WriteTx, withReadTx, withWriteTx, withWriteTxE, writeAsRead)
 import Domain.Category
   ( Category
-  , CategoryFields (..)
   , CategoryGroup
-  , CategoryGroupFields (..)
   , GroupRole
   , ReorderDirection (MoveDown, MoveUp)
   , inferGroupRoleFromName
   , isArchivedCategory
   , isArchivedGroup
+  )
+import Domain.Error (DomainError (..))
+import Domain.Id (idKeyInt64, mkPositiveId)
+import Domain.Internal.Reconstruct
+  ( CategoryFields (..)
+  , CategoryGroupFields (..)
   , unsafeReconstructCategory
   , unsafeReconstructCategoryGroup
   )
-import Domain.Error (DomainError (..))
-import Domain.Id (idKeyInt64)
 import Domain.Settings (OverspendPolicy, SurplusPolicy, mkSurplusPolicy, overspendPolicyToText, surplusPolicyCap, surplusPolicyTag)
-import Domain.Types (CategoryGroupId (..), CategoryId (..), cents)
+import Domain.Types (CategoryGroupId, CategoryId, cents)
 import Domain.Validation (nonEmptyName)
 
 -- | Plain row shape of the @category_groups@ table (AUDIT-45: replaces
@@ -180,8 +182,9 @@ insertCategoryGroupConn tx name = case nonEmptyName "category group" name of
       "INSERT INTO category_groups (name, archived_at, sort_order, is_savings_group) VALUES (?, NULL, ?, ?)"
       (validName, sortOrder, role)
     rowId <- lastInsertRowIdWrite tx
+    cgid <- DbErr.requireJust "category_groups" (Just rowId) "id" (mkPositiveId rowId)
     pure $ Right $ unsafeReconstructCategoryGroup CategoryGroupFields
-      { id = CategoryGroupId rowId
+      { id = cgid
       , name = validName
       , archivedAt = Nothing
       , sortOrder = sortOrder
@@ -299,8 +302,9 @@ insertCategoryConn tx gid name = case nonEmptyName "category" name of
           "INSERT INTO categories (group_id, name, archived_at, sort_order) VALUES (?, ?, NULL, ?)"
           (gid, validName, sortOrder)
         rowId <- lastInsertRowIdWrite tx
+        cid <- DbErr.requireJust "categories" (Just rowId) "id" (mkPositiveId rowId)
         pure $ Right $ unsafeReconstructCategory CategoryFields
-          { id = CategoryId rowId
+          { id = cid
           , groupId = gid
           , name = validName
           , archivedAt = Nothing

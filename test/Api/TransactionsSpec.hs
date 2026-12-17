@@ -13,9 +13,9 @@ import Data.Time (fromGregorian, showGregorian)
 import Network.HTTP.Types (hContentType, methodPost, status200, status303, status422)
 import Network.HTTP.Types.URI (renderSimpleQuery)
 import Network.Wai.Test (SResponse (simpleBody, simpleStatus))
-import Domain.Gen ()
-import Domain.Transaction (Categorization (TransferLeg), TransactionFields (..), unsafeReconstructTransaction)
-import Domain.Types (AccountId (AccountId), TransactionId (TransactionId), TransactionStatus (Reconciled), TransferId (TransferId), cents)
+import Domain.Gen (testId)
+import Domain.Internal.Reconstruct (TransactionFields (..), unsafeMkTransferLeg, unsafeReconstructTransaction)
+import Domain.Types (TransactionStatus (Reconciled), cents)
 import Test.Hspec
 import Test.Hspec.Wai
 import Test.QuickCheck (property, (===))
@@ -52,8 +52,8 @@ lockRuleSpec = describe "isLockedTransaction / reconciledTransfers (AUDIT-43)" $
     property $ \statusA statusB otherStatus ->
       let leg txId tid status = unsafeReconstructTransaction
             TransactionFields
-              { id = TransactionId txId, accountId = AccountId txId, date = fromGregorian 2026 1 1, payee = "Transfer"
-              , status, categorization = TransferLeg (TransferId tid) (AccountId (txId + 1)) (cents 100), importHash = Nothing
+              { id = testId txId, accountId = testId txId, date = fromGregorian 2026 1 1, payee = "Transfer"
+              , status, categorization = unsafeMkTransferLeg (testId tid) (testId (txId + 1)) (cents 100), importHash = Nothing
               }
           ledger = [leg 1 1 statusA, leg 2 1 statusB, leg 3 2 otherStatus, leg 4 2 otherStatus]
           eitherReconciled = Reconciled `elem` [statusA, statusB]

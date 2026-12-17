@@ -64,7 +64,8 @@ import Domain.Settings
   , UserSettings (..)
   )
 import Domain.Transaction
-  ( Categorization (..)
+  ( Categorization (Categorized, Inflow)
+  , pattern TransferLeg
   , Transaction
   , TransactionLine (..)
   , transactionAmount

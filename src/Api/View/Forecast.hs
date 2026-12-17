@@ -28,15 +28,11 @@ import Domain.Money (basisPointsToPercentText)
 import Domain.Settings (NumberLocale, formatMoney)
 import Api.Svg (continuationChart, scaleToRange)
 import Api.View.Common
-  ( accountIdText
+  ( idKeyText
   , accountNameMap
-  , categoryIdText
   , categoryNameMap
-  , forecastEventIdText
   , kpiCard
   , lookupNameOrDash
-  , recurringRuleIdText
-  , scenarioIdText
   , tableWrapper
   )
 import Domain.Account (Account, isArchived, isOnBudget)
@@ -112,10 +108,10 @@ forecastContent view = div_ [id_ "forecast-content"] $ do
 -- compare\/horizon the toolbar had selected.
 ctxHidden :: ForecastPageView -> Html ()
 ctxHidden view = do
-  input_ [type_ "hidden", name_ "ctxScenario", value_ (scenarioIdText view.viewed.id)]
+  input_ [type_ "hidden", name_ "ctxScenario", value_ (idKeyText view.viewed.id)]
   case view.compareId of
     Nothing  -> mempty
-    Just cid -> input_ [type_ "hidden", name_ "ctxCompare", value_ (scenarioIdText cid)]
+    Just cid -> input_ [type_ "hidden", name_ "ctxCompare", value_ (idKeyText cid)]
   input_ [type_ "hidden", name_ "ctxHorizon", value_ view.horizonText]
 
 -- * Scenario & horizon toolbar
@@ -140,11 +136,11 @@ scenarioToolbar view = do
 
 scenarioOption :: ScenarioId -> ForecastScenario -> Html ()
 scenarioOption current s =
-  option_ (value_ (scenarioIdText s.id) : [selected_ "" | s.id == current]) (toHtml s.name)
+  option_ (value_ (idKeyText s.id) : [selected_ "" | s.id == current]) (toHtml s.name)
 
 compareOption :: Maybe ScenarioId -> ForecastScenario -> Html ()
 compareOption current s =
-  option_ (value_ (scenarioIdText s.id) : [selected_ "" | Just s.id == current]) (toHtml s.name)
+  option_ (value_ (idKeyText s.id) : [selected_ "" | Just s.id == current]) (toHtml s.name)
 
 -- | @3m | 6m | 12m | 24m | 5y | 10y | 20y@ — plain @\<a href=...\>@
 -- pills (never a form submit), same shape as
@@ -168,9 +164,9 @@ horizonLabel h = case Text.unsnoc h of
 
 forecastLink :: ScenarioId -> Maybe ScenarioId -> Text -> Text
 forecastLink sid mCompare h =
-  "/forecast?scenario=" <> scenarioIdText sid <> compareSuffix <> "&horizon=" <> h
+  "/forecast?scenario=" <> idKeyText sid <> compareSuffix <> "&horizon=" <> h
   where
-    compareSuffix = maybe "" (\cid -> "&compare=" <> scenarioIdText cid) mCompare
+    compareSuffix = maybe "" (\cid -> "&compare=" <> idKeyText cid) mCompare
 
 excludeDiscretionaryForm :: ForecastPageView -> Html ()
 excludeDiscretionaryForm view =
@@ -178,7 +174,7 @@ excludeDiscretionaryForm view =
     ctxHidden view
     button_ [type_ "submit", class_ "secondary outline btn-sm"] (toHtml label)
   where
-    path = "/forecast/scenarios/" <> scenarioIdText view.viewed.id <> "/toggle-discretionary"
+    path = "/forecast/scenarios/" <> idKeyText view.viewed.id <> "/toggle-discretionary"
     label :: Text
     label =
       if view.viewed.excludeDiscretionary
@@ -193,7 +189,7 @@ cloneScenarioForm view =
       input_ [type_ "text", name_ "newScenarioName", placeholder_ "New scenario name"]
       select_ [name_ "cloneFromId"] $ do
         option_ [value_ ""] "(blank scenario)"
-        mapM_ (\s -> option_ [value_ (scenarioIdText s.id)] (toHtml ("Clone " <> s.name))) view.scenarios
+        mapM_ (\s -> option_ [value_ (idKeyText s.id)] (toHtml ("Clone " <> s.name))) view.scenarios
       button_ [type_ "submit"] "Create Scenario"
 
 deleteScenarioForm :: ForecastPageView -> Html ()
@@ -204,7 +200,7 @@ deleteScenarioForm view =
       [type_ "submit", class_ "secondary outline btn-sm btn-danger", hxConfirm_ "Delete this scenario?"]
       "Delete Scenario"
   where
-    path = "/forecast/scenarios/" <> scenarioIdText view.viewed.id <> "/delete"
+    path = "/forecast/scenarios/" <> idKeyText view.viewed.id <> "/delete"
 
 -- * KPI cards
 
@@ -395,7 +391,7 @@ deleteEventForm view ev =
     ctxHidden view
     button_ [type_ "submit", class_ "secondary outline btn-sm"] "Delete"
   where
-    path = "/forecast/scenarios/" <> scenarioIdText view.viewed.id <> "/events/" <> forecastEventIdText ev.id <> "/delete"
+    path = "/forecast/scenarios/" <> idKeyText view.viewed.id <> "/events/" <> idKeyText ev.id <> "/delete"
 
 addEventForm :: ForecastPageView -> Html ()
 addEventForm view =
@@ -421,12 +417,12 @@ addEventForm view =
       input_ [type_ "text", name_ "evExpectedDay", placeholder_ "Expected day (1-31)"]
       button_ [type_ "submit"] "Add Event"
   where
-    path = "/forecast/scenarios/" <> scenarioIdText view.viewed.id <> "/events"
+    path = "/forecast/scenarios/" <> idKeyText view.viewed.id <> "/events"
     activeAccounts = filter (not . isArchived) view.accounts
     accountOption :: Account -> Html ()
-    accountOption a = option_ [value_ (accountIdText a.id)] (toHtml a.name)
+    accountOption a = option_ [value_ (idKeyText a.id)] (toHtml a.name)
     categoryOption :: Category -> Html ()
-    categoryOption c = option_ [value_ (categoryIdText c.id)] (toHtml c.name)
+    categoryOption c = option_ [value_ (idKeyText c.id)] (toHtml c.name)
 
 cadenceOption :: ForecastCadence -> Html ()
 cadenceOption c = option_ [value_ (forecastCadenceToText c)] (toHtml (forecastCadenceToText c))
@@ -461,11 +457,11 @@ rateForm :: ForecastPageView -> Account -> Html ()
 rateForm view acc =
   hxPostForm_ view.csrf path "#forecast-content" $ do
     ctxHidden view
-    input_ [type_ "hidden", name_ "rateAccountId", value_ (accountIdText acc.id)]
+    input_ [type_ "hidden", name_ "rateAccountId", value_ (idKeyText acc.id)]
     input_ [type_ "text", name_ "ratePercent", placeholder_ "e.g. 4.50 (blank clears it)", inputmode_ "decimal"]
     button_ [type_ "submit", class_ "secondary outline btn-sm"] "Save"
   where
-    path = "/forecast/scenarios/" <> scenarioIdText view.viewed.id <> "/rates"
+    path = "/forecast/scenarios/" <> idKeyText view.viewed.id <> "/rates"
 
 -- * Recurring rule overrides
 
@@ -506,11 +502,11 @@ ruleOverrideForm :: ForecastPageView -> RecurringRule -> Maybe ForecastRuleOverr
 ruleOverrideForm view rule mOverride =
   hxPostForm_ view.csrf path "#forecast-content" $ do
     ctxHidden view
-    input_ [type_ "hidden", name_ "ovRuleId", value_ (recurringRuleIdText rule.id)]
+    input_ [type_ "hidden", name_ "ovRuleId", value_ (idKeyText rule.id)]
     label_ $ do
       input_ (type_ "checkbox" : name_ "ovPaused" : value_ "true" : [checked_ | mOverride == Just PauseRule])
       " Pause"
     input_ [type_ "text", name_ "ovAmount", placeholder_ "Override amount (optional)", inputmode_ "decimal"]
     button_ [type_ "submit", class_ "secondary outline btn-sm"] "Save"
   where
-    path = "/forecast/scenarios/" <> scenarioIdText view.viewed.id <> "/rule-overrides"
+    path = "/forecast/scenarios/" <> idKeyText view.viewed.id <> "/rule-overrides"

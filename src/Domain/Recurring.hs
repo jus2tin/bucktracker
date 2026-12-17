@@ -9,9 +9,13 @@ module Domain.Recurring
     RecurringRule
   , validateRecurringInputs
   , mkRecurringRule
-  , RecurringRuleFields (..)
-  , unsafeReconstructRecurringRule
+  , unsafeRecurringRuleCtor
   , isArchivedRecurringRule
+
+    -- * Obligation kind (AUDIT-48)
+  , ObligationKind (..)
+  , obligationKindFromBool
+  , obligationKindToBool
 
     -- * Schedule (AUDIT-29, D-4A)
   , RecurringSchedule (..)
@@ -88,16 +92,36 @@ import GHC.Records (HasField (getField))
 -- 'OverloadedRecordDot' (@rule.amount@); the only ways to *build* one
 -- are 'mkRecurringRule' and 'unsafeReconstructRecurringRule'.
 data RecurringRule = RecurringRule
-  { _rrId                :: RecurringRuleId
-  , _rrName              :: Text
-  , _rrPayeeMatch        :: Text
-  , _rrCategoryId        :: CategoryId
-  , _rrAmount            :: PositiveCents
-  , _rrSchedule          :: RecurringSchedule
-  , _rrExpectedDay       :: DayOfMonth -- ^ Clamped per month by 'clampDayInMonth'.
-  , _rrIsFixedObligation :: Bool
-  , _rrArchivedAt        :: Maybe UTCTime
+  { _rrId              :: RecurringRuleId
+  , _rrName            :: Text
+  , _rrPayeeMatch      :: Text
+  , _rrCategoryId      :: CategoryId
+  , _rrAmount          :: PositiveCents
+  , _rrSchedule        :: RecurringSchedule
+  , _rrExpectedDay     :: DayOfMonth -- ^ Clamped per month by 'clampDayInMonth'.
+  , _rrObligationKind  :: ObligationKind
+  , _rrArchivedAt      :: Maybe UTCTime
   } deriving stock (Eq, Show)
+
+-- | A non-negotiable baseline bill vs. a cancellable subscription
+-- (Track E §1, AUDIT-48) — an explicit sum type in place of the old
+-- bare @_rrIsFixedObligation :: Bool@ field, so the two states are
+-- named rather than left to a boolean's own meaning at every call
+-- site. 'RecurringRuleDraft'\/'RecurringRuleFields' (and every existing
+-- caller) still speak the plain 'Bool' this always meant — see
+-- 'obligationKindFromBool'\/'obligationKindToBool' — so this is purely
+-- an internal-representation change, not a ripple into "Api.Recurring"\/
+-- "Db.Recurring"\/"Domain.Archive.Codec".
+data ObligationKind = FixedObligation | DiscretionarySubscription
+  deriving stock (Eq, Show)
+
+obligationKindFromBool :: Bool -> ObligationKind
+obligationKindFromBool True  = FixedObligation
+obligationKindFromBool False = DiscretionarySubscription
+
+obligationKindToBool :: ObligationKind -> Bool
+obligationKindToBool FixedObligation          = True
+obligationKindToBool DiscretionarySubscription = False
 
 instance HasField "id" RecurringRule RecurringRuleId where
   {-# INLINE getField #-}
@@ -127,9 +151,16 @@ instance HasField "expectedDay" RecurringRule DayOfMonth where
   {-# INLINE getField #-}
   getField RecurringRule {_rrExpectedDay = x} = x
 
+instance HasField "obligationKind" RecurringRule ObligationKind where
+  {-# INLINE getField #-}
+  getField RecurringRule {_rrObligationKind = x} = x
+
+-- | Derived from 'obligationKind' (AUDIT-48), not a stored field —
+-- every existing reader of @rule.isFixedObligation@ keeps working
+-- unchanged.
 instance HasField "isFixedObligation" RecurringRule Bool where
   {-# INLINE getField #-}
-  getField RecurringRule {_rrIsFixedObligation = x} = x
+  getField RecurringRule {_rrObligationKind = x} = obligationKindToBool x
 
 instance HasField "archivedAt" RecurringRule (Maybe UTCTime) where
   {-# INLINE getField #-}
@@ -223,30 +254,21 @@ validateRecurringInputs rawName rawPayee = do
 -- 'RecurringRule' from a 'RecurringRuleDraft'.
 mkRecurringRule :: RecurringRuleId -> RecurringRuleDraft -> Either DomainError RecurringRule
 mkRecurringRule rid draft =
-  (\(n, p) -> RecurringRule rid n p draft.categoryId draft.amount draft.schedule draft.expectedDay draft.isFixedObligation Nothing)
+  (\(n, p) -> RecurringRule rid n p draft.categoryId draft.amount draft.schedule draft.expectedDay (obligationKindFromBool draft.isFixedObligation) Nothing)
     <$> validateRecurringInputs draft.name draft.payeeMatch
 
--- | Rebuilds a 'RecurringRule' from data that's already valid — a row
--- read back from storage. See 'Domain.Account.unsafeReconstructAccount'
--- for why this exists instead of exporting the raw constructor. Named
--- (AUDIT-40), not positional, and distinct from 'RecurringRuleDraft'
--- (which is specifically pre-validation input data, missing @id@\/
--- @archivedAt@).
-data RecurringRuleFields = RecurringRuleFields
-  { id                :: RecurringRuleId
-  , name              :: Text
-  , payeeMatch        :: Text
-  , categoryId        :: CategoryId
-  , amount            :: PositiveCents
-  , schedule          :: RecurringSchedule
-  , expectedDay       :: DayOfMonth
-  , isFixedObligation :: Bool
-  , archivedAt        :: Maybe UTCTime
-  } deriving stock (Eq, Show)
-
-unsafeReconstructRecurringRule :: RecurringRuleFields -> RecurringRule
-unsafeReconstructRecurringRule f =
-  RecurringRule f.id f.name f.payeeMatch f.categoryId f.amount f.schedule f.expectedDay f.isFixedObligation f.archivedAt
+-- | The real 'RecurringRule' constructor, exported only so
+-- "Domain.Internal.Reconstruct" can rebuild one from data that's
+-- already valid — a row read back from storage (AUDIT-48, replacing
+-- the old @RecurringRuleFields@\/@unsafeReconstructRecurringRule@ pair
+-- that used to live in this module). Still takes a plain 'Bool' for
+-- its obligation kind, converted via 'obligationKindFromBool', so
+-- "Domain.Internal.Reconstruct"'s own @RecurringRuleFields@ stays
+-- byte-identical to the one every existing caller already builds.
+unsafeRecurringRuleCtor
+  :: RecurringRuleId -> Text -> Text -> CategoryId -> PositiveCents -> RecurringSchedule -> DayOfMonth -> Bool -> Maybe UTCTime -> RecurringRule
+unsafeRecurringRuleCtor rid name payeeMatch cid amt sched day isFixed =
+  RecurringRule rid name payeeMatch cid amt sched day (obligationKindFromBool isFixed)
 
 isArchivedRecurringRule :: RecurringRule -> Bool
 isArchivedRecurringRule r = isJust r.archivedAt
@@ -255,11 +277,11 @@ isArchivedRecurringRule r = isJust r.archivedAt
 -- actual length (e.g. day 31 -> Jan 31, Feb 28\/29, Mar 31) — so a rule
 -- set up for "the 31st" degrades to the real last day in a shorter
 -- month instead of being an invalid 'Day'. Reused by Track F.
-clampDayInMonth :: YearMonth -> Int -> Day
+clampDayInMonth :: YearMonth -> DayOfMonth -> Day
 clampDayInMonth ym expectedDay =
   let y = fromIntegral ym.year
       m = ym.month
-      clamped = min (max 1 expectedDay) (gregorianMonthLength y m)
+      clamped = min (max 1 (dayOfMonthToInt expectedDay)) (gregorianMonthLength y m)
   in fromGregorian y m clamped
 
 -- | Number of months per billing cycle (1, 3, or 12) — what
@@ -457,7 +479,7 @@ evaluateRecurringMonth ym rules cats mb txs = RecurringMonthSummary
     toView r = RecurringRuleView
       { rule           = r
       , monthlyAccrual = monthlyAccrualForMonth r ym
-      , dueDate        = if isDueInMonth r ym then Just (clampDayInMonth ym (dayOfMonthToInt r.expectedDay)) else Nothing
+      , dueDate        = if isDueInMonth r ym then Just (clampDayInMonth ym r.expectedDay) else Nothing
       , status         = statusFor r
       }
 

@@ -30,7 +30,7 @@ import Lucid.Base (makeAttribute)
 import Api.Html (csrfForm_, hxPost_, hxPostForm_, hxSwap_, hxTarget_, inputmode_, xData_, xModel_, xOn_, xRef_, xText_)
 import Api.Middleware (CsrfToken)
 import Domain.Money (centsToEuroText)
-import Api.View.Common (accountIdText, categoryIdText, transactionIdText)
+import Api.View.Common (idKeyText)
 import Domain.Account (Account, isArchived, isOnBudget)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Transaction (Transaction, TransactionLine (..))
@@ -93,7 +93,7 @@ categoryChoices selected categories = eligible ++ extra
 -- surface one here that no longer appears anywhere else on the page.
 accountOption :: Maybe AccountId -> Account -> Html ()
 accountOption selected acc =
-  option_ (value_ (accountIdText acc.id) : [selected_ "" | selected == Just acc.id]) (toHtml label)
+  option_ (value_ (idKeyText acc.id) : [selected_ "" | selected == Just acc.id]) (toHtml label)
   where
     label = acc.name <> (if isArchived acc then " (archived)" else "")
 
@@ -106,7 +106,7 @@ accountOption selected acc =
 categoryOption :: Maybe CategoryId -> Category -> Html ()
 categoryOption selected cat =
   option_
-    ( value_ (categoryIdText cat.id)
+    ( value_ (idKeyText cat.id)
         : [selected_ "" | selected == Just cat.id]
         ++ [dataArchivedExtra_ "" | isArchivedCategory cat]
     )
@@ -212,7 +212,7 @@ editInflowForm csrf accounts tx amt =
       input_ [type_ "text", name_ "amount", value_ (centsToEuroText amt)]
     button_ [type_ "submit"] "Save"
   where
-    routePath = "/transactions/" <> transactionIdText tx.id <> "/edit-inflow"
+    routePath = "/transactions/" <> idKeyText tx.id <> "/edit-inflow"
 
 -- | The split editor: starts with one line, grows/shrinks via plain
 -- DOM cloning in the Alpine @splitEditor@ component
@@ -317,7 +317,7 @@ editSpendingForm csrf accounts categories tx lines' =
       p_ [xText_ "remainingLabel"] ""
       button_ [type_ "submit"] "Save"
   where
-    routePath = "/transactions/" <> transactionIdText tx.id <> "/edit-spending"
+    routePath = "/transactions/" <> idKeyText tx.id <> "/edit-spending"
 
 -- | @prefill@ is @(category, typed amount)@ — note this is the amount
 -- as the user *typed* it (positive = expense), the negation of the
@@ -365,7 +365,7 @@ editTransferForm csrf accounts tx counterpartAcc legAmount =
       input_ [type_ "text", inputmode_ "decimal", name_ "amount", value_ (centsToEuroText absAmount)]
     button_ [type_ "submit"] "Save"
   where
-    routePath = "/transactions/" <> transactionIdText tx.id <> "/edit-transfer"
+    routePath = "/transactions/" <> idKeyText tx.id <> "/edit-transfer"
     (fromAccId, toAccId, absAmount)
       | legAmount < zeroCents = (tx.accountId, counterpartAcc, negateCents legAmount)
       | otherwise = (counterpartAcc, tx.accountId, legAmount)

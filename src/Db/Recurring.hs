@@ -29,24 +29,23 @@ import qualified Db.Sql as Sql
 import Db.Sql (archiveById, isActiveCategoryTx, queryRead, queryRead_, sqlQuery, sqlQuery_)
 import Db.Tx (ReadTx, WriteTx, withWriteTx, withWriteTxE, writeAsRead)
 import Domain.Error (DomainError (ArchivedTargetCategory))
-import Domain.Id (idKeyInt64)
+import Domain.Id (idKeyInt64, mkPositiveId)
+import Domain.Internal.Reconstruct (RecurringRuleFields (..), unsafeReconstructRecurringRule)
 import Domain.Recurring
   ( FundMode
   , RecurringRule
   , RecurringRuleDraft (..)
-  , RecurringRuleFields (..)
   , computeFundingPlan
   , mkRecurringSchedule
   , scheduleAnchorMonth
   , scheduleCadence
-  , unsafeReconstructRecurringRule
   , validateRecurringInputs
   )
 import Domain.Types
   ( CategoryId
   , Cents
   , RecurringCadence
-  , RecurringRuleId (RecurringRuleId)
+  , RecurringRuleId
   , YearMonth
   , dayOfMonthToInt
   , mkDayOfMonth
@@ -190,8 +189,9 @@ insertRecurringRule conn draft =
             \VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)"
           (validName, validPayee, draft.categoryId, amt, cadence, day, mAnchor, draft.isFixedObligation)
         rowId <- Sql.lastInsertRowIdWrite tx
+        rid <- DbErr.requireJust "recurring_rules" (Just rowId) "id" (mkPositiveId rowId)
         pure $ unsafeReconstructRecurringRule RecurringRuleFields
-          { id = RecurringRuleId rowId
+          { id = rid
           , name = validName
           , payeeMatch = validPayee
           , categoryId = draft.categoryId

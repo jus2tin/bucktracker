@@ -33,6 +33,7 @@ import Domain.Category
   , isArchivedCategory
   , isArchivedGroup
   )
+import Domain.Gen (testId)
 import Domain.Error
   ( DomainError
       ( ArchivedCategoryGroup
@@ -46,8 +47,7 @@ import Domain.Error
 import Domain.Recurring (RecurringRuleDraft (..), mkRecurringSchedule)
 import Domain.Settings (OverspendPolicy (..), SurplusPolicy (..), mkSurplusPolicy)
 import Domain.Types
-  ( CategoryGroupId (CategoryGroupId)
-  , CategoryId (CategoryId)
+  ( CategoryId
   , Cents
   , RecurringCadence (CadenceMonthly)
   , YearMonth
@@ -215,8 +215,8 @@ categorySpecBody = do
       inGroup `shouldBe` []
 
     it "rejects a new category in a group that doesn't exist at all (AUDIT-22)" $ \conn -> do
-      result <- insertCategory conn (CategoryGroupId 999999) "Rent"
-      result `shouldBe` Left (UnknownCategoryGroupId (CategoryGroupId 999999))
+      result <- insertCategory conn (testId 999999) "Rent"
+      result `shouldBe` Left (UnknownCategoryGroupId (testId 999999))
       allCats <- listCategories conn
       allCats `shouldBe` []
 
@@ -352,7 +352,7 @@ categorySpecBody = do
 
       it "is a no-op for an unknown group id" $ \conn -> do
         _ <- insertCategoryGroup conn "First" >>= expectRight
-        reorderCategoryGroup conn (CategoryGroupId 999999) MoveUp
+        reorderCategoryGroup conn (testId 999999) MoveUp
         groupsAfter <- listCategoryGroups conn
         map (.name) groupsAfter `shouldBe` ["First"]
 
@@ -383,7 +383,7 @@ categorySpecBody = do
       it "is a no-op for an unknown category id" $ \conn -> do
         group <- insertCategoryGroup conn "Group" >>= expectRight
         _ <- insertCategory conn group.id "First" >>= expectRight
-        reorderCategory conn (CategoryId 999999) MoveUp
+        reorderCategory conn (testId 999999) MoveUp
         catsAfter <- listCategoriesInGroup conn group.id
         map (.name) catsAfter `shouldBe` ["First"]
 

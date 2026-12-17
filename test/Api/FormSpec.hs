@@ -22,7 +22,8 @@ import Web.HttpApiData (FromHttpApiData (parseUrlPiece), ToHttpApiData (toUrlPie
 
 import Api.Form
 import Api.Transactions.Form (NewInflowForm (..), NewSpendingForm (..), NewTransferForm (..))
-import Domain.Gen (genYearMonth)
+import Domain.Gen (genYearMonth, testId)
+import Domain.Id (unsafeSyntheticId)
 import Domain.Settings (AccentPalette, DefaultLanding, NumberLocale, ThemeMode, UiDensity)
 import Domain.Transaction.Filter (StatusFilter)
 import Domain.Types
@@ -71,17 +72,17 @@ garbageUrlPieces = oneof
 spec :: Spec
 spec = do
   describe "FromHttpApiData/ToHttpApiData round-trip" $ do
-    it "AccountId" $ property $ forAll genPositiveInt64 $ roundTrips . AccountId
-    it "CategoryGroupId" $ property $ forAll genPositiveInt64 $ roundTrips . CategoryGroupId
-    it "CategoryId" $ property $ forAll genPositiveInt64 $ roundTrips . CategoryId
-    it "TransactionId" $ property $ forAll genPositiveInt64 $ roundTrips . TransactionId
-    it "TransferId" $ property $ forAll genPositiveInt64 $ roundTrips . TransferId
-    it "RecurringRuleId" $ property $ forAll genPositiveInt64 $ roundTrips . RecurringRuleId
-    it "ScenarioId" $ property $ forAll genPositiveInt64 $ roundTrips . ScenarioId
-    it "ForecastEventId" $ property $ forAll genPositiveInt64 $ roundTrips . ForecastEventId
-    it "PayeeRuleId" $ property $ forAll genPositiveInt64 $ roundTrips . PayeeRuleId
-    it "WebhookId" $ property $ forAll genPositiveInt64 $ roundTrips . WebhookId
-    it "ApiTokenId" $ property $ forAll genPositiveInt64 $ roundTrips . ApiTokenId
+    it "AccountId" $ property $ forAll genPositiveInt64 $ roundTrips . (testId . fromIntegral :: Int64 -> AccountId)
+    it "CategoryGroupId" $ property $ forAll genPositiveInt64 $ roundTrips . (testId . fromIntegral :: Int64 -> CategoryGroupId)
+    it "CategoryId" $ property $ forAll genPositiveInt64 $ roundTrips . (testId . fromIntegral :: Int64 -> CategoryId)
+    it "TransactionId" $ property $ forAll genPositiveInt64 $ roundTrips . (testId . fromIntegral :: Int64 -> TransactionId)
+    it "TransferId" $ property $ forAll genPositiveInt64 $ roundTrips . (testId . fromIntegral :: Int64 -> TransferId)
+    it "RecurringRuleId" $ property $ forAll genPositiveInt64 $ roundTrips . (testId . fromIntegral :: Int64 -> RecurringRuleId)
+    it "ScenarioId" $ property $ forAll genPositiveInt64 $ roundTrips . (testId . fromIntegral :: Int64 -> ScenarioId)
+    it "ForecastEventId" $ property $ forAll genPositiveInt64 $ roundTrips . (testId . fromIntegral :: Int64 -> ForecastEventId)
+    it "PayeeRuleId" $ property $ forAll genPositiveInt64 $ roundTrips . (testId . fromIntegral :: Int64 -> PayeeRuleId)
+    it "WebhookId" $ property $ forAll genPositiveInt64 $ roundTrips . (testId . fromIntegral :: Int64 -> WebhookId)
+    it "ApiTokenId" $ property $ forAll genPositiveInt64 $ roundTrips . (testId . fromIntegral :: Int64 -> ApiTokenId)
     it "StatusFilter" $ property $ forAll (elements [minBound .. maxBound]) $ \s -> roundTrips (s :: StatusFilter)
     it "YearMonth" $ property $ forAll genYearMonth roundTrips
     it "ThemeMode" $ property $ \m -> roundTrips (m :: ThemeMode)
@@ -91,7 +92,7 @@ spec = do
     it "DefaultLanding" $ property $ \l -> roundTrips (l :: DefaultLanding)
 
     it "a non-positive AccountId does not round-trip (AUDIT-38: 0 and every negative value are both rejected)" $
-      property $ \(n :: Int64) -> n <= 0 ==> isLeft (parseUrlPiece (toUrlPiece (AccountId n)) :: Either Text AccountId)
+      property $ \(n :: Int64) -> n <= 0 ==> isLeft (parseUrlPiece (toUrlPiece (unsafeSyntheticId n :: AccountId)) :: Either Text AccountId)
 
   describe "FromHttpApiData invalid URL piece rejection" $ do
     it "AccountId rejects garbage" $
@@ -140,49 +141,49 @@ spec = do
   describe "parsePositiveAccountId" $ do
     it "round-trips every positive Int64" $
       property $ forAll (getPositive <$> arbitrary) $ \n ->
-        parsePositiveAccountId (toUrlPiece (n :: Int64)) == Just (AccountId n)
+        parsePositiveAccountId (toUrlPiece (n :: Int64)) == Just (testId (fromIntegral n))
     it "rejects zero and every negative value" $
       property $ \n -> n <= 0 ==> isNothing (parsePositiveAccountId (toUrlPiece (n :: Int64)))
 
   describe "parsePositiveCategoryId" $ do
     it "round-trips every positive Int64" $
       property $ forAll (getPositive <$> arbitrary) $ \n ->
-        parsePositiveCategoryId (toUrlPiece (n :: Int64)) == Just (CategoryId n)
+        parsePositiveCategoryId (toUrlPiece (n :: Int64)) == Just (testId (fromIntegral n))
     it "rejects zero and every negative value" $
       property $ \n -> n <= 0 ==> isNothing (parsePositiveCategoryId (toUrlPiece (n :: Int64)))
 
   describe "parsePositiveCategoryGroupId" $ do
     it "round-trips every positive Int64" $
       property $ forAll (getPositive <$> arbitrary) $ \n ->
-        parsePositiveCategoryGroupId (toUrlPiece (n :: Int64)) == Just (CategoryGroupId n)
+        parsePositiveCategoryGroupId (toUrlPiece (n :: Int64)) == Just (testId (fromIntegral n))
     it "rejects zero and every negative value" $
       property $ \n -> n <= 0 ==> isNothing (parsePositiveCategoryGroupId (toUrlPiece (n :: Int64)))
 
   describe "parsePositiveTransactionId" $ do
     it "round-trips every positive Int64" $
       property $ forAll (getPositive <$> arbitrary) $ \n ->
-        parsePositiveTransactionId (toUrlPiece (n :: Int64)) == Just (TransactionId n)
+        parsePositiveTransactionId (toUrlPiece (n :: Int64)) == Just (testId (fromIntegral n))
     it "rejects zero and every negative value" $
       property $ \n -> n <= 0 ==> isNothing (parsePositiveTransactionId (toUrlPiece (n :: Int64)))
 
   describe "parsePositivePayeeRuleId" $ do
     it "round-trips every positive Int64" $
       property $ forAll (getPositive <$> arbitrary) $ \n ->
-        parsePositivePayeeRuleId (toUrlPiece (n :: Int64)) == Just (PayeeRuleId n)
+        parsePositivePayeeRuleId (toUrlPiece (n :: Int64)) == Just (testId (fromIntegral n))
     it "rejects zero and every negative value" $
       property $ \n -> n <= 0 ==> isNothing (parsePositivePayeeRuleId (toUrlPiece (n :: Int64)))
 
   describe "parsePositiveRecurringRuleId" $ do
     it "round-trips every positive Int64" $
       property $ forAll (getPositive <$> arbitrary) $ \n ->
-        parsePositiveRecurringRuleId (toUrlPiece (n :: Int64)) == Just (RecurringRuleId n)
+        parsePositiveRecurringRuleId (toUrlPiece (n :: Int64)) == Just (testId (fromIntegral n))
     it "rejects zero and every negative value" $
       property $ \n -> n <= 0 ==> isNothing (parsePositiveRecurringRuleId (toUrlPiece (n :: Int64)))
 
   describe "parsePositiveScenarioId" $ do
     it "round-trips every positive Int64" $
       property $ forAll (getPositive <$> arbitrary) $ \n ->
-        parsePositiveScenarioId (toUrlPiece (n :: Int64)) == Just (ScenarioId n)
+        parsePositiveScenarioId (toUrlPiece (n :: Int64)) == Just (testId (fromIntegral n))
     it "rejects zero and every negative value" $
       property $ \n -> n <= 0 ==> isNothing (parsePositiveScenarioId (toUrlPiece (n :: Int64)))
 

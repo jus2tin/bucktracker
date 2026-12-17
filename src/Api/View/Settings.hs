@@ -145,14 +145,8 @@ tokensSection csrf tokens newRawToken =
     scopeCheckbox :: TokenScope -> Html ()
     scopeCheckbox scope =
       label_ $ do
-        input_ [type_ "checkbox", name_ "scopes", value_ (scopeLabel scope)]
-        toHtml (" " <> scopeLabel scope)
-
-    scopeLabel :: TokenScope -> Text
-    scopeLabel ScopeReadLedger = "read:ledger"
-    scopeLabel ScopeWriteTransactions = "write:transactions"
-    scopeLabel ScopeWriteImport = "write:import"
-    scopeLabel ScopeWriteBudget = "write:budget"
+        input_ [type_ "checkbox", name_ "scopes", value_ (textEnumToText scope)]
+        toHtml (" " <> textEnumToText scope)
 
     tokenRow :: ApiToken -> Html ()
     tokenRow tok =

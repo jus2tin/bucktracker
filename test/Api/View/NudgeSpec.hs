@@ -8,7 +8,8 @@ import Data.Either (fromRight)
 import Api.View.Nudge (PostWriteNudge (NoNudge, OverspentNudge, PaydayNudge), overspentNudgeFrom, paydayNudgeIfPositive)
 import Domain.Budget (MonthlyBudget (..))
 import Domain.Category (Category, mkCategory)
-import Domain.Types (CategoryGroupId (CategoryGroupId), CategoryId (CategoryId), YearMonth, cents, mkYearMonth, zeroCents)
+import Domain.Gen (testId)
+import Domain.Types (YearMonth, cents, mkYearMonth, zeroCents)
 import Test.Hspec
 
 jan :: YearMonth
@@ -18,7 +19,7 @@ feb :: YearMonth
 feb = fromRight feb (mkYearMonth 2026 2)
 
 groceries :: Category
-groceries = fromRight groceries (mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries")
+groceries = fromRight groceries (mkCategory (testId 1) (testId 1) "Groceries")
 
 mb :: YearMonth -> MonthlyBudget
 mb ym = MonthlyBudget ym [] zeroCents

@@ -13,6 +13,7 @@ import Db.Recurring
 import Db.Setup (expectRight, withTestDb, withTestDbConn)
 import Domain.Budget (Assignment (..))
 import Domain.Error (DomainError (ArchivedTargetCategory))
+import Domain.Gen (testId)
 import Domain.Recurring
 import Domain.Types
 import Test.Hspec
@@ -129,7 +130,7 @@ recurringRuleSpec = around withTestDbConn $
         fetched `shouldBe` Just rule
 
       it "rejects a target category that doesn't exist" $ \conn -> do
-        result <- insertRecurringRule conn (draft "Netflix" "Netflix" (CategoryId 999) (cents 1500) CadenceMonthly 15 Nothing False)
+        result <- insertRecurringRule conn (draft "Netflix" "Netflix" (testId 999) (cents 1500) CadenceMonthly 15 Nothing False)
         result `shouldBe` Left ArchivedTargetCategory
 
       it "rejects a target category that's already archived" $ \conn -> do
@@ -157,7 +158,7 @@ recurringRuleSpec = around withTestDbConn $
 
       it "updateRecurringRule on an unknown id returns Right Nothing (404), not an error" $ \conn -> do
         cid <- withCategory conn
-        result <- updateRecurringRule conn (RecurringRuleId 999) (draft "X" "X" cid (cents 100) CadenceMonthly 1 Nothing False)
+        result <- updateRecurringRule conn (testId 999) (draft "X" "X" cid (cents 100) CadenceMonthly 1 Nothing False)
         result `shouldBe` Right Nothing
 
       it "updateRecurringRule rejects retargeting to an archived category" $ \conn -> do
@@ -200,8 +201,8 @@ recurringRuleSpec = around withTestDbConn $
           Nothing     -> expectationFailure "rule disappeared after unarchiveRecurringRule"
 
       it "archiveRecurringRule / unarchiveRecurringRule are no-ops on an unknown id" $ \conn -> do
-        archiveRecurringRule conn (RecurringRuleId 999)
-        result <- unarchiveRecurringRule conn (RecurringRuleId 999)
+        archiveRecurringRule conn (testId 999)
+        result <- unarchiveRecurringRule conn (testId 999)
         result `shouldBe` Right ()
         rules <- listRecurringRules conn
         rules `shouldBe` []

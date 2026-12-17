@@ -29,19 +29,18 @@ import Db.Sql (archiveById, executeWrite, isActiveCategoryTx, lastInsertRowIdWri
 import Db.Tx (ReadTx, WriteTx, withWriteTx, withWriteTxE, writeAsRead)
 import Domain.Account (isArchived)
 import Domain.Error (DomainError (ArchivedTargetAccount, ArchivedTargetCategory))
-import Domain.Id (idKeyInt64)
+import Domain.Id (idKeyInt64, mkPositiveId)
 import Domain.Import.Rules
   ( PayeeMatchMode
   , PayeeRule
   , PayeeRuleAction (ActionCategory, ActionInflow, ActionTransfer)
   , PayeeRuleDraft (..)
-  , PayeeRuleFields (..)
   , mkPayeeRuleAction
   , payeeRuleActionParts
-  , unsafeReconstructPayeeRule
   , validatePayeeRulePattern
   )
-import Domain.Types (AccountId, CategoryId, PayeeRuleId (PayeeRuleId))
+import Domain.Internal.Reconstruct (PayeeRuleFields (..), unsafeReconstructPayeeRule)
+import Domain.Types (AccountId, CategoryId, PayeeRuleId)
 
 -- | Plain row shape of the @payee_rules@ table, before 'assemblePayeeRule'
 -- seals @action_kind@\/@target_category_id@\/@target_account_id@ into
@@ -171,8 +170,9 @@ insertPayeeRule conn draft =
           \VALUES (?, ?, ?, ?, ?, ?, NULL)"
           (validPattern, draft.matchMode, actionKind, targetCat, targetAcc, draft.priority)
         rowId <- lastInsertRowIdWrite tx
+        rid <- DbErr.requireJust "payee_rules" (Just rowId) "id" (mkPositiveId rowId)
         pure $ unsafeReconstructPayeeRule PayeeRuleFields
-          { id = PayeeRuleId rowId
+          { id = rid
           , rulePattern = validPattern
           , matchMode = draft.matchMode
           , action = draft.action

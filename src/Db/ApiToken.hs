@@ -11,11 +11,8 @@ module Db.ApiToken
   ) where
 
 import Control.Monad.IO.Class (liftIO)
-import Data.Char (isDigit)
 import Data.Set (Set)
-import qualified Data.Set as Set
 import Data.Text (Text)
-import qualified Data.Text as Text
 import Data.Time (UTCTime, getCurrentTime)
 import Database.SQLite.Simple (FromRow (..), Only (Only), field)
 
@@ -26,16 +23,17 @@ import Db.Sql (archiveById, executeWrite, lastInsertRowIdWrite, queryRead_, sqlE
 import Db.Tx (ReadTx, withWriteTxE)
 import Domain.ApiToken
   ( ApiToken
-  , ApiTokenFields (..)
+  , ApiTokenDraft (..)
   , TokenScope
   , hashToken
+  , mkApiToken
   , scopesFromText
   , scopesToText
-  , unsafeReconstructApiToken
   )
-import Domain.Error (DomainError (ApiTokenRequiresAtLeastOneScope, InvalidApiTokenHash))
-import Domain.Id (ApiTokenId (ApiTokenId), idKeyInt64)
-import Domain.Validation (nonEmptyName)
+import Domain.Error (DomainError)
+import Domain.Id (ApiTokenId, idKeyInt64, mkPositiveId)
+import Domain.Internal.Reconstruct (ApiTokenFields (..), unsafeReconstructApiToken)
+import Domain.Validation (sha256HexToText)
 
 -- | The plain row shape of @api_tokens@, before 'assembleApiToken'
 -- seals @scopes@'s own comma-joined text back into a @Set TokenScope@
@@ -86,9 +84,9 @@ assembleApiToken raw = do
 -- plaintext" guarantee.
 insertApiToken :: DbConn -> Text -> Set TokenScope -> Text -> IO (Either DomainError ApiToken)
 insertApiToken conn rawName scopes rawTokenHash =
-  case validated of
+  case mkApiToken rawName scopes rawTokenHash of
     Left err -> pure (Left err)
-    Right (validName, validHash) ->
+    Right (ApiTokenDraft validName validScopes validHash) ->
       withWriteTxE conn $ \tx -> do
         now <- liftIO getCurrentTime
         liftIO $
@@ -96,51 +94,20 @@ insertApiToken conn rawName scopes rawTokenHash =
             tx
             "INSERT INTO api_tokens (name, token_sha256, scopes, created_at, last_used_at, revoked_at) \
             \VALUES (?, ?, ?, ?, NULL, NULL)"
-            (validName, validHash, scopesToText scopes, now)
-        rowId <- liftIO (ApiTokenId <$> lastInsertRowIdWrite tx)
+            (validName, sha256HexToText validHash, scopesToText validScopes, now)
+        rowId <- liftIO (lastInsertRowIdWrite tx)
+        aid <- liftIO (DbErr.requireJust "api_tokens" (Just rowId) "id" (mkPositiveId rowId))
         pure
           ( unsafeReconstructApiToken
               ApiTokenFields
-                { id = rowId
+                { id = aid
                 , name = validName
-                , scopes = scopes
+                , scopes = validScopes
                 , createdAt = now
                 , lastUsedAt = Nothing
                 , revokedAt = Nothing
                 }
           )
-  where
-    validated = do
-      validName <- nonEmptyName "token" rawName
-      _ <- validateApiTokenScopes scopes
-      validHash <- validateApiTokenHash rawTokenHash
-      pure (validName, validHash)
-
--- | A token that can do nothing is never a legitimate one to create —
--- mirrors 'Domain.Webhook.validateWebhookEventTypes'.
-validateApiTokenScopes :: Set TokenScope -> Either DomainError (Set TokenScope)
-validateApiTokenScopes scopes
-  | Set.null scopes = Left ApiTokenRequiresAtLeastOneScope
-  | otherwise = Right scopes
-
--- | 64 *lowercase* hex characters — migration
--- @0002_api_tokens_and_webhooks.sql@'s own
--- @CHECK (length(token_sha256) = 64)@, enforced in Haskell first so a
--- caller's mistake surfaces as a typed 'DomainError' rather than a raw
--- 'Database.SQLite.Simple.SQLError' — mirrors
--- 'Domain.Webhook.validateWebhookSecretHex'. Lowercase-only
--- (AUDIT-47-F2), not 'Data.Char.isHexDigit' (which also accepts
--- uppercase @\'A\'..\'F\'@): 'Domain.ApiToken.hashToken' always emits
--- lowercase SHA-256 hex, and @WHERE token_sha256 = ?@ in
--- 'authenticateToken' is a case-sensitive comparison, so a hash with
--- any uppercase character could be accepted here yet never
--- successfully authenticate again.
-validateApiTokenHash :: Text -> Either DomainError Text
-validateApiTokenHash raw
-  | Text.length raw == 64 && Text.all isLowerHexDigit raw = Right raw
-  | otherwise = Left InvalidApiTokenHash
-  where
-    isLowerHexDigit c = isDigit c || (c >= 'a' && c <= 'f')
 
 listApiTokens :: DbConn -> IO [ApiToken]
 listApiTokens dbConn = do

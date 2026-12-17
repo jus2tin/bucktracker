@@ -4,14 +4,14 @@
 -- the fact (DECISIONS.md §3-5).
 module Domain.Transaction
   ( TransactionLine (..)
-  , Categorization (..)
+  , Categorization (Categorized, Inflow, TransferLegReal)
+  , pattern TransferLeg
   , Transaction
   , transactionAmount
   , mkInflowTransaction
   , mkSpendingTransaction
   , mkTransferPair
-  , TransactionFields (..)
-  , unsafeReconstructTransaction
+  , unsafeTransactionCtor
   ) where
 
 import Data.List.NonEmpty (NonEmpty)
@@ -57,9 +57,27 @@ data Categorization
     Inflow Cents
   | -- | The other side of a transfer; touches no category and no Ready
     -- to Assign. Carries the opposite 'AccountId' and the (already
-    -- signed) amount for *this* side of the transfer.
-    TransferLeg TransferId AccountId Cents
+    -- signed) amount for *this* side of the transfer. The real
+    -- constructor (AUDIT-48, sealed): never pattern-matched or built
+    -- directly outside this module — every other module sees it only
+    -- through the read-only @pattern TransferLeg@ below, so a transfer
+    -- pair can only ever be built via 'mkTransferPair' or
+    -- "Domain.Internal.Reconstruct" (firewalled there by .hlint.yaml).
+    TransferLegReal TransferId AccountId Cents
   deriving stock (Eq, Show)
+
+-- | Read-only view of 'TransferLegReal' (AUDIT-48): every call site
+-- outside this module (pattern matches in "Domain.Budget",
+-- "Domain.Export", "Api.View.Transactions", etc.) goes through this
+-- pattern synonym instead of the real constructor, so none of them can
+-- accidentally start *building* a 'Categorization' bypassing
+-- 'mkTransferPair'\'s invariants (distinct accounts, distinct
+-- transaction ids, a strictly positive amount, and the two legs always
+-- summing to zero).
+pattern TransferLeg :: TransferId -> AccountId -> Cents -> Categorization
+pattern TransferLeg tid acc amt <- TransferLegReal tid acc amt
+
+{-# COMPLETE Categorized, Inflow, TransferLeg #-}
 
 -- | The data constructor and its @_tx*@ fields are deliberately
 -- unexported (under 'NoFieldSelectors', no top-level selector function
@@ -171,25 +189,17 @@ mkTransferPair tid (fromTxId, fromAcc) (toTxId, toAcc) day status amount
   | amount <= zeroCents = Left TransferAmountMustBePositive
   | otherwise = Right
       ( Transaction fromTxId fromAcc day "Transfer" status
-          (TransferLeg tid toAcc (negateCents amount)) Nothing
+          (TransferLegReal tid toAcc (negateCents amount)) Nothing
       , Transaction toTxId toAcc day "Transfer" status
-          (TransferLeg tid fromAcc amount) Nothing
+          (TransferLegReal tid fromAcc amount) Nothing
       )
 
--- | Rebuilds a 'Transaction' from data that's already valid — a row
--- read back from storage. See 'Domain.Account.unsafeReconstructAccount'
--- for why this exists instead of exporting the raw constructor. Named
--- (AUDIT-40), not positional.
-data TransactionFields = TransactionFields
-  { id             :: TransactionId
-  , accountId      :: AccountId
-  , date           :: Day
-  , payee          :: Text
-  , status         :: TransactionStatus
-  , categorization :: Categorization
-  , importHash     :: Maybe ImportHash
-  } deriving stock (Eq, Show)
-
-unsafeReconstructTransaction :: TransactionFields -> Transaction
-unsafeReconstructTransaction f =
-  Transaction f.id f.accountId f.date f.payee f.status f.categorization f.importHash
+-- | The real 'Transaction' constructor, exported only so
+-- "Domain.Internal.Reconstruct" can rebuild one from data that's
+-- already valid (a row read back from storage, a trusted archive, or a
+-- QuickCheck generator) — firewalled there by .hlint.yaml, same as
+-- 'TransferLegReal' above (AUDIT-48, replacing the old
+-- @TransactionFields@\/@unsafeReconstructTransaction@ pair that used to
+-- live in this module).
+unsafeTransactionCtor :: TransactionId -> AccountId -> Day -> Text -> TransactionStatus -> Categorization -> Maybe ImportHash -> Transaction
+unsafeTransactionCtor = Transaction

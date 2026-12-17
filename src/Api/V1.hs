@@ -87,7 +87,7 @@ import Domain.Report
 import Domain.Transaction (TransactionLine (..))
 import Domain.Transaction.Filter (StatusFilter (AnyStatus), TransactionFilter (..), defaultTransactionFilter, normalizeQueryText, statusFilterFromText)
 import Domain.Types
-  ( ImportHash (ImportHash)
+  ( mkImportHash
   , TransactionStatus (Cleared, Uncleared)
   , YearMonth
   , cents
@@ -228,7 +228,7 @@ createTransactionHandler authHeader req = runV1 $ do
   -- shouldn't have every one of its requests collide on the same
   -- `ImportHash`.
   let normalizedIdempotencyKey = req.idempotencyKey >>= (\k -> if Text.null (Text.strip k) then Nothing else Just k)
-      importHash = ImportHash . ("api:v1:" <>) . sha256Hex . encodeUtf8 <$> normalizedIdempotencyKey
+      importHash = mkImportHash . ("api:v1:" <>) . sha256Hex . encodeUtf8 <$> normalizedIdempotencyKey
   conn <- askDbConn
   existing <- case importHash of
     Nothing -> pure Nothing

@@ -41,7 +41,7 @@ import Api.Html (ariaLabel_, csrfForm_, errorBanner, hxConfirm_, hxPost_, hxSwap
 import Api.Middleware (CsrfToken)
 import Domain.Money (centsToEuroText)
 import Domain.Settings (NumberLocale, formatMoney)
-import Api.View.Common (ReturnTarget (ReturnTransactionsPage), accountIdText, accountNameMap, categoryIdText, categoryNameMap, lookupNameOrDash, monthNavWithSuffix, tableWrapper, transactionIdText)
+import Api.View.Common (ReturnTarget (ReturnTransactionsPage), idKeyText, accountNameMap, categoryNameMap, lookupNameOrDash, monthNavWithSuffix, tableWrapper)
 import Api.View.Nudge (PostWriteNudge, renderPostWriteNudge)
 import Api.View.Transactions.Forms
   ( AccountScope (AllActiveAccounts)
@@ -61,7 +61,8 @@ import Domain.Account (Account)
 import Domain.Budget (MonthlyBudget)
 import Domain.Category (Category)
 import Domain.Transaction
-  ( Categorization (Categorized, Inflow, TransferLeg)
+  ( Categorization (Categorized, Inflow)
+  , pattern TransferLeg
   , Transaction
   , TransactionLine (..)
   , transactionAmount
@@ -96,8 +97,8 @@ import Domain.Types
 filterQuerySuffix :: TransactionFilter -> Text
 filterQuerySuffix filters =
   Text.concat
-    [ part "account" (accountIdText <$> filters.accountId)
-    , part "category" (categoryIdText <$> filters.categoryId)
+    [ part "account" (idKeyText <$> filters.accountId)
+    , part "category" (idKeyText <$> filters.categoryId)
     , statusPart filters.status
     , part "q" (encodeQueryValue <$> filters.queryText)
     , part "from" (dayText <$> filters.dateFrom)
@@ -396,7 +397,7 @@ clearButton :: CsrfToken -> Transaction -> Html ()
 clearButton csrf tx
   | tx.status == Reconciled = mempty
   | otherwise =
-      let routePath = "/transactions/" <> transactionIdText tx.id <> "/clear"
+      let routePath = "/transactions/" <> idKeyText tx.id <> "/clear"
       in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
              [ type_ "submit"
@@ -443,7 +444,7 @@ editToggle :: Bool -> Transaction -> Html ()
 editToggle locked tx
   | locked = mempty
   | otherwise =
-      details_ [id_ ("edit-details-" <> transactionIdText tx.id), class_ "edit-toggle"] $
+      details_ [id_ ("edit-details-" <> idKeyText tx.id), class_ "edit-toggle"] $
         summary_ [role_ "button", class_ "secondary outline btn-sm"] "Edit"
 
 -- | No button once 'isLockedTransaction' — the server-side guard in
@@ -454,7 +455,7 @@ deleteButton :: CsrfToken -> Bool -> Transaction -> Html ()
 deleteButton csrf locked tx
   | locked = mempty
   | otherwise =
-      let routePath = "/transactions/" <> transactionIdText tx.id <> "/delete"
+      let routePath = "/transactions/" <> idKeyText tx.id <> "/delete"
       in csrfForm_ csrf [method_ "post", action_ routePath] $
            button_
              [ type_ "submit"

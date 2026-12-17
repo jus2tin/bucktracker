@@ -11,11 +11,13 @@ module Domain.Gen
   , genPositiveCents
   , genYearMonth
   , genDayIn
+  , genDayOfMonth
   , genAccount
   , genCategory
   , genArchivedAccount
   , genArchivedCategory
   , genOverflowDigits
+  , testId
   , World (..)
   , genWorld
   , MultiMonthWorld (..)
@@ -25,17 +27,26 @@ module Domain.Gen
 import Control.Monad (replicateM, zipWithM)
 import Data.Either (fromRight, rights)
 import Data.List.NonEmpty (NonEmpty (..))
-import Data.Maybe (isJust, isNothing, mapMaybe)
+import Data.Maybe (fromJust, isJust, isNothing, mapMaybe)
 import qualified Data.Text as Text
 import Data.Time (Day, UTCTime (UTCTime), fromGregorian, gregorianMonthLength)
 import Data.Traversable (mapAccumL)
-import Domain.Account (Account, AccountFields (..), AccountKind (..), StripAccumulator (..), isArchived, isOnBudget, mkAccount, unsafeReconstructAccount)
+import Domain.Account (Account, AccountKind (..), StripAccumulator (..), isArchived, isOnBudget, mkAccount)
 import Domain.Budget (Assignment (..), CategoryMonth (..))
 import Domain.Calendar (Months (..))
-import Domain.Category (Category, CategoryFields (..), isArchivedCategory, mkCategory, unsafeReconstructCategory)
+import Domain.Category (Category, isArchivedCategory, mkCategory)
 import Domain.Error (DomainError)
 import Domain.Id (IdMap, MonoidalMap, fromListId, fromListMM)
 import Domain.Import.Rules (PayeeMatchMode (..))
+import Domain.Internal.Reconstruct
+  ( AccountFields (..)
+  , CategoryFields (..)
+  , TransactionFields (..)
+  , unsafeMkTransferLeg
+  , unsafeReconstructAccount
+  , unsafeReconstructCategory
+  , unsafeReconstructTransaction
+  )
 import Domain.Percentage (BasisPoints, basisPointsValue, mkRawBasisPoints)
 import Domain.Report (SignSplit (..))
 import Domain.Settings
@@ -50,18 +61,27 @@ import Domain.Settings
   , mkSurplusPolicy
   )
 import Domain.Transaction
-  ( Categorization (..)
+  ( Categorization (Categorized, Inflow)
   , Transaction
-  , TransactionFields (..)
   , TransactionLine (..)
   , mkInflowTransaction
   , mkSpendingTransaction
   , mkTransferPair
-  , unsafeReconstructTransaction
+  , pattern TransferLeg
   )
 import Domain.Types
 import Domain.Validation (Validation (..))
 import Test.QuickCheck hiding (Failure, Success)
+
+-- | A fixture id from a plain 'Int', for test data that doesn't go
+-- through storage (AUDIT-48) — every entity id's real constructor is
+-- hidden outside "Domain.Internal.Reconstruct", so @AccountId 1@-style
+-- literals no longer typecheck here; 'fromJust' is safe (never
+-- 'Nothing') because every call site below only ever passes a positive
+-- 'Int', and this module is one of '.hlint.yaml''s existing
+-- total-functions exemptions for test code.
+testId :: IdKey a => Int -> a
+testId = fromJust . mkPositiveId . fromIntegral
 
 -- * Basic types
 
@@ -187,6 +207,17 @@ genDayIn ym = do
   d <- choose (1, gregorianMonthLength (fromIntegral ym.year) ym.month)
   pure (fromGregorian (fromIntegral ym.year) ym.month d)
 
+-- | A 'DayOfMonth' anywhere in @[1,31]@, for 'Domain.Recurring.clampDayInMonth'
+-- call sites (AUDIT-48: its own day-of-month argument is now a sealed
+-- 'DayOfMonth', not a raw 'Int') — shared by "Domain.ProjectionSpec"
+-- and "Domain.RecurringSpec" rather than duplicated.
+genDayOfMonth :: Gen DayOfMonth
+genDayOfMonth = do
+  d <- choose (1, 31)
+  case mkDayOfMonth d of
+    Right dom -> pure dom
+    Left _    -> genDayOfMonth -- unreachable: d is already in [1,31]
+
 instance Arbitrary Day where
   arbitrary = genYearMonth >>= genDayIn
 
@@ -195,22 +226,22 @@ instance Arbitrary Day where
 -- False, which is needed to properly test filtering logic (e.g. "only
 -- lines for *this* category").
 instance Arbitrary AccountId where
-  arbitrary = AccountId <$> choose (1, 20)
+  arbitrary = testId <$> choose (1, 20)
 
 instance Arbitrary CategoryGroupId where
-  arbitrary = CategoryGroupId <$> choose (1, 20)
+  arbitrary = testId <$> choose (1, 20)
 
 instance Arbitrary CategoryId where
-  arbitrary = CategoryId <$> choose (1, 20)
+  arbitrary = testId <$> choose (1, 20)
 
 instance Arbitrary TransactionId where
-  arbitrary = TransactionId <$> choose (1, 1000)
+  arbitrary = testId <$> choose (1, 1000)
 
 instance Arbitrary TransferId where
-  arbitrary = TransferId <$> choose (1, 1000)
+  arbitrary = testId <$> choose (1, 1000)
 
 instance Arbitrary PayeeRuleId where
-  arbitrary = PayeeRuleId <$> choose (1, 1000)
+  arbitrary = testId <$> choose (1, 1000)
 
 instance Arbitrary PayeeMatchMode where
   arbitrary = elements [minBound .. maxBound]
@@ -276,7 +307,7 @@ instance Arbitrary Categorization where
     oneof
       [ Categorized <$> ((:|) <$> arbitrary <*> arbitrary)
       , Inflow <$> arbitrary
-      , TransferLeg <$> arbitrary <*> arbitrary <*> arbitrary
+      , unsafeMkTransferLeg <$> arbitrary <*> arbitrary <*> arbitrary
       ]
 
 -- | Standalone transactions on their own (no world with matching
@@ -302,13 +333,13 @@ instance Arbitrary CategoryMonth where
 
 genAccount :: Int -> AccountKind -> Gen Account
 genAccount n kind =
-  case mkAccount (AccountId (fromIntegral n)) (Text.pack ("Account " ++ show n)) kind "" of
+  case mkAccount (testId n) (Text.pack ("Account " ++ show n)) kind "" of
     Right acc -> pure acc
     Left _    -> genAccount n kind -- unreachable: the name is never empty
 
 genCategory :: Int -> CategoryGroupId -> Gen Category
 genCategory n gid =
-  case mkCategory (CategoryId (fromIntegral n)) gid (Text.pack ("Category " ++ show n)) of
+  case mkCategory (testId n) gid (Text.pack ("Category " ++ show n)) of
     Right cat -> pure cat
     Left _    -> genCategory n gid -- unreachable: the name is never empty
 
@@ -324,7 +355,7 @@ genArchivedAccount n kind =
   pure
     ( unsafeReconstructAccount
         AccountFields
-          { id = AccountId (fromIntegral n)
+          { id = testId n
           , name = Text.pack ("Archived Account " ++ show n)
           , kind = kind
           , archivedAt = Just fixedArchivedAt
@@ -339,7 +370,7 @@ genArchivedCategory n gid =
   pure
     ( unsafeReconstructCategory
         CategoryFields
-          { id = CategoryId (fromIntegral n)
+          { id = testId n
           , groupId = gid
           , name = Text.pack ("Archived Category " ++ show n)
           , archivedAt = Just fixedArchivedAt
@@ -377,7 +408,7 @@ genEntities = do
   nSpending <- choose (1, 4)
   nCards <- frequency [(1, pure 0), (2, pure 1), (1, pure 2)]
   hasArchivedCategory <- arbitrary
-  let groupId = CategoryGroupId 1
+  let groupId = testId 1
       paymentIds = take nCards [nSpending + 1 ..]
       nActive = nSpending + nCards
   active <- traverse (`genCategory` groupId) [1 .. nActive]
@@ -389,7 +420,7 @@ genEntities = do
   hasArchivedAccount <- arbitrary
   cashKinds <- vectorOf nCash genCashKind
   archivedKinds <- vectorOf (if hasArchivedAccount then 1 else 0) genCashKind
-  let cardKinds = map (CreditCardAccount . CategoryId . fromIntegral) paymentIds
+  let cardKinds = map (CreditCardAccount . testId) paymentIds
       onBudgetKinds = cashKinds ++ cardKinds
       nOnBudget = length onBudgetKinds
       nArchived = length archivedKinds
@@ -432,8 +463,8 @@ numberEntries :: [Entry] -> [Transaction]
 numberEntries = concat . snd . mapAccumL number (1, 1)
   where
     number (nextTx, nextTransfer) entry = case entry of
-      Single mk -> ((nextTx + 1, nextTransfer), [mk (TransactionId nextTx)])
-      Pair mk -> case mk (TransferId nextTransfer) (TransactionId nextTx) (TransactionId (nextTx + 1)) of
+      Single mk -> ((nextTx + 1, nextTransfer), [mk (testId nextTx)])
+      Pair mk -> case mk (testId nextTransfer) (testId nextTx) (testId (nextTx + 1)) of
         Right (legA, legB) -> ((nextTx + 2, nextTransfer + 1), [legA, legB])
         Left _ -> ((nextTx, nextTransfer), []) -- unreachable: distinct accounts and ids, positive amount ("Domain.GenSpec" checks that pairs really do come out)
 

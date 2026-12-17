@@ -28,7 +28,7 @@ import Db.Transaction.Row
   , transactionColumnsSelect
   )
 import Db.Tx (ReadTx)
-import Domain.Transaction (Categorization (TransferLeg), Transaction)
+import Domain.Transaction (Transaction, pattern TransferLeg)
 import Domain.Types (AccountId, ImportHash, TransactionId, YearMonth, nextYearMonth)
 
 

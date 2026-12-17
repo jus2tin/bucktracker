@@ -18,7 +18,7 @@ import Domain.Import
   , ParsedStatement (..)
   , classifyImportedRows
   )
-import Domain.Gen (genOverflowDigits)
+import Domain.Gen (genOverflowDigits, testId)
 import Domain.Import.AbnTab (decodeBytesTotal, parseAbnTab)
 import Domain.Import.Camt053 (parseCamt053)
 import Domain.Import.Csv
@@ -32,7 +32,7 @@ import Domain.Import.Csv
 import Domain.Money (centsToEuroText)
 import Domain.Parse (parseIsoDashedDate)
 import Domain.Transaction (mkInflowTransaction)
-import Domain.Types (AccountId (AccountId), Cents, ImportHash (ImportHash), TransactionId (TransactionId), TransactionStatus (Cleared), cents)
+import Domain.Types (Cents, ImportHash, TransactionStatus (Cleared), cents, mkImportHash)
 import Test.Hspec
 import Test.QuickCheck
 
@@ -499,30 +499,30 @@ spec = do
   describe "classifyImportedRows (AUDIT-38: moved out of Db.Import, now pure)" $ do
     it "an ExactDuplicate hash match wins even when another existing row would also match it by date/amount (which, alone, would only be a PossibleDuplicate)" $
       property $ \day amt ->
-        let hashMatch = mkInflowTransaction (TransactionId 1) (AccountId 1) day "Hash match" Cleared amt (Just (ImportHash "shared-hash"))
-            amountMatch = mkInflowTransaction (TransactionId 2) (AccountId 1) day "Amount match" Cleared amt (Just (ImportHash "other-hash"))
-            row = testImportedRow day amt (ImportHash "shared-hash")
+        let hashMatch = mkInflowTransaction (testId 1) (testId 1) day "Hash match" Cleared amt (Just (mkImportHash "shared-hash"))
+            amountMatch = mkInflowTransaction (testId 2) (testId 1) day "Amount match" Cleared amt (Just (mkImportHash "other-hash"))
+            row = testImportedRow day amt (mkImportHash "shared-hash")
         in classifyImportedRows [hashMatch, amountMatch] [row] === [(row, ExactDuplicate)]
 
     it "an amount match within +/- 2 days, with no hash match of its own, is a PossibleDuplicate naming that existing row" $
       property $ \day amt -> forAll (choose (-2, 2)) $ \(offset :: Int) ->
         let existingDay = addDays (fromIntegral offset) day
-            existing = mkInflowTransaction (TransactionId 7) (AccountId 1) existingDay "Earlier" Cleared amt (Just (ImportHash "existing-hash"))
-            row = testImportedRow day amt (ImportHash "row-hash")
-        in classifyImportedRows [existing] [row] === [(row, PossibleDuplicate (TransactionId 7) existingDay "Earlier")]
+            existing = mkInflowTransaction (testId 7) (testId 1) existingDay "Earlier" Cleared amt (Just (mkImportHash "existing-hash"))
+            row = testImportedRow day amt (mkImportHash "row-hash")
+        in classifyImportedRows [existing] [row] === [(row, PossibleDuplicate (testId 7) existingDay "Earlier")]
 
     it "of two +/- 2 day amount matches, the earliest-dated one is the PossibleDuplicate reported" $
       property $ \day amt ->
-        let later = mkInflowTransaction (TransactionId 3) (AccountId 1) (addDays 2 day) "Later" Cleared amt (Just (ImportHash "later-hash"))
-            earlier = mkInflowTransaction (TransactionId 4) (AccountId 1) (addDays (-1) day) "Earlier" Cleared amt (Just (ImportHash "earlier-hash"))
-            row = testImportedRow day amt (ImportHash "row-hash")
-        in classifyImportedRows [later, earlier] [row] === [(row, PossibleDuplicate (TransactionId 4) (addDays (-1) day) "Earlier")]
+        let later = mkInflowTransaction (testId 3) (testId 1) (addDays 2 day) "Later" Cleared amt (Just (mkImportHash "later-hash"))
+            earlier = mkInflowTransaction (testId 4) (testId 1) (addDays (-1) day) "Earlier" Cleared amt (Just (mkImportHash "earlier-hash"))
+            row = testImportedRow day amt (mkImportHash "row-hash")
+        in classifyImportedRows [later, earlier] [row] === [(row, PossibleDuplicate (testId 4) (addDays (-1) day) "Earlier")]
 
     it "an amount match more than 2 days away (+/- 3) is a NewEntry, never a PossibleDuplicate" $
       property $ \day amt ->
-        let tooEarly = mkInflowTransaction (TransactionId 5) (AccountId 1) (addDays (-3) day) "Too early" Cleared amt (Just (ImportHash "existing-hash-1"))
-            tooLate = mkInflowTransaction (TransactionId 6) (AccountId 1) (addDays 3 day) "Too late" Cleared amt (Just (ImportHash "existing-hash-2"))
-            row = testImportedRow day amt (ImportHash "row-hash")
+        let tooEarly = mkInflowTransaction (testId 5) (testId 1) (addDays (-3) day) "Too early" Cleared amt (Just (mkImportHash "existing-hash-1"))
+            tooLate = mkInflowTransaction (testId 6) (testId 1) (addDays 3 day) "Too late" Cleared amt (Just (mkImportHash "existing-hash-2"))
+            row = testImportedRow day amt (mkImportHash "row-hash")
         in classifyImportedRows [tooEarly, tooLate] [row] === [(row, NewEntry)]
 
 -- | One otherwise-unremarkable 'ImportedRow' at @day@\/@amt@, carrying

@@ -9,7 +9,7 @@ import Lucid
 
 import Api.Html (errorBanner, hxPostForm_, successBanner)
 import Api.Middleware (CsrfToken)
-import Api.View.Common (ReturnTarget (ReturnAccountsPage), accountIdText, archiveToggleButton, reconcileForm, tableWrapper)
+import Api.View.Common (ReturnTarget (ReturnAccountsPage), idKeyText, archiveToggleButton, reconcileForm, tableWrapper)
 import Domain.Account (Account, AccountStripItem (..), isArchived)
 import Domain.Id (fromListId, lookupId)
 import Domain.Settings (NumberLocale, formatMoney)
@@ -87,12 +87,12 @@ accountsTable locale csrf accounts stripItems =
 
 accountRow :: NumberLocale -> CsrfToken -> Cents -> Cents -> Account -> Html ()
 accountRow locale csrf balance cleared acc = tr_ $ do
-  td_ (a_ [href_ ("/transactions?account=" <> accountIdText acc.id)] (toHtml acc.name))
+  td_ (a_ [href_ ("/transactions?account=" <> idKeyText acc.id)] (toHtml acc.name))
   td_ (toHtml (accountTypeToText acc.accountType))
   td_ [class_ "amount"] (toHtml (formatMoney locale balance))
   td_ (toHtml (statusText (isArchived acc)))
   td_ (ibanCell csrf acc)
-  td_ (archiveToggleButton csrf ("/accounts/" <> accountIdText acc.id) "#accounts-content" (isArchived acc) "Archive this account?")
+  td_ (archiveToggleButton csrf ("/accounts/" <> idKeyText acc.id) "#accounts-content" (isArchived acc) "Archive this account?")
   td_ (reconcileCell csrf cleared acc)
   where
     statusText archived = if archived then "Archived" else "Active" :: Text
@@ -104,7 +104,7 @@ accountRow locale csrf balance cleared acc = tr_ $ do
 -- a bare progressive-enhancement @\<form\>@ is enough.
 ibanCell :: CsrfToken -> Account -> Html ()
 ibanCell csrf acc =
-  let routePath = "/accounts/" <> accountIdText acc.id <> "/iban"
+  let routePath = "/accounts/" <> idKeyText acc.id <> "/iban"
   in hxPostForm_ csrf routePath "#accounts-content" $
        div_ [class_ "reconcile-inline"] $ do
          input_

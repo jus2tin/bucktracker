@@ -14,9 +14,9 @@ import qualified Data.Text.Lazy.Encoding as TLE
 import qualified Data.Vault.Lazy as Vault
 import Db.Setup (expectRight)
 import Domain.Account (AccountKind (CheckingAccount), mkAccount)
+import Domain.Gen (testId)
 import Domain.Id (emptyIdMap, fromListId)
 import Domain.Import (CommitAction (CommitInflow), CommitRowInput (..))
-import Domain.Types (AccountId (AccountId))
 import Network.HTTP.Types
   ( Header
   , hContentType
@@ -746,8 +746,8 @@ spec = describe "Api.Import (Track C §4.2)" $ do
 
   describe "resolveCommitBatch first-key-wins semantics (AUDIT-38)" $ do
     it "resolves a duplicate row0_action key by keeping its first occurrence (\"inflow\" before \"bogus\")" $ do
-      targetAccount <- expectRight (mkAccount (AccountId 1) "Checking" CheckingAccount "")
-      let accountsById = fromListId [(AccountId 1, targetAccount)]
+      targetAccount <- expectRight (mkAccount (testId 1) "Checking" CheckingAccount "")
+      let accountsById = fromListId [(testId 1, targetAccount)]
           params = oneInflowRowParams ++ [("row0_action", "bogus")]
       case resolveCommitBatch targetAccount accountsById emptyIdMap params 1 of
         Left errs -> expectationFailure ("expected success, got " <> show errs)
@@ -755,8 +755,8 @@ spec = describe "Api.Import (Track C §4.2)" $ do
         Right rows -> expectationFailure ("expected exactly one resolved row, got " <> show (length rows))
 
     it "resolves the same duplicate key the other way round (\"bogus\" before \"inflow\") to the first, now-invalid value" $ do
-      targetAccount <- expectRight (mkAccount (AccountId 1) "Checking" CheckingAccount "")
-      let accountsById = fromListId [(AccountId 1, targetAccount)]
+      targetAccount <- expectRight (mkAccount (testId 1) "Checking" CheckingAccount "")
+      let accountsById = fromListId [(testId 1, targetAccount)]
           params = ("row0_action", "bogus") : oneInflowRowParams
       resolveCommitBatch targetAccount accountsById emptyIdMap params 1 `shouldBe` Left [(1, "invalid action")]
 

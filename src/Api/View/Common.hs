@@ -27,13 +27,7 @@ module Api.View.Common
 
     -- * Id rendering
   , idText
-  , accountIdText
-  , categoryGroupIdText
-  , categoryIdText
-  , transactionIdText
-  , recurringRuleIdText
-  , scenarioIdText
-  , forecastEventIdText
+  , idKeyText
 
     -- * O(log N) name lookups
   , accountNameMap
@@ -79,15 +73,12 @@ import Domain.Settings (NumberLocale, UserSettings (..), formatMoney)
 import Domain.Account (Account)
 import qualified Domain.Account as Account (isArchived, isOnBudget)
 import Domain.Category (Category, CategoryGroup)
+import Domain.Id (IdKey, idKeyInt64)
 import Domain.Types
-  ( AccountId (AccountId)
-  , CategoryGroupId (CategoryGroupId)
-  , CategoryId (CategoryId)
+  ( AccountId
+  , CategoryGroupId
+  , CategoryId
   , Cents
-  , ForecastEventId (ForecastEventId)
-  , RecurringRuleId (RecurringRuleId)
-  , ScenarioId (ScenarioId)
-  , TransactionId (TransactionId)
   , YearMonth
   , centsValue
   , nextYearMonth
@@ -285,7 +276,7 @@ stripGroup locale label csrf items =
 -- 'reconcileForm'.
 stripChip :: NumberLocale -> CsrfToken -> AccountStripItem -> Html ()
 stripChip locale csrf item = div_ [class_ "strip-acc account-chip"] $ do
-  a_ [class_ "strip-acc-link", href_ ("/transactions?account=" <> accountIdText item.account.id)] $ do
+  a_ [class_ "strip-acc-link", href_ ("/transactions?account=" <> idKeyText item.account.id)] $ do
     toHtml item.account.name
     " "
     span_ [class_ "amount strip-acc-balance"] (toHtml (formatMoney locale item.balance))
@@ -298,7 +289,7 @@ stripChip locale csrf item = div_ [class_ "strip-acc account-chip"] $ do
     div_ [id_ popoverId, popover_ "auto", class_ "strip-reconcile-popover"] $
       reconcileForm csrf "#accounts-strip" ReturnAccountsStrip item.clearedBalance item.account
   where
-    popoverId = "strip-reconcile-" <> accountIdText item.account.id
+    popoverId = "strip-reconcile-" <> idKeyText item.account.id
 
 -- | "Reconciled YYYY-MM-DD", or "Never reconciled" — see
 -- 'Domain.Account.Account''s @lastReconciledAt@ field.
@@ -323,7 +314,7 @@ reconciledStatusText (Just t) = "Reconciled " <> Text.pack (formatTime defaultTi
 -- imports this one).
 reconcileForm :: CsrfToken -> Text -> ReturnTarget -> Cents -> Account -> Html ()
 reconcileForm csrf hxTargetSel returnTarget cleared acc =
-  let routePath = "/accounts/" <> accountIdText acc.id <> "/reconcile"
+  let routePath = "/accounts/" <> idKeyText acc.id <> "/reconcile"
   in csrfForm_
        csrf
        [ method_ "post"
@@ -354,31 +345,18 @@ reconcileForm csrf hxTargetSel returnTarget cleared acc =
 dataClearedCents_ :: Text -> Attribute
 dataClearedCents_ = makeAttribute "data-cleared-cents"
 
--- | Shared by every @*IdText@ below: a raw database key rendered as
--- plain decimal text, for building route paths and hidden form fields.
+-- | A raw database key rendered as plain decimal text, for building
+-- route paths and hidden form fields — one 'Domain.Id.IdKey'-polymorphic
+-- function (AUDIT-48) replacing the ten near-identical @*IdText@
+-- wrappers this module and "Api.View.Import" used to each define by
+-- hand (one per entity id), now that every entity id shares the same
+-- 'Domain.Id.IdKey' class instead of a bare, directly-pattern-matchable
+-- @Int64@ newtype.
 idText :: Int64 -> Text
 idText = Text.pack . show
 
-accountIdText :: AccountId -> Text
-accountIdText (AccountId i) = idText i
-
-categoryGroupIdText :: CategoryGroupId -> Text
-categoryGroupIdText (CategoryGroupId i) = idText i
-
-categoryIdText :: CategoryId -> Text
-categoryIdText (CategoryId i) = idText i
-
-transactionIdText :: TransactionId -> Text
-transactionIdText (TransactionId i) = idText i
-
-recurringRuleIdText :: RecurringRuleId -> Text
-recurringRuleIdText (RecurringRuleId i) = idText i
-
-scenarioIdText :: ScenarioId -> Text
-scenarioIdText (ScenarioId i) = idText i
-
-forecastEventIdText :: ForecastEventId -> Text
-forecastEventIdText (ForecastEventId i) = idText i
+idKeyText :: IdKey id => id -> Text
+idKeyText = idText . idKeyInt64
 
 -- | O(log N) name lookup, built once per render instead of the O(N)
 -- 'Data.List.find' every page used to run per table row.

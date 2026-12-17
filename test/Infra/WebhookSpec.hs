@@ -24,15 +24,14 @@ import System.Timeout (timeout)
 import Test.Hspec
 
 import Domain.Calendar (mkYearMonth)
-import Domain.Id (CategoryId (CategoryId), WebhookId (WebhookId))
+import Domain.Gen (testId)
 import Domain.Types (YearMonth, cents)
+import Domain.Internal.Reconstruct (WebhookFields (..), unsafeReconstructWebhook)
 import Domain.Webhook
   ( Webhook
   , WebhookEvent (CategoryOverspentEvent)
   , WebhookEventType (EventCategoryOverspent)
-  , WebhookFields (..)
   , signWebhookPayload
-  , unsafeReconstructWebhook
   )
 import Infra.Webhook
   ( WebhookDispatcher (dispatchWebhookEvent)
@@ -52,7 +51,7 @@ testWebhook :: Webhook
 testWebhook =
   unsafeReconstructWebhook
     WebhookFields
-      { id = WebhookId 1
+      { id = testId 1
       , name = "Test webhook"
       , targetUrl = "https://example.com/hook"
       , secretHex = "topsecret"
@@ -62,7 +61,7 @@ testWebhook =
       }
 
 testEvent :: WebhookEvent
-testEvent = CategoryOverspentEvent january2026 (CategoryId 1) "Groceries" (cents 100) (cents 200)
+testEvent = CategoryOverspentEvent january2026 (testId 1) "Groceries" (cents 100) (cents 200)
 
 spec :: Spec
 spec = do

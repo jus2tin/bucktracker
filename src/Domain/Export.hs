@@ -71,11 +71,11 @@ import Domain.Money (centsToEuroText)
 import Domain.Projection (ForecastScenario (..))
 import Domain.Recurring (RecurringRule, scheduleAnchorMonth, scheduleCadence)
 import Domain.Settings (UserSettings)
-import Domain.Transaction (Categorization (..), Transaction, TransactionLine (..), transactionAmount)
+import Domain.Transaction (Categorization (Categorized, Inflow), pattern TransferLeg, Transaction, TransactionLine (..), transactionAmount)
 import Domain.Types
   ( AccountId
   , CategoryId
-  , ImportHash (ImportHash)
+  , importHashToText
   , accountTypeToText
   , cadenceToText
   , dayOfMonthToInt
@@ -179,7 +179,7 @@ transactionToRow accountNames categoryNames tx =
     , payee = tx.payee
     , amountEur = centsToEuroText (transactionAmount tx)
     , transferId = transferIdOf tx.categorization
-    , importHash = maybe "" (\(ImportHash h) -> h) tx.importHash
+    , importHash = maybe "" importHashToText tx.importHash
     }
   where
     kindOf (Categorized _) = "categorized"
@@ -442,7 +442,7 @@ transactionToDto tx =
     , amountEur = centsToEuroText (transactionAmount tx)
     , transferId = transferIdOf tx.categorization
     , counterAccountId = counterAccountIdOf tx.categorization
-    , importHash = (\(ImportHash h) -> h) <$> tx.importHash
+    , importHash = importHashToText <$> tx.importHash
     }
   where
     kindOf (Categorized _) = "categorized"

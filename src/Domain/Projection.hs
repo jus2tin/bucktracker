@@ -33,12 +33,11 @@ module Domain.Projection
   , ForecastEvent
   , ForecastEventDraft (..)
   , mkForecastEvent
-  , ForecastEventFields (..)
-  , unsafeReconstructForecastEvent
+  , unsafeForecastEventCtor
   , ForecastRuleOverride (..)
   , AccountGrowthRate
   , mkAccountGrowthRate
-  , unsafeReconstructAccountGrowthRate
+  , unsafeAccountGrowthRateCtor
   , ForecastScenario (..)
 
     -- * Projection output
@@ -66,7 +65,7 @@ import Domain.Budget (Assignment, CategoryMonth (..), MonthlyBudget (..), availa
 import Domain.Category (Category)
 import Domain.Codec (TextEnum (..), textEnumFromText)
 import Domain.Error (DomainError (..))
-import Domain.Id (AccountId, CategoryId, ForecastEventId, RecurringRuleId, ScenarioId)
+import Domain.Id (AccountId, CategoryId, ForecastEventId, RecurringRuleId, ScenarioId, unsafeSyntheticId)
 import Domain.Percentage (BasisPoints, basisPointsValue, zeroBp)
 import Domain.Recurring (RecurringRule, baselineMonthlyAmountWith, clampDayInMonth, isArchivedRecurringRule, isDueInMonth, isPaidInMonth)
 import Domain.Settings (CategoryRolloverPolicy)
@@ -75,12 +74,10 @@ import Domain.Types
   ( Cents
   , DayOfMonth
   , PositiveCents
-  , TransactionId (..)
   , TransactionStatus (Uncleared)
   , YearMonth
   , cents
   , centsValue
-  , dayOfMonthToInt
   , dayToYearMonth
   , mkPositiveCents
   , negateCents
@@ -266,27 +263,14 @@ validateAction acc mCounterpart action = case action of
       | not (sameBudgetStatus acc cp) -> Left TransferRequiresMatchingBudgetStatus
       | otherwise -> Right ()
 
--- | Rebuilds a 'ForecastEvent' from data that's already valid — a row
--- read back from storage. See 'Domain.Account.unsafeReconstructAccount'
--- for why this exists instead of exporting the raw constructor. Named
--- (AUDIT-40), not positional: with 10 fields, a positional call is
--- especially easy to transpose (e.g. 'startDate'\/'endDate', both 'Day').
-data ForecastEventFields = ForecastEventFields
-  { id          :: ForecastEventId
-  , scenarioId  :: ScenarioId
-  , name        :: NonEmptyName
-  , accountId   :: AccountId
-  , action      :: ForecastAction
-  , amount      :: PositiveCents
-  , cadence     :: ForecastCadence
-  , startDate   :: Day
-  , endDate     :: Maybe Day
-  , expectedDay :: DayOfMonth
-  } deriving stock (Eq, Show)
-
-unsafeReconstructForecastEvent :: ForecastEventFields -> ForecastEvent
-unsafeReconstructForecastEvent f =
-  ForecastEvent f.id f.scenarioId f.name f.accountId f.action f.amount f.cadence f.startDate f.endDate f.expectedDay
+-- | The real 'ForecastEvent' constructor, exported only so
+-- "Domain.Internal.Reconstruct" can rebuild one from data that's
+-- already valid — a row read back from storage (AUDIT-48, replacing
+-- the old @ForecastEventFields@\/@unsafeReconstructForecastEvent@ pair
+-- that used to live in this module).
+unsafeForecastEventCtor
+  :: ForecastEventId -> ScenarioId -> NonEmptyName -> AccountId -> ForecastAction -> PositiveCents -> ForecastCadence -> Day -> Maybe Day -> DayOfMonth -> ForecastEvent
+unsafeForecastEventCtor = ForecastEvent
 
 -- | A scenario-local tweak to one Track E 'RecurringRule', without ever
 -- touching the real rule row itself.
@@ -322,8 +306,11 @@ mkAccountGrowthRate aid bp
   | basisPointsValue bp < -5000 || basisPointsValue bp > 5000 = Left (InvalidGrowthRateBp (basisPointsValue bp))
   | otherwise = Right (AccountGrowthRate aid bp)
 
-unsafeReconstructAccountGrowthRate :: AccountId -> BasisPoints -> AccountGrowthRate
-unsafeReconstructAccountGrowthRate = AccountGrowthRate
+-- | The real 'AccountGrowthRate' constructor, exported only so
+-- "Domain.Internal.Reconstruct" can rebuild one from data that's
+-- already valid (AUDIT-48).
+unsafeAccountGrowthRateCtor :: AccountId -> BasisPoints -> AccountGrowthRate
+unsafeAccountGrowthRateCtor = AccountGrowthRate
 
 -- | A named, persisted "what if": every active Track E rule flows in
 -- automatically (augmented\/tweaked by @ruleOverrides@\/
@@ -481,7 +468,7 @@ eventOccursInMonth ev m
   where
     startMonth = dayToYearMonth ev.startDate
     anchorMonth = startMonth.month
-    fireDate = clampDayInMonth m (dayOfMonthToInt ev.expectedDay)
+    fireDate = clampDayInMonth m ev.expectedDay
     inRange = startMonth <= m && maybe True (\e -> m <= dayToYearMonth e) ev.endDate
     fireIfInDayRange
       | fireDate >= ev.startDate && maybe True (fireDate <=) ev.endDate = Just fireDate
@@ -518,16 +505,16 @@ syntheticBudgetTxs
 syntheticBudgetTxs today months mDummyAcc realTxs effectiveRules events =
   zipWith toTx [1 ..] (concatMap ruleOccurrences months ++ concatMap eventOccurrences months)
   where
-    toTx idx (day, Left (aid, amt)) = mkInflowTransaction (TransactionId (negate idx)) aid day "Forecast" Uncleared amt Nothing
+    toTx idx (day, Left (aid, amt)) = mkInflowTransaction (unsafeSyntheticId (negate idx)) aid day "Forecast" Uncleared amt Nothing
     toTx idx (day, Right (aid, cid, amt)) =
-      mkSpendingTransaction (TransactionId (negate idx)) aid day "Forecast" Uncleared (TransactionLine cid (negateCents amt) :| []) Nothing
+      mkSpendingTransaction (unsafeSyntheticId (negate idx)) aid day "Forecast" Uncleared (TransactionLine cid (negateCents amt) :| []) Nothing
 
     ruleOccurrences m =
-      [ (clampDayInMonth m (dayOfMonthToInt r.expectedDay), Right (dummyAcc, r.categoryId, amt))
+      [ (clampDayInMonth m r.expectedDay, Right (dummyAcc, r.categoryId, amt))
       | Just dummyAcc <- [mDummyAcc]
       , (r, amt) <- effectiveRules
       , isDueInMonth r m
-      , cutoffOk today m (clampDayInMonth m (dayOfMonthToInt r.expectedDay))
+      , cutoffOk today m (clampDayInMonth m r.expectedDay)
       , not (m == dayToYearMonth today && isPaidInMonth m realTxs r)
       ]
 

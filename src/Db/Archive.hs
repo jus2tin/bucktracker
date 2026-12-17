@@ -54,7 +54,7 @@ import Domain.Budget (Assignment (..))
 import Domain.Goal (CategoryGoal, goalKind, goalTarget, goalTargetMonth)
 import Domain.Projection (ForecastScenario (..))
 import Domain.Settings (UserSettings (..), surplusPolicyCap, surplusPolicyTag)
-import Domain.Transaction (Categorization (TransferLeg), Transaction)
+import Domain.Transaction (Transaction, pattern TransferLeg)
 import Domain.Types (CategoryId, TransferId, centsValue, positiveCentsToCents)
 
 -- | Every table 'Domain.Archive.LedgerArchiveV1' models, read off one

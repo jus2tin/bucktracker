@@ -4,11 +4,12 @@ import Control.Monad (forM_)
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import qualified Data.Map.Strict as Map
 import Data.Time (Day, fromGregorian)
-import Domain.Account (AccountFields (..), AccountKind (CheckingAccount), unsafeReconstructAccount)
+import Domain.Account (AccountKind (CheckingAccount))
 import Domain.Budget (Assignment (..), budgetHistory)
-import Domain.Category (CategoryFields (..), unsafeReconstructCategory)
+
 import Domain.EnvelopeEvents (LedgerChange (..), envelopeEvents, lowEnvelopeThreshold)
-import Domain.Gen (genPositiveCents)
+import Domain.Gen (genPositiveCents, testId)
+import Domain.Internal.Reconstruct (AccountFields (..), CategoryFields (..), unsafeReconstructAccount, unsafeReconstructCategory)
 import Domain.Goal (CategoryGoal (TargetBalanceGoal))
 import Domain.Settings (OverspendPolicy (CarryCategoryDebt), defaultUserSettings)
 import Domain.Transaction (Transaction, TransactionLine (..), mkSpendingTransaction)
@@ -52,7 +53,7 @@ spec = do
       unsafeReconstructCategory
         CategoryFields
           { id = cid
-          , groupId = CategoryGroupId 1
+          , groupId = testId 1
           , name = name
           , archivedAt = Nothing
           , sortOrder = 0
@@ -61,7 +62,7 @@ spec = do
           }
     account =
       unsafeReconstructAccount
-        AccountFields {id = AccountId 1, name = "Checking", kind = CheckingAccount, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
+        AccountFields {id = testId 1, name = "Checking", kind = CheckingAccount, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
 
 march, april :: Day
 march = fromGregorian 2026 3 4
@@ -71,9 +72,9 @@ marchMonth :: YearMonth
 marchMonth = dayToYearMonth march
 
 groceries, leisure :: CategoryId
-groceries = CategoryId 1
-leisure = CategoryId 2
+groceries = testId 1
+leisure = testId 2
 
 spend :: Int -> Day -> CategoryId -> Int -> Transaction
 spend txId day cid amount =
-  mkSpendingTransaction (TransactionId (fromIntegral txId)) (AccountId 1) day "Corner Shop" Uncleared (TransactionLine cid (cents (fromIntegral amount)) :| []) Nothing
+  mkSpendingTransaction (testId txId) (testId 1) day "Corner Shop" Uncleared (TransactionLine cid (cents (fromIntegral amount)) :| []) Nothing

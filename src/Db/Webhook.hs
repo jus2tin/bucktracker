@@ -31,20 +31,19 @@ import Db.Tx (ReadTx, withReadTx, withWriteTxE)
 import Domain.Account (Account)
 import Domain.ApiToken (ApiToken)
 import Domain.Error (DomainError)
-import Domain.Id (WebhookId (WebhookId), idKeyInt64)
+import Domain.Id (WebhookId, idKeyInt64, mkPositiveId)
+import Domain.Internal.Reconstruct (WebhookFields (..), unsafeReconstructWebhook)
 import Domain.Settings (UserSettings)
 import Domain.Transaction (Transaction)
-import Domain.Validation (nonEmptyName)
+import Domain.Validation (sha256HexToText)
 import Domain.Webhook
   ( Webhook
   , WebhookEventType
-  , WebhookFields (..)
-  , unsafeReconstructWebhook
-  , validateWebhookEventTypes
-  , validateWebhookSecretHex
-  , validateWebhookUrl
+  , WebhookDraft (..)
+  , mkWebhook
   , webhookEventTypesFromText
   , webhookEventTypesToText
+  , webhookUrlToText
   )
 
 -- | The plain row shape of @webhooks@, before 'assembleWebhook' seals
@@ -135,21 +134,24 @@ listEnabledWebhooksForEvent dbConn eventType = do
 -- observes a half-written row.
 insertWebhook :: DbConn -> Text -> Text -> Set WebhookEventType -> Text -> IO (Either DomainError Webhook)
 insertWebhook dbConn rawNm rawUrl rawEventTypes rawSecret =
-  case validated of
+  case mkWebhook rawNm rawUrl rawEventTypes rawSecret of
     Left err -> pure (Left err)
-    Right (validName, validUrl, validEventTypes, validSecret) ->
+    Right (WebhookDraft validName validTargetUrl validEventTypes validSecretHex) ->
       withWriteTxE dbConn $ \tx -> liftIO $ do
         now <- getCurrentTime
+        let validUrl = webhookUrlToText validTargetUrl
+            validSecret = sha256HexToText validSecretHex
         executeWrite
           tx
           "INSERT INTO webhooks (name, target_url, secret_hex, event_types, is_enabled, created_at) \
           \VALUES (?, ?, ?, ?, 1, ?)"
           (validName, validUrl, validSecret, webhookEventTypesToText validEventTypes, now)
         rowId <- lastInsertRowIdWrite tx
+        wid <- DbErr.requireJust "webhooks" (Just rowId) "id" (mkPositiveId rowId)
         pure
           ( unsafeReconstructWebhook
               WebhookFields
-                { id = WebhookId rowId
+                { id = wid
                 , name = validName
                 , targetUrl = validUrl
                 , secretHex = validSecret
@@ -158,13 +160,6 @@ insertWebhook dbConn rawNm rawUrl rawEventTypes rawSecret =
                 , createdAt = now
                 }
           )
-  where
-    validated = do
-      validName <- nonEmptyName "Webhook name" rawNm
-      validUrl <- validateWebhookUrl rawUrl
-      validEventTypes <- validateWebhookEventTypes rawEventTypes
-      validSecret <- validateWebhookSecretHex rawSecret
-      pure (validName, validUrl, validEventTypes, validSecret)
 
 -- | Sets @is_enabled@ to an explicit value — used by anything that
 -- already knows which state it wants (e.g. a restore).
