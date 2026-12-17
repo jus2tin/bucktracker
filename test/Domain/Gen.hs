@@ -18,6 +18,9 @@ module Domain.Gen
   , genArchivedCategory
   , genOverflowDigits
   , testId
+  , rolloverCategoryMonthDefault
+  , nextCarriedInDefault
+  , rolloverMonthsDefault
   , World (..)
   , genWorld
   , MultiMonthWorld (..)
@@ -32,7 +35,7 @@ import qualified Data.Text as Text
 import Data.Time (Day, UTCTime (UTCTime), fromGregorian, gregorianMonthLength)
 import Data.Traversable (mapAccumL)
 import Domain.Account (Account, AccountKind (..), StripAccumulator (..), isArchived, isOnBudget, mkAccount)
-import Domain.Budget (Assignment (..), CategoryMonth (..))
+import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget, Rollover (..), defaultCategoryRolloverPolicy, rolloverCategoryMonthWith, rolloverMonthsWith)
 import Domain.Calendar (Months (..))
 import Domain.Category (Category, isArchivedCategory, mkCategory)
 import Domain.Error (DomainError)
@@ -731,3 +734,27 @@ withCategorization tx newCategorization =
       , categorization = newCategorization
       , importHash = tx.importHash
       }
+
+-- | The pre-SET-2 default rollover policy (AUDIT-48: no longer its own
+-- exported production function — every real caller in @src/**@ always
+-- resolves a per-user\/per-category policy via
+-- 'Domain.Budget.effectivePolicy' instead), kept here purely so the
+-- large body of @Domain.BudgetSpec@ invariant tests that predate Step
+-- SET-2's per-category policies don't have to repeat
+-- @rolloverCategoryMonthWith defaultCategoryRolloverPolicy@ at every
+-- call site.
+rolloverCategoryMonthDefault :: CategoryMonth -> Rollover
+rolloverCategoryMonthDefault = rolloverCategoryMonthWith defaultCategoryRolloverPolicy
+
+-- | What the next month gets as the carried-in amount for this
+-- category, under 'rolloverCategoryMonthDefault' (AUDIT-48: see its
+-- own Haddock — test-only, same reasoning).
+nextCarriedInDefault :: CategoryMonth -> Cents
+nextCarriedInDefault = (.carry) . rolloverCategoryMonthDefault
+
+-- | 'Domain.Budget.rolloverMonthsWith' with every category on the
+-- pre-SET-2 default policy (AUDIT-48: see 'rolloverCategoryMonthDefault''s
+-- own Haddock — test-only, same reasoning).
+rolloverMonthsDefault
+  :: [Account] -> [CategoryId] -> [YearMonth] -> [Assignment] -> [Transaction] -> [MonthlyBudget]
+rolloverMonthsDefault = rolloverMonthsWith (const defaultCategoryRolloverPolicy)

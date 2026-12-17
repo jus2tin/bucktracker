@@ -33,27 +33,27 @@ unsafeCapCarryAt c = fromRight (unsafeCapCarryAt zeroCents) (mkSurplusPolicy "ca
 
 spec :: Spec
 spec = do
-  describe "rolloverCategoryMonth (invariant 4: conservation of money at the month rollover)" $ do
+  describe "rolloverCategoryMonthDefault (invariant 4: conservation of money at the month rollover)" $ do
     it "never loses or creates money: carry <> rtaAdjustment == available" $
       property $ \cm ->
-        let r = rolloverCategoryMonth cm
+        let r = rolloverCategoryMonthDefault cm
         in r.carry <> r.rtaAdjustment == available cm
 
     it "carry is never negative" $
-      property $ \cm -> (rolloverCategoryMonth cm).carry >= zeroCents
+      property $ \cm -> (rolloverCategoryMonthDefault cm).carry >= zeroCents
 
     it "the Ready to Assign adjustment is never positive" $
-      property $ \cm -> (rolloverCategoryMonth cm).rtaAdjustment <= zeroCents
+      property $ \cm -> (rolloverCategoryMonthDefault cm).rtaAdjustment <= zeroCents
 
     it "a non-negative balance carries forward unchanged, with no RTA impact" $
       property $ \cm ->
         available cm >= zeroCents ==>
-          rolloverCategoryMonth cm === Rollover (available cm) zeroCents
+          rolloverCategoryMonthDefault cm === Rollover (available cm) zeroCents
 
     it "a negative balance resets to 0 and the whole shortfall goes to Ready to Assign" $
       property $ \cm ->
         available cm < zeroCents ==>
-          rolloverCategoryMonth cm === Rollover zeroCents (available cm)
+          rolloverCategoryMonthDefault cm === Rollover zeroCents (available cm)
 
   describe "rolloverCategoryMonthWith (Step SET-2: parametric rollover algebra, ALG-1)" $ do
     it "ALG-1: never loses or creates money, under every (OverspendPolicy, SurplusPolicy) combination" $
@@ -76,7 +76,7 @@ spec = do
 
     it "defaults to the pre-SET-2 behaviour (StrictRtaReset/KeepInCategory) exactly" $
       property $ \cm ->
-        rolloverCategoryMonthWith (CategoryRolloverPolicy StrictRtaReset KeepInCategory) cm === rolloverCategoryMonth cm
+        rolloverCategoryMonthWith (CategoryRolloverPolicy StrictRtaReset KeepInCategory) cm === rolloverCategoryMonthDefault cm
 
     it "CarryCategoryDebt (\"Red Arrow Right\") carries a negative balance forward as category debt, untouched" $
       let cm = CategoryMonth (testId 1) january2026 zeroCents (cents (-12000)) zeroCents -- available = -12000
@@ -187,12 +187,12 @@ spec = do
             Left _ -> expectationFailure "mkYearMonth 2026 11 should succeed"
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
-  describe "nextCarriedIn / rolloverCategoryMonth across a calendar-year boundary (December -> January)" $ do
+  describe "nextCarriedInDefault / rolloverCategoryMonthDefault across a calendar-year boundary (December -> January)" $ do
     it "carries a positive December balance forward into January of the next year" $
       case (mkYearMonth 2026 12, mkYearMonth 2027 1) of
         (Right december, Right january) ->
           let decCm = CategoryMonth (testId 1) december (cents 5000) (cents (-2000)) zeroCents
-              janCarriedIn = nextCarriedIn decCm
+              janCarriedIn = nextCarriedInDefault decCm
               janCm = CategoryMonth (testId 1) january (cents 2000) zeroCents janCarriedIn
           in do
                janCarriedIn `shouldBe` cents 3000
@@ -203,13 +203,13 @@ spec = do
       case mkYearMonth 2026 12 of
         Right december ->
           let decCm = CategoryMonth (testId 1) december (cents 1000) (cents (-1500)) zeroCents
-              r = rolloverCategoryMonth decCm
+              r = rolloverCategoryMonthDefault decCm
           in do
-               nextCarriedIn decCm `shouldBe` zeroCents
+               nextCarriedInDefault decCm `shouldBe` zeroCents
                r.rtaAdjustment `shouldBe` cents (-500)
         Left _ -> expectationFailure "mkYearMonth 2026 12 should succeed"
 
-  describe "rolloverMonths (multi-month regression for generalized invariant 1, DECISIONS.md §8 H-5)" $
+  describe "rolloverMonthsDefault (multi-month regression for generalized invariant 1, DECISIONS.md §8 H-5)" $
     it "balances at every month in the sequence, not just the first" $
       forAllShrink genMultiMonthWorld shrink (balancesEveryMonth (const defaultCategoryRolloverPolicy))
 
@@ -439,7 +439,7 @@ spec = do
           in case mkTransferPair (testId 1) (testId 2, checking.id) (testId 3, card.id) (fromGregorian 2026 7 5) Cleared (cents 3000) of
                Right (checkingLeg, cardLeg) ->
                  let txs = [purchaseTx, checkingLeg, cardLeg]
-                     budgets = rolloverMonths accounts' [groceries.id, payment.id] [month1, month2] assignments txs
+                     budgets = rolloverMonthsDefault accounts' [groceries.id, payment.id] [month1, month2] assignments txs
                      mb1 = budgetFor month1 budgets
                      mb2 = budgetFor month2 budgets
                  in do
@@ -466,7 +466,7 @@ spec = do
               txA = mkSpendingTransaction (testId 1) cardA.id (fromGregorian 2026 6 10) "Supermarket" Cleared lineA Nothing
               txB = mkSpendingTransaction (testId 2) cardB.id (fromGregorian 2026 6 20) "Supermarket" Cleared lineB Nothing
               assignments = [Assignment groceries.id month' (cents 10000)]
-              mb = budgetFor month' (rolloverMonths accounts' [groceries.id, paymentA.id, paymentB.id] [month'] assignments [txA, txB])
+              mb = budgetFor month' (rolloverMonthsDefault accounts' [groceries.id, paymentA.id, paymentB.id] [month'] assignments [txA, txB])
           in do
             available <$> findCm paymentA.id mb.categoryMonths `shouldBe` Just (cents 7000)
             available <$> findCm paymentB.id mb.categoryMonths `shouldBe` Just (cents 3000) -- only 3000 of baseline left once A took its 7000
@@ -483,13 +483,13 @@ spec = do
               purchaseTx = mkSpendingTransaction (testId 1) card.id (fromGregorian 2026 6 10) "Bol.com" Cleared purchaseLine Nothing
               refundTx = mkSpendingTransaction (testId 2) card.id (fromGregorian 2026 6 20) "Bol.com Refund" Cleared refundLine Nothing
               assignments = [Assignment groceries.id month' (cents 10000)]
-              mb = budgetFor month' (rolloverMonths accounts' [groceries.id, payment.id] [month'] assignments [purchaseTx, refundTx])
+              mb = budgetFor month' (rolloverMonthsDefault accounts' [groceries.id, payment.id] [month'] assignments [purchaseTx, refundTx])
           in available <$> findCm payment.id mb.categoryMonths `shouldBe` Just zeroCents
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "never reserves more than the purchase's own magnitude" $
       forAll genCreditCardScenario $ \ccs ->
-        let mb = budgetFor ccs.month (rolloverMonths ccs.accounts [ccs.spendingCat.id, ccs.paymentCat.id] [ccs.month] [Assignment ccs.spendingCat.id ccs.month ccs.assignedAmt] [ccs.purchaseTx])
+        let mb = budgetFor ccs.month (rolloverMonthsDefault ccs.accounts [ccs.spendingCat.id, ccs.paymentCat.id] [ccs.month] [Assignment ccs.spendingCat.id ccs.month ccs.assignedAmt] [ccs.purchaseTx])
         in property (maybe False ((<= ccs.purchaseAmt) . available) (findCm ccs.paymentCat.id mb.categoryMonths))
 
   describe "generalized Invariant 1 with CreditCard accounts (Step SET-4 §5.1, AUDIT SET4-01 / T71-02)" $
@@ -578,7 +578,7 @@ data CreditCardScenario = CreditCardScenario
 -- spending category (hence also its @available@ before the purchase,
 -- since it starts with no other activity) and a @purchaseAmt@-sized
 -- card purchase against it, then returns both it and the single-month
--- 'MonthlyBudget' 'rolloverMonths' produces for it (the credit-card
+-- 'MonthlyBudget' 'rolloverMonthsDefault' produces for it (the credit-card
 -- envelope law, AUDIT SET4-01, now lives inside that fold itself,
 -- rather than as a separate post-hoc pass over a bare 'CategoryMonth'
 -- list) — 'Nothing' only on the unreachable 'mkAccount'\/'mkCategory'
@@ -593,7 +593,7 @@ creditCardFixture assignedAmt purchaseAmt =
           tx = mkSpendingTransaction (testId 1) card.id (fromGregorian 2026 6 15) "Bol.com" Cleared line Nothing
           assignments = [Assignment groceries.id month' assignedAmt]
           month' = fromRight month' (mkYearMonth 2026 6)
-          mb = budgetFor month' (rolloverMonths accounts' [groceries.id, payment.id] [month'] assignments [tx])
+          mb = budgetFor month' (rolloverMonthsDefault accounts' [groceries.id, payment.id] [month'] assignments [tx])
           ccs = CreditCardScenario accounts' groceries payment month' assignedAmt purchaseAmt tx
       in Just (ccs, mb)
     _ -> Nothing
@@ -620,7 +620,7 @@ genCreditCardScenario = do
 -- category shape as 'CreditCardScenario'): a card purchase in @month1@,
 -- optionally followed by a @Checking -> CreditCard@ payoff transfer in
 -- @month2@ — used by the generalized-Invariant-1 QuickCheck property
--- above, which folds both months through 'rolloverMonths' at once.
+-- above, which folds both months through 'rolloverMonthsDefault' at once.
 data MultiMonthCardScenario = MultiMonthCardScenario
   { mmAccounts    :: [Account]
   , mmSpendingCat :: Category

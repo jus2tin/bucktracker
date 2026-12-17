@@ -197,7 +197,7 @@ data GroupSpending = GroupSpending
 -- — the strict, unpacked accumulator 'buildSpendingBreakdown' buckets
 -- @txs@'s lines into, by category, instead of a lazy @(Cents, Cents)@
 -- tuple (the same lazy-pair-accumulator space leak
--- 'Domain.Budget.rolloverMonths' had).
+-- 'Domain.Budget.rolloverMonthsWith' had).
 data SignSplit = SignSplit {-# UNPACK #-} !Cents {-# UNPACK #-} !Cents
   deriving stock (Eq, Show)
 
@@ -231,7 +231,7 @@ buildSpendingBreakdown accounts categories groups month' txs = sortOn (Down . (.
 
     -- 'IdMap' of strict 'SignSplit' pairs instead of 'Data.Map.Strict.Map'
     -- of a lazy @(Cents, Cents)@ tuple (MOD-1, Report.hs:294): the same
-    -- lazy-pair-accumulator shape 'Domain.Budget.rolloverMonths' had.
+    -- lazy-pair-accumulator shape 'Domain.Budget.rolloverMonthsWith' had.
     categoryRaw :: IdMap CategoryId SignSplit
     categoryRaw = fromListWithId (<>) [(cid, splitSign amt) | (cid, amt) <- monthLines]
       where

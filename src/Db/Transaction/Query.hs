@@ -129,7 +129,7 @@ listTransactionsInMonthTx tx ym = do
 -- | Every transaction ever recorded, across all accounts and months —
 -- unlike 'listTransactionsInMonth', deliberately not restricted to one
 -- month. Needed to fold the multi-month rollover
--- ('Domain.Budget.rolloverMonths') from the first month with any
+-- ('Domain.Budget.rolloverMonthsWith') from the first month with any
 -- activity up through the current one (DECISIONS.md §8, H-5). Goes
 -- straight to 'Db.Transaction.Row.allRowsToTransactions' (MOD-2)
 -- rather than 'rowsToTransactions' with an always-true predicate

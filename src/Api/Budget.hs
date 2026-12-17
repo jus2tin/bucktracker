@@ -7,7 +7,7 @@
 -- *local* calendar month, not UTC — see 'Api.Monad.localToday', Track A
 -- Step 5, S-4), with its carry-in (both per-category and Ready to
 -- Assign) folded forward from every earlier month with any activity via
--- 'Db.Budget.loadBudgetPageSnapshot'\/'Domain.Budget.rolloverMonths',
+-- 'Db.Budget.loadBudgetPageSnapshot'\/'Domain.Budget.rolloverMonthsWith',
 -- instead of always starting at 'zeroCents' (DECISIONS.md §8, H-5).
 --
 -- Track UX Step UX-3 folds category\/group management directly into
