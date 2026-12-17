@@ -8,9 +8,12 @@ module Api.SettingsSpec (spec) where
 
 import Control.Monad (forM_)
 import Api.Setup (bodyContains, bodyContainsCI, localThisMonth, postHtmlFormHx, withTestApp)
+import Api.View.Settings (OneTimeSecret (OneTimeSecret))
+import Data.List (isInfixOf)
 import qualified Data.Text as Text
 import Domain.Types (yearMonthToText)
 import Network.HTTP.Types (status200, status400, status422)
+import Network.Wai (Application)
 import Network.Wai.Test (SResponse (simpleStatus))
 import Test.Hspec
 import Test.Hspec.Wai
@@ -20,7 +23,15 @@ thisMonth :: IO String
 thisMonth = Text.unpack . yearMonthToText <$> localThisMonth
 
 spec :: Spec
-spec = withTestApp $ do
+spec = do
+  describe "OneTimeSecret (AUDIT-46-F3: redacted Show instance)" $
+    it "show (OneTimeSecret \"bt_pat_secret\") is \"<redacted>\" and never exposes the real secret" $ do
+      show (OneTimeSecret "bt_pat_secret") `shouldBe` "<redacted>"
+      "bt_pat_secret" `isInfixOf` show (OneTimeSecret "bt_pat_secret") `shouldBe` False
+  withTestApp settingsEndpointSpec
+
+settingsEndpointSpec :: SpecWith ((), Application)
+settingsEndpointSpec = do
   describe "GET /settings" $ do
     it "responds 200 and is a full page linking the vendored static assets" $ do
       response <- get "/settings"

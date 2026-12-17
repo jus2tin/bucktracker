@@ -54,6 +54,26 @@ spec = do
       result <- try (applyMigration (wrapDbConn conn) dir fileName) :: IO (Either InvalidMigrationEncoding ())
       result `shouldSatisfy` isLeftEncodingError
 
+  describe "applyMigration (AUDIT-46-F3: 0003_category_group_role.sql's own case-insensitive backfill)" $
+    it "backfills a pre-existing 'savings goals' row (any casing) to is_savings_group = 1, leaving 'Everyday' at 0" $ do
+      conn <- openWithMigrationsTable
+      -- The pre-0003 shape of category_groups (migrations/0001_initial.sql,
+      -- before 0003's own ALTER TABLE ADD COLUMN ever ran) -- so this
+      -- genuinely exercises the backfill UPDATE against rows that predate
+      -- the column it's filling in, not just a no-op on an already-migrated
+      -- table.
+      execute_
+        conn
+        "CREATE TABLE category_groups (\
+        \id INTEGER PRIMARY KEY, name TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, archived_at TEXT\
+        \) STRICT"
+      execute_ conn "INSERT INTO category_groups (id, name) VALUES (1, 'SAVINGS GOALS')"
+      execute_ conn "INSERT INTO category_groups (id, name) VALUES (2, 'Everyday')"
+      migrationsDir <- (</> "migrations") <$> getDataDir
+      applyMigration (wrapDbConn conn) migrationsDir "0003_category_group_role.sql"
+      rows <- query_ conn "SELECT id, is_savings_group FROM category_groups ORDER BY id" :: IO [(Int, Int)]
+      rows `shouldBe` [(1, 1), (2, 0)]
+
   describe "hasPendingUpgrade (Track B §3.2: the pre-migration auto-backup trigger)" $ do
     it "is False on a brand-new database with no schema_migrations rows at all (the fresh-DB trap)" $ do
       conn <- open ":memory:"

@@ -80,6 +80,27 @@ routesSpec = withTestApp $ do
       liftIO (bodyContains "<details class=\"cover-drawer\"" response `shouldBe` False)
       liftIO (bodyContains "<details class=\"rename-toggle\"" response `shouldBe` False)
 
+  describe "AUDIT-46-F3: nl-NL locale formats /transactions' display cells while keeping the editable amount input machine-parseable" $
+    it "shows a grouped 1.234,56 in #accounts-strip and the register's amount cell, but keeps the edit-row <input> at 1234.56" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <-
+        postHtmlForm
+          "/settings"
+          [ ("theme", "system")
+          , ("accent", "slate")
+          , ("density", "comfortable")
+          , ("locale", "nl-NL")
+          , ("landing", "/budget")
+          , ("overspendPolicy", "strict_rta_reset")
+          , ("surplusPolicy", "keep_in_category")
+          , ("surplusCap", "")
+          ]
+      day <- liftIO today
+      _ <- postHtmlForm "/transactions/inflow" [("accountId", "1"), ("date", day), ("payee", "Salary"), ("amount", "1234.56")]
+      response <- get "/transactions"
+      liftIO (countOccurrences "1.234,56" response `shouldSatisfy` (>= 2)) -- #accounts-strip + the register's amount cell
+      liftIO (bodyContains "value=\"1234.56\"" response `shouldBe` True) -- the edit-row <input>, still ungrouped
+
   describe "content negotiation (Track 9 Step API-1)" $ do
     it "GET /transactions with Accept: application/json returns the PageResponse envelope" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]

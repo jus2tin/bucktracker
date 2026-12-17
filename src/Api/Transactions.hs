@@ -78,7 +78,7 @@ import qualified Db.Settings as Db
 import qualified Db.Transaction as Db
 import Api.Transactions.Form (NewInflowForm (..), NewSpendingForm (..), NewTransferForm (..))
 import Api.View.Nudge (PostWriteNudge (NoNudge), overspentNudgeFrom, paydayNudgeIfPositive)
-import Api.View.Transactions (TransactionsPageView (..), quickAddPanel, transactionsContent, triageBar)
+import Api.View.Transactions (TransactionsPageView (..), TriageSummary (..), quickAddPanel, transactionsContent)
 import Domain.Account (Account, buildAccountsStrip)
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
 import Domain.Category (Category, isArchivedCategory)
@@ -221,7 +221,7 @@ data TransactionsPagePayload
 -- ledger's 'Api.View.Nudge.coverSources', not just the categories named
 -- in the nudge itself.
 data RegisterPayload = RegisterPayload
-  { triage :: Html ()
+  { triage :: TriageSummary
   , nudge :: PostWriteNudge
   , today :: Day
   , ym :: YearMonth
@@ -740,7 +740,7 @@ renderRegisterFrom history hx ym filters flash nudge = do
           , available cm < zeroCents
           , maybe False (not . isArchivedCategory) (lookupId cm.categoryId categoryIdx)
           ]
-      triage = triageBar settings.numberLocale unclearedCount overspentCount viewedBudget.readyToAssign ym
+      triage = TriageSummary {unclearedCount, overspentCount, readyToAssign = viewedBudget.readyToAssign}
       mode
         | hx == Just "true" = HxFragment
         | otherwise = FullPage

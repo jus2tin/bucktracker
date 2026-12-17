@@ -8,6 +8,7 @@
 module Api.View.Transactions
   ( transactionsContent
   , TransactionsPageView (..)
+  , TriageSummary (..)
   , quickAddPanel
   , filterQuerySuffix
   , activeFiltersBanner
@@ -134,7 +135,7 @@ encodeQueryValue = TextEncoding.decodeUtf8 . urlEncode True . TextEncoding.encod
 data TransactionsPageView = TransactionsPageView
   { csrf           :: CsrfToken
   , err            :: Maybe Text
-  , triage         :: Html ()
+  , triage         :: TriageSummary
   , nudge          :: PostWriteNudge
   , today          :: Day
   , ym             :: YearMonth
@@ -147,11 +148,22 @@ data TransactionsPageView = TransactionsPageView
   , locale         :: NumberLocale
   }
 
+-- | The Step UX-4 triage bar's own pure inputs (AUDIT-46-F2) — a plain,
+-- non-invariant-bearing DTO (unprefixed fields, plainly exported), so
+-- 'Api.Transactions.RegisterPayload' can carry it without embedding any
+-- pre-rendered 'Html ()'; 'triageBar' is still the only place that
+-- turns it into markup.
+data TriageSummary = TriageSummary
+  { unclearedCount :: Int
+  , overspentCount :: Int
+  , readyToAssign  :: Cents
+  } deriving stock (Eq, Show)
+
 transactionsContent :: TransactionsPageView -> Html ()
 transactionsContent TransactionsPageView {..} =
   div_ [id_ "transactions-content"] $ do
     errorBanner err
-    triage
+    triageBar locale triage.unclearedCount triage.overspentCount triage.readyToAssign ym
     renderPostWriteNudge locale csrf ReturnTransactionsPage categories budgets nudge
     monthNavWithSuffix "/transactions" (filterQuerySuffix filters) ym
     searchFilterToolbar filters accounts categories

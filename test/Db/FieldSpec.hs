@@ -15,6 +15,7 @@ module Db.FieldSpec (spec) where
 
 import Control.Exception (bracket, try)
 import Data.Either (isLeft)
+import Data.Int (Int64)
 import Data.List (isInfixOf)
 import qualified Data.Text as Text
 import Database.SQLite.Simple (Connection, Only (..), Query, close, execute, execute_, open, query_)
@@ -22,6 +23,7 @@ import Database.SQLite.Simple.FromField (FromField, ResultError (..))
 import Database.SQLite.Simple.FromRow (FromRow (..))
 import Database.SQLite.Simple.ToField (ToField)
 import Db.Field (yearMonthField)
+import Domain.Category (GroupRole (SavingsGoalsGroup, StandardGroup))
 import Domain.Gen (genCents)
 import Domain.Goal (GoalKind)
 import Domain.Import.Rules (PayeeMatchMode)
@@ -62,6 +64,18 @@ roundTripsViaSql createSql val = withOneColumnTable createSql $ \conn -> do
 rejectsRawText :: forall a. FromField a => Query -> Text.Text -> IO Bool
 rejectsRawText createSql rawText = withOneColumnTable createSql $ \conn -> do
   execute conn "INSERT INTO t (v) VALUES (?)" (Only rawText)
+  result <- try (query_ conn "SELECT v FROM t") :: IO (Either ResultError [Only a])
+  pure (isLeft result)
+
+-- | Writes @rawInt@ directly via a plain 'Int64' (bypassing the target
+-- type's own 'ToField' instance entirely), then checks that reading it
+-- back through the target type's 'FromField' instance throws
+-- 'ResultError' instead of silently accepting it — the numeric-column
+-- counterpart of 'rejectsRawText', for a type whose own 'ToField' never
+-- produces that value in the first place (AUDIT-46-F1).
+rejectsRawInt :: forall a. FromField a => Query -> Int64 -> IO Bool
+rejectsRawInt createSql rawInt = withOneColumnTable createSql $ \conn -> do
+  execute conn "INSERT INTO t (v) VALUES (?)" (Only rawInt)
   result <- try (query_ conn "SELECT v FROM t") :: IO (Either ResultError [Only a])
   pure (isLeft result)
 
@@ -246,6 +260,22 @@ spec = do
 
     it "rejects a column holding an unknown enum value" $
       ioProperty (rejectsRawText @WebhookEventType "CREATE TABLE t (v TEXT)" "bogus-event-type")
+
+  describe "ToField/FromField GroupRole (SQLite round-trip, AUDIT-46-F1)" $ do
+    it "round-trips StandardGroup through an INTEGER column as 0" $
+      roundTripsViaSql "CREATE TABLE t (v INTEGER)" StandardGroup `shouldReturn` True
+
+    it "round-trips SavingsGoalsGroup through an INTEGER column as 1" $
+      roundTripsViaSql "CREATE TABLE t (v INTEGER)" SavingsGoalsGroup `shouldReturn` True
+
+    it "rejects a column holding 2 (neither StandardGroup nor SavingsGoalsGroup)" $
+      rejectsRawInt @GroupRole "CREATE TABLE t (v INTEGER)" 2 `shouldReturn` True
+
+    it "rejects a column holding -1 (neither StandardGroup nor SavingsGoalsGroup)" $
+      rejectsRawInt @GroupRole "CREATE TABLE t (v INTEGER)" (-1) `shouldReturn` True
+
+    it "rejects a column holding non-numeric text instead of silently coercing it" $
+      rejectsRawText @GroupRole "CREATE TABLE t (v INTEGER)" "bogus" `shouldReturn` True
 
   describe "yearMonthField / monthField (AUDIT-45-F3)" $ do
     it "reports \"invalid year\" (not \"invalid month\") on an out-of-range year" $
