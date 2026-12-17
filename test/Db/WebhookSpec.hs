@@ -2,14 +2,20 @@
 -- event-type filtering, and the enable\/disable toggle.
 module Db.WebhookSpec (spec) where
 
+import Control.Exception (try)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
+import Database.SQLite.Simple (Only (Only), execute)
 import Test.Hspec
 
-import Db.Setup (expectRight, withTestDbConn)
+import Db.ApiToken (listApiTokens)
+import Db.Error (CorruptDatabaseRow (..))
+import Db.Handle (wrapDbConn)
+import Db.Setup (expectRight, withTestDb, withTestDbConn)
 import Db.Webhook (deleteWebhook, insertWebhook, listEnabledWebhooksForEvent, listWebhooks, setWebhookEnabled)
-import Domain.Webhook (WebhookEventType (EventCategoryOverspent, EventInflowReceived))
+import Domain.ApiToken (ApiToken)
+import Domain.Webhook (Webhook, WebhookEventType (EventCategoryOverspent, EventInflowReceived))
 
 -- | 64 lowercase hex characters — satisfies 'Domain.Webhook.validateWebhookSecretHex'
 -- and migration @0002_api_tokens_and_webhooks.sql@'s own
@@ -17,8 +23,47 @@ import Domain.Webhook (WebhookEventType (EventCategoryOverspent, EventInflowRece
 validSecret :: Text
 validSecret = Text.replicate 64 "a"
 
+-- | AUDIT-46 item 4 (AUDIT-45-F3's own leftover): neither
+-- @api_tokens.scopes@ nor @webhooks.event_types@ carries a SQL @CHECK@
+-- restricting its *content* (only non-emptiness) — unlike
+-- "Db.CategorySpec"'s\/"Db.AccountSpec"'s own coupled-field @CHECK@s,
+-- a segment 'Domain.ApiToken.scopesFromText'\/'Domain.Webhook.webhookEventTypesFromText'
+-- doesn't recognize reaches 'Db.ApiToken.assembleApiToken'\/'Db.Webhook.assembleWebhook'
+-- through the real migrated schema with nothing to bypass — so these
+-- two use 'Db.Setup.withTestDb' (a raw connection) to write the bad
+-- value directly, as 'Db.Settings.updateUserSettings'\/application
+-- code never would, rather than needing an ad-hoc replacement table.
+corruptTokenAndWebhookSpec :: Spec
+corruptTokenAndWebhookSpec =
+  describe "assembleApiToken / assembleWebhook (an unrecognized comma-joined segment)" $ do
+    it "throws CorruptDatabaseRow { table = \"api_tokens\" } on an unrecognized scopes segment" $
+      withTestDb $ \conn -> do
+        execute
+          conn
+          "INSERT INTO api_tokens (id, name, token_sha256, scopes, created_at) VALUES (1, 'Bad Token', ?, 'not_a_real_scope', '2026-01-01T00:00:00Z')"
+          (Only (Text.replicate 64 "b"))
+        result <- try (listApiTokens (wrapDbConn conn)) :: IO (Either CorruptDatabaseRow [ApiToken])
+        result `shouldSatisfy` isLeftCorruptOn "api_tokens"
+
+    it "throws CorruptDatabaseRow { table = \"webhooks\" } on an unrecognized event_types segment" $
+      withTestDb $ \conn -> do
+        execute
+          conn
+          "INSERT INTO webhooks (id, name, target_url, secret_hex, event_types, created_at) VALUES (1, 'Bad Hook', 'https://example.com/hook', ?, 'not_a_real_event', '2026-01-01T00:00:00Z')"
+          (Only validSecret)
+        result <- try (listWebhooks (wrapDbConn conn)) :: IO (Either CorruptDatabaseRow [Webhook])
+        result `shouldSatisfy` isLeftCorruptOn "webhooks"
+  where
+    isLeftCorruptOn expectedTable (Left err) = err.table == expectedTable
+    isLeftCorruptOn _ (Right _)              = False
+
 spec :: Spec
-spec = around withTestDbConn $
+spec = do
+  corruptTokenAndWebhookSpec
+  webhookCrudSpec
+
+webhookCrudSpec :: Spec
+webhookCrudSpec = around withTestDbConn $
   describe "Db.Webhook" $ do
     describe "insertWebhook / listWebhooks" $ do
       it "round-trips a valid webhook, enabled by default" $ \conn -> do

@@ -102,7 +102,10 @@ data CategoryMonth = CategoryMonth
   , month      :: YearMonth
   , assigned   :: Cents -- ^ assigned this month
   , activity   :: Cents -- ^ sum of transaction lines this month, already signed
-  , carriedIn  :: Cents -- ^ carried over from the previous month, always >= 0
+  , carriedIn  :: Cents -- ^ carried over from the previous month: always >= 0 under the
+                        -- Track-1 'StrictRtaReset'\/'KeepInCategory' default, but since Step
+                        -- SET-2 can go negative too — carried-forward category debt under
+                        -- 'CarryCategoryDebt' (see 'rolloverCategoryMonthWith')
   } deriving stock (Eq, Show)
 
 -- | Invariant 4: available balance = carried in + assigned + activity.
@@ -114,8 +117,14 @@ available cm = cm.carriedIn <> cm.assigned <> cm.activity
 
 -- | Result of the month rollover for one category.
 data Rollover = Rollover
-  { carry         :: Cents -- ^ into the next month, always >= 0
-  , rtaAdjustment :: Cents -- ^ impact on Ready to Assign, always <= 0
+  { carry         :: Cents -- ^ into the next month: always >= 0 under the Track-1 default
+                           -- policy, but negative under 'CarryCategoryDebt' (an overspent
+                           -- category's debt carrying forward, since Step SET-2)
+  , rtaAdjustment :: Cents -- ^ impact on Ready to Assign: always <= 0 under the Track-1
+                           -- default policy, but positive under 'SweepToRta'\/'CapCarryAt'
+                           -- (surplus swept back to Ready to Assign, since Step SET-2) — only
+                           -- @carry \<\> rtaAdjustment == available cm@ (the conservation law,
+                           -- QuickCheck property ALG-1) is guaranteed for every policy
   } deriving stock (Eq, Show)
 
 -- | The YNAB month rollover: a non-negative balance carries forward, a

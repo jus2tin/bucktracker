@@ -14,6 +14,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (UTCTime)
 import Lucid
+import Lucid.Base (makeAttribute)
 
 import Api.Html (csrfForm_, errorBanner, inputmode_, successBanner)
 import Api.Middleware (CsrfToken)
@@ -160,7 +161,7 @@ tokensSection csrf tokens newRawToken =
         td_ (toHtml (scopesToText tok.scopes))
         td_ (toHtml (formatTimestamp tok.createdAt))
         td_ (toHtml (maybe "never" formatTimestamp tok.lastUsedAt))
-        td_ (if isRevoked tok then "revoked" else "active")
+        td_ [dataTokenStatus_ (if isRevoked tok then "revoked" else "active")] (if isRevoked tok then "revoked" else "active")
         td_ $
           if isRevoked tok
             then mempty
@@ -175,6 +176,18 @@ tokensSection csrf tokens newRawToken =
 
     formatTimestamp :: UTCTime -> Text
     formatTimestamp = Text.pack . take 19 . show
+
+-- | AUDIT-46 item 4: a semantic hook for 'test/Api/SecuritySpec.hs' to
+-- assert against directly, instead of the loose @bodyContains "active"@
+-- it used before — "active" is also a plain English word that can
+-- appear anywhere else on the page by coincidence.
+dataTokenStatus_ :: Text -> Attribute
+dataTokenStatus_ = makeAttribute "data-token-status"
+
+-- | Same AUDIT-46 item 4 rationale as 'dataTokenStatus_', for
+-- @\/settings\/webhooks@'s own @"enabled"@\/@"disabled"@ cell.
+dataWebhookStatus_ :: Text -> Attribute
+dataWebhookStatus_ = makeAttribute "data-webhook-status"
 
 -- | Track 9 Step API-3's @\/settings\/webhooks@ section
 -- (@docs\/phases\/track-api-json-plugins-spec.md@ §4): the one place an
@@ -229,7 +242,7 @@ webhooksSection csrf webhooks newWebhookSecret =
         td_ (toHtml hook.name)
         td_ (toHtml hook.targetUrl)
         td_ (toHtml (webhookEventTypesToText hook.eventTypes))
-        td_ (if hook.isEnabled then "enabled" else "disabled")
+        td_ [dataWebhookStatus_ (if hook.isEnabled then "enabled" else "disabled")] (if hook.isEnabled then "enabled" else "disabled")
         td_ $ do
           csrfForm_
             csrf

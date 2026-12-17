@@ -152,7 +152,10 @@ pageShell manifest (CsrfToken tok) settings title stripHtml content = doctype_ <
     -- omits it entirely, so Pico CSS v2's own @light-dark()@ support
     -- keeps following @prefers-color-scheme@ (§2.2).
     htmlAttrs =
-      [dataAccent_ (accentPaletteToText settings.accentPalette), dataDensity_ (uiDensityToText settings.uiDensity)]
+      [ lang_ "en"
+      , dataAccent_ (accentPaletteToText settings.accentPalette)
+      , dataDensity_ (uiDensityToText settings.uiDensity)
+      ]
         ++ case settings.themeMode of
           ThemeSystem -> []
           ThemeLight -> [dataTheme_ "light"]
@@ -251,7 +254,7 @@ globalTxDialog =
 commandPaletteButton :: Html ()
 commandPaletteButton =
   button_
-    [type_ "button", id_ "cmd-palette-btn", class_ "secondary outline btn-sm", ariaLabel_ "Command palette"]
+    [type_ "button", id_ "cmd-palette-btn", class_ "secondary outline btn-sm", ariaLabel_ "Search or open command palette"]
     ("Search " <> kbd_ "⌘K")
 
 -- | Empty results list, filled in and filtered live by

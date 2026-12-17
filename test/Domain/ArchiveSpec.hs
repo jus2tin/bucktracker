@@ -284,6 +284,10 @@ isUnknownReference :: ArchiveError -> Bool
 isUnknownReference (ArchiveUnknownReference _ _) = True
 isUnknownReference _                             = False
 
+isNonPositiveId :: ArchiveError -> Bool
+isNonPositiveId (ArchiveNonPositiveId _ _) = True
+isNonPositiveId _                          = False
+
 isInvalidTransfer :: ArchiveError -> Bool
 isInvalidTransfer (ArchiveInvalidTransfer _ _) = True
 isInvalidTransfer _                            = False
@@ -437,20 +441,14 @@ archiveHolesSpec = describe "AUDIT-41: validateAndVerifyArchive closes all 7 ver
         ledger = emptyLedger {accounts = [fixedAccountA, fixedAccountB], transactions = [legA, legB]}
     validateAndVerifyArchive ledger `shouldSatisfy` isLeft
 
-  it "(5) rejects a transaction whose accountId is a negative AccountId that names no real account" $ do
-    let tx =
-          unsafeReconstructTransaction
-            TransactionFields
-              { id = TransactionId 1
-              , accountId = AccountId (-1)
-              , date = fromGregorian 2026 1 1
-              , payee = "x"
-              , status = Uncleared
-              , categorization = Inflow (cents 100)
-              , importHash = Nothing
-              }
-        ledger = emptyLedger {transactions = [tx]}
-    validateAndVerifyArchive ledger `shouldSatisfy` isLeft
+  it "(5) rejects an account whose own id is non-positive (AUDIT-46 item 4: ArchiveNonPositiveId, not ArchiveUnknownReference)" $ do
+    let acc =
+          unsafeReconstructAccount
+            AccountFields {id = AccountId (-1), name = "Checking", kind = CheckingAccount, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
+        ledger = emptyLedger {accounts = [acc]}
+    case validateAndVerifyArchive ledger of
+      Left errs -> NE.toList errs `shouldSatisfy` any isNonPositiveId
+      Right _   -> expectationFailure "expected a non-positive account id to be rejected"
 
   it "(6) rejects a transaction dated in year 1899, before the [1900,2200] bound" $ do
     let tx =

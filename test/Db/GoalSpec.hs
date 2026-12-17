@@ -3,8 +3,9 @@ module Db.GoalSpec (spec) where
 import Control.Exception (SomeException, try)
 import Data.Maybe (fromMaybe)
 import qualified Data.Map.Strict as Map
-import Database.SQLite.Simple (Only (Only), execute)
+import Database.SQLite.Simple (Only (Only), execute, execute_, open)
 import Db.Category (archiveCategory, insertCategory, insertCategoryGroup)
+import Db.Error (CorruptDatabaseRow (..))
 import Db.Goal
 import Db.Handle (DbConn, wrapDbConn)
 import Db.Setup (expectRight, withTestDb, withTestDbConn)
@@ -36,7 +37,39 @@ five = fromMaybe five (mkPositiveCents (cents 500))
 spec :: Spec
 spec = do
   checkConstraintSpec
+  corruptCategoryGoalSpec
   categoryGoalSpec
+
+-- | AUDIT-46 item 4 (AUDIT-45-F3's own leftover, tightened from a
+-- blanket 'SomeException'): the real @category_goals@ table's own
+-- coupling @CHECK@ (@target_year@\/@target_month@ set iff
+-- @goal_kind = 'target_by_month'@) makes this pairing unreachable
+-- through the real schema, same reasoning as "Db.CategorySpec"'s own
+-- @corruptCategorySurplusSpec@ — so this builds its own ad-hoc,
+-- @CHECK@-free table to simulate a future migration relaxing it, or a
+-- maintenance script writing a bad row directly, same trick
+-- "Db.TransactionSpec"'s own @corruptRowSpec@ uses, and asserts the
+-- exact 'CorruptDatabaseRow' 'Db.Goal.assembleCategoryGoal' throws
+-- rather than any 'SomeException'.
+corruptCategoryGoalSpec :: Spec
+corruptCategoryGoalSpec =
+  describe "assembleCategoryGoal (unreachable-through-the-real-schema kind/target_year/target_month pairing)" $
+    it "throws CorruptDatabaseRow { table = \"category_goals\" } on (goal_kind = 'monthly_funding', target_year = 2026, target_month = 6)" $ do
+      conn <- open ":memory:"
+      execute_
+        conn
+        "CREATE TABLE category_goals \
+        \(category_id INTEGER PRIMARY KEY, goal_kind TEXT NOT NULL, target_cents INTEGER NOT NULL, \
+        \target_year INTEGER, target_month INTEGER)"
+      execute_
+        conn
+        "INSERT INTO category_goals (category_id, goal_kind, target_cents, target_year, target_month) \
+        \VALUES (1, 'monthly_funding', 500, 2026, 6)"
+      result <- try (loadCategoryGoals (wrapDbConn conn)) :: IO (Either CorruptDatabaseRow (Map.Map CategoryId CategoryGoal))
+      result `shouldSatisfy` isLeftCorruptOn "category_goals"
+  where
+    isLeftCorruptOn expectedTable (Left err) = err.table == expectedTable
+    isLeftCorruptOn _ (Right _)              = False
 
 -- | A raw, 'Connection'-level @conn@ (unlike 'categoryGoalSpec' below):
 -- these rows are crafted to violate migration 0011's own @CHECK@
