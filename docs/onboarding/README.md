@@ -1073,23 +1073,25 @@ you're most likely to bump into early. That's the whole goal.
   `/settings/webhooks`, `1,528` passing tests; followed by `AccountKind`
   plain-ADT refactor to `1,535` tests).
 
-- **Hardening Wave 5 (`AUDIT-41`–`AUDIT-45` Complete; `AUDIT-46`–`AUDIT-48` In Progress):**
+- **Hardening Wave 5 (`AUDIT-41`–`AUDIT-46` Complete — Tiers 1 & 2 Done; `AUDIT-47`–`AUDIT-48` Next):**
   aligned `/forecast` & MCP rollover policies, closed 7 Archive verifier
   holes + SQLite `ARCH-1` `ioProperty`, made `--mcp` / `/api/v1` / IBAN /
   maintenance / webhooks crash-proof, closed all QuickCheck law gaps +
   upgraded `Domain.Gen` + universal `Db.Exec` SQL tracing + hot-path perf
   (`parseCsvRows` & `?q=Transfer`), unified all four write/query surfaces
   behind `App.LedgerService` + pure `Domain.EnvelopeEvents` with verified
-  1-snapshot writes, `EnvelopeLowEvent`, and complete OpenAPI 3.0, and
-  unified `Db.Error.CorruptDatabaseRow` (zero orphan `FromRow`s) + total
-  HTTP error-status mapping (`404`/`409`/`422`, zero `200` error responses,
-  `1,735` passing tests, `0` HLint hints).
+  1-snapshot writes, `EnvelopeLowEvent`, and complete OpenAPI 3.0, unified
+  `Db.Error.CorruptDatabaseRow` (zero orphan `FromRow`s) + total HTTP
+  error-status mapping (`404`/`409`/`422`, zero `200` error responses), and
+  hardened views with pure `PostWriteNudge`/`TriageSummary`, explicit
+  `GroupRole` (`migrations/0003_category_group_role.sql`), redacted
+  `OneTimeSecret`, sum-typed view flags, full `nl-NL` display formatting,
+  and Lighthouse A11y `96 -> 100` (`1,769` passing tests, `0` HLint hints).
 
 **Planned next, in order:**
 
-- **Hardening Wave 5 Remaining (`AUDIT-46`–`AUDIT-48`):** view Poka-Yoke
-  (`PostWriteNudge`, `GroupRole`, full `nl-NL` locale, Lighthouse A11y
-  `96 -> 100`), full `ReadTx`/`WriteTx` capability lockdown, and sealed
+- **Hardening Wave 5 Tier 3 (`AUDIT-47`–`AUDIT-48`):** full
+  `ReadTx`/`WriteTx` capability lockdown across all `Db.*`, and sealed
   domain scalars + stateful SQLite QuickCheck fuzzing. Spec:
   [`hardening-wave-5-audit-41-48-spec.md`](../phases/hardening-wave-5-audit-41-48-spec.md).
 
