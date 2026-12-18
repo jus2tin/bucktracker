@@ -1,6 +1,6 @@
 # Bucktracker — Master Execution Roadmap & Track Queue
 
-- **Last Updated:** 2026-12-17
+- **Last Updated:** 2026-12-18
 - **Governance Index:** [`docs/README.md`](README.md)
 - **Deep-Dive Architecture & Product Vision:** [`reviews/2026-12-02-deep-maintenance-and-vision-audit.md`](reviews/2026-12-02-deep-maintenance-and-vision-audit.md)
 - **Whole-Repo Invariant, Algebra & Ecosystem Audit:** [`reviews/2026-12-09-whole-repo-architecture-and-algebra-audit.md`](reviews/2026-12-09-whole-repo-architecture-and-algebra-audit.md)
@@ -26,9 +26,8 @@ flowchart TD
     API["10. Track 9 Complete (API-1..API-4 + AccountKind ADT, 1,535 tests): PageResponse, /api/v1/*, Signed Webhooks & --mcp"]
     W5T1["11a-c. Hardening Wave 5 Tier 1 Complete (AUDIT-41..43, 1,668 tests): Policy, Archive, Crash-Proof Boundaries, Laws & Perf"]
     W5T2["11d-f. Hardening Wave 5 Tier 2 Complete (AUDIT-44..46, 1,769 tests): LedgerService, CorruptDatabaseRow, HTTP Statuses & View Poka-Yoke"]
-    W5T3A["11g. Hardening Wave 5 Tier 3 (AUDIT-47 Complete, 1,782 tests): ReadTx/WriteTx Capability Lockdown & HLint Firewalls"]
-    W5T3B["11h. Hardening Wave 5 Final PR (Next Up: AUDIT-48): Sealed IDs/Payee/Day, Reconstruct Firewall & SQLite Fuzzing"]
-    L2["12. Track 10: Storage Decoupling Level 2 (LedgerStore) -> Track H (Playwright/Docker) -> Track I (Postgres/Multi-User)"]
+    W5T3["11g-h. Hardening Wave 5 Complete (AUDIT-47..48, 1,817 tests): ReadTx/WriteTx Lockdown, Sealed IDs/Scalars, Reconstruct Firewall & SQLite Fuzzer"]
+    L2["12. Next Up: Post-Wave-5 Desktop UX/RenderCtx & Haddock Cleanup -> Track 10 (LedgerStore) -> Track H (Playwright/Docker) -> Track I (Postgres/Multi-User)"]
 
     SET --> T71
     T71 --> A36
@@ -41,9 +40,8 @@ flowchart TD
     SQUASH --> API
     API --> W5T1
     W5T1 --> W5T2
-    W5T2 --> W5T3A
-    W5T3A --> W5T3B
-    W5T3B --> L2
+    W5T2 --> W5T3
+    W5T3 --> L2
 ```
 
 ---
@@ -70,8 +68,8 @@ flowchart TD
 | **11e** | **`AUDIT-45` (Wave 5 · Tier 2 · PR 5) — Unified `CorruptDatabaseRow` & Total HTTP Error Mapping** | ✅ **Complete** (`1,735` tests) | [`phases/hardening-wave-5-audit-41-48-spec.md`](phases/hardening-wave-5-audit-41-48-spec.md) (`AUDIT-45`)<br>+ [`handoffs/2026-12-17-audit-45-db-corruption-and-http-errors.md`](handoffs/2026-12-17-audit-45-db-corruption-and-http-errors.md) | **Unblocked:** `AUDIT-47`. Unified `Db.Error.CorruptDatabaseRow` (zero silent fallbacks or orphan `FromRow`s), `mkPositiveCents :: Cents -> Maybe PositiveCents` + `AmountMustBePositive`, total `Api.Error.domainErrorStatus` (`404`/`409`/`422`), `Api.Categories` `PageResponse`/`UVerb` + `#accounts-strip`, zero `200` error responses across `Forecast`/`Settings`/`Import`/`Export`, atomic `toggleWebhookEnabled`, archived-reconcile & unknown-category guards (`AUDIT-45-F1..F3` verified). |
 | **11f** | **`AUDIT-46` (Wave 5 · Tier 2 · PR 6) — View Poka-Yoke, `PostWriteNudge` ADT & Full `NumberLocale`** | ✅ **Complete** (`1,769` tests — Tier 2 Done) | [`phases/hardening-wave-5-audit-41-48-spec.md`](phases/hardening-wave-5-audit-41-48-spec.md) (`AUDIT-46`)<br>+ [`handoffs/2026-12-17-audit-46-view-poka-yoke-and-locale.md`](handoffs/2026-12-17-audit-46-view-poka-yoke-and-locale.md) | **Unblocked:** `AUDIT-48`. Pure `PostWriteNudge` + `TriageSummary` (zero `Html ()` in payloads), explicit `GroupRole` (`0003_category_group_role.sql` + backward-compat archive), `SettingsPageView` + redacted `OneTimeSecret`, sum-typed view flags, full `nl-NL` locale wiring, Lighthouse A11y `96 -> 100`, semantic status attrs, exact `ArchiveError` & all `CorruptDatabaseRow` table assertions, MCP negative-savings rejection (`AUDIT-46-F1..F3` verified). |
 | **11g** | **`AUDIT-47` (Wave 5 · Tier 3 · PR 7) — Complete `ReadTx`/`WriteTx` Capability Lockdown (`D-2A`)** | ✅ **Complete** (`1,782` tests) | [`phases/hardening-wave-5-audit-41-48-spec.md`](phases/hardening-wave-5-audit-41-48-spec.md) (`AUDIT-47`)<br>+ [`handoffs/2026-12-17-audit-47-readtx-writetx-capability-lockdown.md`](handoffs/2026-12-17-audit-47-readtx-writetx-capability-lockdown.md) | **Unblocked:** `AUDIT-48`. Pool-level `Db.Pool.{withReadTx,withWriteTx,withWriteTxE,writeAsRead}`, `Db.Sql` `WriteTx` runners, zero `readTxConn`/`writeTxConn` escapes outside `Db.{Tx,Sql}`, unexported raw `Db.*` mutations (`Db.{Account,Category}.Internal`), atomic `(old, new)` edits in `Db.Transaction.Edit`, 1-snapshot `GET` pages (`SqlTraceSpec`), `Db.ApiToken.insertApiToken` lowercase-hex validation, and permanent `.hlint.yaml` capability firewalls (`AUDIT-47-F1..F2` verified). |
-| **11h** | **`AUDIT-48` (Wave 5 · Tier 3 · PR 8 — Wave 5 Final PR) — Sealed Domain Scalars & Stateful SQLite Fuzzing** | ⏳ **Next Up** | [`phases/hardening-wave-5-audit-41-48-spec.md`](phases/hardening-wave-5-audit-41-48-spec.md) (`AUDIT-48`) | **Unblocked now.** Seal all 11 ID constructors + `TransferLeg`, end-to-end `PayeeText`/`BoundedDay`/`NonEmptyName`, `Domain.Internal.Reconstruct` firewall, stateful QuickCheck SQLite fuzzer (`LedgerStateMachineSpec`), 50k-tx `stack bench` sign-off. |
-| **12** | **Track 10 — Level 2 `LedgerStore` → Track H → Track I** | 🔮 Horizon | [`phases/storage-decoupling-level2-spec.md`](phases/storage-decoupling-level2-spec.md)<br>[`phases/track-h-e2e-a11y-ops-spec.md`](phases/track-h-e2e-a11y-ops-spec.md)<br>[`phases/track-i-postgres-multiuser-saas-spec.md`](phases/track-i-postgres-multiuser-saas-spec.md) | **Blocked by:** Hardening Wave 5 (`AUDIT-41`–`AUDIT-48`). Pure `LedgerStore` handle built on the finalized `ReadTx`/`WriteTx` + `App.LedgerService` seam, Playwright E2E, zero-PII JSON logger, Docker + Caddy Stage 1, and optional `hasql` PostgreSQL + OIDC multi-user SaaS. |
+| **11h** | **`AUDIT-48` (Wave 5 · Tier 3 · PR 8 — Wave 5 Complete) — Sealed Domain Scalars & Stateful SQLite Fuzzing** | ✅ **Complete** (`1,817` tests — Wave 5 Done) | [`phases/hardening-wave-5-audit-41-48-spec.md`](phases/hardening-wave-5-audit-41-48-spec.md) (`AUDIT-48`)<br>+ [`handoffs/2026-12-18-audit-48-and-wave5-complete.md`](handoffs/2026-12-18-audit-48-and-wave5-complete.md) | **Unblocked:** Track 10 (`LedgerStore`), Post-Wave-5 Desktop UX/RenderCtx & Haddock Cleanup. Sealed all 11 IDs + `TransferLeg`, `PayeeText`/`BoundedDay`/`Sha256Hex`/`WebhookUrl`/`PayeePattern`/`ObligationKind`, IPv4+IPv6+`0.0.0.0/8` webhook SSRF hardening, `Domain.Internal.Reconstruct` + `.hlint.yaml` firewalls, stateful 11-command SQLite fuzzer (`LedgerStateMachineSpec`), `bench/Main.hs` repair (`AUDIT-48-F1..F3` verified). |
+| **12** | **Track 10 — Level 2 `LedgerStore` → Track H → Track I** | ⏳ **Unblocked** | [`phases/storage-decoupling-level2-spec.md`](phases/storage-decoupling-level2-spec.md)<br>[`phases/track-h-e2e-a11y-ops-spec.md`](phases/track-h-e2e-a11y-ops-spec.md)<br>[`phases/track-i-postgres-multiuser-saas-spec.md`](phases/track-i-postgres-multiuser-saas-spec.md) | **Unblocked now** (Hardening Wave 5 complete). Pure `LedgerStore` handle built on the finalized `ReadTx`/`WriteTx` + `App.LedgerService` seam, Playwright E2E, zero-PII JSON logger, Docker + Caddy Stage 1, and optional `hasql` PostgreSQL + OIDC multi-user SaaS. |
 
 ---
 
@@ -106,6 +104,7 @@ flowchart TD
 - **Hardening Wave 5 — `AUDIT-45` (`PR 5`)** — Unified `Db.Error.CorruptDatabaseRow` across all `Db.*` (zero silent fallbacks, zero orphan `FromRow`s), `mkPositiveCents :: Cents -> Maybe PositiveCents` + `AmountMustBePositive`, total `Api.Error.domainErrorStatus` (`404`/`409`/`422`) on `/api/v1/*`, `Api.Categories` `PageResponse`/`UVerb` + `#accounts-strip`, zero HTTP `200` error responses across `Forecast`/`Settings`/`Import`/`Export`, atomic `toggleWebhookEnabled`, archived-reconcile & unknown-category guards (`AUDIT-45-F1..F3` verified; `1,735` passing tests, `0` HLint hints)
 - **Hardening Wave 5 — `AUDIT-46` (`PR 6` — Tier 2 Complete)** — Pure `PostWriteNudge` + `TriageSummary` (zero `Html ()` in payloads), explicit `GroupRole` (`migrations/0003_category_group_role.sql` + backward-compat archive), `SettingsPageView` + redacted `OneTimeSecret`, sum-typed view flags, full `nl-NL` locale display formatting, Lighthouse A11y `96 -> 100` (`lang="en"`, `#cmd-palette-btn`), semantic `data-*-status` attrs, exact `ArchiveError` + all `CorruptDatabaseRow` table assertions, `Domain.Export.rolloverPolicyIn`, and MCP negative-savings rejection (`AUDIT-46-F1..F3` verified; `1,769` passing tests, `0` HLint hints)
 - **Hardening Wave 5 — `AUDIT-47` (`PR 7` — Tier 3 Started)** — Complete `ReadTx`/`WriteTx` capability lockdown (`D-2A` finalization): pool-level `Db.Pool.{withReadTx,withWriteTx,withWriteTxE,writeAsRead}`, `Db.Sql` `WriteTx` runners, zero `readTxConn`/`writeTxConn` escapes outside `Db.{Tx,Sql}`, sealed raw `Db.*` mutations (`Db.{Account,Category}.Internal`), atomic `(old, new)` `Db.Transaction.Edit` closing `LedgerService` pre-read TOCTOU, 1-snapshot `GET` pages (`SqlTraceSpec`), lowercase-hex `Db.ApiToken.insertApiToken` validation, and permanent `.hlint.yaml` capability firewalls (`AUDIT-47-F1..F2` verified; `1,782` passing tests, `0` HLint hints)
+- **Hardening Wave 5 — `AUDIT-48` (`PR 8` — Hardening Wave 5 Complete)** — Sealed all 11 entity IDs (`mkPositiveId` in `Db.Field`, `idKeyText`) + read-only `pattern TransferLeg`, sealed `PayeeText`/`BoundedDay`/`Sha256Hex`/`WebhookUrl`/`PayeePattern`/`ObligationKind`, IPv4/IPv6/`0.0.0.0/8` webhook SSRF hardening, `App.LedgerService` command-seam re-validation (`App.LedgerServiceSpec`), `Domain.Internal.Reconstruct` + `unsafeSyntheticId` + `unsafe*Ctor` + strict `Prelude.error`/`!!` `.hlint.yaml` firewalls, 11-command stateful QuickCheck SQLite fuzzer (`App.LedgerStateMachineSpec`), and `bench/Main.hs` repair (`AUDIT-48-F1..F3` verified; `1,817` passing tests, `0` HLint hints)
 
 ---
 

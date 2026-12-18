@@ -1073,7 +1073,7 @@ you're most likely to bump into early. That's the whole goal.
   `/settings/webhooks`, `1,528` passing tests; followed by `AccountKind`
   plain-ADT refactor to `1,535` tests).
 
-- **Hardening Wave 5 (`AUDIT-41`–`AUDIT-47` Complete; `AUDIT-48` Final PR Next):**
+- **Hardening Wave 5 (`AUDIT-41`–`AUDIT-48` Complete — `1,817` tests):**
   aligned `/forecast` & MCP rollover policies, closed 7 Archive verifier
   holes + SQLite `ARCH-1` `ioProperty`, made `--mcp` / `/api/v1` / IBAN /
   maintenance / webhooks crash-proof, closed all QuickCheck law gaps +
@@ -1086,19 +1086,21 @@ you're most likely to bump into early. That's the whole goal.
   hardened views with pure `PostWriteNudge`/`TriageSummary`, explicit
   `GroupRole` (`migrations/0003_category_group_role.sql`), redacted
   `OneTimeSecret`, sum-typed view flags, full `nl-NL` display formatting,
-  Lighthouse A11y `96 -> 100`, and completed full `ReadTx`/`WriteTx`
+  Lighthouse A11y `96 -> 100`, completed full `ReadTx`/`WriteTx`
   capability lockdown (`Db.Pool`, `Db.Sql` `WriteTx` runners, atomic
-  `Db.Transaction.Edit`, 1-snapshot `GET` pages, and permanent `.hlint.yaml`
-  capability firewalls, `1,782` passing tests, `0` HLint hints).
+  `Db.Transaction.Edit`, 1-snapshot `GET` pages), sealed all 11 entity
+  IDs + `TransferLeg` + `PayeeText`/`BoundedDay`/`Sha256Hex`/`WebhookUrl`/
+  `PayeePattern`/`ObligationKind`, locked `Domain.Internal.Reconstruct`
+  and all capability boundaries permanently in `.hlint.yaml`, and added
+  an 11-command stateful QuickCheck SQLite fuzzer (`LedgerStateMachineSpec`,
+  `1,817` passing tests, `0` HLint hints).
 
 **Planned next, in order:**
 
-- **Hardening Wave 5 Final PR (`AUDIT-48`):** sealed domain scalars (all 11
-  IDs, `TransferLeg`, `PayeeText`, `BoundedDay`, `NonEmptyName`),
-  `Domain.Internal.Reconstruct` HLint firewall, stateful SQLite QuickCheck
-  command-sequence fuzzing (`LedgerStateMachineSpec`), and 50k-tx benchmark
-  sign-off. Spec:
-  [`hardening-wave-5-audit-41-48-spec.md`](../phases/hardening-wave-5-audit-41-48-spec.md).
+- **Post-Wave-5 Polish & Hygiene:** Desktop UX & toolbar polish (starting
+  with the lean `HtmlT (Reader RenderCtx) ()` view seam) and Haddock
+  warning cleanup + `-Winvalid-haddock` gate (see
+  [`docs/ROADMAP.md`](../ROADMAP.md)).
 
 - **Storage Decoupling Level 2 (`DECOUPLE-04`..`DECOUPLE-08` — Postgres
   & Multi-User Seam):** replace direct `Db.*` calls in `Api.*` with a

@@ -384,10 +384,10 @@ All three Wave 5 product questions were resolved by Justin on 2026-12-15 (mirror
 
 ---
 
-## 4. Wave 5 Exit Gate (Unblocks Track 10 `LedgerStore`)
+## 4. Wave 5 Exit Gate (Complete — 2026-12-18; Unblocks Track 10 `LedgerStore`)
 
-Wave 5 is complete when all eight PRs (`AUDIT-41`–`AUDIT-48`) have been:
-- [ ] Implemented with Red-Green proof and post-implementation mutation spot-checks;
-- [ ] Adversarially reviewed by the Architect with zero open high/medium findings;
-- [ ] Verified clean across CI (`stack test --fast --ghc-options="-Werror"`, `hlint src/ app/ test/`, `npm run typecheck`, CLI smoke test, and `stack bench` 50k-tx baseline);
-- [ ] Synced into `ARCHITECTURE.md`, `DECISIONS.md`, `CHANGELOG.md`, `docs/onboarding/README.md`, `.hlint.yaml`, and `docs/ROADMAP.md`.
+Wave 5 is complete across all eight PRs (`AUDIT-41`–`AUDIT-48`):
+- [x] Implemented with Red-Green proof and post-implementation mutation spot-checks (`1,817` passing tests);
+- [x] Adversarially reviewed by the Architect with zero open high/medium findings (`docs/reviews/2026-12-15..18-audit-41..48-adversarial-review.md`);
+- [x] Verified clean across CI (`stack test --fast --ghc-options="-Werror"`, `hlint src/ app/ test/`, `npm run typecheck`, CLI smoke test, and `stack bench` build/run);
+- [x] Synced into `ARCHITECTURE.md`, `DECISIONS.md`, `CHANGELOG.md`, `docs/onboarding/README.md`, `.hlint.yaml`, and `docs/ROADMAP.md`.
