@@ -117,11 +117,11 @@ flowchart TD
 
 ---
 
-## Post-Wave-5 Desktop UX & Toolbar Polish Backlog (Logged 2026-12-16)
+## Post-Wave-5 Desktop UX & Toolbar Polish Backlog (Spec Ready: [`phases/post-wave5-desktop-ux-polish-spec.md`](phases/post-wave5-desktop-ux-polish-spec.md))
 
 Keep the calm, minimal, fast semantic-HTML Pico aesthetic while eliminating full-width mobile-style vertical stacking on desktop screens (zero new JS, zero SaaS clutter):
 
-- **Pre-Polish Seam — `HtmlT (Reader RenderCtx) ()` for `Api.View.*`:** Introduce a minimal `RenderCtx { csrf :: CsrfToken, manifest :: AssetManifest, settings :: UserSettings }` (deriving `locale` via `settings.numberLocale` rather than duplicating it as a separate field, keeping `RenderCtx` lean and drift-free) with Lucid's built-in `HtmlT (Reader RenderCtx) ()` (`runView :: RenderCtx -> View -> Html ()` at the edge) so view components stop manually threading 3–4 ambient parameters while leaf formatters (`formatMoney`) stay pure functions.
+- ~~**Pre-Polish Seam — `HtmlT (Reader RenderCtx) ()` for `Api.View.*` (`UX-P1`):**~~ ✅ *(Completed `3c9b832`, `1,819` tests: lean `RenderCtx { csrf, manifest, settings }` with `askLocale`, `View`, `runView`, and `test/Api/View/CommonSpec.hs`.)*
 - **Compact 1-row `/transactions` filter toolbar:** Arrange `[ Search payee ] [ All accounts ▾ ] [ All categories ▾ ] [ Any status ▾ ] [ Search ]` on one horizontal flex/grid row, tuck `From / To / Min € / Max €` into a compact secondary row or `<details>` *"More filters"* toggle, and add vertical spacing between the filter bar and `+ New Expense / Inflow / Transfer`.
 - **Desktop form ergonomics across pages (`/settings`, `/accounts`, `/categories`, `/recurring`, `/forecast`, `/import`):** Replace 2–5 option full-width `<select>`s on `/settings` with compact segmented `<input type="radio">` pills (with CSS color-swatch dots for accent palettes and format previews for locales), cap form/input widths in clean card sections / `.grid` rows on desktop, and keep submit buttons `width: auto`.
 - **`/reports` opening-balance toggle:** Style `Cash flow: opening-balance inflows included (exclude them)` as a matching outline toggle button (`role="button" class="outline btn-sm"`) consistent with the `[ <- Prev ]` / `[ 6 mo | 12 mo | 24 mo ]` toolbar above it.
