@@ -15,17 +15,16 @@ import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Lucid
-import Lucid.Base (makeAttribute)
+import Lucid.Base (makeAttribute, relaxHtmlT)
 
-import Api.Assets (AssetManifest)
 import Api.Html (ariaLabel_, csrfForm_, errorBanner, successBanner, xData_, xOn_)
 import Api.Middleware (CsrfToken)
 import Domain.Money (centsToEuroText)
-import Api.View.Common (idKeyText, pageOrFragmentWithStrip, renderTargetFromHx, tableWrapper)
+import Api.View.Common (View, idKeyText, pageOrFragmentWithStrip, renderTargetFromHx, tableWrapper)
 import Db.Transaction (AccountStripItem)
 import Domain.Account (Account, isArchived, isOnBudget, sameBudgetStatus)
 import Domain.Category (Category)
-import Domain.Settings (NumberLocale, UserSettings, formatMoney)
+import Domain.Settings (NumberLocale, formatMoney)
 import Domain.Import
   ( DuplicateStatus (..)
   , ImportParseError (..)
@@ -57,9 +56,9 @@ import Domain.Types
 -- UX-3) is the Payday Allocation CTA banner — empty for every call but
 -- 'Api.Import.handleCommit''s own success path, see
 -- 'Api.View.Common.paydayCtaIfPositive'.
-wrapPage :: AssetManifest -> CsrfToken -> UserSettings -> Maybe Text -> [AccountStripItem] -> Html () -> Maybe Text -> Maybe Text -> Html () -> Html ()
-wrapPage manifest csrf settings hx stripItems cta err successMsg content =
-  pageOrFragmentWithStrip manifest csrf settings (renderTargetFromHx hx) "Import" stripItems fragment
+wrapPage :: Maybe Text -> [AccountStripItem] -> Html () -> Maybe Text -> Maybe Text -> Html () -> View
+wrapPage hx stripItems cta err successMsg content =
+  pageOrFragmentWithStrip (renderTargetFromHx hx) "Import" stripItems (relaxHtmlT fragment)
   where
     fragment = div_ [id_ "import-content"] $ do
       errorBanner err

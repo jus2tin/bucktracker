@@ -6,8 +6,18 @@
 -- page. Wiring the existing per-page copies over to these is AUDIT-28's
 -- job; this module only needs to exist and be correct.
 module Api.View.Common
-  ( -- * Navigation & layout
-    monthNav
+  ( -- * Lean view seam (UX-P1)
+    RenderCtx (..)
+  , View
+  , runView
+  , askRenderCtx
+  , askCsrf
+  , askManifest
+  , askSettings
+  , askLocale
+
+    -- * Navigation & layout
+  , monthNav
   , monthNavWithSuffix
   , kpiCard
   , archiveToggleButton
@@ -37,6 +47,7 @@ module Api.View.Common
   ) where
 
 import Control.Monad (unless, when)
+import Control.Monad.Reader (Reader, ask, lift, runReader)
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -46,7 +57,7 @@ import qualified Data.Text as Text
 import Data.Time (UTCTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Lucid
-import Lucid.Base (makeAttribute)
+import Lucid.Base (commuteHtmlT, makeAttribute, relaxHtmlT)
 
 import Api.Assets (AssetManifest)
 import Api.Html
@@ -86,6 +97,59 @@ import Domain.Types
   , yearMonthToText
   )
 
+-- * Lean view seam (UX-P1)
+
+-- | Ambient per-request rendering context (zero drift: locale is always
+-- read via 'askLocale', off @settings.numberLocale@, never stored as a
+-- separate duplicate field) — the one thing every page-level
+-- @Api.View.*@ entrypoint and 'Api.Response' build once per response,
+-- instead of threading 'csrf'\/'manifest'\/'settings'\/locale as
+-- positional arguments or record fields into every helper that needs
+-- one of them.
+data RenderCtx = RenderCtx
+  { csrf     :: CsrfToken
+  , manifest :: AssetManifest
+  , settings :: UserSettings
+  }
+
+-- | A fragment of markup that reads its 'RenderCtx' ambiently, instead
+-- of having it threaded in as an explicit argument — every page-level
+-- @Api.View.*@ entrypoint (and this module's own Accounts
+-- Strip\/reconcile\/archive-toggle helpers) builds one of these; 'Lucid'
+-- itself still only ever renders a concrete 'Html' (), via 'runView', at
+-- the handler\/response boundary ('Api.Response').
+type View = HtmlT (Reader RenderCtx) ()
+
+-- | Runs a 'View' down to plain 'Html' (), given the ambient context —
+-- via Lucid's own 'commuteHtmlT' (swapping 'View'\'s inner 'Reader'
+-- monad out for 'Data.Functor.Identity.Identity') composed with
+-- 'runReader'.
+runView :: RenderCtx -> View -> Html ()
+runView ctx v = runReader (commuteHtmlT v) ctx
+
+-- | The one place a 'View' ever reads its whole ambient 'RenderCtx' —
+-- 'askCsrf'\/'askManifest'\/'askSettings'\/'askLocale' are all just this,
+-- projected; exported in its own right for a 'View' that needs to
+-- 'runView' an already-ambient sub-'View' down to plain 'Html' () before
+-- handing it to a still-unmigrated, concretely-@Html ()@-typed helper
+-- (e.g. 'Api.View.Accounts.accountsTable' composing 'Api.View.Common.tableWrapper').
+askRenderCtx :: HtmlT (Reader RenderCtx) RenderCtx
+askRenderCtx = lift ask
+
+askCsrf :: HtmlT (Reader RenderCtx) CsrfToken
+askCsrf = (.csrf) <$> askRenderCtx
+
+askManifest :: HtmlT (Reader RenderCtx) AssetManifest
+askManifest = (.manifest) <$> askRenderCtx
+
+askSettings :: HtmlT (Reader RenderCtx) UserSettings
+askSettings = (.settings) <$> askRenderCtx
+
+-- | Never a separate 'RenderCtx' field (see that type's own Haddock) —
+-- always @settings.numberLocale@, read ambiently.
+askLocale :: HtmlT (Reader RenderCtx) NumberLocale
+askLocale = (.numberLocale) <$> askSettings
+
 -- | @\<- Prev | YYYY-MM | Next -\>@ against @\<basePath\>?month=YYYY-MM@
 -- — a plain @\<ul\>@, never a @\<nav\>@: the latter is already what
 -- 'Api.Html.page' uses for the site-wide header, and tests tell a
@@ -120,26 +184,30 @@ kpiCard label value = div_ [class_ "kpi-card"] $ do
 -- controls. Only archiving (never unarchiving, which is always
 -- harmless) asks for an @hx-confirm@ first, so one misclick doesn't
 -- silently hide a row.
-archiveToggleButton :: CsrfToken -> Text -> Text -> Bool -> Text -> Html ()
-archiveToggleButton csrf routeBase hxTargetSel isArchived confirmMsg
-  | isArchived =
-      let routePath = routeBase <> "/unarchive"
-      in csrfForm_ csrf [method_ "post", action_ routePath] $
-           button_
-             [type_ "submit", class_ "secondary outline btn-sm", hxPost_ routePath, hxTarget_ hxTargetSel, hxSwap_ "morph:outerHTML"]
-             "Unarchive"
-  | otherwise =
-      let routePath = routeBase <> "/archive"
-      in csrfForm_ csrf [method_ "post", action_ routePath] $
-           button_
-             [ type_ "submit"
-             , class_ "secondary outline btn-sm"
-             , hxPost_ routePath
-             , hxTarget_ hxTargetSel
-             , hxSwap_ "morph:outerHTML"
-             , hxConfirm_ confirmMsg
-             ]
-             "Archive"
+archiveToggleButton :: Text -> Text -> Bool -> Text -> View
+archiveToggleButton routeBase hxTargetSel isArchived confirmMsg = do
+  csrf <- askCsrf
+  relaxHtmlT
+    ( if isArchived
+        then
+          let routePath = routeBase <> "/unarchive"
+          in csrfForm_ csrf [method_ "post", action_ routePath] $
+               button_
+                 [type_ "submit", class_ "secondary outline btn-sm", hxPost_ routePath, hxTarget_ hxTargetSel, hxSwap_ "morph:outerHTML"]
+                 "Unarchive"
+        else
+          let routePath = routeBase <> "/archive"
+          in csrfForm_ csrf [method_ "post", action_ routePath] $
+               button_
+                 [ type_ "submit"
+                 , class_ "secondary outline btn-sm"
+                 , hxPost_ routePath
+                 , hxTarget_ hxTargetSel
+                 , hxSwap_ "morph:outerHTML"
+                 , hxConfirm_ confirmMsg
+                 ]
+                 "Archive"
+    )
 
 -- | The @.table-wrapper@\/@role="region"@\/@tabindex="0"@ shell every
 -- scrollable table on the site uses (WCAG 2.1.1 — a horizontally
@@ -201,8 +269,11 @@ returnTargetHiddenValue ReturnBudgetPage = Nothing
 -- between the header\/nav and @\<main\>@ — every full-page load on
 -- @\/budget@\/@\/transactions@\/@\/reports@\/@\/accounts@\/@\/recurring@\/
 -- @\/import@ goes through this instead of 'Api.Html.page' directly.
-pageWithStrip :: AssetManifest -> CsrfToken -> UserSettings -> Text -> [AccountStripItem] -> Html () -> Html ()
-pageWithStrip manifest csrf settings title items = pageShell manifest csrf settings title (accountsStripAside settings.numberLocale InlineStrip csrf items)
+pageWithStrip :: Text -> [AccountStripItem] -> View -> View
+pageWithStrip title items content = do
+  ctx <- askRenderCtx
+  relaxHtmlT
+    (pageShell ctx.manifest ctx.csrf ctx.settings title (runView ctx (accountsStripAside InlineStrip items)) (runView ctx content))
 
 -- | Like 'Api.Html.pageOrFragment', but for a page that also carries
 -- the Accounts Strip: 'FullDocument' gets 'pageWithStrip'; 'HtmxSwap'
@@ -210,9 +281,9 @@ pageWithStrip manifest csrf settings title items = pageShell manifest csrf setti
 -- balance-mutating response from @\/accounts\/*@\/@\/transactions\/*@\/
 -- @\/import\/commit@ keeps @#accounts-strip@ in sync without that strip
 -- ever being the triggering form's own @hx-target@.
-pageOrFragmentWithStrip :: AssetManifest -> CsrfToken -> UserSettings -> RenderTarget -> Text -> [AccountStripItem] -> Html () -> Html ()
-pageOrFragmentWithStrip _        csrf settings HtmxSwap      _     items content = content <> accountsStripAside settings.numberLocale OobStrip csrf items
-pageOrFragmentWithStrip manifest csrf settings FullDocument title items content = pageWithStrip manifest csrf settings title items content
+pageOrFragmentWithStrip :: RenderTarget -> Text -> [AccountStripItem] -> View -> View
+pageOrFragmentWithStrip HtmxSwap      _     items content = content <> accountsStripAside OobStrip items
+pageOrFragmentWithStrip FullDocument title items content = pageWithStrip title items content
 
 -- | The @\<aside id="accounts-strip"\>@ itself — every active (and
 -- every archived-but-still-non-zero, per 'Db.Transaction.loadAccountsStripSnapshot')
@@ -222,8 +293,8 @@ pageOrFragmentWithStrip manifest csrf settings FullDocument title items content 
 -- this same markup can also ride along, out-of-band, inside an
 -- unrelated HTMX response (see 'pageOrFragmentWithStrip'). No banner
 -- slot of its own — see 'accountsStripAsideWithBanner'.
-accountsStripAside :: NumberLocale -> StripPlacement -> CsrfToken -> [AccountStripItem] -> Html ()
-accountsStripAside locale placement csrf = accountsStripAsideWithBanner locale placement csrf Nothing Nothing
+accountsStripAside :: StripPlacement -> [AccountStripItem] -> View
+accountsStripAside placement = accountsStripAsideWithBanner placement Nothing Nothing
 
 -- | Like 'accountsStripAside', but with @errorBanner err <> successBanner
 -- successMsg@ rendered *inside* @\<aside id="accounts-strip"\>@, before
@@ -241,53 +312,56 @@ accountsStripAside locale placement csrf = accountsStripAsideWithBanner locale p
 -- something to show: with no accounts yet (or nothing else to say),
 -- @\<aside\>@ stays completely childless rather than rendering an empty,
 -- still-padded bar before the first account exists.
-accountsStripAsideWithBanner :: NumberLocale -> StripPlacement -> CsrfToken -> Maybe Text -> Maybe Text -> [AccountStripItem] -> Html ()
-accountsStripAsideWithBanner locale placement csrf err successMsg items =
-  aside_ (id_ "accounts-strip" : [hxSwapOob_ "morph:outerHTML" | placement == OobStrip]) innerContent
+accountsStripAsideWithBanner :: StripPlacement -> Maybe Text -> Maybe Text -> [AccountStripItem] -> View
+accountsStripAsideWithBanner placement err successMsg items
+  | isEmpty = relaxHtmlT (aside_ asideAttrs mempty)
+  | otherwise = do
+      locale <- askLocale
+      aside_ asideAttrs $
+        div_ [class_ "container"] $ do
+          relaxHtmlT (errorBanner err)
+          relaxHtmlT (successBanner successMsg)
+          stripGroup locale "On-Budget" onBudgetItems
+          stripGroup locale "Tracking" trackingItems
+          stripGroup locale "Archived" archivedItems
   where
+    asideAttrs = id_ "accounts-strip" : [hxSwapOob_ "morph:outerHTML" | placement == OobStrip]
     onBudgetItems = filter (\i -> Account.isOnBudget i.account && not (Account.isArchived i.account)) items
     trackingItems = filter (\i -> not (Account.isOnBudget i.account) && not (Account.isArchived i.account)) items
     archivedItems = filter (Account.isArchived . (.account)) items
     isEmpty =
       null onBudgetItems && null trackingItems && null archivedItems && isNothing err && isNothing successMsg
-    innerContent
-      | isEmpty = mempty
-      | otherwise = div_ [class_ "container"] $ do
-          errorBanner err
-          successBanner successMsg
-          stripGroup locale "On-Budget" csrf onBudgetItems
-          stripGroup locale "Tracking" csrf trackingItems
-          stripGroup locale "Archived" csrf archivedItems
 
 -- | One group heading plus its chips — omitted entirely when empty, so
 -- an all-on-budget (or brand new, onboarding) ledger never shows a
 -- bare "Tracking"\/"Archived" heading over nothing.
-stripGroup :: NumberLocale -> Text -> CsrfToken -> [AccountStripItem] -> Html ()
-stripGroup _ _ _ [] = mempty
-stripGroup locale label csrf items =
+stripGroup :: NumberLocale -> Text -> [AccountStripItem] -> View
+stripGroup _ _ [] = mempty
+stripGroup locale label items =
   div_ [class_ "strip-group"] $ do
-    span_ [class_ "strip-group-label"] (toHtml label)
-    mapM_ (stripChip locale csrf) items
+    relaxHtmlT (span_ [class_ "strip-group-label"] (toHtml label))
+    mapM_ (stripChip locale) items
 
 -- | One account's chip: name + live balance (linking to its own
 -- @\/transactions?account=\<id\>@ filter), its reconciliation status,
 -- an "N uncleared" badge when that's non-zero, and — for a non-archived
 -- account — an inline, progressive-disclosure reconcile drawer reusing
 -- 'reconcileForm'.
-stripChip :: NumberLocale -> CsrfToken -> AccountStripItem -> Html ()
-stripChip locale csrf item = div_ [class_ "strip-acc account-chip"] $ do
-  a_ [class_ "strip-acc-link", href_ ("/transactions?account=" <> idKeyText item.account.id)] $ do
-    toHtml item.account.name
-    " "
-    span_ [class_ "amount strip-acc-balance"] (toHtml (formatMoney locale item.balance))
-  p_ [class_ "strip-acc-meta"] $ do
-    toHtml (reconciledStatusText item.account.lastReconciledAt)
-    when (item.unclearedCount > 0) $
-      span_ [class_ "strip-uncleared-badge"] (toHtml (" " <> Text.pack (show item.unclearedCount) <> " uncleared"))
+stripChip :: NumberLocale -> AccountStripItem -> View
+stripChip locale item = div_ [class_ "strip-acc account-chip"] $ do
+  relaxHtmlT $ do
+    a_ [class_ "strip-acc-link", href_ ("/transactions?account=" <> idKeyText item.account.id)] $ do
+      toHtml item.account.name
+      " "
+      span_ [class_ "amount strip-acc-balance"] (toHtml (formatMoney locale item.balance))
+    p_ [class_ "strip-acc-meta"] $ do
+      toHtml (reconciledStatusText item.account.lastReconciledAt)
+      when (item.unclearedCount > 0) $
+        span_ [class_ "strip-uncleared-badge"] (toHtml (" " <> Text.pack (show item.unclearedCount) <> " uncleared"))
   unless (Account.isArchived item.account) $ do
-    button_ [type_ "button", class_ "secondary outline btn-sm", popovertarget_ popoverId] "Reconcile"
+    relaxHtmlT (button_ [type_ "button", class_ "secondary outline btn-sm", popovertarget_ popoverId] "Reconcile")
     div_ [id_ popoverId, popover_ "auto", class_ "strip-reconcile-popover"] $
-      reconcileForm csrf "#accounts-strip" ReturnAccountsStrip item.clearedBalance item.account
+      reconcileForm "#accounts-strip" ReturnAccountsStrip item.clearedBalance item.account
   where
     popoverId = "strip-reconcile-" <> idKeyText item.account.id
 
@@ -312,31 +386,33 @@ reconciledStatusText (Just t) = "Reconciled " <> Text.pack (formatTime defaultTi
 -- from 'Api.View.Accounts' (Track UX Step UX-2) purely so both call
 -- sites can share it without an import cycle (that module itself
 -- imports this one).
-reconcileForm :: CsrfToken -> Text -> ReturnTarget -> Cents -> Account -> Html ()
-reconcileForm csrf hxTargetSel returnTarget cleared acc =
+reconcileForm :: Text -> ReturnTarget -> Cents -> Account -> View
+reconcileForm hxTargetSel returnTarget cleared acc = do
+  csrf <- askCsrf
   let routePath = "/accounts/" <> idKeyText acc.id <> "/reconcile"
-  in csrfForm_
-       csrf
-       [ method_ "post"
-       , action_ routePath
-       , hxPost_ routePath
-       , hxTarget_ hxTargetSel
-       , hxSwap_ "morph:outerHTML"
-       , xData_ "reconcileCalc()"
-       , dataClearedCents_ (Text.pack (show (centsValue cleared)))
-       ]
-       $ do
-         mapM_ (\v -> input_ [type_ "hidden", name_ "returnTo", value_ v]) (returnTargetHiddenValue returnTarget)
-         div_ [class_ "reconcile-inline"] $ do
-           input_
-             [ type_ "text"
-             , name_ "statementBalance"
-             , placeholder_ "Statement balance"
-             , xModel_ "statementBalance"
-             , xOn_ "input" "recalc()"
-             ]
-           button_ [type_ "submit", class_ "secondary outline btn-sm"] "Reconcile"
-           p_ [xText_ "differenceLabel"] ""
+  relaxHtmlT $
+    csrfForm_
+      csrf
+      [ method_ "post"
+      , action_ routePath
+      , hxPost_ routePath
+      , hxTarget_ hxTargetSel
+      , hxSwap_ "morph:outerHTML"
+      , xData_ "reconcileCalc()"
+      , dataClearedCents_ (Text.pack (show (centsValue cleared)))
+      ]
+      $ do
+        mapM_ (\v -> input_ [type_ "hidden", name_ "returnTo", value_ v]) (returnTargetHiddenValue returnTarget)
+        div_ [class_ "reconcile-inline"] $ do
+          input_
+            [ type_ "text"
+            , name_ "statementBalance"
+            , placeholder_ "Statement balance"
+            , xModel_ "statementBalance"
+            , xOn_ "input" "recalc()"
+            ]
+          button_ [type_ "submit", class_ "secondary outline btn-sm"] "Reconcile"
+          p_ [xText_ "differenceLabel"] ""
 
 -- | @data-cleared-cents@ — the account's current 'clearedBalance', in
 -- integer cents, for 'reconcileForm'\'s Alpine component to read

@@ -15,24 +15,29 @@ module Api.View.Export
 
 import Data.Text (Text)
 import Lucid
+import Lucid.Base (relaxHtmlT)
 
 import Api.Html (csrfForm_, errorBanner, successBanner)
 import Api.Middleware (CsrfToken)
+import Api.View.Common (View, askCsrf)
 
-exportContent :: CsrfToken -> Maybe Text -> Maybe Text -> Html ()
-exportContent csrf err successMsg = div_ [id_ "export-content"] $ do
-  errorBanner err
-  successBanner successMsg
-  h1_ "Export"
-  p_ "Download your Bucktracker data for backups, to analyze it in another tool, or to take it with you (GDPR Art. 20 data portability)."
-  ul_ $ do
-    li_ (a_ [href_ "/export/ledger.csv"] "Ledger (CSV)")
-    li_ (a_ [href_ "/export/ledger.json"] "Ledger (JSON)")
-    li_ (a_ [href_ "/export/transactions.csv"] "Transactions (CSV)")
-    li_ (a_ [href_ "/export/budget.csv"] "Budget history (CSV)")
-    li_ (a_ [href_ "/export/archive.json"] "Complete portable archive (JSON)")
-    li_ (a_ [href_ "/export/snapshot.db"] "Database snapshot (.db)")
-  restoreSection csrf
+exportContent :: Maybe Text -> Maybe Text -> View
+exportContent err successMsg = do
+  csrf <- askCsrf
+  relaxHtmlT $
+    div_ [id_ "export-content"] $ do
+      errorBanner err
+      successBanner successMsg
+      h1_ "Export"
+      p_ "Download your Bucktracker data for backups, to analyze it in another tool, or to take it with you (GDPR Art. 20 data portability)."
+      ul_ $ do
+        li_ (a_ [href_ "/export/ledger.csv"] "Ledger (CSV)")
+        li_ (a_ [href_ "/export/ledger.json"] "Ledger (JSON)")
+        li_ (a_ [href_ "/export/transactions.csv"] "Transactions (CSV)")
+        li_ (a_ [href_ "/export/budget.csv"] "Budget history (CSV)")
+        li_ (a_ [href_ "/export/archive.json"] "Complete portable archive (JSON)")
+        li_ (a_ [href_ "/export/snapshot.db"] "Database snapshot (.db)")
+      restoreSection csrf
 
 -- | The lossless archive restore form (@docs\/phases\/gdpr-portable-bundle-spec.md@
 -- §3.1): requires typing the exact phrase @"RESTORE"@ before

@@ -33,6 +33,7 @@ import qualified Data.Text as Text
 import Data.Time (Day)
 import GHC.Generics (Generic)
 import Lucid (Html)
+import Lucid.Base (relaxHtmlT)
 import Servant
 import Servant.HTML.Lucid (HTML)
 
@@ -47,9 +48,8 @@ import Api.Form
 import Api.Html (errorBanner)
 import Api.Monad (AppError (..), AppM, ConnM, askAssetManifest, askCsrfToken, db, dbE, htmlStatus, localToday, withConnEnv)
 import Domain.Money (parsePercentToBasisPoints, parsePositiveEuros)
-import Api.View.Common (pageOrFragmentWithStrip, renderTargetFromHx)
+import Api.View.Common (RenderCtx (..), pageOrFragmentWithStrip, renderTargetFromHx, runView)
 import Api.View.Forecast (ForecastPageView (..), forecastContent)
-import Domain.Settings (UserSettings (..))
 import App.LedgerService (simulateForecastWithSettings)
 import qualified Db.Forecast as Db
 import Domain.Account (buildAccountsStrip)
@@ -218,9 +218,10 @@ renderPage hx today scenarioParam compareParam horizonParam err = do
       stripItems = buildAccountsStrip snap.accounts snap.transactions
       project = simulateForecastWithSettings today horizon snap
   let renderTarget = renderTargetFromHx hx
+      ctx = RenderCtx {csrf, manifest, settings}
   case resolveScenario scenarioParam baseId scenarios of
     Nothing ->
-      pure (pageOrFragmentWithStrip manifest csrf settings renderTarget "Forecast" stripItems (errorBanner (Just "No forecast scenario available.")))
+      pure (runView ctx (pageOrFragmentWithStrip renderTarget "Forecast" stripItems (relaxHtmlT (errorBanner (Just "No forecast scenario available.")))))
     Just viewed -> do
       let world = project viewed
           mCompareWorld = do
@@ -230,26 +231,26 @@ renderPage hx today scenarioParam compareParam horizonParam err = do
           diff = (\(_, cw) -> compareScenarios world cw) <$> mCompareWorld
           actualNetWorth = buildNetWorthSeries snap.accounts (trailingMonths today) snap.transactions
       pure
-        ( pageOrFragmentWithStrip manifest csrf settings renderTarget "Forecast" stripItems
-            ( forecastContent
-                ForecastPageView
-                  { csrf = csrf
-                  , err = err
-                  , today = today
-                  , horizon = horizon
-                  , horizonText = horizonText
-                  , scenarios = scenarios
-                  , viewed = viewed
-                  , compareId = (\(cmp, _) -> cmp.id) <$> mCompareWorld
-                  , compareWorld = mCompareWorld
-                  , world = world
-                  , diff = diff
-                  , accounts = snap.accounts
-                  , categories = snap.categories
-                  , rules = snap.rules
-                  , actualNetWorth = actualNetWorth
-                  , locale = settings.numberLocale
-                  }
+        ( runView ctx
+            ( pageOrFragmentWithStrip renderTarget "Forecast" stripItems
+                ( forecastContent
+                    ForecastPageView
+                      { err = err
+                      , today = today
+                      , horizon = horizon
+                      , horizonText = horizonText
+                      , scenarios = scenarios
+                      , viewed = viewed
+                      , compareId = (\(cmp, _) -> cmp.id) <$> mCompareWorld
+                      , compareWorld = mCompareWorld
+                      , world = world
+                      , diff = diff
+                      , accounts = snap.accounts
+                      , categories = snap.categories
+                      , rules = snap.rules
+                      , actualNetWorth = actualNetWorth
+                      }
+                )
             )
         )
 

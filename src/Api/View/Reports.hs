@@ -9,6 +9,7 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Lucid
+import Lucid.Base (relaxHtmlT)
 
 import Api.Html (ariaLabel_, ariaLabelledby_)
 import Domain.Money (basisPointsToPercentText)
@@ -30,7 +31,7 @@ import Api.Svg
   , y2_
   , y_
   )
-import Api.View.Common (categoryNameMap, groupNameMap, kpiCard, lookupNameOrDash)
+import Api.View.Common (View, askLocale, categoryNameMap, groupNameMap, kpiCard, lookupNameOrDash)
 import Control.Monad (unless)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -63,28 +64,29 @@ data ReportsPageView = ReportsPageView
   , netWorth       :: [NetWorthPoint]
   , spending       :: [GroupSpending]
   , cashFlow       :: [CashFlowMonth]
-  , locale         :: NumberLocale
   }
 
 -- | The page body for @\/reports@ — see 'Api.Reports.reportsHandler'
 -- (always a full page: @\/reports@ never mutates anything, so there's
 -- no HTMX fragment branch here the way there is on
 -- 'Api.Budget'\/'Api.Accounts').
-reportsContent :: ReportsPageView -> Html ()
-reportsContent ReportsPageView {..} =
-  div_ [id_ "reports-content"] $ do
-    reportsNav ym range excludeOpening
-    kpiCards locale netWorth
+reportsContent :: ReportsPageView -> View
+reportsContent ReportsPageView {..} = do
+  locale <- askLocale
+  relaxHtmlT $
+    div_ [id_ "reports-content"] $ do
+      reportsNav ym range excludeOpening
+      kpiCards locale netWorth
 
-    h2_ "Net Worth"
-    netWorthChart locale netWorth
-    accountSnapshotTable locale ym accounts snapshots
+      h2_ "Net Worth"
+      netWorthChart locale netWorth
+      accountSnapshotTable locale ym accounts snapshots
 
-    h2_ "Monthly Spending"
-    spendingSection locale categories groups ym spending
+      h2_ "Monthly Spending"
+      spendingSection locale categories groups ym spending
 
-    h2_ "Cash Flow & Savings Rate"
-    cashFlowTable locale excludeOpening cashFlow
+      h2_ "Cash Flow & Savings Rate"
+      cashFlowTable locale excludeOpening cashFlow
 
 -- | @\<- Prev | YYYY-MM | Next -\>@ plus the range (6\/12\/24 months)
 -- and opening-balance toggle — every link carries the other two

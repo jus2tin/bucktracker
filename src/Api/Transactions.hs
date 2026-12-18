@@ -75,6 +75,7 @@ import qualified Db.Budget as Db
 import qualified Db.Category as Db
 import qualified Db.Transaction as Db
 import Api.Transactions.Form (NewInflowForm (..), NewSpendingForm (..), NewTransferForm (..))
+import Api.View.Common (RenderCtx (..), runView)
 import Api.View.Nudge (PostWriteNudge (NoNudge), overspentNudgeFrom, paydayNudgeIfPositive)
 import Api.View.Transactions (TransactionsPageView (..), TriageSummary (..), quickAddPanel, transactionsContent)
 import Domain.Account (Account, buildAccountsStrip)
@@ -240,17 +241,15 @@ data QuickAddPayload = QuickAddPayload
   , accounts :: [Account]
   , categories :: [Category]
   , budgets :: [MonthlyBudget]
-  , locale :: NumberLocale
   }
 
 instance RenderHtmlPage TransactionsPagePayload where
   pageTitle _ = "Transactions"
 
-  renderMainHtml _ csrf flash (RegisterView dto) =
+  renderMainHtml _ flash (RegisterView dto) =
     transactionsContent
       TransactionsPageView
-        { csrf
-        , err = flashErrorText flash
+        { err = flashErrorText flash
         , triage = dto.triage
         , nudge = dto.nudge
         , today = dto.today
@@ -263,8 +262,8 @@ instance RenderHtmlPage TransactionsPagePayload where
         , resultPage = dto.resultPage
         , locale = dto.locale
         }
-  renderMainHtml _ csrf flash (QuickAddView dto) =
-    quickAddPanel dto.locale csrf (flashErrorText flash) (flashOkText flash) dto.nudge dto.today dto.accounts dto.categories dto.budgets
+  renderMainHtml _ flash (QuickAddView dto) =
+    quickAddPanel (flashErrorText flash) (flashOkText flash) dto.nudge dto.today dto.accounts dto.categories dto.budgets
 
   -- | A JSON caller never sets the quick-add dialog's own
   -- @quickAddSource@ form field (that's an HTML-form-only concept), so
@@ -806,7 +805,7 @@ quickAddPageFrom flash nudge settings accounts txs categories budgets = do
       , flash
       , settings
       , manifest
-      , payload = QuickAddView QuickAddPayload {nudge, today, accounts, categories, budgets, locale = settings.numberLocale}
+      , payload = QuickAddView QuickAddPayload {nudge, today, accounts, categories, budgets}
       }
 
 -- | @GET \/transactions\/quick-add@ (Track UX Step UX-2): the global
@@ -818,13 +817,15 @@ quickAddPageFrom flash nudge settings accounts txs categories budgets = do
 quickAddHandler :: AppM (Html ())
 quickAddHandler = withConnEnv $ do
   csrf <- askCsrfToken
+  manifest <- askAssetManifest
   today <- localToday
   -- AUDIT-47: all three reads now share one 'Db.Tx.ReadTx', via
   -- 'Db.Budget.loadQuickAddSnapshot' (previously three separate,
   -- unsynchronized snapshots — a concurrent write could land between
   -- any two of them).
   (accounts, categories, settings) <- db Db.loadQuickAddSnapshot
-  pure (quickAddPanel settings.numberLocale csrf Nothing Nothing NoNudge today accounts categories [])
+  let ctx = RenderCtx {csrf, manifest, settings}
+  pure (runView ctx (quickAddPanel Nothing Nothing NoNudge today accounts categories []))
 
 -- | Parses every (category, amount) pair the split editor submitted;
 -- the amount is *signed* (a negative line is a refund/credit).

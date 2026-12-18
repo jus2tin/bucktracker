@@ -143,11 +143,10 @@ data BudgetPageDto = BudgetPageDto
 
 instance RenderHtmlPage BudgetPageDto where
   pageTitle _ = "Budget"
-  renderMainHtml _ csrf flash dto =
+  renderMainHtml _ flash dto =
     budgetContent
       BudgetPageView
-        { csrf
-        , err = flashErrorText flash
+        { err = flashErrorText flash
         , successMsg = flashOkText flash
         , ym = dto.ym
         , groups = dto.groups

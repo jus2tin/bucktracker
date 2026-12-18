@@ -56,7 +56,7 @@ import Api.Monad
   , restoreFailureStatusCode
   , withConnEnv
   )
-import Api.View.Common (pageWithStrip)
+import Api.View.Common (RenderCtx (..), pageWithStrip, runView)
 import Api.View.Export (exportContent)
 import qualified Db.Archive as Archive
 import qualified Db.Backup as Backup
@@ -149,7 +149,8 @@ renderExportFragment err successMsg = do
   manifest <- askAssetManifest
   snapshot <- db Db.loadExportSnapshot
   let stripItems = buildAccountsStrip snapshot.accounts snapshot.transactions
-  pure (pageWithStrip manifest csrf snapshot.settings "Export" stripItems (exportContent csrf err successMsg))
+      ctx = RenderCtx {csrf, manifest, settings = snapshot.settings}
+  pure (runView ctx (pageWithStrip "Export" stripItems (exportContent err successMsg)))
 
 exportLedgerCsvHandler :: AppM (Headers '[Header "Content-Disposition" Text] Text)
 exportLedgerCsvHandler = withConnEnv $ do

@@ -168,6 +168,7 @@ tests:
     - QuickCheck
     - hspec-wai
     - sqlite-simple
+    - lucid      # Api.View.CommonSpec: renderText over a View, to assert on its rendered markup directly
     - directory
     - wai
     - wai-extra

@@ -48,7 +48,6 @@ import qualified Db.Account as Db
 import qualified Db.Transaction as Db
 import Domain.Account (Account, AccountStripItem, buildAccountsStrip, parseOptionalIban)
 import Domain.Error (DomainError (EmptyName))
-import Domain.Settings (NumberLocale, UserSettings (..))
 import Domain.Types (AccountId, accountTypeFromText)
 import System.FilePath (takeFileName)
 import Web.FormUrlEncoded (FromForm)
@@ -69,12 +68,11 @@ data AccountsPageDto = AccountsPageDto
   { canBackUp :: Bool
   , accounts :: [Account]
   , stripItems :: [AccountStripItem]
-  , locale :: NumberLocale
   }
 
 instance RenderHtmlPage AccountsPageDto where
   pageTitle _ = "Accounts"
-  renderMainHtml _ csrf flash dto = accountsContent dto.locale csrf (flashErrorText flash) (flashOkText flash) dto.canBackUp dto.accounts dto.stripItems
+  renderMainHtml _ flash dto = accountsContent (flashErrorText flash) (flashOkText flash) dto.canBackUp dto.accounts dto.stripItems
   pageJson dto = toJSON (AccountsResponseDto (map toAccountDto dto.stripItems))
 
 -- | Field names must match the @name@ attributes of 'newAccountForm'
@@ -272,5 +270,5 @@ renderFragment hx returnToSel flash = do
       , flash
       , settings
       , manifest
-      , payload = AccountsPageDto {canBackUp, accounts, stripItems, locale = settings.numberLocale}
+      , payload = AccountsPageDto {canBackUp, accounts, stripItems}
       }

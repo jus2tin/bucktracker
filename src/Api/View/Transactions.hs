@@ -35,13 +35,14 @@ import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
 import Data.Time (Day)
 import Lucid
+import Lucid.Base (relaxHtmlT)
 import Network.HTTP.Types.URI (urlEncode)
 
 import Api.Html (ariaLabel_, csrfForm_, errorBanner, hxConfirm_, hxPost_, hxSwap_, hxTarget_, successBanner)
 import Api.Middleware (CsrfToken)
 import Domain.Money (centsToEuroText)
 import Domain.Settings (NumberLocale, formatMoney)
-import Api.View.Common (ReturnTarget (ReturnTransactionsPage), idKeyText, accountNameMap, categoryNameMap, lookupNameOrDash, monthNavWithSuffix, tableWrapper)
+import Api.View.Common (ReturnTarget (ReturnTransactionsPage), View, askCsrf, idKeyText, accountNameMap, categoryNameMap, lookupNameOrDash, monthNavWithSuffix, tableWrapper)
 import Api.View.Nudge (PostWriteNudge, renderPostWriteNudge)
 import Api.View.Transactions.Forms
   ( AccountScope (AllActiveAccounts)
@@ -134,8 +135,7 @@ encodeQueryValue = TextEncoding.decodeUtf8 . urlEncode True . TextEncoding.encod
 -- sibling outside the viewed month is still caught —
 -- 'Api.Transactions.renderRegisterFrom' is what decides which.
 data TransactionsPageView = TransactionsPageView
-  { csrf           :: CsrfToken
-  , err            :: Maybe Text
+  { err            :: Maybe Text
   , triage         :: TriageSummary
   , nudge          :: PostWriteNudge
   , today          :: Day
@@ -160,21 +160,24 @@ data TriageSummary = TriageSummary
   , readyToAssign  :: Cents
   } deriving stock (Eq, Show)
 
-transactionsContent :: TransactionsPageView -> Html ()
-transactionsContent TransactionsPageView {..} =
+transactionsContent :: TransactionsPageView -> View
+transactionsContent TransactionsPageView {..} = do
+  csrf <- askCsrf
   div_ [id_ "transactions-content"] $ do
-    errorBanner err
-    triageBar locale triage.unclearedCount triage.overspentCount triage.readyToAssign ym
-    renderPostWriteNudge locale csrf ReturnTransactionsPage categories budgets nudge
-    monthNavWithSuffix "/transactions" (filterQuerySuffix filters) ym
-    searchFilterToolbar filters accounts categories
-    activeFiltersBanner locale ym accounts categories filters
-    div_ [class_ "entry-toolbar"] $ do
-      newSpendingForm csrf RegisterToolbar today accounts categories
-      newInflowForm csrf RegisterToolbar today accounts
-      newTransferForm csrf RegisterToolbar today accounts
-    transactionsTable locale csrf accounts categories allTxsInMonth resultPage.items
-    paginationLinks filters resultPage
+    relaxHtmlT $ do
+      errorBanner err
+      triageBar locale triage.unclearedCount triage.overspentCount triage.readyToAssign ym
+    renderPostWriteNudge ReturnTransactionsPage categories budgets nudge
+    relaxHtmlT $ do
+      monthNavWithSuffix "/transactions" (filterQuerySuffix filters) ym
+      searchFilterToolbar filters accounts categories
+      activeFiltersBanner locale ym accounts categories filters
+      div_ [class_ "entry-toolbar"] $ do
+        newSpendingForm csrf RegisterToolbar today accounts categories
+        newInflowForm csrf RegisterToolbar today accounts
+        newTransferForm csrf RegisterToolbar today accounts
+      transactionsTable locale csrf accounts categories allTxsInMonth resultPage.items
+      paginationLinks filters resultPage
 
 -- | The global @+Transaction@ dialog's body (@GET \/transactions\/quick-add@,
 -- Track UX Step UX-2) — the same three entry forms as 'transactionsContent''s
@@ -182,15 +185,18 @@ transactionsContent TransactionsPageView {..} =
 -- @#transactions-content@, which may not even exist in the DOM on
 -- whichever page the dialog was opened from. See
 -- 'Api.Transactions.quickAddHandler'\/'Api.Transactions.renderQuickAddPanel'.
-quickAddPanel :: NumberLocale -> CsrfToken -> Maybe Text -> Maybe Text -> PostWriteNudge -> Day -> [Account] -> [Category] -> [MonthlyBudget] -> Html ()
-quickAddPanel locale csrf err successMsg nudge today accounts categories budgets =
+quickAddPanel :: Maybe Text -> Maybe Text -> PostWriteNudge -> Day -> [Account] -> [Category] -> [MonthlyBudget] -> View
+quickAddPanel err successMsg nudge today accounts categories budgets = do
+  csrf <- askCsrf
   div_ [id_ "quick-add-panel"] $ do
-    errorBanner err
-    successBanner successMsg
-    renderPostWriteNudge locale csrf ReturnTransactionsPage categories budgets nudge
-    newSpendingForm csrf QuickAddDialog today accounts categories
-    newInflowForm csrf QuickAddDialog today accounts
-    newTransferForm csrf QuickAddDialog today accounts
+    relaxHtmlT $ do
+      errorBanner err
+      successBanner successMsg
+    renderPostWriteNudge ReturnTransactionsPage categories budgets nudge
+    relaxHtmlT $ do
+      newSpendingForm csrf QuickAddDialog today accounts categories
+      newInflowForm csrf QuickAddDialog today accounts
+      newTransferForm csrf QuickAddDialog today accounts
 
 -- | A plain, zero-JS @GET \/transactions@ @\<form\>@ (Track G Step G-1):
 -- payee search, account\/category\/status pickers, a date range and an
