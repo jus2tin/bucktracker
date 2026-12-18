@@ -21,11 +21,12 @@ module Api.View.Nudge
   ) where
 
 import Lucid
+import Lucid.Base (relaxHtmlT)
 
 import Api.Html (csrfForm_, hxPost_, hxSwap_, hxTarget_, popover_, popovertarget_)
 import Api.Middleware (CsrfToken)
 import Domain.Money (centsToEuroText)
-import Api.View.Common (RenderTarget (FullDocument, HtmxSwap), ReturnTarget, idKeyText, returnTargetHiddenValue)
+import Api.View.Common (RenderTarget (FullDocument, HtmxSwap), ReturnTarget, View, askCsrf, askLocale, idKeyText, returnTargetHiddenValue)
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Id (findWithDefaultId, fromListId)
@@ -71,18 +72,23 @@ overspentNudgeFrom ym overspent = OverspentNudge ym overspent
 -- 'OverspentNudge''s own 'coverDrawer' still needs the *whole* ledger's
 -- worth of 'coverSources' to offer every "move from" choice, not just
 -- the handful of categories that are actually overspent.
-renderPostWriteNudge :: NumberLocale -> CsrfToken -> ReturnTarget -> [Category] -> [MonthlyBudget] -> PostWriteNudge -> Html ()
-renderPostWriteNudge _ _ _ _ _ NoNudge = mempty
-renderPostWriteNudge locale _ _ _ _ (PaydayNudge ym rta) = paydayCtaBanner locale rta ym
-renderPostWriteNudge locale csrf returnTarget categories budgets (OverspentNudge ym overspent) =
-  mapM_ oneBanner overspent
+renderPostWriteNudge :: ReturnTarget -> [Category] -> [MonthlyBudget] -> PostWriteNudge -> View
+renderPostWriteNudge _ _ _ NoNudge = mempty
+renderPostWriteNudge _ _ _ (PaydayNudge ym rta) = do
+  locale <- askLocale
+  relaxHtmlT (paydayCtaBanner locale rta ym)
+renderPostWriteNudge returnTarget categories budgets (OverspentNudge ym overspent) = do
+  locale <- askLocale
+  csrf <- askCsrf
+  mapM_ (oneBanner locale csrf) overspent
   where
     mb = budgetFor ym budgets
     sources = coverSources categories mb.categoryMonths
-    oneBanner (cat, avail) =
-      div_ [class_ "banner warning", role_ "status"] $ do
-        p_ (toHtml (cat.name <> " is overspent by " <> formatMoney locale (negateCents avail)))
-        coverDrawer locale FullDocument csrf ym returnTarget mb.readyToAssign sources cat.id (negateCents avail)
+    oneBanner locale csrf (cat, avail) =
+      relaxHtmlT $
+        div_ [class_ "banner warning", role_ "status"] $ do
+          p_ (toHtml (cat.name <> " is overspent by " <> formatMoney locale (negateCents avail)))
+          coverDrawer locale FullDocument csrf ym returnTarget mb.readyToAssign sources cat.id (negateCents avail)
 
 -- * Payday Allocation CTA (Track UX Step UX-3)
 

@@ -281,6 +281,7 @@ test-suite bucktracker-test
       Api.StaticSpec
       Api.TransactionsSpec
       Api.V1Spec
+      Api.View.CommonSpec
       Api.View.NudgeSpec
       App.LedgerServiceSpec
       App.LedgerStateMachineSpec
@@ -373,6 +374,7 @@ test-suite bucktracker-test
     , http-api-data
     , http-client
     , http-types
+    , lucid
     , mtl
     , optparse-applicative
     , quickcheck-classes-base

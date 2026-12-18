@@ -17,7 +17,7 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Lucid
-import Lucid.Base (makeAttribute)
+import Lucid.Base (makeAttribute, relaxHtmlT)
 
 import Api.Html
   ( ariaLabel_
@@ -41,7 +41,7 @@ import Api.Html
   )
 import Api.Middleware (CsrfToken)
 import Domain.Money (centsToEuroText)
-import Api.View.Common (RenderTarget (HtmxSwap), ReturnTarget (ReturnBudgetPage), idKeyText, categoryNameMap, groupNameMap, lookupNameOrDash, monthNav)
+import Api.View.Common (RenderTarget (HtmxSwap), ReturnTarget (ReturnBudgetPage), View, askCsrf, idKeyText, categoryNameMap, groupNameMap, lookupNameOrDash, monthNav)
 import Api.View.Nudge (coverDrawer, coverSources)
 import Domain.Budget (CategoryMonth (..), available)
 import Domain.Category
@@ -73,8 +73,7 @@ import Domain.Types (Cents, CategoryGroupId, CategoryId, YearMonth, negateCents,
 -- in 'Api.Budget.renderFragment' doesn't have to line up a long
 -- positional argument list by hand.
 data BudgetPageView = BudgetPageView
-  { csrf           :: CsrfToken
-  , err            :: Maybe Text
+  { err            :: Maybe Text
   , successMsg     :: Maybe Text
   , ym             :: YearMonth
   , groups         :: [CategoryGroup]
@@ -110,15 +109,18 @@ data BudgetPageView = BudgetPageView
 -- even here. 'Api.View.Nudge.coverDrawer''s own inline amounts are a
 -- separate, similarly deliberate exception (see its own module
 -- header), left on the plain formatter for this step.
-budgetContent :: BudgetPageView -> Html ()
-budgetContent BudgetPageView {..} = div_ [id_ "budget-content"] $ do
-  errorBanner err
-  successBanner successMsg
-  monthNav "/budget" ym
-  rtaBar locale csrf ym rta carriedDebt goalPlanTotal
-  savingsParityBanner locale savingsParity
-  manageCategoriesDrawer csrf ym groups categories
-  budgetTable locale csrf ym groups categories categoryMonths rta goals
+budgetContent :: BudgetPageView -> View
+budgetContent BudgetPageView {..} = do
+  csrf <- askCsrf
+  relaxHtmlT $
+    div_ [id_ "budget-content"] $ do
+      errorBanner err
+      successBanner successMsg
+      monthNav "/budget" ym
+      rtaBar locale csrf ym rta carriedDebt goalPlanTotal
+      savingsParityBanner locale savingsParity
+      manageCategoriesDrawer csrf ym groups categories
+      budgetTable locale csrf ym groups categories categoryMonths rta goals
 
 -- | Step SET-4 §5.2's Dutch *Spaarpotjes* parity indicator — a single,
 -- calm line once the user has an active 'Domain.Category.SavingsGoalsGroup'

@@ -68,7 +68,7 @@ data CategoriesPageDto = CategoriesPageDto
 
 instance RenderHtmlPage CategoriesPageDto where
   pageTitle _ = "Categories"
-  renderMainHtml _ csrf flash dto = categoriesContent csrf (flashErrorText flash) dto.groups dto.categories
+  renderMainHtml _ flash dto = categoriesContent (flashErrorText flash) dto.groups dto.categories
   pageJson dto = toJSON (CategoriesResponseDto (map toCategoryGroupDto dto.groups) (map toCategoryDto dto.categories))
 
 newtype NewCategoryGroupForm = NewCategoryGroupForm

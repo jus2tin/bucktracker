@@ -20,11 +20,12 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Lucid
+import Lucid.Base (relaxHtmlT)
 
 import Api.Html (ariaLabel_, csrfForm_, errorBanner, successBanner)
 import Api.Middleware (CsrfToken)
 import Domain.Money (centsToEuroText)
-import Api.View.Common (idKeyText, categoryNameMap, kpiCard, lookupNameOrDash, monthNav)
+import Api.View.Common (View, askCsrf, askLocale, idKeyText, categoryNameMap, kpiCard, lookupNameOrDash, monthNav)
 import Domain.Settings (NumberLocale, formatMoney)
 import Domain.Category (Category, isArchivedCategory)
 import Domain.Recurring
@@ -52,20 +53,24 @@ import Domain.Types
 -- (always a full page on this one page, never an HTMX fragment — see
 -- the module header).
 recurringContent
-  :: NumberLocale -> CsrfToken -> YearMonth -> Maybe Int -> Maybe Text -> [Category] -> RecurringMonthSummary -> [RecurringRule]
-  -> Html ()
-recurringContent locale csrf ym fundedParam err categories rms archivedRules = div_ [id_ "recurring-content"] $ do
-  errorBanner err
-  fundedBanner ym fundedParam
-  monthNav "/recurring" ym
-  kpiCards locale rms
-  fundingToolbar csrf ym
-  newRuleForm csrf categories
-  h2_ "Fixed Obligations"
-  rulesTable locale csrf categories rms.fixedRules
-  h2_ "Discretionary Subscriptions"
-  rulesTable locale csrf categories rms.discretionaryRules
-  archivedSection locale csrf categories archivedRules
+  :: YearMonth -> Maybe Int -> Maybe Text -> [Category] -> RecurringMonthSummary -> [RecurringRule]
+  -> View
+recurringContent ym fundedParam err categories rms archivedRules = do
+  csrf <- askCsrf
+  locale <- askLocale
+  relaxHtmlT $
+    div_ [id_ "recurring-content"] $ do
+      errorBanner err
+      fundedBanner ym fundedParam
+      monthNav "/recurring" ym
+      kpiCards locale rms
+      fundingToolbar csrf ym
+      newRuleForm csrf categories
+      h2_ "Fixed Obligations"
+      rulesTable locale csrf categories rms.fixedRules
+      h2_ "Discretionary Subscriptions"
+      rulesTable locale csrf categories rms.discretionaryRules
+      archivedSection locale csrf categories archivedRules
 
 -- | The one-click funding forms' own success message, read back off
 -- @?funded=N@ after their Post\/Redirect\/Get (see

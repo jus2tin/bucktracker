@@ -31,7 +31,6 @@ import Domain.Report
   , buildNetWorthSeries
   , buildSpendingBreakdown
   )
-import Domain.Settings (UserSettings (..))
 import Domain.Types (YearMonth, prevYearMonth)
 
 type ReportsApi =
@@ -56,7 +55,7 @@ newtype ReportsPageDto = ReportsPageDto ReportsPageView
 -- no HTMX fragment branch at all — 'Api.Response.FullPage' always.
 instance RenderHtmlPage ReportsPageDto where
   pageTitle _ = "Reports"
-  renderMainHtml _ _ _ (ReportsPageDto view) = reportsContent view
+  renderMainHtml _ _ (ReportsPageDto view) = reportsContent view
   pageJson (ReportsPageDto view) =
     object
       [ "netWorth" .= map toNetWorthPointDto view.netWorth
@@ -110,7 +109,6 @@ reportsHandler monthParam rangeParam excludeOpeningParam = withConnEnv $ do
               , netWorth
               , spending
               , cashFlow
-              , locale = settings.numberLocale
               }
       }
 

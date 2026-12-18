@@ -6,10 +6,11 @@ module Api.View.Accounts
 
 import Data.Text (Text)
 import Lucid
+import Lucid.Base (relaxHtmlT)
 
 import Api.Html (errorBanner, hxPostForm_, successBanner)
 import Api.Middleware (CsrfToken)
-import Api.View.Common (ReturnTarget (ReturnAccountsPage), idKeyText, archiveToggleButton, reconcileForm, tableWrapper)
+import Api.View.Common (ReturnTarget (ReturnAccountsPage), View, askCsrf, askLocale, askRenderCtx, idKeyText, archiveToggleButton, reconcileForm, runView, tableWrapper)
 import Domain.Account (Account, AccountStripItem (..), isArchived)
 import Domain.Id (fromListId, lookupId)
 import Domain.Settings (NumberLocale, formatMoney)
@@ -21,14 +22,17 @@ import Domain.Types (AccountType (CreditCard), Cents, accountTypeToText, ibanToT
 -- 'Nothing' — this backend has no file-level local backup of its own.
 -- @stripItems@ are the balances the page's own accounts strip already
 -- shows, so the table below never re-sums the ledger (AUDIT-43).
-accountsContent :: NumberLocale -> CsrfToken -> Maybe Text -> Maybe Text -> Bool -> [Account] -> [AccountStripItem] -> Html ()
-accountsContent locale csrf err successMsg canBackUp accounts stripItems = div_ [id_ "accounts-content"] $ do
-  errorBanner err
-  successBanner successMsg
-  newAccountForm csrf
-  onboardingBanner accounts
-  accountsTable locale csrf accounts stripItems
-  if canBackUp then backupButton csrf else mempty
+accountsContent :: Maybe Text -> Maybe Text -> Bool -> [Account] -> [AccountStripItem] -> View
+accountsContent err successMsg canBackUp accounts stripItems = do
+  csrf <- askCsrf
+  locale <- askLocale
+  div_ [id_ "accounts-content"] $ do
+    relaxHtmlT (errorBanner err)
+    relaxHtmlT (successBanner successMsg)
+    relaxHtmlT (newAccountForm csrf)
+    relaxHtmlT (onboardingBanner accounts)
+    accountsTable locale csrf accounts stripItems
+    if canBackUp then relaxHtmlT (backupButton csrf) else mempty
 
 -- | Shown instead of a bare, empty table the very first time Bucktracker
 -- is opened (Track A Step 6) — a blank table with no accounts and no
@@ -63,21 +67,24 @@ accountTypeLabel :: AccountType -> Text
 accountTypeLabel CreditCard = "Credit Card"
 accountTypeLabel ty         = accountTypeToText ty
 
-accountsTable :: NumberLocale -> CsrfToken -> [Account] -> [AccountStripItem] -> Html ()
-accountsTable locale csrf accounts stripItems =
-  tableWrapper "Accounts table" $
-    table_ $ do
-      thead_ $
-        tr_ $ do
-          th_ "Name"
-          th_ "Type"
-          th_ [class_ "amount"] "Balance"
-          th_ "Status"
-          th_ "IBAN"
-          th_ ""
-          th_ ""
-      tbody_ (mapM_ row accounts)
+accountsTable :: NumberLocale -> CsrfToken -> [Account] -> [AccountStripItem] -> View
+accountsTable locale csrf accounts stripItems = do
+  ctx <- askRenderCtx
+  relaxHtmlT $
+    tableWrapper "Accounts table" $
+      table_ $ do
+        thead_ (tr_ headerCells)
+        tbody_ (runView ctx (mapM_ row accounts))
   where
+    headerCells :: Html ()
+    headerCells = do
+      th_ "Name"
+      th_ "Type"
+      th_ [class_ "amount"] "Balance"
+      th_ "Status"
+      th_ "IBAN"
+      th_ ""
+      th_ ""
     stripById = fromListId [(item.account.id, item) | item <- stripItems]
     -- The strip leaves out exactly one kind of account: an archived one
     -- whose balance is zero.
@@ -85,15 +92,16 @@ accountsTable locale csrf accounts stripItems =
       Just item -> accountRow locale csrf item.balance item.clearedBalance acc
       Nothing -> accountRow locale csrf zeroCents zeroCents acc
 
-accountRow :: NumberLocale -> CsrfToken -> Cents -> Cents -> Account -> Html ()
+accountRow :: NumberLocale -> CsrfToken -> Cents -> Cents -> Account -> View
 accountRow locale csrf balance cleared acc = tr_ $ do
-  td_ (a_ [href_ ("/transactions?account=" <> idKeyText acc.id)] (toHtml acc.name))
-  td_ (toHtml (accountTypeToText acc.accountType))
-  td_ [class_ "amount"] (toHtml (formatMoney locale balance))
-  td_ (toHtml (statusText (isArchived acc)))
-  td_ (ibanCell csrf acc)
-  td_ (archiveToggleButton csrf ("/accounts/" <> idKeyText acc.id) "#accounts-content" (isArchived acc) "Archive this account?")
-  td_ (reconcileCell csrf cleared acc)
+  relaxHtmlT $ do
+    td_ (a_ [href_ ("/transactions?account=" <> idKeyText acc.id)] (toHtml acc.name))
+    td_ (toHtml (accountTypeToText acc.accountType))
+    td_ [class_ "amount"] (toHtml (formatMoney locale balance))
+    td_ (toHtml (statusText (isArchived acc)))
+    td_ (ibanCell csrf acc)
+  td_ (archiveToggleButton ("/accounts/" <> idKeyText acc.id) "#accounts-content" (isArchived acc) "Archive this account?")
+  td_ (reconcileCell cleared acc)
   where
     statusText archived = if archived then "Archived" else "Active" :: Text
 
@@ -123,7 +131,7 @@ ibanCell csrf acc =
 -- submission) — 'Api.View.Common.stripChip' reuses the same
 -- 'reconcileForm' targeting @#accounts-strip@ instead, with
 -- @returnTo="accounts-strip"@.
-reconcileCell :: CsrfToken -> Cents -> Account -> Html ()
-reconcileCell csrf cleared acc
+reconcileCell :: Cents -> Account -> View
+reconcileCell cleared acc
   | isArchived acc = mempty
-  | otherwise = reconcileForm csrf "#accounts-content" ReturnAccountsPage cleared acc
+  | otherwise = reconcileForm "#accounts-content" ReturnAccountsPage cleared acc

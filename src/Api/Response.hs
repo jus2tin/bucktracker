@@ -51,7 +51,7 @@ module Api.Response
 
 import Data.Aeson (ToJSON (..), Value, object, (.=))
 import Data.Text (Text)
-import Lucid (Html, ToHtml (..))
+import Lucid (ToHtml (..))
 import Lucid.Base (relaxHtmlT)
 import Servant.API.UVerb (Union, WithStatus (..))
 import Servant.Server.UVerb (respond)
@@ -59,9 +59,9 @@ import Servant.Server.UVerb (respond)
 import Api.Assets (AssetManifest)
 import Api.Middleware (CsrfToken)
 import Api.V1.Dto (toAccountDto)
-import Api.View.Common (StripPlacement (InlineStrip, OobStrip), accountsStripAside, accountsStripAsideWithBanner, pageWithStrip)
+import Api.View.Common (RenderCtx (..), StripPlacement (InlineStrip, OobStrip), View, accountsStripAside, accountsStripAsideWithBanner, pageWithStrip, runView)
 import Domain.Account (AccountStripItem)
-import Domain.Settings (UserSettings (..))
+import Domain.Settings (UserSettings)
 
 -- | Which shape 'MimeRender' 'HTML' should actually assemble for a
 -- given 'PageResponse' — see the module header.
@@ -112,7 +112,7 @@ flashToJSON (FlashError t) = object ["type" .= ("error" :: Text), "message" .= t
 -- 'Api.Transactions'\'s own branches on 'HxQuickAdd').
 class RenderHtmlPage a where
   pageTitle :: a -> Text
-  renderMainHtml :: RenderMode -> CsrfToken -> Maybe FlashBanner -> a -> Html ()
+  renderMainHtml :: RenderMode -> Maybe FlashBanner -> a -> View
   pageJson :: a -> Value
 
 -- | Every field 'MimeRender' 'HTML'\/'Data.Aeson.ToJSON' need to
@@ -145,13 +145,14 @@ data PageResponse a = PageResponse
 -- ()@) into 'toHtml''s own @'Monad' m => 'Lucid.HtmlT' m ()@ — nothing
 -- here ever runs an effect in @m@ itself.
 instance RenderHtmlPage a => ToHtml (PageResponse a) where
-  toHtml pr = relaxHtmlT $ case pr.renderMode of
-    FullPage -> pageWithStrip pr.manifest pr.csrf pr.settings (pageTitle pr.payload) pr.strip mainHtml
-    HxStripOnly -> accountsStripAsideWithBanner pr.settings.numberLocale InlineStrip pr.csrf (flashErrorText pr.flash) (flashOkText pr.flash) pr.strip
-    HxFragment -> mainHtml <> accountsStripAside pr.settings.numberLocale OobStrip pr.csrf pr.strip
-    HxQuickAdd -> mainHtml <> accountsStripAside pr.settings.numberLocale OobStrip pr.csrf pr.strip
+  toHtml pr = relaxHtmlT . runView ctx $ case pr.renderMode of
+    FullPage -> pageWithStrip (pageTitle pr.payload) pr.strip mainHtml
+    HxStripOnly -> accountsStripAsideWithBanner InlineStrip (flashErrorText pr.flash) (flashOkText pr.flash) pr.strip
+    HxFragment -> mainHtml <> accountsStripAside OobStrip pr.strip
+    HxQuickAdd -> mainHtml <> accountsStripAside OobStrip pr.strip
     where
-      mainHtml = renderMainHtml pr.renderMode pr.csrf pr.flash pr.payload
+      ctx = RenderCtx {csrf = pr.csrf, manifest = pr.manifest, settings = pr.settings}
+      mainHtml = renderMainHtml pr.renderMode pr.flash pr.payload
   toHtmlRaw = toHtml
 
 -- | @{ "flash": ..., "accountsStrip": [...], "data": ... }@ — strictly

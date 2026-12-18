@@ -55,7 +55,7 @@ import Api.Import.Form (invalidRowsMessage, lookupAccount, lookupParam, parseInt
 import Api.Monad (AppEnv (appMultipartVaultKey), AppM, askAssetManifest, askCsrfToken, askWebhookDispatcher, htmlStatus, localToday, withConn)
 import Api.Multipart (MultipartCaps (..), ParsedMultipart, lookupMultipart)
 import Api.Nudge (overspendingBannerFor)
-import Api.View.Common (ReturnTarget (ReturnBudgetPage))
+import Api.View.Common (RenderCtx (..), ReturnTarget (ReturnBudgetPage), runView)
 import Api.View.Nudge (paydayCtaIfPositive)
 import Api.View.Import (payeeRulesSection, previewTable, uploadForm, wrapPage)
 import App.LedgerService (ImportCounts (..), ImportOutcome (..), LedgerEnv (..), commitImportBatchWithWebhooks)
@@ -144,7 +144,8 @@ renderImportPageConn manifest csrf conn err = do
   (settings, accounts, txs, categories, rules) <- loadImportPageSnapshot conn
   let stripItems = buildAccountsStrip accounts txs
       content = uploadForm csrf accounts Nothing >> payeeRulesSection csrf categories accounts rules
-  pure (wrapPage manifest csrf settings Nothing stripItems mempty err Nothing content)
+      ctx = RenderCtx {csrf, manifest, settings}
+  pure (runView ctx (wrapPage Nothing stripItems mempty err Nothing content))
 
 -- | Idempotent no-op on an unknown id (mirrors
 -- 'Api.Recurring.archiveRecurringHandler').
@@ -271,8 +272,9 @@ runPreviewSteps manifest csrf hx params files conn = runExceptT $ do
   -- unsynchronized snapshots — a concurrent write could land between
   -- any two of them).
   (accounts, stripItems, settings) <- liftIO (loadPreviewPageSnapshot conn)
-  let errorForm msg = wrapPage manifest csrf settings hx stripItems mempty msg Nothing (uploadForm csrf accounts Nothing)
-      reparseErrorPage parseErr = wrapPage manifest csrf settings hx stripItems mempty Nothing Nothing (uploadForm csrf accounts (Just parseErr))
+  let ctx = RenderCtx {csrf, manifest, settings}
+      errorForm msg = runView ctx (wrapPage hx stripItems mempty msg Nothing (uploadForm csrf accounts Nothing))
+      reparseErrorPage parseErr = runView ctx (wrapPage hx stripItems mempty Nothing Nothing (uploadForm csrf accounts (Just parseErr)))
   aid <- hoistMaybe (errorForm (Just "Choose a target account.")) (lookupParam "targetAccountId" params >>= parsePositiveAccountId)
   acc <- hoistMaybe (errorForm (Just "Choose a target account.")) (lookupAccount aid accounts)
   when (isArchived acc) (throwError (errorForm (Just "This account is archived and can no longer receive imports.")))
@@ -286,7 +288,7 @@ runPreviewSteps manifest csrf hx params files conn = runExceptT $ do
       let activeCategoryIds = fromListIdSet [c.id | c <- categories]
           activeAccountIds = fromListIdSet [a.id | a <- accounts, not (isArchived a)]
           payeeDefault payee = (.action) <$> findMatchingRule activeCategoryIds activeAccountIds payee rules
-      pure (wrapPage manifest csrf settings hx stripItems mempty Nothing Nothing (previewTable settings.numberLocale csrf acc accounts categories payeeDefault classified))
+      pure (runView ctx (wrapPage hx stripItems mempty Nothing Nothing (previewTable settings.numberLocale csrf acc accounts categories payeeDefault classified)))
 
 -- * POST /import/commit
 
@@ -336,7 +338,8 @@ runCommitSteps manifest csrf dispatcher hx params conn = runExceptT $ do
   -- unsynchronized snapshots — a concurrent write could land between
   -- any two of them, before the batch write even starts).
   (accounts, categories, stripItems, settings) <- liftIO (loadCommitPageSnapshot conn)
-  let errorForm msg = wrapPage manifest csrf settings hx stripItems mempty msg Nothing (uploadForm csrf accounts Nothing)
+  let ctx = RenderCtx {csrf, manifest, settings}
+      errorForm msg = runView ctx (wrapPage hx stripItems mempty msg Nothing (uploadForm csrf accounts Nothing))
       invalidSubmission = (422, errorForm (Just "Invalid import submission."))
   aid <- maybe (throwError invalidSubmission) pure (lookupParam "targetAccountId" params >>= parsePositiveAccountId)
   rowCount <- maybe (throwError invalidSubmission) pure (lookupParam "rowCount" params >>= parseIntParam)
@@ -390,16 +393,16 @@ runCommitSteps manifest csrf dispatcher hx params conn = runExceptT $ do
             (d : ds) -> paydayCtaIfPositive settings.numberLocale (dayToYearMonth (foldl' max d ds)) budgets
           nudgeHtml = foldMap (nudgeBannerForTouchedMonth settings.numberLocale csrf budgetCategories budgets) touchedByMonth
       pure
-        ( wrapPage
-            manifest
-            csrf
-            settings
-            hx
-            freshStripItems
-            (ctaHtml <> nudgeHtml)
-            Nothing
-            (Just (summaryText imported skipped))
-            (uploadForm csrf freshAccounts Nothing)
+        ( runView
+            ctx
+            ( wrapPage
+                hx
+                freshStripItems
+                (ctaHtml <> nudgeHtml)
+                Nothing
+                (Just (summaryText imported skipped))
+                (uploadForm csrf freshAccounts Nothing)
+            )
         )
 
 -- | Whether a committed row raises Ready to Assign once written — a

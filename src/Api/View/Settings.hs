@@ -14,10 +14,11 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (UTCTime)
 import Lucid
-import Lucid.Base (makeAttribute)
+import Lucid.Base (makeAttribute, relaxHtmlT)
 
 import Api.Html (csrfForm_, errorBanner, inputmode_, successBanner)
 import Api.Middleware (CsrfToken)
+import Api.View.Common (View, askCsrf, askSettings)
 import Domain.ApiToken (ApiToken, TokenScope (..), isRevoked, scopesToText)
 import Domain.Codec (TextEnum (textEnumToText))
 import Domain.Id (IdKey (idKeyInt64))
@@ -52,9 +53,7 @@ instance Show OneTimeSecret where
 -- passed in the wrong order by mistake (AUDIT-46) — see
 -- 'Api.Settings.renderFragment', the one place this gets built.
 data SettingsPageView = SettingsPageView
-  { csrf :: CsrfToken
-  , settings :: UserSettings
-  , err :: Maybe Text
+  { err :: Maybe Text
   , successMsg :: Maybe Text
   , tokens :: [ApiToken]
   , newRawToken :: Maybe OneTimeSecret
@@ -70,41 +69,45 @@ data SettingsPageView = SettingsPageView
 -- the one raw @bt_pat_...@ secret this request's own token was just
 -- issued with (§3.1's "shown exactly once" rule — no page render ever
 -- shows a previously created token's secret again).
-settingsContent :: SettingsPageView -> Html ()
-settingsContent view = div_ [id_ "settings-content"] $ do
-  errorBanner view.err
-  successBanner view.successMsg
-  h1_ "Settings"
-  -- SET1-03: a plain full-page POST, deliberately *not* an HTMX
-  -- fragment swap (unlike every other mutating form on this page) —
-  -- <html> itself (which carries data-theme/data-accent/data-density,
-  -- see 'Api.Html.pageShell') sits outside #settings-content, so a
-  -- fragment-only swap would leave the page showing the old
-  -- theme/accent/density until a manual reload. A real full navigation
-  -- re-renders the whole document, <html> attributes included.
-  csrfForm_
-    view.csrf
-    [method_ "post", action_ "/settings"]
-    $ do
-      fieldset_ $ do
-        legend_ "Appearance"
-        selectField "theme" "Theme" themeModeToText view.settings.themeMode
-        selectField "accent" "Accent palette" accentPaletteToText view.settings.accentPalette
-        selectField "density" "Table density" uiDensityToText view.settings.uiDensity
-      fieldset_ $ do
-        legend_ "Locale"
-        selectField "locale" "Number format" numberLocaleToText view.settings.numberLocale
-      fieldset_ $ do
-        legend_ "Navigation"
-        selectField "landing" "Default landing page" defaultLandingToText view.settings.defaultLanding
-      fieldset_ $ do
-        legend_ "Rollover defaults (applied starting Step SET-2)"
-        selectField "overspendPolicy" "When a category goes negative" overspendPolicyToText view.settings.defaultOverspendPolicy
-        surplusPolicyFields view.settings.defaultSurplusPolicy
-      button_ [type_ "submit"] "Save settings"
-  tokensSection view.csrf view.tokens view.newRawToken
-  webhooksSection view.csrf view.webhooks view.newWebhookSecret
-  dangerZone view.csrf
+settingsContent :: SettingsPageView -> View
+settingsContent view = do
+  csrf <- askCsrf
+  settings <- askSettings
+  relaxHtmlT $
+    div_ [id_ "settings-content"] $ do
+      errorBanner view.err
+      successBanner view.successMsg
+      h1_ "Settings"
+      -- SET1-03: a plain full-page POST, deliberately *not* an HTMX
+      -- fragment swap (unlike every other mutating form on this page) —
+      -- <html> itself (which carries data-theme/data-accent/data-density,
+      -- see 'Api.Html.pageShell') sits outside #settings-content, so a
+      -- fragment-only swap would leave the page showing the old
+      -- theme/accent/density until a manual reload. A real full navigation
+      -- re-renders the whole document, <html> attributes included.
+      csrfForm_
+        csrf
+        [method_ "post", action_ "/settings"]
+        $ do
+          fieldset_ $ do
+            legend_ "Appearance"
+            selectField "theme" "Theme" themeModeToText settings.themeMode
+            selectField "accent" "Accent palette" accentPaletteToText settings.accentPalette
+            selectField "density" "Table density" uiDensityToText settings.uiDensity
+          fieldset_ $ do
+            legend_ "Locale"
+            selectField "locale" "Number format" numberLocaleToText settings.numberLocale
+          fieldset_ $ do
+            legend_ "Navigation"
+            selectField "landing" "Default landing page" defaultLandingToText settings.defaultLanding
+          fieldset_ $ do
+            legend_ "Rollover defaults (applied starting Step SET-2)"
+            selectField "overspendPolicy" "When a category goes negative" overspendPolicyToText settings.defaultOverspendPolicy
+            surplusPolicyFields settings.defaultSurplusPolicy
+          button_ [type_ "submit"] "Save settings"
+      tokensSection csrf view.tokens view.newRawToken
+      webhooksSection csrf view.webhooks view.newWebhookSecret
+      dangerZone csrf
 
 -- | Track 9 Step API-2's @\/settings\/tokens@ section (@docs\/phases\/track-api-json-plugins-spec.md@
 -- §3.1): the one place a @bt_pat_...@ personal access token for the

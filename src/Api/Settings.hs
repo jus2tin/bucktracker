@@ -39,7 +39,7 @@ import Api.Monad
   , restoreFailureStatusCode
   , withConnEnv
   )
-import Api.View.Common (pageOrFragmentWithStrip, renderTargetFromHx)
+import Api.View.Common (RenderCtx (..), pageOrFragmentWithStrip, renderTargetFromHx, runView)
 import Api.View.Settings (OneTimeSecret (OneTimeSecret), SettingsPageView (..), settingsContent)
 import qualified Db.ApiToken as ApiToken
 import qualified Db.Maintenance as Maintenance
@@ -363,24 +363,23 @@ renderFragment hx err successMsg newRawToken newWebhookSecret = do
   -- any two of them).
   ((settings, accounts, txs), tokens, webhooks) <- db Webhook.loadSettingsPageSnapshot
   let stripItems = buildAccountsStrip accounts txs
+      ctx = RenderCtx {csrf, manifest, settings}
   pure
-    ( pageOrFragmentWithStrip
-        manifest
-        csrf
-        settings
-        (renderTargetFromHx hx)
-        "Settings"
-        stripItems
-        ( settingsContent
-            SettingsPageView
-              { csrf = csrf
-              , settings = settings
-              , err = err
-              , successMsg = successMsg
-              , tokens = tokens
-              , newRawToken = OneTimeSecret <$> newRawToken
-              , webhooks = webhooks
-              , newWebhookSecret = OneTimeSecret <$> newWebhookSecret
-              }
+    ( runView
+        ctx
+        ( pageOrFragmentWithStrip
+            (renderTargetFromHx hx)
+            "Settings"
+            stripItems
+            ( settingsContent
+                SettingsPageView
+                  { err = err
+                  , successMsg = successMsg
+                  , tokens = tokens
+                  , newRawToken = OneTimeSecret <$> newRawToken
+                  , webhooks = webhooks
+                  , newWebhookSecret = OneTimeSecret <$> newWebhookSecret
+                  }
+            )
         )
     )
