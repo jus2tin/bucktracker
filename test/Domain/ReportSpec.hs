@@ -4,8 +4,9 @@ import Data.List.NonEmpty (NonEmpty (..))
 import Data.Proxy (Proxy (Proxy))
 import Data.Time (fromGregorian)
 import Domain.Account (Account, AccountKind (CheckingAccount, TrackingAccount), isOnBudget, mkAccount)
-import Domain.Category (CategoryGroup, CategoryGroupFields (..), GroupRole (StandardGroup), mkCategory, unsafeReconstructCategoryGroup)
+import Domain.Category (CategoryGroup, GroupRole (StandardGroup), mkCategory)
 import Domain.Gen
+import Domain.Internal.Reconstruct (CategoryGroupFields (..), unsafeReconstructCategoryGroup)
 import Domain.Report
 import Domain.Transaction
   ( Transaction
@@ -24,7 +25,7 @@ import Test.Laws (testLaws)
 -- | The one category group every 'World'/'MultiMonthWorld' category
 -- lives in ('Domain.Gen' hard-codes 'CategoryGroupId' 1).
 testGroup :: CategoryGroup
-testGroup = unsafeReconstructCategoryGroup CategoryGroupFields {id = CategoryGroupId 1, name = "Group", archivedAt = Nothing, sortOrder = 0, role = StandardGroup}
+testGroup = unsafeReconstructCategoryGroup CategoryGroupFields {id = testId 1, name = "Group", archivedAt = Nothing, sortOrder = 0, role = StandardGroup}
 
 -- | Both legs of a valid same-status transfer between the two given
 -- (already distinct, same-budget-status) accounts, somewhere in @w@'s
@@ -37,7 +38,7 @@ genTransferCase w (a, b) = do
   day <- genDayIn w.wMonth
   status <- arbitrary
   amt <- cents <$> choose (1, 100000000)
-  case mkTransferPair (TransferId 999999) (TransactionId 999998, a.id) (TransactionId 999999, b.id) day status amt of
+  case mkTransferPair (testId 999999) (testId 999998, a.id) (testId 999999, b.id) day status amt of
     Right legs -> pure legs
     Left _     -> genTransferCase w (a, b)
 
@@ -98,10 +99,10 @@ spec = do
                  .&&. conjoin (zipWith (\prev pt -> pt.monthlyChange === Just (pt.netWorth <> negateCents prev.netWorth)) points rest)
 
     it "never filters out an archived account: its historical balance still counts toward every earlier month's net worth" $
-      case mkAccount (AccountId 1) "Old Bank" CheckingAccount "" of
+      case mkAccount (testId 1) "Old Bank" CheckingAccount "" of
         Right acc ->
           let archived = acc -- 'isArchived' isn't even consulted by buildNetWorthSeries; nothing to flip
-              inflow = mkInflowTransaction (TransactionId 1) archived.id (fromGregorian 2026 1 10) "Salary" Cleared (cents 100000) Nothing
+              inflow = mkInflowTransaction (testId 1) archived.id (fromGregorian 2026 1 10) "Salary" Cleared (cents 100000) Nothing
           in case (mkYearMonth 2026 1, mkYearMonth 2026 6) of
                (Right jan, Right june) ->
                  let points = buildNetWorthSeries [archived] [jan, june] [inflow]
@@ -110,12 +111,12 @@ spec = do
         Left _ -> expectationFailure "mkAccount should succeed for valid input"
 
     it "a transaction dated in a month skipped by a gappy window still counts toward every later sampled month (R-1)" $
-      case mkAccount (AccountId 1) "Checking" CheckingAccount "" of
+      case mkAccount (testId 1) "Checking" CheckingAccount "" of
         Right acc ->
           -- `months` samples only January and June; the transaction falls
           -- in March, which never appears in `months` at all. It must
           -- still land in June's cumulative balance instead of vanishing.
-          let inflow = mkInflowTransaction (TransactionId 1) acc.id (fromGregorian 2026 3 10) "Salary" Cleared (cents 100000) Nothing
+          let inflow = mkInflowTransaction (testId 1) acc.id (fromGregorian 2026 3 10) "Salary" Cleared (cents 100000) Nothing
           in case (mkYearMonth 2026 1, mkYearMonth 2026 6) of
                (Right jan, Right june) ->
                  let points = buildNetWorthSeries [acc] [jan, june] [inflow]
@@ -125,12 +126,12 @@ spec = do
 
   describe "buildSpendingBreakdown" $ do
     it "nets a category refund against the same month's outflow, flooring at zero rather than going negative" $
-      case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Clothing") of
+      case (mkAccount (testId 1) "Checking" CheckingAccount "", mkCategory (testId 1) (testId 1) "Clothing") of
         (Right acc, Right cat) ->
           case mkYearMonth 2026 11 of
             Right november ->
               let linesNE = TransactionLine cat.id (cents (-10000)) :| [TransactionLine cat.id (cents 4000)]
-                  tx = mkSpendingTransaction (TransactionId 1) acc.id (fromGregorian 2026 11 15) "Store" Cleared linesNE Nothing
+                  tx = mkSpendingTransaction (testId 1) acc.id (fromGregorian 2026 11 15) "Store" Cleared linesNE Nothing
                   breakdown = buildSpendingBreakdown [acc] [cat] [testGroup] november [tx]
                   allCats = concatMap (.categories) breakdown
               in map (.netSpent) allCats `shouldBe` [cents 6000]
@@ -138,12 +139,12 @@ spec = do
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "a category whose refunds exceed its spending nets to zero (a net credit), not a negative net spend" $
-      case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Clothing") of
+      case (mkAccount (testId 1) "Checking" CheckingAccount "", mkCategory (testId 1) (testId 1) "Clothing") of
         (Right acc, Right cat) ->
           case mkYearMonth 2026 11 of
             Right november ->
               let line amt = TransactionLine cat.id amt :| []
-                  tx = mkSpendingTransaction (TransactionId 1) acc.id (fromGregorian 2026 11 15) "Refund" Cleared (line (cents 8000)) Nothing
+                  tx = mkSpendingTransaction (testId 1) acc.id (fromGregorian 2026 11 15) "Refund" Cleared (line (cents 8000)) Nothing
                   breakdown = buildSpendingBreakdown [acc] [cat] [testGroup] november [tx]
                   allCats = concatMap (.categories) breakdown
               in case allCats of
@@ -155,19 +156,19 @@ spec = do
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "ignores a tracking account's categorized activity entirely" $
-      case (mkAccount (AccountId 1) "Brokerage" TrackingAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Fees") of
+      case (mkAccount (testId 1) "Brokerage" TrackingAccount "", mkCategory (testId 1) (testId 1) "Fees") of
         (Right acc, Right cat) ->
           case mkYearMonth 2026 11 of
             Right november ->
               let line amt = TransactionLine cat.id amt :| []
-                  tx = mkSpendingTransaction (TransactionId 1) acc.id (fromGregorian 2026 11 15) "Fee" Cleared (line (cents (-500))) Nothing
+                  tx = mkSpendingTransaction (testId 1) acc.id (fromGregorian 2026 11 15) "Fee" Cleared (line (cents (-500))) Nothing
                   breakdown = buildSpendingBreakdown [acc] [cat] [testGroup] november [tx]
               in concatMap (.categories) breakdown `shouldBe` []
             Left _ -> expectationFailure "mkYearMonth 2026 11 should succeed"
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "omits a category with no activity at all this month from a group's categories" $
-      case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Unused") of
+      case (mkAccount (testId 1) "Checking" CheckingAccount "", mkCategory (testId 1) (testId 1) "Unused") of
         (Right acc, Right cat) ->
           case mkYearMonth 2026 11 of
             Right november ->
@@ -193,11 +194,11 @@ spec = do
 
   describe "buildCashFlowSeries" $ do
     it "excludeOpening=True drops an Inflow whose payee is exactly \"Opening Balance\"" $
-      case mkAccount (AccountId 1) "Checking" CheckingAccount "" of
+      case mkAccount (testId 1) "Checking" CheckingAccount "" of
         Right acc ->
           case mkYearMonth 2026 11 of
             Right november ->
-              let tx = mkInflowTransaction (TransactionId 1) acc.id (fromGregorian 2026 11 1) "Opening Balance" Cleared (cents 50000) Nothing
+              let tx = mkInflowTransaction (testId 1) acc.id (fromGregorian 2026 11 1) "Opening Balance" Cleared (cents 50000) Nothing
                   withOpening = buildCashFlowSeries IncludeOpeningBalances [acc] [november] [tx]
                   withoutOpening = buildCashFlowSeries ExcludeOpeningBalances [acc] [november] [tx]
               in do
@@ -207,11 +208,11 @@ spec = do
         Left _ -> expectationFailure "mkAccount should succeed for valid input"
 
     it "leaves an ordinary inflow (any other payee) untouched by excludeOpening" $
-      case mkAccount (AccountId 1) "Checking" CheckingAccount "" of
+      case mkAccount (testId 1) "Checking" CheckingAccount "" of
         Right acc ->
           case mkYearMonth 2026 11 of
             Right november ->
-              let tx = mkInflowTransaction (TransactionId 1) acc.id (fromGregorian 2026 11 1) "Salary" Cleared (cents 50000) Nothing
+              let tx = mkInflowTransaction (testId 1) acc.id (fromGregorian 2026 11 1) "Salary" Cleared (cents 50000) Nothing
               in map (.inflows) (buildCashFlowSeries ExcludeOpeningBalances [acc] [november] [tx]) `shouldBe` [cents 50000]
             Left _ -> expectationFailure "mkYearMonth 2026 11 should succeed"
         Left _ -> expectationFailure "mkAccount should succeed for valid input"

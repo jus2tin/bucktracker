@@ -3,14 +3,12 @@
 module Domain.Category
   ( CategoryGroup
   , mkCategoryGroup
-  , CategoryGroupFields (..)
-  , unsafeReconstructCategoryGroup
+  , unsafeCategoryGroupCtor
   , GroupRole (..)
   , inferGroupRoleFromName
   , Category
   , mkCategory
-  , CategoryFields (..)
-  , unsafeReconstructCategory
+  , unsafeCategoryCtor
   , isArchivedGroup
   , isArchivedCategory
   , ReorderDirection (..)
@@ -88,20 +86,11 @@ mkCategoryGroup :: CategoryGroupId -> Text -> Either DomainError CategoryGroup
 mkCategoryGroup gid name =
   (\n -> CategoryGroup gid n Nothing 0 (inferGroupRoleFromName n)) <$> nonEmptyName "category group" name
 
--- | Rebuilds a 'CategoryGroup' from data that's already valid — see
--- 'Domain.Account.unsafeReconstructAccount' for why this exists instead
--- of exporting the raw constructor (DECISIONS.md §8, M-10). Named
--- (AUDIT-40), not positional.
-data CategoryGroupFields = CategoryGroupFields
-  { id         :: CategoryGroupId
-  , name       :: Text
-  , archivedAt :: Maybe UTCTime
-  , sortOrder  :: Int
-  , role       :: GroupRole
-  } deriving stock (Eq, Show)
-
-unsafeReconstructCategoryGroup :: CategoryGroupFields -> CategoryGroup
-unsafeReconstructCategoryGroup f = CategoryGroup f.id f.name f.archivedAt f.sortOrder f.role
+-- | The real 'CategoryGroup' constructor, exported only so
+-- "Domain.Internal.Reconstruct" can rebuild one from data that's
+-- already valid (AUDIT-48, mirroring 'Domain.Account.unsafeAccountCtor').
+unsafeCategoryGroupCtor :: CategoryGroupId -> Text -> Maybe UTCTime -> Int -> GroupRole -> CategoryGroup
+unsafeCategoryGroupCtor = CategoryGroup
 
 isArchivedGroup :: CategoryGroup -> Bool
 isArchivedGroup cg = case cg.archivedAt of
@@ -162,23 +151,11 @@ mkCategory :: CategoryId -> CategoryGroupId -> Text -> Either DomainError Catego
 mkCategory cid gid name =
   (\n -> Category cid gid n Nothing 0 Nothing Nothing) <$> nonEmptyName "category" name
 
--- | Rebuilds a 'Category' from data that's already valid — see
--- 'Domain.Account.unsafeReconstructAccount' for why this exists instead
--- of exporting the raw constructor (DECISIONS.md §8, M-10). Named
--- (AUDIT-40), not positional.
-data CategoryFields = CategoryFields
-  { id                :: CategoryId
-  , groupId           :: CategoryGroupId
-  , name              :: Text
-  , archivedAt        :: Maybe UTCTime
-  , sortOrder         :: Int
-  , overspendOverride :: Maybe OverspendPolicy
-  , surplusOverride   :: Maybe SurplusPolicy
-  } deriving stock (Eq, Show)
-
-unsafeReconstructCategory :: CategoryFields -> Category
-unsafeReconstructCategory f =
-  Category f.id f.groupId f.name f.archivedAt f.sortOrder f.overspendOverride f.surplusOverride
+-- | The real 'Category' constructor, exported only so
+-- "Domain.Internal.Reconstruct" can rebuild one from data that's
+-- already valid (AUDIT-48, mirroring 'Domain.Account.unsafeAccountCtor').
+unsafeCategoryCtor :: CategoryId -> CategoryGroupId -> Text -> Maybe UTCTime -> Int -> Maybe OverspendPolicy -> Maybe SurplusPolicy -> Category
+unsafeCategoryCtor = Category
 
 isArchivedCategory :: Category -> Bool
 isArchivedCategory cat = case cat.archivedAt of

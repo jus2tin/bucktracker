@@ -30,19 +30,25 @@ module Domain.Types
   , yearMonthToText
   , parseYearMonth
 
-    -- * IDs (now "Domain.Id")
-  , AccountId (..)
-  , CategoryGroupId (..)
-  , CategoryId (..)
-  , TransactionId (..)
-  , TransferId (..)
-  , ImportHash (..)
-  , RecurringRuleId (..)
-  , ScenarioId (..)
-  , ForecastEventId (..)
-  , PayeeRuleId (..)
-  , ApiTokenId (..)
-  , WebhookId (..)
+    -- * IDs (now "Domain.Id") — sealed (AUDIT-48): no exported
+    -- constructors; build one via 'mkPositiveId'.
+  , AccountId
+  , CategoryGroupId
+  , CategoryId
+  , TransactionId
+  , TransferId
+  , ImportHash
+  , mkImportHash
+  , importHashToText
+  , RecurringRuleId
+  , ScenarioId
+  , ForecastEventId
+  , PayeeRuleId
+  , ApiTokenId
+  , WebhookId
+  , IdKey
+  , mkPositiveId
+  , idKeyInt64
 
     -- * Enums
   , AccountType (..)
@@ -74,17 +80,38 @@ module Domain.Types
   ) where
 
 import Data.Text (Text)
+import qualified Data.Text as Text
 import Domain.Algebra (Cents, PositiveCents, cents, centsValue, mkPositiveCents, negateCents, positiveCentsToCents, scaleCents, splitEvenly, zeroCents)
 import Domain.Calendar (YearMonth, dayToYearMonth, mkYearMonth, nextYearMonth, parseYearMonth, prevYearMonth, yearMonthToText)
 import Domain.Codec (TextEnum (..), textEnumFromText)
 import Domain.Error (DomainError (..))
 import Domain.Iban (Iban, ibanToText, mkIban, normalizeIbanText)
-import Domain.Id (AccountId (..), ApiTokenId (..), CategoryGroupId (..), CategoryId (..), ForecastEventId (..), PayeeRuleId (..), RecurringRuleId (..), ScenarioId (..), TransactionId (..), TransferId (..), WebhookId (..))
+import Domain.Id (AccountId, ApiTokenId, CategoryGroupId, CategoryId, ForecastEventId, IdKey, PayeeRuleId, RecurringRuleId, ScenarioId, TransactionId, TransferId, WebhookId, idKeyInt64, mkPositiveId)
+
+import Data.Char (isControl)
 
 -- | Hash of an imported source transaction (CSV/CAMT.053, a later
--- phase), used to deduplicate re-imports. Still unused in v0.1.
+-- phase), used to deduplicate re-imports (AUDIT-48: sealed — the
+-- constructor is never exported, so every caller, including
+-- "Domain.Import"'s own sha256-based fingerprint formulas, goes
+-- through 'mkImportHash').
 newtype ImportHash = ImportHash Text
   deriving stock (Eq, Ord, Show)
+
+-- | Normalizes any 'Text' into a sealed 'ImportHash' — strips control
+-- characters and caps the length at 256 (AUDIT-48). Total by
+-- construction, not a rejecting validator: a real
+-- 'Domain.Import.sha256Hex' fingerprint (64 lowercase hex chars, plus
+-- a short literal prefix such as @"api:v1:"@) is always far inside
+-- this bound, so this never actually changes application-computed
+-- input — it only ever clamps a hand-crafted or corrupt one (archive
+-- import, legacy DB row), which is strictly safer for a pure dedup
+-- key than failing the whole import over it.
+mkImportHash :: Text -> ImportHash
+mkImportHash = ImportHash . Text.take 256 . Text.filter (not . isControl)
+
+importHashToText :: ImportHash -> Text
+importHashToText (ImportHash t) = t
 
 -- | Checking/Savings/Cash/CreditCard are "on-budget"; Tracking doesn't
 -- count toward Ready to Assign (e.g. investments). 'CreditCard' (Step

@@ -21,7 +21,7 @@ import Api.Assets (AssetManifest)
 import Api.Html (ariaLabel_, csrfForm_, errorBanner, successBanner, xData_, xOn_)
 import Api.Middleware (CsrfToken)
 import Domain.Money (centsToEuroText)
-import Api.View.Common (pageOrFragmentWithStrip, renderTargetFromHx, tableWrapper)
+import Api.View.Common (idKeyText, pageOrFragmentWithStrip, renderTargetFromHx, tableWrapper)
 import Db.Transaction (AccountStripItem)
 import Domain.Account (Account, isArchived, isOnBudget, sameBudgetStatus)
 import Domain.Category (Category)
@@ -39,11 +39,10 @@ import Domain.Import.Rules
   , isArchivedPayeeRule
   )
 import Domain.Types
-  ( AccountId (AccountId)
-  , CategoryId (CategoryId)
-  , ImportHash (ImportHash)
-  , PayeeRuleId (PayeeRuleId)
-  , TransactionId (TransactionId)
+  ( AccountId
+  , CategoryId
+  , ImportHash
+  , importHashToText
   , ibanToText
   , zeroCents
   )
@@ -85,7 +84,7 @@ uploadForm csrf accounts parseErr = do
       button_ [type_ "submit"] "Preview import"
   where
     accountOption :: Account -> Html ()
-    accountOption acc = option_ [value_ (idText acc.id)] (toHtml acc.name)
+    accountOption acc = option_ [value_ (idKeyText acc.id)] (toHtml acc.name)
 
 -- | Track G Step G-4's CSV format selector — only consulted (by
 -- "Api.Import"'s own @lookupParam \"csvFormat\"@) when the uploaded
@@ -138,7 +137,7 @@ data RowSelection = SelTransfer Account | SelInflow | SelCategory CategoryId
 previewTable :: NumberLocale -> CsrfToken -> Account -> [Account] -> [Category] -> (Text -> Maybe PayeeRuleAction) -> [(ImportedRow, DuplicateStatus)] -> Html ()
 previewTable locale csrf targetAccount otherAccounts categories payeeDefault classified =
   csrfForm_ csrf [method_ "post", action_ "/import/commit", xData_ "importPreview()"] $ do
-    input_ [type_ "hidden", name_ "targetAccountId", value_ (idText targetAccount.id)]
+    input_ [type_ "hidden", name_ "targetAccountId", value_ (idKeyText targetAccount.id)]
     input_ [type_ "hidden", name_ "rowCount", value_ (Text.pack (show (length submittable)))]
     tableWrapper "Import preview" $
       table_ $ do
@@ -187,7 +186,7 @@ previewTable locale csrf targetAccount otherAccounts categories payeeDefault cla
     isNewEntry _ = False
 
     existingIdText :: DuplicateStatus -> Text
-    existingIdText (PossibleDuplicate (TransactionId tid) _ _) = Text.pack (show tid)
+    existingIdText (PossibleDuplicate tid _ _) = idKeyText tid
     existingIdText _ = ""
 
     possibleDuplicateNote :: DuplicateStatus -> Html ()
@@ -242,7 +241,7 @@ previewTable locale csrf targetAccount otherAccounts categories payeeDefault cla
       let selection = rowSelection row
       case selection of
         Just (SelTransfer other) ->
-          option_ [value_ ("transfer:" <> idText other.id), selected_ ""] (toHtml ("Transfer -> " <> other.name))
+          option_ [value_ ("transfer:" <> idKeyText other.id), selected_ ""] (toHtml ("Transfer -> " <> other.name))
         _ -> mempty
       when (row.amount > zeroCents) $
         option_ (value_ "inflow" : [selected_ "" | selection == Just SelInflow]) "Inflow (Ready to Assign)"
@@ -252,7 +251,7 @@ previewTable locale csrf targetAccount otherAccounts categories payeeDefault cla
 
     categoryOption :: Maybe RowSelection -> Category -> Html ()
     categoryOption selection cat =
-      option_ (value_ ("category:" <> categoryIdText cat.id) : [selected_ "" | selection == Just (SelCategory cat.id)]) (toHtml cat.name)
+      option_ (value_ ("category:" <> idKeyText cat.id) : [selected_ "" | selection == Just (SelCategory cat.id)]) (toHtml cat.name)
 
     -- | AUDIT-14: a counterparty-IBAN match only pre-selects
     -- "Transfer -> ..." when the other account is genuinely a usable
@@ -278,7 +277,7 @@ previewTable locale csrf targetAccount otherAccounts categories payeeDefault cla
     fieldName i suffix = "row" <> Text.pack (show i) <> "_" <> suffix
 
 hashText :: ImportHash -> Text
-hashText (ImportHash t) = t
+hashText = importHashToText
 
 -- | @data-payee@ — the raw payee text the Alpine @applyToSamePayee@
 -- component (@static\/app.js@) reads off the changed @\<select\>@ to
@@ -287,15 +286,6 @@ hashText (ImportHash t) = t
 -- §12; AUDIT-06.1-style).
 dataPayee_ :: Text -> Attribute
 dataPayee_ = makeAttribute "data-payee"
-
-idText :: AccountId -> Text
-idText (AccountId i) = Text.pack (show i)
-
-categoryIdText :: CategoryId -> Text
-categoryIdText (CategoryId i) = Text.pack (show i)
-
-payeeRuleIdText :: PayeeRuleId -> Text
-payeeRuleIdText (PayeeRuleId i) = Text.pack (show i)
 
 matchModeText :: PayeeMatchMode -> Text
 matchModeText MatchContains = "Contains"
@@ -382,4 +372,4 @@ payeeRuleDeleteForm csrf rule =
     button_ [type_ "submit", class_ "secondary outline btn-sm"] "Delete"
 
 payeeRulePath :: PayeeRule -> Text -> Text
-payeeRulePath rule suffix = "/import/rules/" <> payeeRuleIdText rule.id <> "/" <> suffix
+payeeRulePath rule suffix = "/import/rules/" <> idKeyText rule.id <> "/" <> suffix

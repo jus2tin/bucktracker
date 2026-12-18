@@ -49,9 +49,10 @@ import Domain.Account (isOnBudget, sameBudgetStatus)
 import Domain.Budget (clearedBalance)
 import Domain.Error (DomainError (..))
 import Domain.Transaction
-  ( Categorization (Categorized, Inflow, TransferLeg)
+  ( Categorization (Categorized, Inflow)
   , Transaction
   , TransactionLine (..)
+  , pattern TransferLeg
   )
 import Domain.Types
   ( AccountId

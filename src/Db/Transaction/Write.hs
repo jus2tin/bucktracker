@@ -32,38 +32,50 @@ module Db.Transaction.Write
 import Control.Monad (unless, when)
 import Control.Monad.Except (ExceptT, runExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
+import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty, toList)
 import Data.Text (Text)
 import Data.Time (Day, UTCTime, getCurrentTime)
 import Database.SQLite.Simple (Only (Only), (:.) (..))
 import qualified Db.Account as Account
 import Db.Account (getAccount)
+import qualified Db.Error as DbErr
 import Db.Handle (DbConn)
 import qualified Db.Sql as Sql
 import Db.Sql (sqlChanges, sqlExecute, sqlExecuteMany, sqlLastInsertRowId)
 import Db.Tx (WriteTx, withWriteTxE, writeAsRead)
 import Domain.Account (Account, isArchived, isOnBudget, sameBudgetStatus)
 import Domain.Error (DomainError (..))
+import Domain.Id (mkPositiveId)
+import Domain.Internal.Reconstruct (TransactionFields (..), unsafeMkTransferLeg, unsafeReconstructTransaction)
 import Domain.Transaction
-  ( Categorization (Categorized, Inflow, TransferLeg)
+  ( Categorization (Categorized, Inflow)
   , Transaction
-  , TransactionFields (..)
   , TransactionLine (..)
   , mkInflowTransaction
   , mkSpendingTransaction
-  , unsafeReconstructTransaction
+  , pattern TransferLeg
   )
 import Domain.Types
   ( AccountId
   , CategoryId
   , Cents
   , ImportHash
-  , TransactionId (TransactionId)
+  , TransactionId
   , TransactionStatus
-  , TransferId (TransferId)
+  , TransferId
   , negateCents
   , zeroCents
   )
+
+-- | Re-validates a freshly-inserted @transactions@\/@transfers@ rowid
+-- as a positive id (AUDIT-48) — shared by every insert site below that
+-- used to build one via the now-hidden raw constructor.
+requireTransactionId :: Int64 -> IO TransactionId
+requireTransactionId n = DbErr.requireJust "transactions" (Just n) "id" (mkPositiveId n)
+
+requireTransferId :: Int64 -> IO TransferId
+requireTransferId n = DbErr.requireJust "transfers" (Just n) "id" (mkPositiveId n)
 
 -- | Mirrors 'insertSpendingE' (AUDIT-22): rejects an inflow targeting an
 -- account that doesn't exist or is already archived, inside the same
@@ -135,7 +147,7 @@ insertInflowRows conn accId day payee status amount importHash = do
     "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
       \VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)"
     (accId, day, payee, status, "inflow" :: Text, amount, importHash)
-  txId' <- TransactionId <$> sqlLastInsertRowId conn
+  txId' <- sqlLastInsertRowId conn >>= requireTransactionId
   pure (mkInflowTransaction txId' accId day payee status amount importHash)
 
 -- | Rejects a 'Domain.Transaction.Categorized' transaction on a
@@ -216,7 +228,7 @@ insertSpendingRows conn accId day payee status lines' importHash = do
     "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
       \VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?)"
     (accId, day, payee, status, "categorized" :: Text, importHash)
-  txId' <- TransactionId <$> sqlLastInsertRowId conn
+  txId' <- sqlLastInsertRowId conn >>= requireTransactionId
   sqlExecuteMany
     conn
     "INSERT INTO transaction_lines (transaction_id, category_id, amount) VALUES (?, ?, ?)"
@@ -476,7 +488,7 @@ insertInflowRowsTx tx accId day payee status amount importHash = do
     "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
       \VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)"
     (accId, day, payee, status, "inflow" :: Text, amount, importHash)
-  txId' <- TransactionId <$> Sql.lastInsertRowIdWrite tx
+  txId' <- Sql.lastInsertRowIdWrite tx >>= requireTransactionId
   pure (mkInflowTransaction txId' accId day payee status amount importHash)
 
 -- | Like 'insertSpendingRows', scoped to an open 'Db.Tx.WriteTx'
@@ -496,7 +508,7 @@ insertSpendingRowsTx tx accId day payee status lines' importHash = do
     "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
       \VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?)"
     (accId, day, payee, status, "categorized" :: Text, importHash)
-  txId' <- TransactionId <$> Sql.lastInsertRowIdWrite tx
+  txId' <- Sql.lastInsertRowIdWrite tx >>= requireTransactionId
   Sql.executeWriteMany
     tx
     "INSERT INTO transaction_lines (transaction_id, category_id, amount) VALUES (?, ?, ?)"
@@ -589,11 +601,11 @@ insertBothLegsTx tx fromAccId toAccId day fromStatus toStatus fromHash toHash am
   pure
     ( unsafeReconstructTransaction TransactionFields
         { id = fromTxId, accountId = fromAccId, date = day, payee = "Transfer", status = fromStatus
-        , categorization = TransferLeg transferId toAccId (negateCents amount), importHash = fromHash
+        , categorization = unsafeMkTransferLeg transferId toAccId (negateCents amount), importHash = fromHash
         }
     , unsafeReconstructTransaction TransactionFields
         { id = toTxId, accountId = toAccId, date = day, payee = "Transfer", status = toStatus
-        , categorization = TransferLeg transferId fromAccId amount, importHash = toHash
+        , categorization = unsafeMkTransferLeg transferId fromAccId amount, importHash = toHash
         }
     )
 
@@ -601,7 +613,7 @@ allocateTransferIdTx :: WriteTx -> IO TransferId
 allocateTransferIdTx tx = do
   now <- getCurrentTime
   Sql.executeWrite tx "INSERT INTO transfers (created_at) VALUES (?)" (Only now)
-  TransferId <$> Sql.lastInsertRowIdWrite tx
+  Sql.lastInsertRowIdWrite tx >>= requireTransferId
 
 insertTransferLegTx
   :: WriteTx -> TransferId -> AccountId -> Day -> TransactionStatus -> Cents -> AccountId -> Maybe ImportHash -> IO TransactionId
@@ -611,7 +623,7 @@ insertTransferLegTx tx transferId accId day status amount counterpartId importHa
     "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
       \VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
     (accId, day, "Transfer" :: Text, status, "transfer" :: Text, amount, transferId, counterpartId, importHash)
-  TransactionId <$> Sql.lastInsertRowIdWrite tx
+  Sql.lastInsertRowIdWrite tx >>= requireTransactionId
 
 insertBothLegs
   :: DbConn
@@ -631,11 +643,11 @@ insertBothLegs conn fromAccId toAccId day fromStatus toStatus fromHash toHash am
   pure
     ( unsafeReconstructTransaction TransactionFields
         { id = fromTxId, accountId = fromAccId, date = day, payee = "Transfer", status = fromStatus
-        , categorization = TransferLeg transferId toAccId (negateCents amount), importHash = fromHash
+        , categorization = unsafeMkTransferLeg transferId toAccId (negateCents amount), importHash = fromHash
         }
     , unsafeReconstructTransaction TransactionFields
         { id = toTxId, accountId = toAccId, date = day, payee = "Transfer", status = toStatus
-        , categorization = TransferLeg transferId fromAccId amount, importHash = toHash
+        , categorization = unsafeMkTransferLeg transferId fromAccId amount, importHash = toHash
         }
     )
 
@@ -643,7 +655,7 @@ allocateTransferId :: DbConn -> IO TransferId
 allocateTransferId conn = do
   now <- getCurrentTime
   sqlExecute conn "INSERT INTO transfers (created_at) VALUES (?)" (Only now)
-  TransferId <$> sqlLastInsertRowId conn
+  sqlLastInsertRowId conn >>= requireTransferId
 
 insertTransferLeg
   :: DbConn -> TransferId -> AccountId -> Day -> TransactionStatus -> Cents -> AccountId -> Maybe ImportHash -> IO TransactionId
@@ -653,4 +665,4 @@ insertTransferLeg conn transferId accId day status amount counterpartId importHa
     "INSERT INTO transactions (account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
       \VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
     (accId, day, "Transfer" :: Text, status, "transfer" :: Text, amount, transferId, counterpartId, importHash)
-  TransactionId <$> sqlLastInsertRowId conn
+  sqlLastInsertRowId conn >>= requireTransactionId

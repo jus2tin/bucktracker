@@ -7,13 +7,11 @@ module Domain.Budget
   , CategoryMonth (..)
   , available
   , Rollover (..)
-  , rolloverCategoryMonth
   , rolloverCategoryMonthWith
   , defaultCategoryRolloverPolicy
   , effectivePolicy
   , rolloverPolicyIn
   , carriedDebtTotal
-  , nextCarriedIn
   , categoryActivity
   , buildCategoryMonth
   , accountInflows
@@ -25,7 +23,6 @@ module Domain.Budget
   , budgetBalancesAccounts
   , savingsGroupParity
   , MonthlyBudget (..)
-  , rolloverMonths
   , rolloverMonthsWith
   , rolloverMonthsWithDeltas
   , monthsThrough
@@ -64,7 +61,8 @@ import Domain.Settings
   , UserSettings (..)
   )
 import Domain.Transaction
-  ( Categorization (..)
+  ( Categorization (Categorized, Inflow)
+  , pattern TransferLeg
   , Transaction
   , TransactionLine (..)
   , transactionAmount
@@ -127,18 +125,9 @@ data Rollover = Rollover
                            -- QuickCheck property ALG-1) is guaranteed for every policy
   } deriving stock (Eq, Show)
 
--- | The YNAB month rollover: a non-negative balance carries forward, a
--- negative balance (overspending) resets the category to 0 and the
--- whole shortfall is deducted from Ready to Assign. No money is ever
--- lost or created here: @r.carry \<\> r.rtaAdjustment == available cm@
--- holds for every 'CategoryMonth' (hard-tested in @BudgetSpec@).
-rolloverCategoryMonth :: CategoryMonth -> Rollover
-rolloverCategoryMonth = rolloverCategoryMonthWith defaultCategoryRolloverPolicy
-
 -- | nYNAB's strict reset, keep-in-category surplus — what every
 -- category rolled over as before Step SET-2's per-category\/per-user
--- policies existed. 'rolloverCategoryMonth' is just this applied to
--- every category unconditionally; 'Db.Budget.loadBudgetHistoryTx'\/
+-- policies existed; 'Db.Budget.loadBudgetHistoryTx'\/
 -- 'archiveCategoryIfClean' fall back to this for a category id that
 -- (by construction) always actually has a matching 'Domain.Category.Category'.
 defaultCategoryRolloverPolicy :: CategoryRolloverPolicy
@@ -190,10 +179,6 @@ rolloverCategoryMonthWith policy cm = Rollover (carryPlus <> carryMinus) (rtaPlu
       CarryCategoryDebt -> xMinus
     rtaMinus = xMinus <> negateCents carryMinus
 
--- | What the next month gets as the carried-in amount for this category.
-nextCarriedIn :: CategoryMonth -> Cents
-nextCarriedIn = (.carry) . rolloverCategoryMonth
-
 -- | Sum of the transaction lines for one category, in one month.
 --
 -- Takes @accounts@ purely as defense-in-depth: 'Db.Transaction.insertSpending'
@@ -215,7 +200,7 @@ categoryActivity accounts cid month' txs = mconcat
 
 -- | Build the 'CategoryMonth' for one category from the raw ledger
 -- (assignments + transactions). @carriedIn@ comes from the previous
--- month ('nextCarriedIn' on the previous 'CategoryMonth'), or is
+-- month (the previous 'CategoryMonth''s own 'Rollover' @.carry@), or is
 -- 'zeroCents' for the very first month.
 buildCategoryMonth
   :: [Account] -> CategoryId -> YearMonth -> Cents -> [Assignment] -> [Transaction] -> CategoryMonth
@@ -476,7 +461,7 @@ carriedDebtTotal mb = mconcat [min zeroCents cm.carriedIn | cm <- mb.categoryMon
 
 -- | One ledger's worth of pre-bucketed per-month deltas (MOD-1):
 -- strict (under 'StrictData') unpacked fields instead of the lazy
--- @(Map, Map)@ pair 'rolloverMonths' used to accumulate through its own
+-- @(Map, Map)@ pair 'rolloverMonthsWith' used to accumulate through its own
 -- @foldl'@ — a bare tuple accumulator only forces its outer constructor
 -- to WHNF on every step, never the 'Map's inside it, so the un-forced
 -- @Map.insertWith@ thunks used to pile up one per transaction instead
@@ -487,7 +472,7 @@ data LedgerBuckets = LedgerBuckets
   }
 
 -- | What carries from one month's rollover into the next (MOD-1): each
--- category's already-'nextCarriedIn' carry, kept in a lean 'IdMap'
+-- category's already-rolled-over carry, kept in a lean 'IdMap'
 -- instead of rebuilding a @Map CategoryId CategoryMonth@ (the *whole*
 -- previous month's rows) from scratch on every step, and Ready to
 -- Assign's own carry-in as a plain scalar.
@@ -498,7 +483,7 @@ data RolloverCarry = RolloverCarry
 
 -- | Folds the YNAB month rollover (DECISIONS.md §3, "Categories &
 -- months") across a whole sequence of months, for every tracked
--- category: each month's per-category carry ('nextCarriedIn') and
+-- category: each month's per-category carry and
 -- Ready to Assign shortfall (the rollover's @rtaAdjustment@) feed into
 -- the next month's carry-in, instead of every month starting fresh at
 -- 'zeroCents' — closing the gap named in DECISIONS.md §8, H-5
@@ -525,19 +510,17 @@ data RolloverCarry = RolloverCarry
 -- category)@ pair (@O((A+T) * log(A+T) + M * C * log(M * C))@
 -- overall). Produces byte-identical results to the equivalent naive
 -- 'buildCategoryMonth'\/'readyToAssign' calls this replaces.
-rolloverMonths
-  :: [Account] -> [CategoryId] -> [YearMonth] -> [Assignment] -> [Transaction] -> [MonthlyBudget]
-rolloverMonths = rolloverMonthsWith (const defaultCategoryRolloverPolicy)
-
--- | Like 'rolloverMonths', but resolving each category's rollover policy
--- through @policyFor@ instead of always applying 'defaultCategoryRolloverPolicy'
--- (Step SET-2 §3.1\/§6.1.2) — @policyFor@ is typically
--- 'effectivePolicy' settings, partially applied per category, so a mix
--- of per-category overrides and per-user defaults can coexist in the
--- same month fold. 'rolloverMonths' is just this with every category on
--- the pre-SET-2 default; sharing this one code path (instead of two
--- near-duplicate folds) is what keeps that default behaviour byte-
--- identical to before.
+--
+-- Resolves each category's rollover policy through @policyFor@ (Step
+-- SET-2 §3.1\/§6.1.2) — @policyFor@ is typically 'effectivePolicy'
+-- settings, partially applied per category, so a mix of per-category
+-- overrides and per-user defaults can coexist in the same month fold;
+-- @const defaultCategoryRolloverPolicy@ puts every category on the
+-- pre-SET-2 default (AUDIT-48: that one-line partial application is no
+-- longer its own exported @rolloverMonths@ — every caller in @src/**@
+-- always resolves a real per-user\/per-category policy, so the
+-- legacy, policy-oblivious name only ever served test fixtures; see
+-- "Domain.Gen"'s @rolloverMonthsDefault@).
 rolloverMonthsWith
   :: (CategoryId -> CategoryRolloverPolicy)
   -> [Account] -> [CategoryId] -> [YearMonth] -> [Assignment] -> [Transaction] -> [MonthlyBudget]
@@ -644,7 +627,7 @@ rolloverMonthsWithDeltas policyFor accounts categoryIds months assignments txs =
           ]
 
 -- | Every month from the earliest assignment/transaction through
--- whichever month is being viewed, ascending — what 'rolloverMonths'
+-- whichever month is being viewed, ascending — what 'rolloverMonthsWith'
 -- needs to fold the carry/Ready-to-Assign all the way forward (rather
 -- than restarting at 'zeroCents' every time, DECISIONS.md §8 H-5). With
 -- no history yet, that's just @[viewedMonth]@; viewing a month before
@@ -691,9 +674,9 @@ overspentAmong cids categories budget =
     , available cm < zeroCents
     ]
 
--- | The 'MonthlyBudget' for @viewedMonth@ out of what 'rolloverMonths'
+-- | The 'MonthlyBudget' for @viewedMonth@ out of what 'rolloverMonthsWith'
 -- folded. The 'Nothing' branch is unreachable: 'monthsThrough' always
--- includes @viewedMonth@, so 'rolloverMonths' always produces a
+-- includes @viewedMonth@, so 'rolloverMonthsWith' always produces a
 -- matching entry — kept total (no 'Prelude.head'/partial pattern)
 -- rather than relying on that invariant with a crash.
 budgetFor :: YearMonth -> [MonthlyBudget] -> MonthlyBudget

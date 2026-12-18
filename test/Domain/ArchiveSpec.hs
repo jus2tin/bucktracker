@@ -24,35 +24,45 @@ import Data.Maybe (fromMaybe)
 import qualified Data.Text as Text
 import Data.Time (Day, UTCTime (..), addDays, fromGregorian)
 
-import Domain.Account (Account, AccountFields (..), AccountKind (CheckingAccount, CreditCardAccount, SavingsAccount, TrackingAccount), isOnBudget, mkAccount, sameBudgetStatus, unsafeReconstructAccount)
+import Domain.Account (Account, AccountKind (CheckingAccount, CreditCardAccount, SavingsAccount, TrackingAccount), isOnBudget, mkAccount, sameBudgetStatus)
 import Domain.Archive
 import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..), available, defaultCategoryRolloverPolicy, rolloverMonthsWithDeltas)
 import Domain.Category (Category, CategoryGroup, GroupRole (SavingsGoalsGroup, StandardGroup), mkCategory, mkCategoryGroup)
 import Domain.Gen
 import Domain.Goal (CategoryGoal, GoalKind (..), mkCategoryGoal)
-import Domain.Import.Rules (PayeeMatchMode (..), PayeeRule, PayeeRuleAction (..), PayeeRuleFields (..), unsafeReconstructPayeeRule)
+import Domain.Id (unsafeSyntheticId)
+import Domain.Import.Rules (PayeeMatchMode (..), PayeeRule, PayeeRuleAction (..))
+import Domain.Internal.Reconstruct
+  ( AccountFields (..)
+  , ForecastEventFields (..)
+  , PayeeRuleFields (..)
+  , RecurringRuleFields (..)
+  , TransactionFields (..)
+  , unsafeMkTransferLeg
+  , unsafeReconstructAccount
+  , unsafeReconstructForecastEvent
+  , unsafeReconstructPayeeRule
+  , unsafeReconstructRecurringRule
+  , unsafeReconstructTransaction
+  )
 import Domain.Percentage (mkRawBasisPoints)
 import Domain.Projection
   ( ForecastAction (..)
   , ForecastCadence (..)
   , ForecastEvent
   , ForecastEventDraft (..)
-  , ForecastEventFields (..)
   , ForecastRuleOverride (..)
   , ForecastScenario (..)
   , mkForecastEvent
-  , unsafeReconstructForecastEvent
   )
-import Domain.Recurring (RecurringRule, RecurringRuleFields (..), mkRecurringSchedule, unsafeReconstructRecurringRule)
+import Domain.Recurring (RecurringRule, mkRecurringSchedule)
 import Domain.Settings (UserSettings (..))
 import Domain.Transaction
-  ( Categorization (..)
+  ( Categorization (Inflow)
   , Transaction
-  , TransactionFields (..)
   , TransactionLine (..)
   , mkSpendingTransaction
   , mkTransferPair
-  , unsafeReconstructTransaction
   )
 import Domain.Types
 import Domain.Validation (mkNonEmptyName)
@@ -78,7 +88,7 @@ genUserSettings =
     <*> arbitrary
 
 genGroup :: Int -> Gen CategoryGroup
-genGroup n = case mkCategoryGroup (CategoryGroupId (fromIntegral n)) (Text.pack ("Group " ++ show n)) of
+genGroup n = case mkCategoryGroup (testId n) (Text.pack ("Group " ++ show n)) of
   Right g -> pure g
   Left _  -> genGroup n -- unreachable: the name is never empty
 
@@ -107,7 +117,7 @@ genRecurringRule n categoryId = do
       pure
         ( unsafeReconstructRecurringRule
             RecurringRuleFields
-              { id = RecurringRuleId (fromIntegral n)
+              { id = testId n
               , name = Text.pack ("Rule " ++ show n)
               , payeeMatch = Text.pack ("Payee " ++ show n)
               , categoryId = categoryId
@@ -133,7 +143,7 @@ genPayeeRule n catIds accIds = do
   pure
     ( unsafeReconstructPayeeRule
         PayeeRuleFields
-          { id = PayeeRuleId (fromIntegral n)
+          { id = testId n
           , rulePattern = Text.pack ("pattern " ++ show n)
           , matchMode = matchMode
           , action = action
@@ -173,7 +183,7 @@ genForecastEvent n scenarioId accounts catIds = do
   expectedDayInt <- choose (1, 28)
   case mkDayOfMonth expectedDayInt of
     Right expectedDay ->
-      case mkForecastEvent (ForecastEventId (fromIntegral n)) scenarioId acc mCounterpart
+      case mkForecastEvent (testId n) scenarioId acc mCounterpart
              ForecastEventDraft
                { name = Text.pack ("Event " ++ show n)
                , action = action
@@ -192,14 +202,14 @@ genScenario n accounts catIds ruleIds = do
   isBaseline <- arbitrary
   excludeDiscretionary <- arbitrary
   nEvents <- choose (0, 3)
-  events <- mapM (\i -> genForecastEvent (n * 100 + i) (ScenarioId (fromIntegral n)) accounts catIds) [1 .. nEvents]
+  events <- mapM (\i -> genForecastEvent (n * 100 + i) (testId n) accounts catIds) [1 .. nEvents]
   overrideRuleIds <- sublistOf ruleIds
   overrides <- traverse (\rid -> (,) rid <$> genOverride) overrideRuleIds
   rateAccIds <- sublistOf (map (.id) accounts)
   rates <- traverse (\aid -> (,) aid <$> genRate) rateAccIds
   pure
     ForecastScenario
-      { id = ScenarioId (fromIntegral n)
+      { id = testId n
       , name = Text.pack ("Scenario " ++ show n)
       , isBaseline = isBaseline
       , excludeDiscretionary = excludeDiscretionary
@@ -259,11 +269,11 @@ genLedger = do
 -- * Fixed fixtures for the negative cases
 
 fixedGroup :: CategoryGroup
-fixedGroup = fromRight fixedGroup (mkCategoryGroup (CategoryGroupId 1) "Group")
+fixedGroup = fromRight fixedGroup (mkCategoryGroup (testId 1) "Group")
 
 fixedAccountA, fixedAccountB :: Account
-fixedAccountA = fromRight fixedAccountA (mkAccount (AccountId 1) "Checking" CheckingAccount "")
-fixedAccountB = fromRight fixedAccountB (mkAccount (AccountId 2) "Savings" SavingsAccount "")
+fixedAccountA = fromRight fixedAccountA (mkAccount (testId 1) "Checking" CheckingAccount "")
+fixedAccountB = fromRight fixedAccountB (mkAccount (testId 2) "Savings" SavingsAccount "")
 
 emptyLedger :: LedgerArchiveV1
 emptyLedger =
@@ -355,15 +365,15 @@ cardManualAssignmentWorld :: CardManualAssignmentWorld
 cardManualAssignmentWorld =
   CardManualAssignmentWorld checking' card' groceries' payment' m1 m2 assigns' purchaseTx' checkingLeg' cardLeg'
   where
-    checking' = fromRight checking' (mkAccount (AccountId 1) "Checking" CheckingAccount "")
-    groceries' = fromRight groceries' (mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries")
-    payment' = fromRight payment' (mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment")
+    checking' = fromRight checking' (mkAccount (testId 1) "Checking" CheckingAccount "")
+    groceries' = fromRight groceries' (mkCategory (testId 1) (testId 1) "Groceries")
+    payment' = fromRight payment' (mkCategory (testId 2) (testId 1) "Card Payment")
     m1 = fromRight m1 (mkYearMonth 2026 6)
     m2 = nextYearMonth m1
     card' =
       unsafeReconstructAccount
         AccountFields
-          { id = AccountId 2
+          { id = testId 2
           , name = "ICS Visa"
           , kind = CreditCardAccount payment'.id
           , archivedAt = Nothing
@@ -371,14 +381,14 @@ cardManualAssignmentWorld =
           , lastReconciledAt = Nothing
           }
     purchaseLine = TransactionLine groceries'.id (negateCents (cents 3000)) :| []
-    purchaseTx' = mkSpendingTransaction (TransactionId 1) card'.id (fromGregorian 2026 6 15) "Bol.com" Cleared purchaseLine Nothing
+    purchaseTx' = mkSpendingTransaction (testId 1) card'.id (fromGregorian 2026 6 15) "Bol.com" Cleared purchaseLine Nothing
     assigns' =
       [ Assignment groceries'.id m1 (cents 10000)
       , Assignment payment'.id m1 (cents 5000) -- the manual assignment directly onto the payment category
       ]
     (checkingLeg', cardLeg') = legs'
     legs' =
-      fromRight legs' (mkTransferPair (TransferId 1) (TransactionId 2, checking'.id) (TransactionId 3, card'.id) (fromGregorian 2026 7 5) Cleared (cents 3000))
+      fromRight legs' (mkTransferPair (testId 1) (testId 2, checking'.id) (testId 3, card'.id) (fromGregorian 2026 7 5) Cleared (cents 3000))
 
 cardManualAssignmentLedger :: LedgerArchiveV1
 cardManualAssignmentLedger =
@@ -409,8 +419,8 @@ rawForecastEvent :: AccountId -> ForecastAction -> Day -> Maybe Day -> ForecastE
 rawForecastEvent aid action startDate endDate =
   unsafeReconstructForecastEvent
     ForecastEventFields
-      { id = ForecastEventId 1
-      , scenarioId = ScenarioId 1
+      { id = testId 1
+      , scenarioId = testId 1
       , name = eventName
       , accountId = aid
       , action = action
@@ -426,13 +436,13 @@ rawForecastEvent aid action startDate endDate =
     firstOfMonth = fromRight firstOfMonth (mkDayOfMonth 1)
 
 scenarioWith :: [ForecastEvent] -> ForecastScenario
-scenarioWith evs = ForecastScenario (ScenarioId 1) "S" True False evs Map.empty Map.empty Nothing
+scenarioWith evs = ForecastScenario (testId 1) "S" True False evs Map.empty Map.empty Nothing
 
 fixedTrackingAccount :: Account
-fixedTrackingAccount = fromRight fixedTrackingAccount (mkAccount (AccountId 3) "Investments" TrackingAccount "")
+fixedTrackingAccount = fromRight fixedTrackingAccount (mkAccount (testId 3) "Investments" TrackingAccount "")
 
 fixedCategoryA :: Category
-fixedCategoryA = fromRight fixedCategoryA (mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries")
+fixedCategoryA = fromRight fixedCategoryA (mkCategory (testId 1) (testId 1) "Groceries")
 
 archiveHolesSpec :: Spec
 archiveHolesSpec = describe "AUDIT-41: validateAndVerifyArchive closes all 7 verifier/codec holes" $ do
@@ -473,7 +483,7 @@ archiveHolesSpec = describe "AUDIT-41: validateAndVerifyArchive closes all 7 ver
   it "(5) rejects an otherwise-valid 2-leg transfer pair sharing TransferId 0" $ do
     let (legA, legB) = legs
         legs =
-          fromRight legs (mkTransferPair (TransferId 0) (TransactionId 1, fixedAccountA.id) (TransactionId 2, fixedAccountB.id) (fromGregorian 2026 1 1) Cleared (cents 500))
+          fromRight legs (mkTransferPair (unsafeSyntheticId 0) (testId 1, fixedAccountA.id) (testId 2, fixedAccountB.id) (fromGregorian 2026 1 1) Cleared (cents 500))
         ledger = emptyLedger {accounts = [fixedAccountA, fixedAccountB], transactions = [legA, legB]}
     case validateAndVerifyArchive ledger of
       Left errs -> NE.toList errs `shouldSatisfy` any isNonPositiveTransferId
@@ -482,7 +492,7 @@ archiveHolesSpec = describe "AUDIT-41: validateAndVerifyArchive closes all 7 ver
   it "(5) rejects an account whose own id is non-positive (AUDIT-46 item 4: ArchiveNonPositiveId, not ArchiveUnknownReference)" $ do
     let acc =
           unsafeReconstructAccount
-            AccountFields {id = AccountId (-1), name = "Checking", kind = CheckingAccount, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
+            AccountFields {id = unsafeSyntheticId (-1), name = "Checking", kind = CheckingAccount, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
         ledger = emptyLedger {accounts = [acc]}
     case validateAndVerifyArchive ledger of
       Left errs -> NE.toList errs `shouldSatisfy` any isNonPositiveId
@@ -492,7 +502,7 @@ archiveHolesSpec = describe "AUDIT-41: validateAndVerifyArchive closes all 7 ver
     let tx =
           unsafeReconstructTransaction
             TransactionFields
-              { id = TransactionId 1
+              { id = testId 1
               , accountId = fixedAccountA.id
               , date = fromGregorian 1899 12 31
               , payee = "x"
@@ -515,18 +525,18 @@ archiveHolesSpec = describe "AUDIT-41: validateAndVerifyArchive closes all 7 ver
   it "(7) rejects two accounts sharing the same normalized IBAN" $ do
     let accA =
           unsafeReconstructAccount
-            AccountFields {id = AccountId 1, name = "Checking", kind = CheckingAccount, archivedAt = Nothing, iban = mkIban "NL91ABNA0417164300", lastReconciledAt = Nothing}
+            AccountFields {id = testId 1, name = "Checking", kind = CheckingAccount, archivedAt = Nothing, iban = mkIban "NL91ABNA0417164300", lastReconciledAt = Nothing}
         accB =
           unsafeReconstructAccount
-            AccountFields {id = AccountId 2, name = "Savings", kind = SavingsAccount, archivedAt = Nothing, iban = mkIban "NL91 ABNA 0417 1643 00", lastReconciledAt = Nothing}
+            AccountFields {id = testId 2, name = "Savings", kind = SavingsAccount, archivedAt = Nothing, iban = mkIban "NL91 ABNA 0417 1643 00", lastReconciledAt = Nothing}
         ledger = emptyLedger {accounts = [accA, accB]}
     case validateAndVerifyArchive ledger of
       Left errs -> NE.toList errs `shouldSatisfy` any isDuplicateIban
       Right _   -> expectationFailure "expected two accounts sharing the same normalized IBAN to be rejected"
 
   it "(7) rejects two forecast scenarios sharing the same name" $ do
-    let s1 = ForecastScenario (ScenarioId 1) "Same Name" True False [] Map.empty Map.empty Nothing
-        s2 = ForecastScenario (ScenarioId 2) "Same Name" False False [] Map.empty Map.empty Nothing
+    let s1 = ForecastScenario (testId 1) "Same Name" True False [] Map.empty Map.empty Nothing
+        s2 = ForecastScenario (testId 2) "Same Name" False False [] Map.empty Map.empty Nothing
         ledger = emptyLedger {forecastScenarios = [s1, s2]}
     case validateAndVerifyArchive ledger of
       Left errs -> NE.toList errs `shouldSatisfy` any isDuplicateScenarioName
@@ -554,7 +564,7 @@ spec = describe "Domain.Archive" $ do
       validateAndVerifyArchive emptyLedger `shouldSatisfy` isRightArchive
 
     it "rejects a category whose groupId does not resolve inside the archive" $ do
-      let danglingCat = fromRight danglingCat (mkCategory (CategoryId 1) (CategoryGroupId 99) "Cat")
+      let danglingCat = fromRight danglingCat (mkCategory (testId 1) (testId 99) "Cat")
           ledger = emptyLedger {categoryGroups = [fixedGroup], categories = [danglingCat]}
       case validateAndVerifyArchive ledger of
         Left errs -> NE.toList errs `shouldSatisfy` any isUnknownReference
@@ -564,12 +574,12 @@ spec = describe "Domain.Archive" $ do
       let loneLeg =
             unsafeReconstructTransaction
               TransactionFields
-                { id = TransactionId 1
-                , accountId = AccountId 1
+                { id = testId 1
+                , accountId = testId 1
                 , date = fromGregorian 2026 1 1
                 , payee = "Transfer"
                 , status = Uncleared
-                , categorization = TransferLeg (TransferId 1) (AccountId 2) (cents 100)
+                , categorization = unsafeMkTransferLeg (testId 1) (testId 2) (cents 100)
                 , importHash = Nothing
                 }
           ledger = emptyLedger {accounts = [fixedAccountA, fixedAccountB], transactions = [loneLeg]}
@@ -600,27 +610,27 @@ spec = describe "Domain.Archive" $ do
     it "rejects a transfer whose two legs each give the wrong counterAccountId (T71-03)" $ do
       let accC = fixedAccountA
           accS = fixedAccountB
-          accOther = fromRight accOther (mkAccount (AccountId 3) "Other" CheckingAccount "")
+          accOther = fromRight accOther (mkAccount (testId 3) "Other" CheckingAccount "")
           legA =
             unsafeReconstructTransaction
               TransactionFields
-                { id = TransactionId 1
+                { id = testId 1
                 , accountId = accC.id
                 , date = fromGregorian 2026 1 1
                 , payee = "Transfer"
                 , status = Uncleared
-                , categorization = TransferLeg (TransferId 1) accOther.id (negateCents (cents 100))
+                , categorization = unsafeMkTransferLeg (testId 1) accOther.id (negateCents (cents 100))
                 , importHash = Nothing
                 }
           legB =
             unsafeReconstructTransaction
               TransactionFields
-                { id = TransactionId 2
+                { id = testId 2
                 , accountId = accS.id
                 , date = fromGregorian 2026 1 1
                 , payee = "Transfer"
                 , status = Uncleared
-                , categorization = TransferLeg (TransferId 1) accOther.id (cents 100)
+                , categorization = unsafeMkTransferLeg (testId 1) accOther.id (cents 100)
                 , importHash = Nothing
                 }
           ledger = emptyLedger {accounts = [accC, accS, accOther], transactions = [legA, legB]}
@@ -629,7 +639,7 @@ spec = describe "Domain.Archive" $ do
         Right _   -> expectationFailure "expected mismatched counterAccountId to be rejected"
 
     it "rejects two assignments for the same (categoryId, month) pair (T71-03)" $ do
-      let groceries = fromRight groceries (mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries")
+      let groceries = fromRight groceries (mkCategory (testId 1) (testId 1) "Groceries")
           month1 = fromRight month1 (mkYearMonth 2026 6)
           ledger =
             emptyLedger
@@ -645,24 +655,24 @@ spec = describe "Domain.Archive" $ do
       let txA =
             unsafeReconstructTransaction
               TransactionFields
-                { id = TransactionId 1
+                { id = testId 1
                 , accountId = fixedAccountA.id
                 , date = fromGregorian 2026 1 1
                 , payee = "x"
                 , status = Uncleared
                 , categorization = Inflow (cents 100)
-                , importHash = Just (ImportHash "h1")
+                , importHash = Just (mkImportHash "h1")
                 }
           txB =
             unsafeReconstructTransaction
               TransactionFields
-                { id = TransactionId 2
+                { id = testId 2
                 , accountId = fixedAccountA.id
                 , date = fromGregorian 2026 1 2
                 , payee = "y"
                 , status = Uncleared
                 , categorization = Inflow (cents 200)
-                , importHash = Just (ImportHash "h1")
+                , importHash = Just (mkImportHash "h1")
                 }
           ledger = emptyLedger {accounts = [fixedAccountA], transactions = [txA, txB]}
       case validateAndVerifyArchive ledger of
@@ -670,8 +680,8 @@ spec = describe "Domain.Archive" $ do
         Right _   -> expectationFailure "expected duplicate (accountId, importHash) transactions to be rejected"
 
     it "rejects more than one baseline forecast scenario (T71-03)" $ do
-      let s1 = ForecastScenario (ScenarioId 1) "A" True False [] Map.empty Map.empty Nothing
-          s2 = ForecastScenario (ScenarioId 2) "B" True False [] Map.empty Map.empty Nothing
+      let s1 = ForecastScenario (testId 1) "A" True False [] Map.empty Map.empty Nothing
+          s2 = ForecastScenario (testId 2) "B" True False [] Map.empty Map.empty Nothing
           ledger = emptyLedger {forecastScenarios = [s1, s2]}
       case validateAndVerifyArchive ledger of
         Left errs -> NE.toList errs `shouldSatisfy` any isMultipleBaseline

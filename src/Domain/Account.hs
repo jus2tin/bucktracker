@@ -4,8 +4,7 @@
 module Domain.Account
   ( Account
   , mkAccount
-  , AccountFields (..)
-  , unsafeReconstructAccount
+  , unsafeAccountCtor
   , isOnBudget
   , isArchived
   , sameBudgetStatus
@@ -184,29 +183,16 @@ parseOptionalIban raw
   | Text.null (Text.strip raw) = Right Nothing
   | otherwise = maybe (Left InvalidIban) (Right . Just) (mkIban raw)
 
--- | Rebuilds an 'Account' from data that's already valid — a row read
--- back from storage, which only exists because 'mkAccount'/'nonEmptyName'
--- already validated it once at insert time. The ordinary data
--- constructor is deliberately not exported (DECISIONS.md §8, M-10), so
--- this is the one sanctioned way for 'Db.Account' to turn a row back
--- into an 'Account' without re-running validation on every read; it is
--- not a second smart constructor, and any other caller is responsible
--- for the invariant itself.
--- Named (AUDIT-40), not positional: 'Account' carries two adjacent
--- 'Maybe' 'UTCTime' fields ('archivedAt' and 'lastReconciledAt') that a
--- positional call could silently transpose.
-data AccountFields = AccountFields
-  { id               :: AccountId
-  , name             :: Text
-  , kind             :: AccountKind
-  , archivedAt       :: Maybe UTCTime
-  , iban             :: Maybe Iban
-  , lastReconciledAt :: Maybe UTCTime
-  } deriving stock (Eq, Show)
-
-unsafeReconstructAccount :: AccountFields -> Account
-unsafeReconstructAccount f =
-  Account f.id f.name f.kind f.archivedAt f.iban f.lastReconciledAt
+-- | The real 'Account' constructor, exported only so
+-- "Domain.Internal.Reconstruct" can rebuild one from data that's
+-- already valid — a row read back from storage, which only exists
+-- because 'mkAccount'\/'nonEmptyName' already validated it once at
+-- insert time (DECISIONS.md §8, M-10). Firewalled there by
+-- .hlint.yaml (AUDIT-48, replacing the old
+-- @AccountFields@\/@unsafeReconstructAccount@ pair that used to live
+-- in this module).
+unsafeAccountCtor :: AccountId -> Text -> AccountKind -> Maybe UTCTime -> Maybe Iban -> Maybe UTCTime -> Account
+unsafeAccountCtor = Account
 
 -- | Uppercase, alphanumeric-only, every whitespace character stripped
 -- (so "NL91 ABNA 0417 164300", copy-pasted with its usual grouping

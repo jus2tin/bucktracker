@@ -65,7 +65,7 @@ import Domain.Account (Account, isArchived, isOnBudget)
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), MoveSource, available, budgetFor, parseMoveSourceOrId)
 import Domain.Error (DomainError)
 import Domain.Goal (goalUnderfunded)
-import Domain.Id (IdKey (idKeyInt64), fromListId, lookupId, mkPositiveId)
+import Domain.Id (IdKey (idKeyInt64), fromListId, lookupId, mkPositiveId, unsafeSyntheticId)
 import Domain.Import.Rules
   ( PayeeRule
   , PayeeRuleAction (ActionCategory)
@@ -96,9 +96,7 @@ import Domain.Transaction.Filter
 import Domain.Types
   ( AccountId
   , CategoryId
-  , ForecastEventId (ForecastEventId)
   , PositiveCents
-  , ScenarioId (ScenarioId)
   , TransactionStatus (Uncleared)
   , YearMonth
   , cents
@@ -488,8 +486,8 @@ buildAdHocScenario today extraCents accounts
         ev <-
           first (const "extraMonthlySavingsCents must be a positive amount.") $
             mkForecastEvent
-              (ForecastEventId 0)
-              (ScenarioId 0)
+              (unsafeSyntheticId 0)
+              (unsafeSyntheticId 0)
               acc
               Nothing
               ForecastEventDraft
@@ -505,7 +503,7 @@ buildAdHocScenario today extraCents accounts
   where
     baseScenario =
       ForecastScenario
-        { id = ScenarioId 0
+        { id = unsafeSyntheticId 0
         , name = "MCP ad-hoc scenario"
         , isBaseline = True
         , excludeDiscretionary = False

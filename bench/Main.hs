@@ -43,7 +43,7 @@ import Db.Import (CommitAction (CommitInflow), CommitRowInput (..), classifyDupl
 import Db.Pool (closePool, createPool)
 import Db.Transaction (countAllTransactions)
 import Domain.Account (Account, isOnBudget)
-import Domain.Budget (MonthlyBudget (..), available, budgetFor, carriedDebtTotal, rolloverMonths)
+import Domain.Budget (MonthlyBudget (..), available, budgetFor, carriedDebtTotal, defaultCategoryRolloverPolicy, rolloverMonthsWith)
 import Domain.Import (DuplicateStatus (ExactDuplicate, NewEntry, PossibleDuplicate), ImportParseError, ImportedRow (..), ParsedStatement (..))
 import Domain.Import.AbnTab (parseAbnTab)
 import Domain.Import.Camt053 (parseCamt053)
@@ -60,7 +60,7 @@ import Domain.Report
   )
 import Domain.Settings (NumberLocale (LocaleEnUs))
 import Domain.Transaction (Transaction)
-import Domain.Types (ImportHash (ImportHash), YearMonth, centsValue, zeroCents)
+import Domain.Types (ImportHash, YearMonth, centsValue, importHashToText, mkImportHash, zeroCents)
 import Lucid (renderBS)
 import Network.HTTP.Types (statusCode)
 import Network.Wai (Application, Request, requestHeaderHost, requestHeaders)
@@ -320,9 +320,10 @@ toCommitRow n row =
     }
 
 -- | Appends @-\<n\>@ to an 'ImportHash''s underlying text — see
--- 'commitFreshBatch'.
+-- 'commitFreshBatch'. Goes through 'mkImportHash' rather than the
+-- (unexported, sealed) raw constructor, same as every other caller.
 suffixImportHash :: Int -> ImportHash -> ImportHash
-suffixImportHash n (ImportHash h) = ImportHash (h <> Text.pack ('-' : show n))
+suffixImportHash n h = mkImportHash (importHashToText h <> Text.pack ('-' : show n))
 
 loadAndRenderBudget :: DbPool -> YearMonth -> IO LBS.ByteString
 loadAndRenderBudget pool ym = withDbConn pool $ \conn -> do
@@ -348,7 +349,7 @@ loadAndRenderBudget pool ym = withDbConn pool $ \conn -> do
   pure (renderBS (budgetContent view))
 
 rolloverMonthsOf :: World -> [Transaction] -> [MonthlyBudget]
-rolloverMonthsOf w = rolloverMonths w.wAccounts (map (.id) w.wCategories) (NonEmpty.toList w.wMonths) w.wAssignments
+rolloverMonthsOf w = rolloverMonthsWith (const defaultCategoryRolloverPolicy) w.wAccounts (map (.id) w.wCategories) (NonEmpty.toList w.wMonths) w.wAssignments
 
 digestBudgets :: [MonthlyBudget] -> Int64
 digestBudgets mbs =

@@ -12,10 +12,11 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (UTCTime (UTCTime))
 import Data.Time.Calendar (fromGregorian)
-import Domain.Gen ()
+import Domain.Gen (testId)
 import Domain.Id (IdSet, emptyIdSet, fromListIdSet, memberIdSet)
+import Domain.Internal.Reconstruct (PayeeRuleFields (..), unsafeReconstructPayeeRule)
 import Domain.Import.Rules
-import Domain.Types (AccountId (..), CategoryId (..), PayeeRuleId (..))
+import Domain.Types (AccountId, CategoryId)
 import Test.Hspec
 import Test.QuickCheck
 
@@ -33,7 +34,7 @@ mkRule :: Int64 -> Text -> PayeeMatchMode -> PayeeRuleAction -> Int -> Maybe UTC
 mkRule rid rulePattern matchMode action priority archivedAt =
   unsafeReconstructPayeeRule
     PayeeRuleFields
-      { id = PayeeRuleId rid
+      { id = testId (fromIntegral rid)
       , rulePattern = rulePattern
       , matchMode = matchMode
       , action = action
@@ -42,10 +43,10 @@ mkRule rid rulePattern matchMode action priority archivedAt =
       }
 
 cat :: Int -> CategoryId
-cat = CategoryId . fromIntegral
+cat = testId
 
 acct :: Int -> AccountId
-acct = AccountId . fromIntegral
+acct = testId
 
 activeCats :: [Int] -> IdSet CategoryId
 activeCats = fromListIdSet . map cat
@@ -75,21 +76,21 @@ spec = do
             , mkRule 2 "netflix" MatchPrefix (ActionCategory (cat 2)) 100 Nothing
             , mkRule 3 "netflix" MatchExact (ActionCategory (cat 3)) 100 Nothing
             ]
-      fmap (.id) (findMatchingRule (activeCats [1, 2, 3]) emptyIdSet "Netflix" rs) `shouldBe` Just (PayeeRuleId 3)
+      fmap (.id) (findMatchingRule (activeCats [1, 2, 3]) emptyIdSet "Netflix" rs) `shouldBe` Just (testId 3)
 
     it "a lower priority number wins over a more specific match mode" $ do
       let rs =
             [ mkRule 1 "netflix" MatchExact (ActionCategory (cat 1)) 200 Nothing
             , mkRule 2 "netflix" MatchContains (ActionCategory (cat 2)) 50 Nothing
             ]
-      fmap (.id) (findMatchingRule (activeCats [1, 2]) emptyIdSet "Netflix" rs) `shouldBe` Just (PayeeRuleId 2)
+      fmap (.id) (findMatchingRule (activeCats [1, 2]) emptyIdSet "Netflix" rs) `shouldBe` Just (testId 2)
 
     it "the lowest id breaks a full tie (same priority, same specificity)" $ do
       let rs =
             [ mkRule 5 "netflix" MatchContains (ActionCategory (cat 1)) 100 Nothing
             , mkRule 2 "netflix" MatchContains (ActionCategory (cat 1)) 100 Nothing
             ]
-      fmap (.id) (findMatchingRule (activeCats [1]) emptyIdSet "Netflix" rs) `shouldBe` Just (PayeeRuleId 2)
+      fmap (.id) (findMatchingRule (activeCats [1]) emptyIdSet "Netflix" rs) `shouldBe` Just (testId 2)
 
     it "returns Nothing when no active rule's pattern matches" $
       findMatchingRule (activeCats [1]) emptyIdSet "Albert Heijn" [mkRule 1 "netflix" MatchContains (ActionCategory (cat 1)) 100 Nothing]
@@ -110,14 +111,14 @@ spec = do
 
     it "an ActionInflow rule never needs a target to be active" $ do
       let rs = [mkRule 1 "salary" MatchContains ActionInflow 100 Nothing]
-      fmap (.id) (findMatchingRule emptyIdSet emptyIdSet "Salary" rs) `shouldBe` Just (PayeeRuleId 1)
+      fmap (.id) (findMatchingRule emptyIdSet emptyIdSet "Salary" rs) `shouldBe` Just (testId 1)
 
     it "falls through an archived/blocked higher-precedence rule to a lower-precedence active one" $ do
       let rs =
             [ mkRule 1 "netflix" MatchExact (ActionCategory (cat 99)) 100 Nothing -- archived target, id 99 not active
             , mkRule 2 "netflix" MatchContains (ActionCategory (cat 1)) 100 Nothing
             ]
-      fmap (.id) (findMatchingRule (activeCats [1]) emptyIdSet "Netflix" rs) `shouldBe` Just (PayeeRuleId 2)
+      fmap (.id) (findMatchingRule (activeCats [1]) emptyIdSet "Netflix" rs) `shouldBe` Just (testId 2)
 
   describe "QuickCheck: findMatchingRule determinism & archived-exclusion invariants" $ do
     it "the result never depends on the input list's order (ids are always distinct, so the ranking is a total order)" $
@@ -173,6 +174,9 @@ spec = do
 
     it "rejects a pattern over 120 characters" $
       validatePayeeRulePattern (Text.replicate 121 "a") `shouldSatisfy` isLeftAction
+
+    it "accepts a pattern exactly 120 characters long (AUDIT-48)" $
+      validatePayeeRulePattern (Text.replicate 120 "a") `shouldBe` Right (Text.replicate 120 "a")
 
     it "accepts and trims a valid pattern" $
       validatePayeeRulePattern "  Netflix  " `shouldBe` Right "Netflix"

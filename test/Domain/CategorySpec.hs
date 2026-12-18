@@ -2,8 +2,8 @@ module Domain.CategorySpec (spec) where
 
 import Domain.Category
 import Domain.Error (DomainError (..))
-import Domain.Gen ()
-import Domain.Types (CategoryGroupId (..), CategoryId (..))
+import Domain.Gen (testId)
+
 import Test.Hspec
 import Test.QuickCheck
 
@@ -11,7 +11,7 @@ spec :: Spec
 spec = do
   describe "mkCategoryGroup" $ do
     it "rejects an empty name" $
-      mkCategoryGroup (CategoryGroupId 1) "" `shouldBe` Left (EmptyName "category group")
+      mkCategoryGroup (testId 1) "" `shouldBe` Left (EmptyName "category group")
 
     it "accepts every non-empty name" $
       property $ \gid ->
@@ -20,17 +20,17 @@ spec = do
           Left _   -> False
 
     it "gives an ordinary group StandardGroup (AUDIT-46)" $
-      case mkCategoryGroup (CategoryGroupId 1) "Fixed Costs" of
+      case mkCategoryGroup (testId 1) "Fixed Costs" of
         Right cg -> cg.role `shouldBe` StandardGroup
         Left err -> expectationFailure (show err)
 
     it "infers SavingsGoalsGroup for a freshly created \"Savings Goals\" group (AUDIT-46)" $
-      case mkCategoryGroup (CategoryGroupId 1) "Savings Goals" of
+      case mkCategoryGroup (testId 1) "Savings Goals" of
         Right cg -> cg.role `shouldBe` SavingsGoalsGroup
         Left err -> expectationFailure (show err)
 
     it "matches \"Savings Goals\" case-insensitively, mirroring migrations/0003's own backfill (AUDIT-46)" $
-      case mkCategoryGroup (CategoryGroupId 1) "SAVINGS goals" of
+      case mkCategoryGroup (testId 1) "SAVINGS goals" of
         Right cg -> cg.role `shouldBe` SavingsGoalsGroup
         Left err -> expectationFailure (show err)
 
@@ -40,7 +40,7 @@ spec = do
 
   describe "mkCategory" $ do
     it "rejects an empty name" $
-      mkCategory (CategoryId 1) (CategoryGroupId 1) "  " `shouldBe` Left (EmptyName "category")
+      mkCategory (testId 1) (testId 1) "  " `shouldBe` Left (EmptyName "category")
 
     it "always belongs to exactly the given group" $
       property $ \cid gid ->

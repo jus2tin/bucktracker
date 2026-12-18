@@ -38,7 +38,8 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (UTCTime)
 
-import Domain.Account (Account, AccountFields (..), mkAccountKind, unsafeReconstructAccount)
+import Data.Int (Int64)
+import Domain.Account (Account, mkAccountKind)
 import Domain.Archive.Types
   ( ArchiveEnvelope (..)
   , LedgerArchiveV1 (..)
@@ -49,46 +50,53 @@ import Domain.Budget (Assignment (..))
 import Domain.Calendar (parseYearMonth, yearMonthToText)
 import Domain.Category
   ( Category
-  , CategoryFields (..)
   , CategoryGroup
-  , CategoryGroupFields (..)
   , GroupRole (SavingsGoalsGroup, StandardGroup)
   , inferGroupRoleFromName
-  , unsafeReconstructCategory
-  , unsafeReconstructCategoryGroup
   )
 import Domain.Codec (AsTextEnum (..), TextEnum (..), textEnumFromText)
 import Domain.Goal (CategoryGoal, goalKind, goalKindToText, goalTarget, goalTargetMonth, mkCategoryGoal)
-import Domain.Id (IdKey (..))
+import Domain.Id (AccountId, CategoryId, IdKey, RecurringRuleId, idKeyInt, mkPositiveId)
 import Domain.Import (sha256Hex)
 import Domain.Import.Rules
   ( PayeeRule
   , PayeeRuleAction (..)
-  , PayeeRuleFields (..)
   , mkPayeeRuleAction
   , payeeMatchModeToText
   , payeeRuleActionParts
-  , unsafeReconstructPayeeRule
   , validatePayeeRulePattern
+  )
+import Domain.Internal.Reconstruct
+  ( AccountFields (..)
+  , CategoryFields (..)
+  , CategoryGroupFields (..)
+  , ForecastEventFields (..)
+  , PayeeRuleFields (..)
+  , RecurringRuleFields (..)
+  , TransactionFields (..)
+  , unsafeMkTransferLeg
+  , unsafeReconstructAccount
+  , unsafeReconstructCategory
+  , unsafeReconstructCategoryGroup
+  , unsafeReconstructForecastEvent
+  , unsafeReconstructPayeeRule
+  , unsafeReconstructRecurringRule
+  , unsafeReconstructTransaction
   )
 import Domain.Percentage (BasisPoints, basisPointsValue, mkRawBasisPoints)
 import Domain.Projection
   ( ForecastAction (..)
   , ForecastEvent
-  , ForecastEventFields (..)
   , ForecastRuleOverride (..)
   , ForecastScenario (..)
   , forecastCadenceToText
   , mkAccountGrowthRate
-  , unsafeReconstructForecastEvent
   )
 import Domain.Recurring
   ( RecurringRule
-  , RecurringRuleFields (..)
   , mkRecurringSchedule
   , scheduleAnchorMonth
   , scheduleCadence
-  , unsafeReconstructRecurringRule
   , validateRecurringInputs
   )
 import Domain.Settings
@@ -105,38 +113,36 @@ import Domain.Settings
   , uiDensityToText
   )
 import Domain.Transaction
-  ( Categorization (..)
+  ( Categorization (Categorized, Inflow)
   , Transaction
-  , TransactionFields (..)
   , TransactionLine (..)
-  , unsafeReconstructTransaction
+  , pattern TransferLeg
   )
 import Domain.Types
-  ( AccountId (..)
-  , CategoryGroupId (..)
-  , CategoryId (..)
-  , ForecastEventId (..)
-  , ImportHash (..)
-  , PayeeRuleId (..)
-  , RecurringRuleId (..)
-  , ScenarioId (..)
-  , TransactionId (..)
-  , TransferId (..)
-  , accountTypeToText
+  ( accountTypeToText
   , cadenceFromText
   , cadenceToText
   , cents
   , centsValue
   , dayOfMonthToInt
   , ibanToText
+  , importHashToText
   , mkDayOfMonth
   , mkIban
+  , mkImportHash
   , mkPositiveCents
   , monthOfYearToInt
   , positiveCentsToCents
   , transactionStatusToText
   )
 import Domain.Validation (mkNonEmptyName, nonEmptyName, nonEmptyNameToText, validatePayee)
+
+-- | Decodes a positive DB-key id from an archive's own JSON integer
+-- (AUDIT-48) — 'fail's with a precise message instead of silently
+-- wrapping a zero\/negative value the way the old
+-- @XxxId . fromIntegral@ pattern used to.
+parsePositiveId :: IdKey a => String -> Int64 -> Parser a
+parsePositiveId label n = maybe (fail (label <> " must be a positive id, got " <> show n)) pure (mkPositiveId n)
 
 -- | Builds a complete, hash-stamped envelope around @ledger'@ — the one
 -- place @format@\/@schemaVersion@\/@payloadSha256@ are ever assembled,
@@ -257,14 +263,14 @@ accountToJSON acc =
 
 accountFromJSON :: Value -> Parser Account
 accountFromJSON = withObject "Account" $ \o -> do
-  aid <- AccountId . fromIntegral <$> (o .: "id" :: Parser Int)
+  aid <- parsePositiveId "id" =<< o .: "id"
   rawName <- o .: "name"
   tyText <- o .: "accountType"
   ty <- parseEnumText "accountType" tyText
   archivedAt <- o .:? "archivedAt"
   ibanText <- o .:? "iban"
   lastReconciledAt <- o .:? "lastReconciledAt"
-  paymentCategoryId <- fmap (CategoryId . fromIntegral @Int) <$> o .:? "paymentCategoryId"
+  paymentCategoryId <- traverse (parsePositiveId "paymentCategoryId") =<< o .:? "paymentCategoryId"
   name <- either (fail . show) pure (nonEmptyName "account" rawName)
   iban <- case ibanText of
     Nothing -> pure Nothing
@@ -306,7 +312,7 @@ categoryGroupToJSON cg =
 -- same 'GroupRole' it would have gotten from the migration's backfill.
 categoryGroupFromJSON :: Value -> Parser CategoryGroup
 categoryGroupFromJSON = withObject "CategoryGroup" $ \o -> do
-  gid <- CategoryGroupId . fromIntegral <$> (o .: "id" :: Parser Int)
+  gid <- parsePositiveId "id" =<< o .: "id"
   rawName <- o .: "name"
   archivedAt <- o .:? "archivedAt"
   sortOrder <- o .: "sortOrder"
@@ -346,8 +352,8 @@ categoryToJSON cat =
 
 categoryFromJSON :: Value -> Parser Category
 categoryFromJSON = withObject "Category" $ \o -> do
-  cid <- CategoryId . fromIntegral <$> (o .: "id" :: Parser Int)
-  gid <- CategoryGroupId . fromIntegral <$> (o .: "groupId" :: Parser Int)
+  cid <- parsePositiveId "id" =<< o .: "id"
+  gid <- parsePositiveId "groupId" =<< o .: "groupId"
   rawName <- o .: "name"
   archivedAt <- o .:? "archivedAt"
   sortOrder <- o .: "sortOrder"
@@ -400,7 +406,7 @@ categoryGoalPairToJSON (cid, goal) =
 
 categoryGoalPairFromJSON :: Value -> Parser (CategoryId, CategoryGoal)
 categoryGoalPairFromJSON = withObject "CategoryGoal" $ \o -> do
-  cid <- CategoryId . fromIntegral <$> (o .: "categoryId" :: Parser Int)
+  cid <- parsePositiveId "categoryId" =<< o .: "categoryId"
   kindText <- o .: "goalKind"
   kind <- parseEnumText "goalKind" kindText
   targetCents <- o .: "targetCents"
@@ -418,7 +424,7 @@ assignmentToJSON a =
 
 assignmentFromJSON :: Value -> Parser Assignment
 assignmentFromJSON = withObject "Assignment" $ \o -> do
-  cid <- CategoryId . fromIntegral <$> (o .: "categoryId" :: Parser Int)
+  cid <- parsePositiveId "categoryId" =<< o .: "categoryId"
   monthText <- o .: "month"
   month' <- maybe (fail ("invalid month: " <> Text.unpack monthText)) pure (parseYearMonth monthText)
   amt <- o .: "amountCents"
@@ -434,7 +440,7 @@ transactionToJSON tx =
       , "date" .= tx.date
       , "payee" .= tx.payee
       , "status" .= transactionStatusToText tx.status
-      , "importHash" .= fmap (\(ImportHash h) -> h) tx.importHash
+      , "importHash" .= fmap importHashToText tx.importHash
       ]
         ++ categorizationFields tx.categorization
     )
@@ -456,19 +462,19 @@ lineToJSON l = object ["categoryId" .= idKeyInt l.categoryId, "amountCents" .= c
 
 lineFromJSON :: Value -> Parser TransactionLine
 lineFromJSON = withObject "TransactionLine" $ \o -> do
-  cid <- CategoryId . fromIntegral <$> (o .: "categoryId" :: Parser Int)
+  cid <- parsePositiveId "categoryId" =<< o .: "categoryId"
   amt <- o .: "amountCents"
   pure (TransactionLine cid (cents amt))
 
 transactionFromJSON :: Value -> Parser Transaction
 transactionFromJSON = withObject "Transaction" $ \o -> do
-  tid <- TransactionId . fromIntegral <$> (o .: "id" :: Parser Int)
-  accountId' <- AccountId . fromIntegral <$> (o .: "accountId" :: Parser Int)
+  tid <- parsePositiveId "id" =<< o .: "id"
+  accountId' <- parsePositiveId "accountId" =<< o .: "accountId"
   date' <- o .: "date"
   rawPayee <- o .: "payee"
   statusText <- o .: "status"
   status <- parseEnumText "status" statusText
-  importHash <- fmap ImportHash <$> o .:? "importHash"
+  importHash <- fmap mkImportHash <$> o .:? "importHash"
   kindText <- o .: "kind"
   categorization <- case kindText :: Text of
     "categorized" -> do
@@ -479,11 +485,11 @@ transactionFromJSON = withObject "Transaction" $ \o -> do
         Nothing -> fail "a categorized transaction's lines must not be empty"
     "inflow" -> Inflow . cents <$> o .: "amountCents"
     "transfer" -> do
-      transferId <- TransferId . fromIntegral <$> (o .: "transferId" :: Parser Int)
-      counterAccountId <- AccountId . fromIntegral <$> (o .: "counterAccountId" :: Parser Int)
+      transferId <- parsePositiveId "transferId" =<< o .: "transferId"
+      counterAccountId <- parsePositiveId "counterAccountId" =<< o .: "counterAccountId"
       amt <- o .: "amountCents"
       when (amt == 0) (fail "a transfer leg amount must not be zero")
-      pure (TransferLeg transferId counterAccountId (cents amt))
+      pure (unsafeMkTransferLeg transferId counterAccountId (cents amt))
     other -> fail ("unknown transaction kind: " <> Text.unpack other)
   payee <- either (fail . show) pure (validatePayee rawPayee)
   pure $ unsafeReconstructTransaction TransactionFields
@@ -515,10 +521,10 @@ recurringRuleToJSON rule =
 
 recurringRuleFromJSON :: Value -> Parser RecurringRule
 recurringRuleFromJSON = withObject "RecurringRule" $ \o -> do
-  rid <- RecurringRuleId . fromIntegral <$> (o .: "id" :: Parser Int)
+  rid <- parsePositiveId "id" =<< o .: "id"
   rawName <- o .: "name"
   rawPayeeMatch <- o .: "payeeMatch"
-  cid <- CategoryId . fromIntegral <$> (o .: "categoryId" :: Parser Int)
+  cid <- parsePositiveId "categoryId" =<< o .: "categoryId"
   amtCents <- o .: "amountCents"
   cadenceText <- o .: "cadence"
   anchorMonth <- o .:? "anchorMonth"
@@ -563,15 +569,15 @@ payeeRuleToJSON rule =
 
 payeeRuleFromJSON :: Value -> Parser PayeeRule
 payeeRuleFromJSON = withObject "PayeeRule" $ \o -> do
-  rid <- PayeeRuleId . fromIntegral <$> (o .: "id" :: Parser Int)
+  rid <- parsePositiveId "id" =<< o .: "id"
   rawPattern <- o .: "pattern"
   matchModeText <- o .: "matchMode"
   matchMode <- parseEnumText "matchMode" matchModeText
   actionV <- o .: "action"
   action <- flip (withObject "PayeeRuleAction") actionV $ \ao -> do
     kindText <- ao .: "kind"
-    mCid <- fmap (CategoryId . fromIntegral @Int) <$> ao .:? "targetCategoryId"
-    mAid <- fmap (AccountId . fromIntegral @Int) <$> ao .:? "targetAccountId"
+    mCid <- traverse (parsePositiveId "targetCategoryId") =<< ao .:? "targetCategoryId"
+    mAid <- traverse (parsePositiveId "targetAccountId") =<< ao .:? "targetAccountId"
     either (fail . show) pure (mkPayeeRuleAction kindText mCid mAid)
   priority <- o .: "priority"
   archivedAt <- o .:? "archivedAt"
@@ -599,8 +605,8 @@ forecastEventActionFromJSON = withObject "ForecastAction" $ \o -> do
   kindText <- o .: "kind"
   case kindText :: Text of
     "inflow" -> pure PlannedInflow
-    "expense" -> PlannedExpense . CategoryId . fromIntegral @Int <$> o .: "categoryId"
-    "transfer" -> PlannedTransfer . AccountId . fromIntegral @Int <$> o .: "counterAccountId"
+    "expense" -> PlannedExpense <$> (parsePositiveId "categoryId" =<< o .: "categoryId")
+    "transfer" -> PlannedTransfer <$> (parsePositiveId "counterAccountId" =<< o .: "counterAccountId")
     other -> fail ("unknown forecast action kind: " <> Text.unpack other)
 
 forecastEventToJSON :: ForecastEvent -> Value
@@ -620,10 +626,10 @@ forecastEventToJSON ev =
 
 forecastEventFromJSON :: Value -> Parser ForecastEvent
 forecastEventFromJSON = withObject "ForecastEvent" $ \o -> do
-  eid <- ForecastEventId . fromIntegral <$> (o .: "id" :: Parser Int)
-  sid <- ScenarioId . fromIntegral <$> (o .: "scenarioId" :: Parser Int)
+  eid <- parsePositiveId "id" =<< o .: "id"
+  sid <- parsePositiveId "scenarioId" =<< o .: "scenarioId"
   rawName <- o .: "name"
-  accountId' <- AccountId . fromIntegral <$> (o .: "accountId" :: Parser Int)
+  accountId' <- parsePositiveId "accountId" =<< o .: "accountId"
   actionV <- o .: "action"
   action <- forecastEventActionFromJSON actionV
   amtCents <- o .: "amountCents"
@@ -659,7 +665,7 @@ ruleOverridePairToJSON (rid, ov) =
 
 ruleOverridePairFromJSON :: Value -> Parser (RecurringRuleId, ForecastRuleOverride)
 ruleOverridePairFromJSON = withObject "ForecastRuleOverride" $ \o -> do
-  rid <- RecurringRuleId . fromIntegral <$> (o .: "recurringRuleId" :: Parser Int)
+  rid <- parsePositiveId "recurringRuleId" =<< o .: "recurringRuleId"
   ovV <- o .: "override"
   ov <- flip (withObject "ForecastRuleOverride") ovV $ \oo -> do
     tag <- oo .: "tag"
@@ -676,7 +682,7 @@ accountRatePairToJSON (aid, bp) = object ["accountId" .= idKeyInt aid, "annualRa
 
 accountRatePairFromJSON :: Value -> Parser (AccountId, BasisPoints)
 accountRatePairFromJSON = withObject "AccountGrowthRate" $ \o -> do
-  aid <- AccountId . fromIntegral <$> (o .: "accountId" :: Parser Int)
+  aid <- parsePositiveId "accountId" =<< o .: "accountId"
   bpRaw <- o .: "annualRateBp"
   case mkAccountGrowthRate aid (mkRawBasisPoints bpRaw) of
     Right agr -> pure (aid, agr.annualRateBp)
@@ -697,7 +703,7 @@ forecastScenarioToJSON scenario =
 
 forecastScenarioFromJSON :: Value -> Parser ForecastScenario
 forecastScenarioFromJSON = withObject "ForecastScenario" $ \o -> do
-  sid <- ScenarioId . fromIntegral <$> (o .: "id" :: Parser Int)
+  sid <- parsePositiveId "id" =<< o .: "id"
   rawName <- o .: "name"
   isBaseline' <- o .: "isBaseline"
   excludeDiscretionary' <- o .: "excludeDiscretionary"

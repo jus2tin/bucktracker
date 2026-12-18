@@ -17,7 +17,8 @@ import Db.Transaction.Edit (reconcileAccount)
 import Domain.Account (Account, isArchived)
 import Domain.Error (DomainError (AccountHasNonZeroBalance, AccountHasUnreconciledTransactions, DuplicateIban, EmptyName, InvalidIban))
 import Domain.Transaction (TransactionLine (TransactionLine))
-import Domain.Types (AccountId (AccountId), AccountType (Cash, Checking, CreditCard, Tracking), Iban, TransactionStatus (Uncleared), cents, mkIban)
+import Domain.Gen (testId)
+import Domain.Types (AccountType (Cash, Checking, CreditCard, Tracking), Iban, TransactionStatus (Uncleared), cents, mkIban)
 import Test.Hspec
 
 spec :: Spec
@@ -47,7 +48,7 @@ corruptAccountSpec =
         conn
         "INSERT INTO accounts (id, name, type, archived_at, iban, last_reconciled_at, payment_category_id) \
         \VALUES (1, 'Credit Card', 'credit_card', NULL, NULL, NULL, NULL)"
-      result <- try (getAccount (wrapDbConn conn) (AccountId 1)) :: IO (Either CorruptDatabaseRow (Maybe Account))
+      result <- try (getAccount (wrapDbConn conn) (testId 1)) :: IO (Either CorruptDatabaseRow (Maybe Account))
       result `shouldSatisfy` isLeftCorruptOn "accounts"
   where
     isLeftCorruptOn expectedTable (Left err) = err.table == expectedTable

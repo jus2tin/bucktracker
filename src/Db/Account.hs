@@ -23,10 +23,11 @@ import Db.Field ()
 import Db.Handle (DbConn)
 import Db.Sql (archiveByIdWrite, executeWrite, lastInsertRowIdWrite, queryExistsRead, queryRead, queryRead_, queryScalarRead, sqlQuery, sqlQuery_, unarchiveById)
 import Db.Tx (ReadTx, WriteTx, withWriteTxE, writeAsRead)
-import Domain.Account (Account, AccountFields (..), AccountKind (..), accountKindPaymentCategoryId, mkAccountKind, parseOptionalIban, unsafeReconstructAccount)
+import Domain.Account (Account, AccountKind (..), accountKindPaymentCategoryId, mkAccountKind, parseOptionalIban)
 import Domain.Error (DomainError (..))
-import Domain.Id (idKeyInt64)
-import Domain.Types (AccountId (..), AccountType (Cash, Checking, CreditCard, Savings, Tracking), CategoryGroupId, CategoryId, Iban, zeroCents)
+import Domain.Id (idKeyInt64, mkPositiveId)
+import Domain.Internal.Reconstruct (AccountFields (..), unsafeReconstructAccount)
+import Domain.Types (AccountId, AccountType (Cash, Checking, CreditCard, Savings, Tracking), CategoryGroupId, CategoryId, Iban, zeroCents)
 import Domain.Validation (nonEmptyName)
 
 -- | Plain row shape of the @accounts@ table, before 'assembleAccount'
@@ -105,8 +106,9 @@ insertAccount dbConn name ty rawIban = case (,) <$> nonEmptyName "account" name 
           "INSERT INTO accounts (name, type, archived_at, iban, payment_category_id) VALUES (?, ?, NULL, ?, ?)"
           (validName, ty, iban, accountKindPaymentCategoryId kind)
         rowId <- lastInsertRowIdWrite tx
+        aid <- DbErr.requireJust "accounts" (Just rowId) "id" (mkPositiveId rowId)
         pure $ unsafeReconstructAccount AccountFields
-          { id = AccountId rowId
+          { id = aid
           , name = validName
           , kind = kind
           , archivedAt = Nothing

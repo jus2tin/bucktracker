@@ -1,7 +1,7 @@
 -- | 'loadBudgetHistorySnapshot' (AUDIT-26, extended AUDIT-39): the one
 -- read-snapshot every rollover-aware page needs. 'Api.Budget',
 -- 'Api.Categories' and 'Api.Recurring' each used to load the same five
--- tables and fold 'Domain.Budget.rolloverMonths' over them separately;
+-- tables and fold 'Domain.Budget.rolloverMonthsWith' over them separately;
 -- this is that sequence, extracted once, now carrying 'Domain.Settings.UserSettings'
 -- too (the old 5-tuple quietly discarded it, forcing callers that
 -- needed both into a second, separately-locked 'Db.Settings.getUserSettings'
@@ -91,7 +91,7 @@ import Infra.Trace (withSpanIO)
 -- | Every account, category group and category, plus the full
 -- rollover-folded 'MonthlyBudget' history through @ym@ (every month
 -- with any assignment\/transaction activity, ascending — see
--- 'Domain.Budget.rolloverMonths', DECISIONS.md §8 H-5), the raw
+-- 'Domain.Budget.rolloverMonthsWith', DECISIONS.md §8 H-5), the raw
 -- assignments and transactions that fed it (so a caller needing either
 -- doesn't read a whole table a second time, AUDIT-43), and the user's
 -- rollover-policy defaults —

@@ -10,7 +10,7 @@ import Lucid
 
 import Api.Html (errorBanner, hxPostForm_)
 import Api.Middleware (CsrfToken)
-import Api.View.Common (archiveToggleButton, categoryGroupIdText, categoryIdText, groupNameMap, lookupNameOrDash, tableWrapper)
+import Api.View.Common (archiveToggleButton, idKeyText, groupNameMap, lookupNameOrDash, tableWrapper)
 import Domain.Category (Category, CategoryGroup, isArchivedCategory, isArchivedGroup)
 import Domain.Types (CategoryGroupId)
 
@@ -50,7 +50,7 @@ categoryGroupRow :: CsrfToken -> CategoryGroup -> Html ()
 categoryGroupRow csrf cg = tr_ $ do
   td_ (toHtml cg.name)
   td_ (toHtml (statusText (isArchivedGroup cg)))
-  td_ (archiveToggleButton csrf ("/category-groups/" <> categoryGroupIdText cg.id) "#categories-content" (isArchivedGroup cg) "Archive this category group?")
+  td_ (archiveToggleButton csrf ("/category-groups/" <> idKeyText cg.id) "#categories-content" (isArchivedGroup cg) "Archive this category group?")
 
 newCategoryForm :: CsrfToken -> [CategoryGroup] -> Html ()
 newCategoryForm csrf groups =
@@ -61,7 +61,7 @@ newCategoryForm csrf groups =
       button_ [type_ "submit"] "Add category"
 
 groupOption :: CategoryGroup -> Html ()
-groupOption cg = option_ [value_ (categoryGroupIdText cg.id)] (toHtml cg.name)
+groupOption cg = option_ [value_ (idKeyText cg.id)] (toHtml cg.name)
 
 categoriesTable :: CsrfToken -> [CategoryGroup] -> [Category] -> Html ()
 categoriesTable csrf groups categories =
@@ -77,7 +77,7 @@ categoryRow csrf groupMap cat = tr_ $ do
   td_ (toHtml cat.name)
   td_ (toHtml (lookupNameOrDash groupMap cat.groupId))
   td_ (toHtml (statusText (isArchivedCategory cat)))
-  td_ (archiveToggleButton csrf ("/categories/" <> categoryIdText cat.id) "#categories-content" (isArchivedCategory cat) "Archive this category?")
+  td_ (archiveToggleButton csrf ("/categories/" <> idKeyText cat.id) "#categories-content" (isArchivedCategory cat) "Archive this category?")
 
 statusText :: Bool -> Text
 statusText archived = if archived then "Archived" else "Active"

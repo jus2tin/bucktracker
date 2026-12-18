@@ -4,7 +4,7 @@ import Data.Proxy (Proxy (Proxy))
 import qualified Data.Text as Text
 import Domain.Account
 import Domain.Error (DomainError (..))
-import Domain.Gen (World (..), genWorld)
+import Domain.Gen (World (..), genWorld, testId)
 import Domain.Transaction (transactionAmount)
 import Domain.Types
 import Test.Hspec
@@ -39,32 +39,32 @@ spec = do
 
   describe "mkAccount" $ do
     it "rejects an empty (or whitespace-only) name" $
-      mkAccount (AccountId 1) "   " CheckingAccount "" `shouldBe` Left (EmptyName "account")
+      mkAccount (testId 1) "   " CheckingAccount "" `shouldBe` Left (EmptyName "account")
 
     it "accepts every non-empty name" $
       property $ \kind ->
-        case mkAccount (AccountId 1) "Checking Account" kind "" of
+        case mkAccount (testId 1) "Checking Account" kind "" of
           Right acc -> acc.name == "Checking Account" && acc.kind == kind
           Left _    -> False
 
     it "leaves the IBAN Nothing when given a blank IBAN" $
-      case mkAccount (AccountId 1) "Checking" CheckingAccount "" of
+      case mkAccount (testId 1) "Checking" CheckingAccount "" of
         Right acc -> acc.iban `shouldBe` Nothing
         Left _    -> expectationFailure "mkAccount with a valid name should succeed"
 
     it "normalizes a human-typed IBAN (spaces, lowercase) the same as the bank's compact form" $
-      case mkAccount (AccountId 1) "Checking" CheckingAccount "nl91 abna 0417 164300" of
+      case mkAccount (testId 1) "Checking" CheckingAccount "nl91 abna 0417 164300" of
         Right acc -> fmap ibanToText acc.iban `shouldBe` Just "NL91ABNA0417164300"
         Left _    -> expectationFailure "mkAccount with a valid name should succeed"
 
     it "AUDIT-42: treats a whitespace-only IBAN as blank" $
-      fmap (.iban) (mkAccount (AccountId 1) "Checking" CheckingAccount " \t ") `shouldBe` Right Nothing
+      fmap (.iban) (mkAccount (testId 1) "Checking" CheckingAccount " \t ") `shouldBe` Right Nothing
 
     it "AUDIT-42: rejects a 35-character IBAN instead of silently dropping it" $
-      mkAccount (AccountId 1) "Checking" CheckingAccount ("NL" <> Text.replicate 33 "1") `shouldBe` Left InvalidIban
+      mkAccount (testId 1) "Checking" CheckingAccount ("NL" <> Text.replicate 33 "1") `shouldBe` Left InvalidIban
 
     it "AUDIT-42: rejects non-blank input that normalizes to nothing" $
-      mkAccount (AccountId 1) "Checking" CheckingAccount "--" `shouldBe` Left InvalidIban
+      mkAccount (testId 1) "Checking" CheckingAccount "--" `shouldBe` Left InvalidIban
 
   describe "isOnBudget" $
     it "is true for every AccountType except Tracking" $
@@ -73,7 +73,7 @@ spec = do
   describe "sameBudgetStatus" $
     it "matches isOnBudget on both accounts" $
       property $ \ka kb ->
-        case (mkAccount (AccountId 1) "A" ka "", mkAccount (AccountId 2) "B" kb "") of
+        case (mkAccount (testId 1) "A" ka "", mkAccount (testId 2) "B" kb "") of
           (Right a, Right b) -> sameBudgetStatus a b == (isOnBudget a == isOnBudget b)
           _                  -> False
 

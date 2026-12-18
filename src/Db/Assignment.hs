@@ -190,7 +190,7 @@ listAssignmentsForMonthTx tx ym =
 -- | Every assignment ever made, across all months — unlike
 -- 'listAssignmentsForMonth', deliberately not restricted to one month.
 -- Needed to fold the multi-month rollover
--- ('Domain.Budget.rolloverMonths', DECISIONS.md §8 H-5).
+-- ('Domain.Budget.rolloverMonthsWith', DECISIONS.md §8 H-5).
 listAllAssignments :: DbConn -> IO [Assignment]
 listAllAssignments conn = map toAssignment <$> sqlQuery_ conn "SELECT category_id, year, month, amount FROM assignments"
 

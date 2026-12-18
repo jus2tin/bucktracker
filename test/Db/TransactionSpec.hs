@@ -21,7 +21,7 @@ import Db.Error (CorruptDatabaseRow (..))
 import Db.Handle (wrapDbConn)
 import Db.Import (CommitAction (CommitCategory), CommitRowInput (..), classifyDuplicates, commitImportBatch)
 import Db.Pool (closePool, createPool, withConnection)
-import Db.Setup (expectRight, withTestDbConn)
+import Db.Setup (expectJust, expectRight, withTestDbConn)
 import Db.Transaction
   ( AccountStripItem (..)
   , deleteTransaction
@@ -58,22 +58,20 @@ import Domain.Error
   )
 import Domain.Budget (CategoryMonth (..), MonthlyBudget (..), available, budgetFor)
 import Domain.Import (ImportedRow (..))
+import Domain.Gen (testId)
+import Domain.Internal.Reconstruct (TransactionFields (..), unsafeReconstructTransaction)
 import Domain.Transaction
   ( Categorization (Categorized, Inflow)
   , Transaction
-  , TransactionFields (..)
   , TransactionLine (TransactionLine)
   , transactionAmount
-  , unsafeReconstructTransaction
   )
 import Domain.Types
-  ( AccountId (AccountId)
-  , AccountType (Checking, Tracking)
-  , ImportHash (ImportHash)
-  , TransactionId (TransactionId)
+  ( AccountType (Checking, Tracking)
   , TransactionStatus (Cleared, Reconciled, Uncleared)
   , Cents
   , cents
+  , mkImportHash
   , mkYearMonth
   , zeroCents
   )
@@ -345,14 +343,14 @@ transactionCrudSpec = around withTestDbConn $
     it "updateInflow preserves the import hash on a same-account edit, and drops it on a different-account one (AUDIT-03.1)" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
       otherAcc <- insertAccount conn "Savings Account" Checking "" >>= expectRight
-      tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) (Just (ImportHash "bank-row-1")) >>= expectRight
+      tx <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) (Just (mkImportHash "bank-row-1")) >>= expectRight
 
       sameAccountResult <- updateInflow conn tx.id acc.id (fromGregorian 2026 1 2) "Corrected" (cents 150)
       case sameAccountResult of
-        Right (Just (_old, edited)) -> edited.importHash `shouldBe` Just (ImportHash "bank-row-1")
+        Right (Just (_old, edited)) -> edited.importHash `shouldBe` Just (mkImportHash "bank-row-1")
         _ -> expectationFailure ("expected Right (Just _), got " <> show sameAccountResult)
 
-      tx2 <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) (Just (ImportHash "bank-row-2")) >>= expectRight
+      tx2 <- insertInflow conn acc.id (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) (Just (mkImportHash "bank-row-2")) >>= expectRight
       movedAccountResult <- updateInflow conn tx2.id otherAcc.id (fromGregorian 2026 1 1) "Salary" (cents 100)
       case movedAccountResult of
         Right (Just (_old, edited)) -> edited.importHash `shouldBe` Nothing
@@ -364,11 +362,11 @@ transactionCrudSpec = around withTestDbConn $
       cat <- insertCategory conn group.id "Supermarket" >>= expectRight
       let lines' = TransactionLine cat.id (cents (-3000)) :| []
       tx <-
-        insertSpending conn acc.id (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' (Just (ImportHash "bank-row-3"))
+        insertSpending conn acc.id (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' (Just (mkImportHash "bank-row-3"))
           >>= expectRight
       result <- updateSpending conn tx.id acc.id (fromGregorian 2026 1 6) "Corrected" lines'
       case result of
-        Right (Just (_old, edited)) -> edited.importHash `shouldBe` Just (ImportHash "bank-row-3")
+        Right (Just (_old, edited)) -> edited.importHash `shouldBe` Just (mkImportHash "bank-row-3")
         _ -> expectationFailure ("expected Right (Just _), got " <> show result)
 
     it "updateInflow rejects a target id that's actually a different kind of transaction, without changing it (AUDIT-03.2)" $ \conn -> do
@@ -425,17 +423,17 @@ transactionCrudSpec = around withTestDbConn $
       group <- insertCategoryGroup conn "Groceries" >>= expectRight
       cat <- insertCategory conn group.id "Supermarket" >>= expectRight
       let lines' = TransactionLine cat.id (cents (-3000)) :| []
-          ghostAccount = AccountId 999999
+          ghostAccount = testId 999999
       result <- insertSpending conn ghostAccount (fromGregorian 2026 1 5) "Supermarket" Uncleared lines' Nothing
-      result `shouldBe` Left (UnknownAccountId (AccountId 999999))
+      result `shouldBe` Left (UnknownAccountId (testId 999999))
       existing <- listTransactionsForAccount conn ghostAccount
       existing `shouldBe` []
 
     it "insertTransfer onto an unknown account id returns Left (UnknownAccountId _), without adding rows (AUDIT-22)" $ \conn -> do
       from <- insertAccount conn "Checking Account" Checking "" >>= expectRight
-      let ghostAccount = AccountId 999999
+      let ghostAccount = testId 999999
       result <- insertTransfer conn (from.id, ghostAccount) (fromGregorian 2026 1 10) Uncleared (cents 1000)
-      result `shouldBe` Left (UnknownAccountId (AccountId 999999))
+      result `shouldBe` Left (UnknownAccountId (testId 999999))
       existing <- listTransactionsForAccount conn from.id
       existing `shouldBe` []
 
@@ -449,9 +447,9 @@ transactionCrudSpec = around withTestDbConn $
       existing `shouldBe` []
 
     it "insertInflow on an unknown account id returns Left (UnknownAccountId _) instead of throwing, without adding rows (AUDIT-22)" $ \conn -> do
-      let ghostAccount = AccountId 999999
+      let ghostAccount = testId 999999
       result <- insertInflow conn ghostAccount (fromGregorian 2026 1 1) "Salary" Uncleared (cents 100) Nothing
-      result `shouldBe` Left (UnknownAccountId (AccountId 999999))
+      result `shouldBe` Left (UnknownAccountId (testId 999999))
       existing <- listTransactionsForAccount conn ghostAccount
       existing `shouldBe` []
 
@@ -498,9 +496,7 @@ transactionCrudSpec = around withTestDbConn $
       -- keeping the already-archived "kept" category in place still
       -- succeeds (AUDIT-03.3) ...
       keptResult <- updateSpending conn tx.id acc.id (fromGregorian 2026 1 6) "Still here" originalLines
-      newTx <- case keptResult of
-        Right (Just (_old, tx')) -> pure tx'
-        other -> expectationFailure ("expected a successful edit keeping the archived category, got " <> show other) >> error "unreachable"
+      (_old, newTx) <- expectRight keptResult >>= expectJust
       getTransaction conn newTx.id >>= (`shouldBe` Just newTx)
       -- ... but moving onto "freshlyArchived" instead, a *different*
       -- archived category never on this transaction before, is rejected.
@@ -576,8 +572,8 @@ transactionCrudSpec = around withTestDbConn $
       fmap (.lastReconciledAt) afterAttempt `shouldBe` Just Nothing
 
     it "reconcileAccountIfMatches reports UnknownAccountId for an id with no account row at all (AUDIT-39)" $ \conn -> do
-      result <- reconcileAccountIfMatches conn (AccountId 999999) (cents 10000)
-      result `shouldBe` Left (UnknownAccountId (AccountId 999999))
+      result <- reconcileAccountIfMatches conn (testId 999999) (cents 10000)
+      result `shouldBe` Left (UnknownAccountId (testId 999999))
 
     it "reconcileAccountIfMatches rejects an archived account (AUDIT-45)" $ \conn -> do
       acc <- insertAccount conn "Checking Account" Checking "" >>= expectRight
@@ -631,7 +627,7 @@ corruptRowSpec =
         conn
         "INSERT INTO transactions (id, account_id, date, payee, status, kind, amount, transfer_id, counterpart_account_id, import_hash) \
         \VALUES (1, 1, '2026-01-01', 'Bogus', 'uncleared', 'bogus-kind', NULL, NULL, NULL, NULL)"
-      result <- try (getTransaction (wrapDbConn conn) (TransactionId 1)) :: IO (Either CorruptDatabaseRow (Maybe Transaction))
+      result <- try (getTransaction (wrapDbConn conn) (testId 1)) :: IO (Either CorruptDatabaseRow (Maybe Transaction))
       result `shouldSatisfy` isLeftCorruptRowOn "transactions"
 
 isLeftCorruptRowOn :: Text.Text -> Either CorruptDatabaseRow (Maybe Transaction) -> Bool
@@ -718,7 +714,7 @@ walConcurrencySpec =
                   { criDay = fromGregorian 2026 1 (1 + (n `mod` 27))
                   , criAmount = cents (negate (500 + fromIntegral n * 5))
                   , criPayee = "Imported " <> Text.pack (show n)
-                  , criHash = ImportHash ("concurrency-" <> Text.pack (show n))
+                  , criHash = mkImportHash ("concurrency-" <> Text.pack (show n))
                   , criAction = CommitCategory cat.id
                   , criSaveRule = False
                   }
@@ -752,7 +748,7 @@ walConcurrencySpec =
                             , counterpartyIban = Nothing
                             , remittance = "Probe remittance"
                             , bankTxCode = Nothing
-                            , importHash = ImportHash "wal-contention-probe"
+                            , importHash = mkImportHash "wal-contention-probe"
                             }
                         ]
                     )
@@ -786,7 +782,7 @@ coverOverspentConcurrencySpec =
     it "runs concurrent applyCoverOverspent calls on the same overspent category without corrupting or double-covering" $
       withSystemTempDirectory "bucktracker-cover-overspent-concurrency-test" $ \dir ->
         bracket (createPool (dir </> "test.db") Nothing) closePool $ \pool -> do
-          let ym = fromRight (error "mkYearMonth 2026 1 is always valid") (mkYearMonth 2026 1)
+          let ym = fromRight ym (mkYearMonth 2026 1)
 
           (acc, overspentCat, otherCat) <- withConnection pool $ \conn -> do
             let dc = wrapDbConn conn

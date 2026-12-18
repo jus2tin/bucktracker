@@ -24,7 +24,7 @@ import Database.SQLite.Simple.FromRow (FromRow (..))
 import Database.SQLite.Simple.ToField (ToField)
 import Db.Field (yearMonthField)
 import Domain.Category (GroupRole (SavingsGoalsGroup, StandardGroup))
-import Domain.Gen (genCents)
+import Domain.Gen (genCents, testId)
 import Domain.Goal (GoalKind)
 import Domain.Import.Rules (PayeeMatchMode)
 import Domain.Projection (ForecastCadence (..))
@@ -150,44 +150,47 @@ spec = do
     it "rejects a column holding an unknown enum value" $
       ioProperty (rejectsRawText @ForecastCadence "CREATE TABLE t (v TEXT)" "bogus-cadence")
 
-  describe "ToField/FromField ScenarioId/ForecastEventId (SQLite round-trip)" $ do
+  describe "ToField/FromField ScenarioId/ForecastEventId (SQLite round-trip, AUDIT-48: FromField re-validates via mkPositiveId)" $ do
     it "ScenarioId round-trips through an INTEGER column" $
-      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (ScenarioId i))
+      property $ \(Positive i) -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (testId i :: ScenarioId))
 
     it "ForecastEventId round-trips through an INTEGER column" $
-      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (ForecastEventId i))
+      property $ \(Positive i) -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (testId i :: ForecastEventId))
 
     it "PayeeRuleId round-trips through an INTEGER column" $
-      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (PayeeRuleId i))
+      property $ \(Positive i) -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (testId i :: PayeeRuleId))
 
   describe "ToField/FromField the remaining id types (SQLite round-trip, AUDIT-37)" $ do
     it "AccountId round-trips through an INTEGER column" $
-      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (AccountId i))
+      property $ \(Positive i) -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (testId i :: AccountId))
 
     it "CategoryGroupId round-trips through an INTEGER column" $
-      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (CategoryGroupId i))
+      property $ \(Positive i) -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (testId i :: CategoryGroupId))
 
     it "CategoryId round-trips through an INTEGER column" $
-      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (CategoryId i))
+      property $ \(Positive i) -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (testId i :: CategoryId))
 
     it "TransactionId round-trips through an INTEGER column" $
-      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (TransactionId i))
+      property $ \(Positive i) -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (testId i :: TransactionId))
 
     it "TransferId round-trips through an INTEGER column" $
-      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (TransferId i))
+      property $ \(Positive i) -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (testId i :: TransferId))
 
     it "RecurringRuleId round-trips through an INTEGER column" $
-      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (RecurringRuleId i))
+      property $ \(Positive i) -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (testId i :: RecurringRuleId))
 
     it "ApiTokenId round-trips through an INTEGER column" $
-      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (ApiTokenId i))
+      property $ \(Positive i) -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (testId i :: ApiTokenId))
 
     it "WebhookId round-trips through an INTEGER column" $
-      property $ \i -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (WebhookId i))
+      property $ \(Positive i) -> ioProperty (roundTripsViaSql "CREATE TABLE t (v INTEGER)" (testId i :: WebhookId))
+
+    it "rejects a non-positive integer column instead of silently wrapping it (AUDIT-48)" $
+      ioProperty (rejectsRawInt @AccountId "CREATE TABLE t (v INTEGER)" 0)
 
   describe "ToField/FromField ImportHash (SQLite round-trip, AUDIT-37)" $
     it "round-trips through a TEXT column" $
-      property $ \t -> ioProperty (roundTripsViaSql "CREATE TABLE t (v TEXT)" (ImportHash (Text.pack t)))
+      property $ \t -> ioProperty (roundTripsViaSql "CREATE TABLE t (v TEXT)" (mkImportHash (Text.pack t)))
 
   describe "AsTextEnum PayeeMatchMode (SQLite round-trip)" $ do
     it "round-trips every PayeeMatchMode through a TEXT column" $

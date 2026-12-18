@@ -11,6 +11,7 @@ import Db.Goal
 import Db.Handle (DbConn, wrapDbConn)
 import Db.Setup (expectRight, withTestDb, withTestDbConn)
 import Domain.Error (DomainError (ArchivedCategory, UnknownCategoryId))
+import Domain.Gen (testId)
 import Domain.Goal (CategoryGoal (..))
 import Domain.Types
 import Test.Hspec
@@ -166,8 +167,8 @@ categoryGoalSpec = around withTestDbConn $
         goals `shouldBe` Map.fromList [(cid1, MonthlyFundingGoal five), (cat2.id, TargetBalanceGoal five)]
 
       it "rejects a target category that doesn't exist (AUDIT-45: no longer conflated with archived)" $ \conn -> do
-        result <- setCategoryGoal conn (CategoryId 999) (MonthlyFundingGoal five)
-        result `shouldBe` Left (UnknownCategoryId (CategoryId 999))
+        result <- setCategoryGoal conn (testId 999) (MonthlyFundingGoal five)
+        result `shouldBe` Left (UnknownCategoryId (testId 999))
 
       it "rejects a target category that's already archived" $ \conn -> do
         cid <- withCategory conn

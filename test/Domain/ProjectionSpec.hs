@@ -6,9 +6,11 @@ import Data.Maybe (fromMaybe, isNothing, listToMaybe)
 import Data.Time (Day, fromGregorian, gregorianMonthLength, toGregorian)
 import Domain.Account (Account, AccountKind (CheckingAccount, SavingsAccount, TrackingAccount), isOnBudget, mkAccount)
 import Domain.Budget (Assignment (..), CategoryMonth (..), MonthlyBudget (..), budgetFor, defaultCategoryRolloverPolicy, effectivePolicy, monthsThrough, rolloverMonthsWith)
-import Domain.Category (Category, CategoryFields (..), mkCategory, unsafeReconstructCategory)
+import Domain.Category (Category, mkCategory)
 import Domain.Error (DomainError (..))
-import Domain.Gen (World (..), genAccount, genDayIn, genWorld, genYearMonth)
+import Domain.Gen (World (..), genAccount, genDayIn, genDayOfMonth, genWorld, genYearMonth, testId)
+import Domain.Id (unsafeSyntheticId)
+import Domain.Internal.Reconstruct (CategoryFields (..), unsafeReconstructCategory)
 import Domain.Percentage (BasisPoints, mkRawBasisPoints, zeroBp)
 import Domain.Projection
 import Domain.Recurring (RecurringRuleDraft (..), RecurringSchedule (ScheduleMonthly), clampDayInMonth, mkRecurringRule)
@@ -20,13 +22,6 @@ import Test.QuickCheck
 
 day1 :: Day
 day1 = fromGregorian 2026 1 1
-
-genDayOfMonth :: Gen DayOfMonth
-genDayOfMonth = do
-  d <- choose (1, 31)
-  case mkDayOfMonth d of
-    Right dom -> pure dom
-    Left _    -> genDayOfMonth -- unreachable: d is already in [1,31]
 
 -- | A valid 'ForecastEvent' on one of @accounts@, restricted to
 -- 'PlannedInflow'\/'PlannedExpense' (every 'PlannedTransfer' case is
@@ -45,14 +40,14 @@ genSimpleForecastEvent sid accounts categories = do
   start <- genDayIn =<< genYearMonth
   dom <- genDayOfMonth
   let draft = ForecastEventDraft "Event" action (cents amt) cadence start Nothing dom
-  case mkForecastEvent (ForecastEventId 0) sid acc Nothing draft of
+  case mkForecastEvent (unsafeSyntheticId 0) sid acc Nothing draft of
     Right ev -> pure ev
     Left _   -> genSimpleForecastEvent sid accounts categories -- unreachable: this draft/account/action is always valid
 
 blankScenario :: [ForecastEvent] -> ForecastScenario
 blankScenario events =
   ForecastScenario
-    { id = ScenarioId 1
+    { id = testId 1
     , name = "Base"
     , isBaseline = True
     , excludeDiscretionary = False
@@ -103,9 +98,9 @@ spec = do
 rolloverPolicyDriftSpec :: Spec
 rolloverPolicyDriftSpec = describe "AUDIT-41: projectScenario resolves each category's own rollover-policy override, not always the default" $
   it "a CarryCategoryDebt-overridden category's January overspend carries into February as debt, and a SweepToRta-overridden category's January surplus sweeps to RTA instead of staying in the category" $
-    case ( mkAccount (AccountId 1) "Checking" CheckingAccount ""
-         , mkCategory (CategoryId 1) (CategoryGroupId 1) "Rent"
-         , mkCategory (CategoryId 2) (CategoryGroupId 1) "Dining"
+    case ( mkAccount (testId 1) "Checking" CheckingAccount ""
+         , mkCategory (testId 1) (testId 1) "Rent"
+         , mkCategory (testId 2) (testId 1) "Dining"
          ) of
       (Right acc, Right debtCatBase, Right sweepCatBase) -> do
         let debtCat =
@@ -132,7 +127,7 @@ rolloverPolicyDriftSpec = describe "AUDIT-41: projectScenario resolves each cate
                   }
             today = fromGregorian 2026 1 1
             overspendTx =
-              mkSpendingTransaction (TransactionId 1) acc.id today "Landlord" Cleared
+              mkSpendingTransaction (testId 1) acc.id today "Landlord" Cleared
                 (TransactionLine debtCat.id (cents (-5000)) :| []) Nothing
             assignments = [Assignment sweepCat.id (dayToYearMonth today) (cents 8000)]
             categoriesById = Map.fromList [(c.id, c) | c <- [debtCat, sweepCat]]
@@ -166,58 +161,58 @@ pureMathSpec = describe "applyMonthlyGrowth / emergencyRunwayTenths (§6.1.1 con
 smartConstructorSpec :: Spec
 smartConstructorSpec = describe "mkForecastEvent / mkAccountGrowthRate (§6.1.1 concrete rejections)" $ do
   it "rejects every structurally-invalid draft/action combination, and accepts the valid ones" $
-    case ( mkAccount (AccountId 1) "Checking" CheckingAccount ""
-         , mkAccount (AccountId 2) "Savings" SavingsAccount ""
-         , mkAccount (AccountId 3) "Investments" TrackingAccount ""
+    case ( mkAccount (testId 1) "Checking" CheckingAccount ""
+         , mkAccount (testId 2) "Savings" SavingsAccount ""
+         , mkAccount (testId 3) "Investments" TrackingAccount ""
          , mkDayOfMonth 15
          ) of
       (Right checkingAcc, Right savingsAcc, Right trackingAcc, Right dom) -> do
         let validDraft action = ForecastEventDraft "Event" action (cents 1000) ForecastMonthly day1 Nothing dom
 
-        mkForecastEvent (ForecastEventId 1) (ScenarioId 1) checkingAcc Nothing
+        mkForecastEvent (testId 1) (testId 1) checkingAcc Nothing
           (ForecastEventDraft "Event" PlannedInflow (cents 0) ForecastMonthly day1 Nothing dom)
           `shouldBe` Left AmountMustBePositive
 
-        mkForecastEvent (ForecastEventId 1) (ScenarioId 1) checkingAcc Nothing
+        mkForecastEvent (testId 1) (testId 1) checkingAcc Nothing
           (ForecastEventDraft "   " PlannedInflow (cents 1000) ForecastMonthly day1 Nothing dom)
           `shouldBe` Left (EmptyName "forecast event")
 
-        mkForecastEvent (ForecastEventId 1) (ScenarioId 1) checkingAcc Nothing
+        mkForecastEvent (testId 1) (testId 1) checkingAcc Nothing
           (ForecastEventDraft "Re\tnt" PlannedInflow (cents 1000) ForecastMonthly day1 Nothing dom)
           `shouldBe` Left (InvalidCharacters "forecast event")
 
-        mkForecastEvent (ForecastEventId 1) (ScenarioId 1) checkingAcc Nothing
+        mkForecastEvent (testId 1) (testId 1) checkingAcc Nothing
           (ForecastEventDraft "Event" PlannedInflow (cents 1000) ForecastMonthly day1 (Just (fromGregorian 2025 12 31)) dom)
           `shouldBe` Left ForecastEventEndBeforeStart
 
-        mkForecastEvent (ForecastEventId 1) (ScenarioId 1) trackingAcc Nothing
-          (validDraft (PlannedExpense (CategoryId 1)))
+        mkForecastEvent (testId 1) (testId 1) trackingAcc Nothing
+          (validDraft (PlannedExpense (testId 1)))
           `shouldBe` Left CategorizedTransactionRequiresOnBudgetAccount
 
-        mkForecastEvent (ForecastEventId 1) (ScenarioId 1) checkingAcc (Just checkingAcc)
+        mkForecastEvent (testId 1) (testId 1) checkingAcc (Just checkingAcc)
           (validDraft (PlannedTransfer checkingAcc.id))
           `shouldBe` Left TransferRequiresDistinctAccounts
 
-        mkForecastEvent (ForecastEventId 1) (ScenarioId 1) checkingAcc (Just trackingAcc)
+        mkForecastEvent (testId 1) (testId 1) checkingAcc (Just trackingAcc)
           (validDraft (PlannedTransfer trackingAcc.id))
           `shouldBe` Left TransferRequiresMatchingBudgetStatus
 
-        mkForecastEvent (ForecastEventId 1) (ScenarioId 1) checkingAcc Nothing
+        mkForecastEvent (testId 1) (testId 1) checkingAcc Nothing
           (validDraft (PlannedTransfer savingsAcc.id))
           `shouldBe` Left (UnknownAccountId savingsAcc.id)
 
-        case mkForecastEvent (ForecastEventId 1) (ScenarioId 1) checkingAcc (Just savingsAcc) (validDraft (PlannedTransfer savingsAcc.id)) of
+        case mkForecastEvent (testId 1) (testId 1) checkingAcc (Just savingsAcc) (validDraft (PlannedTransfer savingsAcc.id)) of
           Right _ -> pure ()
           Left e  -> expectationFailure ("expected a valid transfer to succeed, got " ++ show e)
       _ -> expectationFailure "mkAccount/mkDayOfMonth should succeed for valid fixture input"
 
   it "mkAccountGrowthRate rejects a rate outside [-5000, 5000]bp and accepts the boundary" $ do
-    mkAccountGrowthRate (AccountId 1) (mkRawBasisPoints (-5001)) `shouldBe` Left (InvalidGrowthRateBp (-5001))
-    mkAccountGrowthRate (AccountId 1) (mkRawBasisPoints 5001) `shouldBe` Left (InvalidGrowthRateBp 5001)
-    case mkAccountGrowthRate (AccountId 1) (mkRawBasisPoints (-5000)) of
+    mkAccountGrowthRate (testId 1) (mkRawBasisPoints (-5001)) `shouldBe` Left (InvalidGrowthRateBp (-5001))
+    mkAccountGrowthRate (testId 1) (mkRawBasisPoints 5001) `shouldBe` Left (InvalidGrowthRateBp 5001)
+    case mkAccountGrowthRate (testId 1) (mkRawBasisPoints (-5000)) of
       Right _ -> pure ()
       Left e  -> expectationFailure ("expected -5000bp to be accepted, got " ++ show e)
-    case mkAccountGrowthRate (AccountId 1) (mkRawBasisPoints 5000) of
+    case mkAccountGrowthRate (testId 1) (mkRawBasisPoints 5000) of
       Right _ -> pure ()
       Left e  -> expectationFailure ("expected 5000bp to be accepted, got " ++ show e)
 
@@ -226,11 +221,11 @@ smartConstructorSpec = describe "mkForecastEvent / mkAccountGrowthRate (§6.1.1 
 inFlightCutoffSpec :: Spec
 inFlightCutoffSpec = describe "in-flight month cut-off (§3.3.4, §6.1.1 concrete example)" $
   it "with today = 2026-12-10, a December inflow due on day 5 is excluded but one due on day 15 fires" $
-    case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkDayOfMonth 5, mkDayOfMonth 15) of
+    case (mkAccount (testId 1) "Checking" CheckingAccount "", mkDayOfMonth 5, mkDayOfMonth 15) of
       (Right acc, Right domEarly, Right domLate) -> do
         let today = fromGregorian 2026 12 10
             eventOn dom =
-              case mkForecastEvent (ForecastEventId 1) (ScenarioId 1) acc Nothing
+              case mkForecastEvent (testId 1) (testId 1) acc Nothing
                      (ForecastEventDraft "Payday" PlannedInflow (cents 100000) ForecastMonthly (fromGregorian 2026 1 1) Nothing dom) of
                 Right ev -> [ev]
                 Left _   -> []
@@ -248,14 +243,14 @@ inFlightCutoffSpec = describe "in-flight month cut-off (§3.3.4, §6.1.1 concret
 earlyPaidRuleSpec :: Spec
 earlyPaidRuleSpec = describe "TF1-01: an early-paid current-month rule is not double-counted" $
   it "with today = 2026-12-10, a rule due day 25 already paid on day 8 contributes no synthetic activity in December, but still fires normally in January" $
-    case ( mkAccount (AccountId 1) "Checking" CheckingAccount ""
-         , mkCategory (CategoryId 1) (CategoryGroupId 1) "Rent"
+    case ( mkAccount (testId 1) "Checking" CheckingAccount ""
+         , mkCategory (testId 1) (testId 1) "Rent"
          , mkDayOfMonth 25
          , mkPositiveCents (cents 100000)
          ) of
       (Right acc, Right cat, Right expDay, Just amt) ->
         case mkRecurringRule
-               (RecurringRuleId 1)
+               (testId 1)
                RecurringRuleDraft
                  { name = "Landlord"
                  , payeeMatch = "Landlord"
@@ -268,7 +263,7 @@ earlyPaidRuleSpec = describe "TF1-01: an early-paid current-month rule is not do
           Right rule -> do
             let today = fromGregorian 2026 12 10
                 paidTx =
-                  mkSpendingTransaction (TransactionId 1) acc.id (fromGregorian 2026 12 8) "Landlord Payment" Cleared
+                  mkSpendingTransaction (testId 1) acc.id (fromGregorian 2026 12 8) "Landlord Payment" Cleared
                     (TransactionLine cat.id (cents (-100000)) :| []) Nothing
                 world = projectScenario (const defaultCategoryRolloverPolicy) today (MonthlyRunway 2) [acc] [cat] [] [paidTx] [rule] (blankScenario [])
                 decBudget = budgetAtMonth (dayToYearMonth today) world
@@ -283,11 +278,11 @@ earlyPaidRuleSpec = describe "TF1-01: an early-paid current-month rule is not do
 dayLevelBoundarySpec :: Spec
 dayLevelBoundarySpec = describe "TF1-04: eventOccursInMonth enforces day-level [startDate, endDate] bounds" $ do
   it "a monthly event due before its own startDate's day-of-month doesn't fire in its start month, but fires normally the month after" $
-    case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkDayOfMonth 5) of
+    case (mkAccount (testId 1) "Checking" CheckingAccount "", mkDayOfMonth 5) of
       (Right acc, Right domEarly) -> do
         let today = fromGregorian 2025 12 1
             draft = ForecastEventDraft "Payday" PlannedInflow (cents 1000) ForecastMonthly (fromGregorian 2026 1 20) Nothing domEarly
-        case mkForecastEvent (ForecastEventId 1) (ScenarioId 1) acc Nothing draft of
+        case mkForecastEvent (testId 1) (testId 1) acc Nothing draft of
           Right ev -> do
             let world = projectScenario (const defaultCategoryRolloverPolicy) today (MonthlyRunway 3) [acc] [] [] [] [] (blankScenario [ev])
             balanceAtMonth acc.id (dayToYearMonth (fromGregorian 2026 1 1)) world `shouldBe` zeroCents
@@ -296,11 +291,11 @@ dayLevelBoundarySpec = describe "TF1-04: eventOccursInMonth enforces day-level [
       _ -> expectationFailure "mkAccount/mkDayOfMonth should succeed for valid fixture input"
 
   it "a monthly event due after its own endDate's day-of-month doesn't fire in its end month, even though the month itself is in range" $
-    case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkDayOfMonth 15) of
+    case (mkAccount (testId 1) "Checking" CheckingAccount "", mkDayOfMonth 15) of
       (Right acc, Right domMid) -> do
         let today = fromGregorian 2025 12 1
             draft = ForecastEventDraft "Payday" PlannedInflow (cents 1000) ForecastMonthly (fromGregorian 2026 1 1) (Just (fromGregorian 2026 6 10)) domMid
-        case mkForecastEvent (ForecastEventId 1) (ScenarioId 1) acc Nothing draft of
+        case mkForecastEvent (testId 1) (testId 1) acc Nothing draft of
           Right ev -> do
             let world = projectScenario (const defaultCategoryRolloverPolicy) today (MonthlyRunway 8) [acc] [] [] [] [] (blankScenario [ev])
             -- Jan, Feb, Mar, Apr, May each fire once (1000 apiece); June's own
@@ -336,7 +331,7 @@ f1Prop :: Property
 f1Prop =
   forAllShrink genWorld shrink $ \w ->
     forAll (choose (1, 6)) $ \h ->
-      forAll (listOf (genSimpleForecastEvent (ScenarioId 1) w.wAccounts w.wCategories)) $ \events ->
+      forAll (listOf (genSimpleForecastEvent (testId 1) w.wAccounts w.wCategories)) $ \events ->
         let today = fromGregorian (fromIntegral w.wMonth.year) w.wMonth.month 1
             scenario = blankScenario events
             world = projectScenario (const defaultCategoryRolloverPolicy) today (MonthlyRunway h) w.wAccounts w.wCategories w.wAssignments w.wTransactions [] scenario
@@ -385,7 +380,7 @@ genF3Case = do
   dom <- genDayOfMonth
   let scenario = blankScenario []
       draft = ForecastEventDraft "Transfer" (PlannedTransfer acc2.id) (cents amt) cadence start Nothing dom
-  case mkForecastEvent (ForecastEventId 1) (ScenarioId 1) acc1 (Just acc2) draft of
+  case mkForecastEvent (testId 1) (testId 1) acc1 (Just acc2) draft of
     Right ev -> pure (today, MonthlyRunway h, [acc1, acc2], scenario, ev)
     Left _   -> genF3Case -- unreachable: acc1/=acc2, both on-budget, amt > 0
 
@@ -399,7 +394,7 @@ f3Prop =
 
 f4Prop :: Property
 f4Prop =
-  forAll ((,) <$> genYearMonth <*> choose (1, 31)) $ \(startMonth, day) ->
+  forAll ((,) <$> genYearMonth <*> genDayOfMonth) $ \(startMonth, day) ->
     let months = take 240 (iterate nextYearMonth startMonth)
         checkMonth m =
           let d = clampDayInMonth m day
@@ -413,7 +408,7 @@ genF5Case = do
   today <- arbitrary
   startBal <- choose (0, 100000000)
   rateVal <- choose (0, 5000)
-  let tx = mkInflowTransaction (TransactionId 1) acc.id today "Opening" Cleared (cents startBal) Nothing
+  let tx = mkInflowTransaction (testId 1) acc.id today "Opening" Cleared (cents startBal) Nothing
   pure (today, acc, tx, mkRawBasisPoints rateVal)
 
 f5Prop :: Property

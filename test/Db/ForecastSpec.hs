@@ -16,8 +16,9 @@ import Db.Error (CorruptDatabaseRow (..))
 import Db.Forecast
 import Db.Handle (wrapDbConn)
 import Db.Recurring (insertRecurringRule)
-import Db.Setup (expectRight, withTestDb)
+import Db.Setup (expectJust, expectRight, withTestDb)
 import Domain.Error (DomainError (..))
+import Domain.Gen (testId)
 import Domain.Percentage (mkRawBasisPoints)
 import Domain.Projection (ForecastAction (..), ForecastCadence (..), ForecastEventDraft (..), ForecastRuleOverride (PauseRule), ForecastScenario (..))
 import Domain.Recurring (RecurringRuleDraft (..), mkRecurringSchedule)
@@ -117,7 +118,7 @@ cloneScenarioSpec =
       _ <- upsertAccountRate dbConn baseId acc2.id (mkRawBasisPoints 300) >>= expectRight
 
       mNewId <- cloneScenario dbConn baseId "Clone" >>= expectRight
-      newId <- maybe (expectationFailure "expected a cloned scenario id" >> error "unreachable") pure mNewId
+      newId <- expectJust mNewId
 
       snapshot1 <- loadForecastSnapshot dbConn decemberYm
       clonedScenario1 <- findScenario newId snapshot1.scenarios
@@ -135,9 +136,7 @@ cloneScenarioSpec =
       length origScenario2.events `shouldBe` 1
       length clonedScenario2.events `shouldBe` 0
   where
-    findScenario sid scenarios =
-      maybe (expectationFailure "expected to find the scenario" >> error "unreachable") pure
-        (find (\s -> s.id == sid) scenarios)
+    findScenario sid scenarios = expectJust (find (\s -> s.id == sid) scenarios)
 
 deleteScenarioSpec :: SpecWith Connection
 deleteScenarioSpec =
@@ -200,40 +199,40 @@ scenarioGuardSpec =
       cat <- insertCategory dbConn group.id "Rent" >>= expectRight
       result <-
         insertForecastEvent
-          dbConn (ScenarioId 999) acc.id
+          dbConn (testId 999) acc.id
           (ForecastEventDraft "Rent" (PlannedExpense cat.id) (cents 100000) ForecastMonthly someDay Nothing someDom)
-      result `shouldBe` Left (UnknownScenarioId (ScenarioId 999))
+      result `shouldBe` Left (UnknownScenarioId (testId 999))
       rows <- query_ conn "SELECT COUNT(*) FROM forecast_events" :: IO [Only Int]
       rows `shouldBe` [Only 0]
 
     it "upsertAccountRate rejects an unknown ScenarioId, as a DomainError rather than an uncaught SQLError" $ \conn -> do
       let dbConn = wrapDbConn conn
       acc <- insertAccount dbConn "Checking" Checking "" >>= expectRight
-      result <- upsertAccountRate dbConn (ScenarioId 999) acc.id (mkRawBasisPoints 300)
-      result `shouldBe` Left (UnknownScenarioId (ScenarioId 999))
+      result <- upsertAccountRate dbConn (testId 999) acc.id (mkRawBasisPoints 300)
+      result `shouldBe` Left (UnknownScenarioId (testId 999))
       rows <- query_ conn "SELECT COUNT(*) FROM forecast_account_rates" :: IO [Only Int]
       rows `shouldBe` [Only 0]
 
     it "upsertAccountRate rejects an unknown AccountId, as a DomainError rather than an uncaught SQLError" $ \conn -> do
       let dbConn = wrapDbConn conn
       baseId <- ensureBaselineScenario dbConn
-      result <- upsertAccountRate dbConn baseId (AccountId 999) (mkRawBasisPoints 300)
-      result `shouldBe` Left (UnknownAccountId (AccountId 999))
+      result <- upsertAccountRate dbConn baseId (testId 999) (mkRawBasisPoints 300)
+      result `shouldBe` Left (UnknownAccountId (testId 999))
       rows <- query_ conn "SELECT COUNT(*) FROM forecast_account_rates" :: IO [Only Int]
       rows `shouldBe` [Only 0]
 
     it "upsertRuleOverride rejects an unknown ScenarioId, as a DomainError rather than an uncaught SQLError" $ \conn -> do
       let dbConn = wrapDbConn conn
-      result <- upsertRuleOverride dbConn (ScenarioId 999) (RecurringRuleId 1) PauseRule
-      result `shouldBe` Left (UnknownScenarioId (ScenarioId 999))
+      result <- upsertRuleOverride dbConn (testId 999) (testId 1) PauseRule
+      result `shouldBe` Left (UnknownScenarioId (testId 999))
       rows <- query_ conn "SELECT COUNT(*) FROM forecast_rule_overrides" :: IO [Only Int]
       rows `shouldBe` [Only 0]
 
     it "upsertRuleOverride rejects an unknown RecurringRuleId, as a DomainError rather than an uncaught SQLError" $ \conn -> do
       let dbConn = wrapDbConn conn
       baseId <- ensureBaselineScenario dbConn
-      result <- upsertRuleOverride dbConn baseId (RecurringRuleId 999) PauseRule
-      result `shouldBe` Left (UnknownRecurringRuleId (RecurringRuleId 999))
+      result <- upsertRuleOverride dbConn baseId (testId 999) PauseRule
+      result `shouldBe` Left (UnknownRecurringRuleId (testId 999))
       rows <- query_ conn "SELECT COUNT(*) FROM forecast_rule_overrides" :: IO [Only Int]
       rows `shouldBe` [Only 0]
 

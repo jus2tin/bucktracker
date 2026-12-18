@@ -12,7 +12,8 @@ import Db.PayeeRule
 import Db.Setup (expectRight, withTestDb, withTestDbConn)
 import Domain.Error (DomainError (ArchivedTargetAccount, ArchivedTargetCategory))
 import Domain.Import.Rules
-import Domain.Types (AccountId (AccountId), AccountType (Checking), CategoryId (CategoryId), PayeeRuleId (PayeeRuleId))
+import Domain.Gen (testId)
+import Domain.Types (AccountId, AccountType (Checking), CategoryId)
 import Test.Hspec
 
 spec :: Spec
@@ -142,7 +143,7 @@ payeeRuleSpec = around withTestDbConn $
           Right _ -> expectationFailure "expected a blank pattern to be rejected"
 
       it "rejects a category target that doesn't exist" $ \conn -> do
-        result <- insertPayeeRule conn (categoryDraft "Ahold" (CategoryId 999))
+        result <- insertPayeeRule conn (categoryDraft "Ahold" (testId 999))
         result `shouldBe` Left ArchivedTargetCategory
 
       it "rejects a category target that's already archived" $ \conn -> do
@@ -152,7 +153,7 @@ payeeRuleSpec = around withTestDbConn $
         result `shouldBe` Left ArchivedTargetCategory
 
       it "rejects a transfer target that doesn't exist" $ \conn -> do
-        result <- insertPayeeRule conn (transferDraft "Internal" (AccountId 999))
+        result <- insertPayeeRule conn (transferDraft "Internal" (testId 999))
         result `shouldBe` Left ArchivedTargetAccount
 
       it "rejects a transfer target that's already archived" $ \conn -> do
@@ -196,7 +197,7 @@ payeeRuleSpec = around withTestDbConn $
         fmap isArchivedPayeeRule stillArchived `shouldBe` Just True
 
       it "unarchiving an unknown rule id is a harmless no-op" $ \conn -> do
-        result <- unarchivePayeeRule conn (PayeeRuleId 999)
+        result <- unarchivePayeeRule conn (testId 999)
         result `shouldBe` Right ()
 
     describe "deletePayeeRule" $

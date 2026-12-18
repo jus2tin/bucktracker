@@ -7,22 +7,25 @@
 -- "Domain.Budget"\/"Domain.Report"\/"Domain.Account" key off a plain
 -- unboxed 'Int' instead of repeatedly comparing a wrapped 'Data.Int.Int64'.
 module Domain.Id
-  ( -- * IDs
-    AccountId (..)
-  , CategoryGroupId (..)
-  , CategoryId (..)
-  , TransactionId (..)
-  , TransferId (..)
-  , RecurringRuleId (..)
-  , ScenarioId (..)
-  , ForecastEventId (..)
-  , PayeeRuleId (..)
-  , ApiTokenId (..)
-  , WebhookId (..)
+  ( -- * IDs (AUDIT-48: sealed — constructors are never exported, so the
+    -- only way any other module gets one is 'mkPositiveId', a DB-row
+    -- decode in "Db.Field", or 'Domain.Internal.Reconstruct')
+    AccountId
+  , CategoryGroupId
+  , CategoryId
+  , TransactionId
+  , TransferId
+  , RecurringRuleId
+  , ScenarioId
+  , ForecastEventId
+  , PayeeRuleId
+  , ApiTokenId
+  , WebhookId
 
     -- * Int-keyed id maps/sets
-  , IdKey (..)
+  , IdKey (idKeyInt, idKeyInt64)
   , mkPositiveId
+  , unsafeSyntheticId
   , IdMap
   , emptyIdMap
   , singletonId
@@ -173,6 +176,21 @@ mkPositiveId :: IdKey a => Int64 -> Maybe a
 mkPositiveId n
   | n >= 1 = Just (unsafeIdFromInt64 n)
   | otherwise = Nothing
+
+-- | Builds an id from any 'Int64', with no positivity check at all
+-- (AUDIT-48) — exported, under this explicit name, purely for
+-- "Domain.Projection"'s own negative, strictly-descending *synthetic*
+-- 'Domain.Id.TransactionId's (one per in-memory forecast occurrence,
+-- zipped from @[-1, -2 ..]@): those never reach storage or
+-- 'mkPositiveId''s DB-key invariant at all, so there is nothing for a
+-- positivity check to usefully enforce on them. Every real,
+-- persisted id still only ever comes from 'mkPositiveId', a "Db.Field"
+-- row decode, or "Domain.Internal.Reconstruct" (Architect Handoff Flag
+-- for Carbon: add an .hlint.yaml @functions:@ rule restricting this
+-- name's import to @Domain.Projection@ alone, mirroring the
+-- 'Domain.Internal.Reconstruct' firewall).
+unsafeSyntheticId :: IdKey a => Int64 -> a
+unsafeSyntheticId = unsafeIdFromInt64
 
 -- | An 'Data.IntMap.Strict.IntMap' keyed by one of the id newtypes
 -- above instead of a bare 'Int' — every per-id accumulator in

@@ -39,8 +39,8 @@ import Db.PayeeRule (insertPayeeRule)
 import Db.Setup (expectRight)
 import Db.Transaction (listAllTransactions)
 import Domain.ApiToken (TokenScope (..))
-import Domain.Gen ()
-import Domain.Id (CategoryId (CategoryId), IdKey (idKeyInt64))
+import Domain.Gen (testId)
+import Domain.Id (IdKey (idKeyInt64))
 import Domain.Import.Rules (PayeeMatchMode (MatchContains), PayeeRuleAction (ActionCategory), PayeeRuleDraft (..))
 import Domain.Types (AccountType (Checking), dayToYearMonth, yearMonthToText)
 import Network.HTTP.Types
@@ -529,7 +529,7 @@ withFixtureAndPool :: (DbPool -> Application -> Int64 -> Int64 -> Text -> IO ())
 withFixtureAndPool action =
   withFixtures $ \pool app accId catId _readTok writeTok -> do
     withDbConn pool $ \conn ->
-      void (expectRight =<< insertPayeeRule conn (PayeeRuleDraft "Albert Heijn" MatchContains (ActionCategory (CategoryId catId)) 0))
+      void (expectRight =<< insertPayeeRule conn (PayeeRuleDraft "Albert Heijn" MatchContains (ActionCategory (testId (fromIntegral catId))) 0))
     action pool app accId catId writeTok
 
 -- | Every persisted transaction, whatever its month.

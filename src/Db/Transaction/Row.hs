@@ -33,12 +33,11 @@ import Db.Handle (DbConn)
 import Db.Sql (queryRead, queryRead_, sqlQuery, sqlQuery_)
 import Db.Tx (ReadTx)
 import Domain.Id (IdMap, emptyIdMap, fromDistinctAscListId, idKeyInt64, lookupId)
+import Domain.Internal.Reconstruct (TransactionFields (..), unsafeMkTransferLeg, unsafeReconstructTransaction)
 import Domain.Transaction
-  ( Categorization (Categorized, Inflow, TransferLeg)
+  ( Categorization (Categorized, Inflow)
   , Transaction
-  , TransactionFields (..)
   , TransactionLine (..)
-  , unsafeReconstructTransaction
   )
 import Domain.Types
   ( AccountId
@@ -123,7 +122,7 @@ assembleTransaction fetchCategorizedLines row = do
   categorization <- case row.trKind of
     "inflow" -> Inflow <$> requireField row.trId "transactions.amount (kind=inflow)" row.trAmount
     "transfer" ->
-      TransferLeg
+      unsafeMkTransferLeg
         <$> requireField row.trId "transactions.transfer_id (kind=transfer)" row.trTransferId
         <*> requireField row.trId "transactions.counterpart_account_id (kind=transfer)" row.trCounterpart
         <*> requireField row.trId "transactions.amount (kind=transfer)" row.trAmount

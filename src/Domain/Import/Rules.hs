@@ -27,9 +27,13 @@ module Domain.Import.Rules
   , validatePayeeRulePattern
   , PayeeRuleDraft (..)
   , mkPayeeRule
-  , PayeeRuleFields (..)
-  , unsafeReconstructPayeeRule
+  , unsafePayeeRuleCtor
   , isArchivedPayeeRule
+
+    -- * Sealed pattern scalar (AUDIT-48)
+  , PayeePattern
+  , mkPayeePattern
+  , payeePatternToText
 
     -- * Matching engine
   , findMatchingRule
@@ -178,13 +182,25 @@ maxPatternLength = 120
 -- 'Domain.Validation.nonEmptyName') — otherwise returns the trimmed
 -- pattern.
 validatePayeeRulePattern :: Text -> Either DomainError Text
-validatePayeeRulePattern raw
+validatePayeeRulePattern = fmap payeePatternToText . mkPayeePattern
+
+-- | A sealed, already-'validatePayeeRulePattern'-checked pattern
+-- (AUDIT-48) — the constructor is deliberately not exported, same
+-- convention as 'Domain.Validation.NonEmptyName'.
+newtype PayeePattern = PayeePattern Text
+  deriving stock (Eq, Ord, Show)
+
+mkPayeePattern :: Text -> Either DomainError PayeePattern
+mkPayeePattern raw
   | Text.null stripped = Left (EmptyName "payee rule pattern")
   | Text.any isControl stripped = Left (InvalidCharacters "payee rule pattern")
   | Text.length stripped > maxPatternLength = Left (NameTooLong "payee rule pattern" maxPatternLength)
-  | otherwise = Right stripped
+  | otherwise = Right (PayeePattern stripped)
   where
     stripped = Text.strip raw
+
+payeePatternToText :: PayeePattern -> Text
+payeePatternToText (PayeePattern t) = t
 
 -- | A new-or-updated rule's input data, pre-'validatePayeeRulePattern'
 -- (mirrors 'Domain.Recurring.RecurringRuleDraft') — @action@ is already
@@ -206,20 +222,13 @@ mkPayeeRule rid draft =
   (\pat -> PayeeRule rid pat draft.matchMode draft.action draft.priority Nothing)
     <$> validatePayeeRulePattern draft.draftPattern
 
--- | Rebuilds a 'PayeeRule' from data that's already valid — a row read
--- back from storage (mirrors 'Domain.Recurring.unsafeReconstructRecurringRule').
--- Named (AUDIT-40), not positional.
-data PayeeRuleFields = PayeeRuleFields
-  { id :: PayeeRuleId
-  , rulePattern :: Text
-  , matchMode :: PayeeMatchMode
-  , action :: PayeeRuleAction
-  , priority :: Int
-  , archivedAt :: Maybe UTCTime
-  } deriving stock (Eq, Show)
-
-unsafeReconstructPayeeRule :: PayeeRuleFields -> PayeeRule
-unsafeReconstructPayeeRule f = PayeeRule f.id f.rulePattern f.matchMode f.action f.priority f.archivedAt
+-- | The real 'PayeeRule' constructor, exported only so
+-- "Domain.Internal.Reconstruct" can rebuild one from data that's
+-- already valid — a row read back from storage (AUDIT-48, replacing
+-- the old @PayeeRuleFields@\/@unsafeReconstructPayeeRule@ pair that
+-- used to live in this module).
+unsafePayeeRuleCtor :: PayeeRuleId -> Text -> PayeeMatchMode -> PayeeRuleAction -> Int -> Maybe UTCTime -> PayeeRule
+unsafePayeeRuleCtor = PayeeRule
 
 isArchivedPayeeRule :: PayeeRule -> Bool
 isArchivedPayeeRule r = isJust r.archivedAt

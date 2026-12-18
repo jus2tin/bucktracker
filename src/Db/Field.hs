@@ -17,7 +17,7 @@ module Db.Field
 import Data.Int (Int64)
 import Data.Proxy (Proxy (Proxy))
 import qualified Data.Text as Text
-import Data.Typeable (typeRep)
+import Data.Typeable (Typeable, typeRep)
 import Database.SQLite.Simple (SQLData (SQLText), field)
 import Database.SQLite.Simple.FromField
   ( Field
@@ -56,38 +56,75 @@ import Domain.Types
 -- below: its 'FromField' must re-validate via 'mkIban', which a blind
 -- coercion can't do.
 
-deriving via Int64 instance ToField AccountId
-deriving via Int64 instance FromField AccountId
+-- | Every entity id now hides its real constructor (AUDIT-48), so
+-- 'Coercible'-based 'DerivingVia' (which needs that constructor
+-- visible here) no longer applies: 'toField' still goes out through
+-- the ordinary 'idKeyInt64' accessor, and 'fromField' re-validates via
+-- 'mkPositiveId' on the way back in, throwing the same
+-- 'ConversionFailed' a corrupt/zero/negative stored key always should
+-- (DECISIONS.md "Db.* error handling" — every corrupt row surfaces,
+-- never a silently wrapped bad id).
+idFromFieldVia :: (IdKey a, Typeable a) => Field -> Ok a
+idFromFieldVia f = do
+  n <- fromField f :: Ok Int64
+  case mkPositiveId n of
+    Just a -> Ok a
+    Nothing -> returnError ConversionFailed f ("invalid (non-positive) id: " ++ show n)
 
-deriving via Int64 instance ToField CategoryGroupId
-deriving via Int64 instance FromField CategoryGroupId
+instance ToField AccountId where
+  toField = toField . idKeyInt64
+instance FromField AccountId where
+  fromField = idFromFieldVia
 
-deriving via Int64 instance ToField CategoryId
-deriving via Int64 instance FromField CategoryId
+instance ToField CategoryGroupId where
+  toField = toField . idKeyInt64
+instance FromField CategoryGroupId where
+  fromField = idFromFieldVia
 
-deriving via Int64 instance ToField TransactionId
-deriving via Int64 instance FromField TransactionId
+instance ToField CategoryId where
+  toField = toField . idKeyInt64
+instance FromField CategoryId where
+  fromField = idFromFieldVia
 
-deriving via Int64 instance ToField TransferId
-deriving via Int64 instance FromField TransferId
+instance ToField TransactionId where
+  toField = toField . idKeyInt64
+instance FromField TransactionId where
+  fromField = idFromFieldVia
 
-deriving via Int64 instance ToField RecurringRuleId
-deriving via Int64 instance FromField RecurringRuleId
+instance ToField TransferId where
+  toField = toField . idKeyInt64
+instance FromField TransferId where
+  fromField = idFromFieldVia
 
-deriving via Int64 instance ToField ScenarioId
-deriving via Int64 instance FromField ScenarioId
+instance ToField RecurringRuleId where
+  toField = toField . idKeyInt64
+instance FromField RecurringRuleId where
+  fromField = idFromFieldVia
 
-deriving via Int64 instance ToField ForecastEventId
-deriving via Int64 instance FromField ForecastEventId
+instance ToField ScenarioId where
+  toField = toField . idKeyInt64
+instance FromField ScenarioId where
+  fromField = idFromFieldVia
 
-deriving via Int64 instance ToField PayeeRuleId
-deriving via Int64 instance FromField PayeeRuleId
+instance ToField ForecastEventId where
+  toField = toField . idKeyInt64
+instance FromField ForecastEventId where
+  fromField = idFromFieldVia
 
-deriving via Int64 instance ToField ApiTokenId
-deriving via Int64 instance FromField ApiTokenId
+instance ToField PayeeRuleId where
+  toField = toField . idKeyInt64
+instance FromField PayeeRuleId where
+  fromField = idFromFieldVia
 
-deriving via Int64 instance ToField WebhookId
-deriving via Int64 instance FromField WebhookId
+instance ToField ApiTokenId where
+  toField = toField . idKeyInt64
+instance FromField ApiTokenId where
+  fromField = idFromFieldVia
+
+instance ToField WebhookId where
+  toField = toField . idKeyInt64
+instance FromField WebhookId where
+  fromField = idFromFieldVia
 
 -- 'Cents' is the one simple-newtype exception left as a manual
 -- instance: its constructor is deliberately unexported
@@ -103,8 +140,14 @@ instance ToField Cents where
 instance FromField Cents where
   fromField f = cents <$> fromField f
 
-deriving via Text.Text instance ToField ImportHash
-deriving via Text.Text instance FromField ImportHash
+-- | 'mkImportHash' is total (normalizing, not rejecting — see its own
+-- Haddock), so this can never fail the way the id instances above
+-- can; it still goes through the sealed constructor rather than a
+-- blind coercion, now that it's hidden (AUDIT-48).
+instance ToField ImportHash where
+  toField = toField . importHashToText
+instance FromField ImportHash where
+  fromField f = mkImportHash <$> fromField f
 
 instance ToField Iban where
   toField = toField . ibanToText

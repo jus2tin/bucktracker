@@ -6,7 +6,8 @@ import Db.Category.Internal (archiveCategory)
 import Db.Setup (expectJust, expectRight, withTestDbConn)
 import Domain.Budget (Assignment (..), MoveSource (..))
 import Domain.Error (DomainError (ArchivedCategory, MoveRequiresDistinctCategories, UnknownCategoryId))
-import Domain.Types (CategoryId (CategoryId), cents, mkPositiveCents, mkYearMonth)
+import Domain.Gen (testId)
+import Domain.Types (cents, mkPositiveCents, mkYearMonth)
 import Test.Hspec
 
 spec :: Spec
@@ -52,8 +53,8 @@ spec = around withTestDbConn $
 
       it "rejects a category that doesn't exist at all" $ \conn -> do
         january <- expectRight (mkYearMonth 2026 1)
-        result <- setAssignmentIfActive conn (CategoryId 999999) january (cents 90000)
-        result `shouldBe` Left (UnknownCategoryId (CategoryId 999999))
+        result <- setAssignmentIfActive conn (testId 999999) january (cents 90000)
+        result `shouldBe` Left (UnknownCategoryId (testId 999999))
         results <- listAssignmentsForMonth conn january
         results `shouldBe` []
 
@@ -86,8 +87,8 @@ spec = around withTestDbConn $
         group <- insertCategoryGroup conn "Fixed Costs" >>= expectRight
         rent <- insertCategory conn group.id "Rent" >>= expectRight
         january <- expectRight (mkYearMonth 2026 1)
-        result <- setAssignmentsBatchIfActive conn january [(rent.id, cents 90000), (CategoryId 999999, cents 5000)]
-        result `shouldBe` Left (UnknownCategoryId (CategoryId 999999))
+        result <- setAssignmentsBatchIfActive conn january [(rent.id, cents 90000), (testId 999999, cents 5000)]
+        result `shouldBe` Left (UnknownCategoryId (testId 999999))
         results <- listAssignmentsForMonth conn january
         results `shouldBe` []
 
@@ -156,5 +157,5 @@ spec = around withTestDbConn $
       it "rejects a target category that doesn't exist at all" $ \conn -> do
         january <- expectRight (mkYearMonth 2026 1)
         amt <- expectJust (mkPositiveCents (cents 1000))
-        result <- moveAssignment conn january MoveFromReadyToAssign (CategoryId 999999) amt
-        result `shouldBe` Left (UnknownCategoryId (CategoryId 999999))
+        result <- moveAssignment conn january MoveFromReadyToAssign (testId 999999) amt
+        result `shouldBe` Left (UnknownCategoryId (testId 999999))

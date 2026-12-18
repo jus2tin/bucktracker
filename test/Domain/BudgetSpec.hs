@@ -5,13 +5,14 @@ import Data.List (find)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as Map
 import Data.Time (UTCTime (UTCTime), fromGregorian)
-import Domain.Account (Account, AccountFields (..), AccountKind (CheckingAccount, CreditCardAccount, SavingsAccount), mkAccount, unsafeReconstructAccount)
+import Domain.Account (Account, AccountKind (CheckingAccount, CreditCardAccount, SavingsAccount), mkAccount)
 import Domain.Budget
-import Domain.Category (Category, CategoryFields (..), isArchivedCategory, mkCategory, unsafeReconstructCategory)
+import Domain.Category (Category, isArchivedCategory, mkCategory)
 import Domain.Error (DomainError (MoveRequiresDistinctCategories))
 import Domain.Gen
+import Domain.Internal.Reconstruct (AccountFields (..), CategoryFields (..), TransactionFields (..), unsafeReconstructAccount, unsafeReconstructCategory, unsafeReconstructTransaction)
 import Domain.Settings (CategoryRolloverPolicy (..), OverspendPolicy (..), SurplusPolicy (..), UserSettings (..), defaultUserSettings, mkSurplusPolicy)
-import Domain.Transaction (Transaction, TransactionFields (..), TransactionLine (..), mkInflowTransaction, mkSpendingTransaction, mkTransferPair, transactionAmount, unsafeReconstructTransaction)
+import Domain.Transaction (Transaction, TransactionLine (..), mkInflowTransaction, mkSpendingTransaction, mkTransferPair, transactionAmount)
 import Domain.Types
 import Test.Hspec
 import Test.QuickCheck
@@ -32,27 +33,27 @@ unsafeCapCarryAt c = fromRight (unsafeCapCarryAt zeroCents) (mkSurplusPolicy "ca
 
 spec :: Spec
 spec = do
-  describe "rolloverCategoryMonth (invariant 4: conservation of money at the month rollover)" $ do
+  describe "rolloverCategoryMonthDefault (invariant 4: conservation of money at the month rollover)" $ do
     it "never loses or creates money: carry <> rtaAdjustment == available" $
       property $ \cm ->
-        let r = rolloverCategoryMonth cm
+        let r = rolloverCategoryMonthDefault cm
         in r.carry <> r.rtaAdjustment == available cm
 
     it "carry is never negative" $
-      property $ \cm -> (rolloverCategoryMonth cm).carry >= zeroCents
+      property $ \cm -> (rolloverCategoryMonthDefault cm).carry >= zeroCents
 
     it "the Ready to Assign adjustment is never positive" $
-      property $ \cm -> (rolloverCategoryMonth cm).rtaAdjustment <= zeroCents
+      property $ \cm -> (rolloverCategoryMonthDefault cm).rtaAdjustment <= zeroCents
 
     it "a non-negative balance carries forward unchanged, with no RTA impact" $
       property $ \cm ->
         available cm >= zeroCents ==>
-          rolloverCategoryMonth cm === Rollover (available cm) zeroCents
+          rolloverCategoryMonthDefault cm === Rollover (available cm) zeroCents
 
     it "a negative balance resets to 0 and the whole shortfall goes to Ready to Assign" $
       property $ \cm ->
         available cm < zeroCents ==>
-          rolloverCategoryMonth cm === Rollover zeroCents (available cm)
+          rolloverCategoryMonthDefault cm === Rollover zeroCents (available cm)
 
   describe "rolloverCategoryMonthWith (Step SET-2: parametric rollover algebra, ALG-1)" $ do
     it "ALG-1: never loses or creates money, under every (OverspendPolicy, SurplusPolicy) combination" $
@@ -75,10 +76,10 @@ spec = do
 
     it "defaults to the pre-SET-2 behaviour (StrictRtaReset/KeepInCategory) exactly" $
       property $ \cm ->
-        rolloverCategoryMonthWith (CategoryRolloverPolicy StrictRtaReset KeepInCategory) cm === rolloverCategoryMonth cm
+        rolloverCategoryMonthWith (CategoryRolloverPolicy StrictRtaReset KeepInCategory) cm === rolloverCategoryMonthDefault cm
 
     it "CarryCategoryDebt (\"Red Arrow Right\") carries a negative balance forward as category debt, untouched" $
-      let cm = CategoryMonth (CategoryId 1) january2026 zeroCents (cents (-12000)) zeroCents -- available = -12000
+      let cm = CategoryMonth (testId 1) january2026 zeroCents (cents (-12000)) zeroCents -- available = -12000
           policy = CategoryRolloverPolicy CarryCategoryDebt KeepInCategory
           r = rolloverCategoryMonthWith policy cm
       in do
@@ -86,7 +87,7 @@ spec = do
            r.rtaAdjustment `shouldBe` zeroCents
 
     it "StrictRtaReset resets a negative balance to zero, deducting the whole shortfall from Ready to Assign" $
-      let cm = CategoryMonth (CategoryId 1) january2026 zeroCents (cents (-12000)) zeroCents -- available = -12000
+      let cm = CategoryMonth (testId 1) january2026 zeroCents (cents (-12000)) zeroCents -- available = -12000
           policy = CategoryRolloverPolicy StrictRtaReset KeepInCategory
           r = rolloverCategoryMonthWith policy cm
       in do
@@ -94,7 +95,7 @@ spec = do
            r.rtaAdjustment `shouldBe` cents (-12000)
 
     it "SweepToRta sweeps a positive leftover entirely back to Ready to Assign, carrying nothing" $
-      let cm = CategoryMonth (CategoryId 1) january2026 zeroCents (cents 5000) zeroCents -- available = 5000
+      let cm = CategoryMonth (testId 1) january2026 zeroCents (cents 5000) zeroCents -- available = 5000
           policy = CategoryRolloverPolicy StrictRtaReset SweepToRta
           r = rolloverCategoryMonthWith policy cm
       in do
@@ -102,7 +103,7 @@ spec = do
            r.rtaAdjustment `shouldBe` cents 5000
 
     it "CapCarryAt carries up to the cap and sweeps the excess back to Ready to Assign" $
-      let cm = CategoryMonth (CategoryId 1) january2026 zeroCents (cents 12000) zeroCents -- available = 12000
+      let cm = CategoryMonth (testId 1) january2026 zeroCents (cents 12000) zeroCents -- available = 12000
           policy = CategoryRolloverPolicy StrictRtaReset (unsafeCapCarryAt (cents 5000))
           r = rolloverCategoryMonthWith policy cm
       in do
@@ -110,7 +111,7 @@ spec = do
            r.rtaAdjustment `shouldBe` cents 7000
 
     it "CapCarryAt never carries more than the balance itself, when the balance is below the cap" $
-      let cm = CategoryMonth (CategoryId 1) january2026 zeroCents (cents 2000) zeroCents -- available = 2000, cap = 5000
+      let cm = CategoryMonth (testId 1) january2026 zeroCents (cents 2000) zeroCents -- available = 2000, cap = 5000
           policy = CategoryRolloverPolicy StrictRtaReset (unsafeCapCarryAt (cents 5000))
           r = rolloverCategoryMonthWith policy cm
       in do
@@ -119,13 +120,13 @@ spec = do
 
   describe "carriedDebtTotal (Step SET-2's cash-backing safety guard)" $ do
     it "is zero when no category is carrying debt" $
-      let mb = MonthlyBudget january2026 [CategoryMonth (CategoryId 1) january2026 (cents 3000) zeroCents zeroCents] (cents 100)
+      let mb = MonthlyBudget january2026 [CategoryMonth (testId 1) january2026 (cents 3000) zeroCents zeroCents] (cents 100)
       in carriedDebtTotal mb `shouldBe` zeroCents
 
     it "sums every category's negative carriedIn, ignoring positive ones" $
       let ym = january2026
-          cmDebt = CategoryMonth (CategoryId 1) ym zeroCents zeroCents (cents (-12000))
-          cmPositive = CategoryMonth (CategoryId 2) ym zeroCents zeroCents (cents 3000)
+          cmDebt = CategoryMonth (testId 1) ym zeroCents zeroCents (cents (-12000))
+          cmPositive = CategoryMonth (testId 2) ym zeroCents zeroCents (cents 3000)
           mb = MonthlyBudget ym [cmDebt, cmPositive] (cents 100)
       in carriedDebtTotal mb `shouldBe` cents (-12000)
 
@@ -158,14 +159,14 @@ spec = do
 
   describe "categoryActivity (explicit cross-month boundary and sign-mixing cases)" $ do
     it "counts a transaction on the last day of a month in that month, and one on the 1st in the next, never both" $
-      case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries") of
+      case (mkAccount (testId 1) "Checking" CheckingAccount "", mkCategory (testId 1) (testId 1) "Groceries") of
         (Right acc, Right cat) ->
           case (mkYearMonth 2026 11, mkYearMonth 2026 12) of
             (Right november, Right december) ->
               let line amt = TransactionLine cat.id amt :| []
-                  txNov = mkSpendingTransaction (TransactionId 1) acc.id
+                  txNov = mkSpendingTransaction (testId 1) acc.id
                             (fromGregorian 2026 11 30) "Albert Heijn" Cleared (line (cents (-1000))) Nothing
-                  txDec = mkSpendingTransaction (TransactionId 2) acc.id
+                  txDec = mkSpendingTransaction (testId 2) acc.id
                             (fromGregorian 2026 12 1) "Albert Heijn" Cleared (line (cents (-500))) Nothing
                   txs = [txNov, txDec]
               in do
@@ -175,24 +176,24 @@ spec = do
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "nets a negative expense line against a positive refund line in the same category and month" $
-      case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries") of
+      case (mkAccount (testId 1) "Checking" CheckingAccount "", mkCategory (testId 1) (testId 1) "Groceries") of
         (Right acc, Right cat) ->
           case mkYearMonth 2026 11 of
             Right november ->
               let linesNE = TransactionLine cat.id (cents (-2000)) :| [TransactionLine cat.id (cents 500)]
-                  tx = mkSpendingTransaction (TransactionId 1) acc.id
+                  tx = mkSpendingTransaction (testId 1) acc.id
                          (fromGregorian 2026 11 15) "Store" Cleared linesNE Nothing
               in categoryActivity [acc] cat.id november [tx] `shouldBe` cents (-1500)
             Left _ -> expectationFailure "mkYearMonth 2026 11 should succeed"
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
-  describe "nextCarriedIn / rolloverCategoryMonth across a calendar-year boundary (December -> January)" $ do
+  describe "nextCarriedInDefault / rolloverCategoryMonthDefault across a calendar-year boundary (December -> January)" $ do
     it "carries a positive December balance forward into January of the next year" $
       case (mkYearMonth 2026 12, mkYearMonth 2027 1) of
         (Right december, Right january) ->
-          let decCm = CategoryMonth (CategoryId 1) december (cents 5000) (cents (-2000)) zeroCents
-              janCarriedIn = nextCarriedIn decCm
-              janCm = CategoryMonth (CategoryId 1) january (cents 2000) zeroCents janCarriedIn
+          let decCm = CategoryMonth (testId 1) december (cents 5000) (cents (-2000)) zeroCents
+              janCarriedIn = nextCarriedInDefault decCm
+              janCm = CategoryMonth (testId 1) january (cents 2000) zeroCents janCarriedIn
           in do
                janCarriedIn `shouldBe` cents 3000
                available janCm `shouldBe` cents 5000
@@ -201,14 +202,14 @@ spec = do
     it "resets an overspent December balance to zero going into January, deducting the shortfall from Ready to Assign instead" $
       case mkYearMonth 2026 12 of
         Right december ->
-          let decCm = CategoryMonth (CategoryId 1) december (cents 1000) (cents (-1500)) zeroCents
-              r = rolloverCategoryMonth decCm
+          let decCm = CategoryMonth (testId 1) december (cents 1000) (cents (-1500)) zeroCents
+              r = rolloverCategoryMonthDefault decCm
           in do
-               nextCarriedIn decCm `shouldBe` zeroCents
+               nextCarriedInDefault decCm `shouldBe` zeroCents
                r.rtaAdjustment `shouldBe` cents (-500)
         Left _ -> expectationFailure "mkYearMonth 2026 12 should succeed"
 
-  describe "rolloverMonths (multi-month regression for generalized invariant 1, DECISIONS.md §8 H-5)" $
+  describe "rolloverMonthsDefault (multi-month regression for generalized invariant 1, DECISIONS.md §8 H-5)" $
     it "balances at every month in the sequence, not just the first" $
       forAllShrink genMultiMonthWorld shrink (balancesEveryMonth (const defaultCategoryRolloverPolicy))
 
@@ -245,13 +246,13 @@ spec = do
       case mkYearMonth 2026 2 of
         Right february ->
           let archivedAt = UTCTime (fromGregorian 2026 1 1) 0
-              archivedCat = unsafeReconstructCategory CategoryFields {id = CategoryId 1, groupId = CategoryGroupId 1, name = "Old Category", archivedAt = Just archivedAt, sortOrder = 0, overspendOverride = Nothing, surplusOverride = Nothing}
-              prevAssignment = Assignment (CategoryId 1) (prevYearMonth february) (cents 5000)
+              archivedCat = unsafeReconstructCategory CategoryFields {id = testId 1, groupId = testId 1, name = "Old Category", archivedAt = Just archivedAt, sortOrder = 0, overspendOverride = Nothing, surplusOverride = Nothing}
+              prevAssignment = Assignment (testId 1) (prevYearMonth february) (cents 5000)
           in copyAssignmentsFromPreviousMonth FillEmptyOnly february [archivedCat] [prevAssignment] `shouldBe` Map.empty
         Left _ -> expectationFailure "mkYearMonth 2026 2 should succeed"
 
     it "skips a category whose assignment this month is already non-zero, even when last month's was strictly positive" $
-      case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkYearMonth 2026 2) of
+      case (mkCategory (testId 1) (testId 1) "Groceries", mkYearMonth 2026 2) of
         (Right cat, Right february) ->
           let alreadyAssigned = Assignment cat.id february (cents 1)
               prevAssignment = Assignment cat.id (prevYearMonth february) (cents 5000)
@@ -260,7 +261,7 @@ spec = do
 
   describe "copyAssignmentsFromPreviousMonth OverwriteAllActive (Track G Step G-3)" $ do
     it "overwrites an already non-zero current-month assignment with last month's amount" $
-      case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkYearMonth 2026 2) of
+      case (mkCategory (testId 1) (testId 1) "Groceries", mkYearMonth 2026 2) of
         (Right cat, Right february) ->
           let alreadyAssigned = Assignment cat.id february (cents 1)
               prevAssignment = Assignment cat.id (prevYearMonth february) (cents 5000)
@@ -272,8 +273,8 @@ spec = do
       case mkYearMonth 2026 2 of
         Right february ->
           let archivedAt = UTCTime (fromGregorian 2026 1 1) 0
-              archivedCat = unsafeReconstructCategory CategoryFields {id = CategoryId 1, groupId = CategoryGroupId 1, name = "Old Category", archivedAt = Just archivedAt, sortOrder = 0, overspendOverride = Nothing, surplusOverride = Nothing}
-              prevAssignment = Assignment (CategoryId 1) (prevYearMonth february) (cents 5000)
+              archivedCat = unsafeReconstructCategory CategoryFields {id = testId 1, groupId = testId 1, name = "Old Category", archivedAt = Just archivedAt, sortOrder = 0, overspendOverride = Nothing, surplusOverride = Nothing}
+              prevAssignment = Assignment (testId 1) (prevYearMonth february) (cents 5000)
           in copyAssignmentsFromPreviousMonth OverwriteAllActive february [archivedCat] [prevAssignment] `shouldBe` Map.empty
         Left _ -> expectationFailure "mkYearMonth 2026 2 should succeed"
 
@@ -292,13 +293,13 @@ spec = do
 
   describe "coverOverspentPlan (Track G Step G-3: Cover Overspent from Ready to Assign)" $ do
     it "fully covers a single active overspent category when Ready to Assign comfortably covers the shortfall" $
-      case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkYearMonth 2026 3) of
+      case (mkCategory (testId 1) (testId 1) "Groceries", mkYearMonth 2026 3) of
         (Right cat, Right march) ->
-          let cm = CategoryMonth (CategoryId 1) march (cents 0) (cents (-3000)) (cents 0) -- available = -3000
+          let cm = CategoryMonth (testId 1) march (cents 0) (cents (-3000)) (cents 0) -- available = -3000
               mb = MonthlyBudget march [cm] (cents 10000)
               plan = coverOverspentPlan [cat] mb
           in do
-               plan.assignments `shouldBe` Map.singleton (CategoryId 1) (cents 3000)
+               plan.assignments `shouldBe` Map.singleton (testId 1) (cents 3000)
                plan.uncovered `shouldBe` zeroCents
         _ -> expectationFailure "mkCategory/mkYearMonth should succeed for valid input"
 
@@ -306,8 +307,8 @@ spec = do
       case mkYearMonth 2026 3 of
         Right march ->
           let archivedAt = UTCTime (fromGregorian 2026 1 1) 0
-              archivedCat = unsafeReconstructCategory CategoryFields {id = CategoryId 1, groupId = CategoryGroupId 1, name = "Old Category", archivedAt = Just archivedAt, sortOrder = 0, overspendOverride = Nothing, surplusOverride = Nothing}
-              cm = CategoryMonth (CategoryId 1) march (cents 0) (cents (-3000)) (cents 0)
+              archivedCat = unsafeReconstructCategory CategoryFields {id = testId 1, groupId = testId 1, name = "Old Category", archivedAt = Just archivedAt, sortOrder = 0, overspendOverride = Nothing, surplusOverride = Nothing}
+              cm = CategoryMonth (testId 1) march (cents 0) (cents (-3000)) (cents 0)
               mb = MonthlyBudget march [cm] (cents 10000)
               plan = coverOverspentPlan [archivedCat] mb
           in do
@@ -316,14 +317,14 @@ spec = do
         Left _ -> expectationFailure "mkYearMonth 2026 3 should succeed"
 
     it "bounds total coverage by Ready to Assign, leaving the remainder as an explicit uncovered shortfall" $
-      case (mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Transport", mkYearMonth 2026 3) of
+      case (mkCategory (testId 1) (testId 1) "Groceries", mkCategory (testId 2) (testId 1) "Transport", mkYearMonth 2026 3) of
         (Right cat1, Right cat2, Right march) ->
-          let cm1 = CategoryMonth (CategoryId 1) march (cents 0) (cents (-3000)) (cents 0) -- shortfall 3000
-              cm2 = CategoryMonth (CategoryId 2) march (cents 0) (cents (-5000)) (cents 0) -- shortfall 5000
+          let cm1 = CategoryMonth (testId 1) march (cents 0) (cents (-3000)) (cents 0) -- shortfall 3000
+              cm2 = CategoryMonth (testId 2) march (cents 0) (cents (-5000)) (cents 0) -- shortfall 5000
               mb = MonthlyBudget march [cm1, cm2] (cents 4000) -- only 4000 RTA, total shortfall 8000
               plan = coverOverspentPlan [cat1, cat2] mb
           in do
-               plan.assignments `shouldBe` Map.fromList [(CategoryId 1, cents 3000), (CategoryId 2, cents 1000)]
+               plan.assignments `shouldBe` Map.fromList [(testId 1, cents 3000), (testId 2, cents 1000)]
                plan.uncovered `shouldBe` cents 4000
         _ -> expectationFailure "mkCategory/mkYearMonth should succeed for valid input"
 
@@ -426,19 +427,19 @@ spec = do
         Nothing -> expectationFailure "creditCardFixture should succeed for valid fixture input"
 
     it "carries the reservation forward across a month rollover, and settles it to zero once the card is paid off" $
-      case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment") of
+      case (mkAccount (testId 1) "Checking" CheckingAccount "", mkCategory (testId 1) (testId 1) "Groceries", mkCategory (testId 2) (testId 1) "Card Payment") of
         (Right checking, Right groceries, Right payment) ->
-          let card = unsafeReconstructAccount AccountFields {id = AccountId 2, name = "ICS Visa", kind = CreditCardAccount payment.id, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
+          let card = unsafeReconstructAccount AccountFields {id = testId 2, name = "ICS Visa", kind = CreditCardAccount payment.id, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
               accounts' = [checking, card]
               month1 = fromRight month1 (mkYearMonth 2026 6)
               month2 = nextYearMonth month1
               purchaseLine = TransactionLine groceries.id (negateCents (cents 3000)) :| []
-              purchaseTx = mkSpendingTransaction (TransactionId 1) card.id (fromGregorian 2026 6 15) "Bol.com" Cleared purchaseLine Nothing
+              purchaseTx = mkSpendingTransaction (testId 1) card.id (fromGregorian 2026 6 15) "Bol.com" Cleared purchaseLine Nothing
               assignments = [Assignment groceries.id month1 (cents 10000)]
-          in case mkTransferPair (TransferId 1) (TransactionId 2, checking.id) (TransactionId 3, card.id) (fromGregorian 2026 7 5) Cleared (cents 3000) of
+          in case mkTransferPair (testId 1) (testId 2, checking.id) (testId 3, card.id) (fromGregorian 2026 7 5) Cleared (cents 3000) of
                Right (checkingLeg, cardLeg) ->
                  let txs = [purchaseTx, checkingLeg, cardLeg]
-                     budgets = rolloverMonths accounts' [groceries.id, payment.id] [month1, month2] assignments txs
+                     budgets = rolloverMonthsDefault accounts' [groceries.id, payment.id] [month1, month2] assignments txs
                      mb1 = budgetFor month1 budgets
                      mb2 = budgetFor month2 budgets
                  in do
@@ -450,45 +451,45 @@ spec = do
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "caps combined reservations across two CreditCard accounts sharing one spending category" $
-      case ( mkAccount (AccountId 1) "Checking" CheckingAccount ""
-           , mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries"
-           , mkCategory (CategoryId 2) (CategoryGroupId 1) "Card A Payment"
-           , mkCategory (CategoryId 3) (CategoryGroupId 1) "Card B Payment"
+      case ( mkAccount (testId 1) "Checking" CheckingAccount ""
+           , mkCategory (testId 1) (testId 1) "Groceries"
+           , mkCategory (testId 2) (testId 1) "Card A Payment"
+           , mkCategory (testId 3) (testId 1) "Card B Payment"
            ) of
         (Right checking, Right groceries, Right paymentA, Right paymentB) ->
-          let cardA = unsafeReconstructAccount AccountFields {id = AccountId 2, name = "Card A", kind = CreditCardAccount paymentA.id, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
-              cardB = unsafeReconstructAccount AccountFields {id = AccountId 3, name = "Card B", kind = CreditCardAccount paymentB.id, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
+          let cardA = unsafeReconstructAccount AccountFields {id = testId 2, name = "Card A", kind = CreditCardAccount paymentA.id, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
+              cardB = unsafeReconstructAccount AccountFields {id = testId 3, name = "Card B", kind = CreditCardAccount paymentB.id, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
               accounts' = [checking, cardA, cardB]
               month' = fromRight month' (mkYearMonth 2026 6)
               lineA = TransactionLine groceries.id (negateCents (cents 7000)) :| []
               lineB = TransactionLine groceries.id (negateCents (cents 6000)) :| []
-              txA = mkSpendingTransaction (TransactionId 1) cardA.id (fromGregorian 2026 6 10) "Supermarket" Cleared lineA Nothing
-              txB = mkSpendingTransaction (TransactionId 2) cardB.id (fromGregorian 2026 6 20) "Supermarket" Cleared lineB Nothing
+              txA = mkSpendingTransaction (testId 1) cardA.id (fromGregorian 2026 6 10) "Supermarket" Cleared lineA Nothing
+              txB = mkSpendingTransaction (testId 2) cardB.id (fromGregorian 2026 6 20) "Supermarket" Cleared lineB Nothing
               assignments = [Assignment groceries.id month' (cents 10000)]
-              mb = budgetFor month' (rolloverMonths accounts' [groceries.id, paymentA.id, paymentB.id] [month'] assignments [txA, txB])
+              mb = budgetFor month' (rolloverMonthsDefault accounts' [groceries.id, paymentA.id, paymentB.id] [month'] assignments [txA, txB])
           in do
             available <$> findCm paymentA.id mb.categoryMonths `shouldBe` Just (cents 7000)
             available <$> findCm paymentB.id mb.categoryMonths `shouldBe` Just (cents 3000) -- only 3000 of baseline left once A took its 7000
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "reserves nothing for a same-month purchase fully offset by a refund on the same card and category" $
-      case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment") of
+      case (mkAccount (testId 1) "Checking" CheckingAccount "", mkCategory (testId 1) (testId 1) "Groceries", mkCategory (testId 2) (testId 1) "Card Payment") of
         (Right checking, Right groceries, Right payment) ->
-          let card = unsafeReconstructAccount AccountFields {id = AccountId 2, name = "ICS Visa", kind = CreditCardAccount payment.id, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
+          let card = unsafeReconstructAccount AccountFields {id = testId 2, name = "ICS Visa", kind = CreditCardAccount payment.id, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
               accounts' = [checking, card]
               month' = fromRight month' (mkYearMonth 2026 6)
               purchaseLine = TransactionLine groceries.id (negateCents (cents 3000)) :| []
               refundLine = TransactionLine groceries.id (cents 3000) :| []
-              purchaseTx = mkSpendingTransaction (TransactionId 1) card.id (fromGregorian 2026 6 10) "Bol.com" Cleared purchaseLine Nothing
-              refundTx = mkSpendingTransaction (TransactionId 2) card.id (fromGregorian 2026 6 20) "Bol.com Refund" Cleared refundLine Nothing
+              purchaseTx = mkSpendingTransaction (testId 1) card.id (fromGregorian 2026 6 10) "Bol.com" Cleared purchaseLine Nothing
+              refundTx = mkSpendingTransaction (testId 2) card.id (fromGregorian 2026 6 20) "Bol.com Refund" Cleared refundLine Nothing
               assignments = [Assignment groceries.id month' (cents 10000)]
-              mb = budgetFor month' (rolloverMonths accounts' [groceries.id, payment.id] [month'] assignments [purchaseTx, refundTx])
+              mb = budgetFor month' (rolloverMonthsDefault accounts' [groceries.id, payment.id] [month'] assignments [purchaseTx, refundTx])
           in available <$> findCm payment.id mb.categoryMonths `shouldBe` Just zeroCents
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "never reserves more than the purchase's own magnitude" $
       forAll genCreditCardScenario $ \ccs ->
-        let mb = budgetFor ccs.month (rolloverMonths ccs.accounts [ccs.spendingCat.id, ccs.paymentCat.id] [ccs.month] [Assignment ccs.spendingCat.id ccs.month ccs.assignedAmt] [ccs.purchaseTx])
+        let mb = budgetFor ccs.month (rolloverMonthsDefault ccs.accounts [ccs.spendingCat.id, ccs.paymentCat.id] [ccs.month] [Assignment ccs.spendingCat.id ccs.month ccs.assignedAmt] [ccs.purchaseTx])
         in property (maybe False ((<= ccs.purchaseAmt) . available) (findCm ccs.paymentCat.id mb.categoryMonths))
 
   describe "generalized Invariant 1 with CreditCard accounts (Step SET-4 §5.1, AUDIT SET4-01 / T71-02)" $
@@ -511,50 +512,50 @@ spec = do
 
   describe "savingsGroupParity (Step SET-4 §5.2: Dutch Spaarpotjes parity)" $ do
     it "reports an exact match when savings account balances equal the savings category group's available total" $
-      case (mkAccount (AccountId 1) "Spaarrekening" SavingsAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Vakantie") of
+      case (mkAccount (testId 1) "Spaarrekening" SavingsAccount "", mkCategory (testId 1) (testId 1) "Vakantie") of
         (Right acc, Right cat) ->
-          let txs = [mkInflowTransaction (TransactionId 1) acc.id (fromGregorian 2026 1 1) "Opening" Cleared (cents 50000) Nothing]
+          let txs = [mkInflowTransaction (testId 1) acc.id (fromGregorian 2026 1 1) "Opening" Cleared (cents 50000) Nothing]
               cm = CategoryMonth cat.id january2026 (cents 50000) zeroCents zeroCents -- available = 50000
               mb = MonthlyBudget january2026 [cm] zeroCents
-          in savingsGroupParity [acc] txs (CategoryGroupId 1) [cat] mb `shouldBe` (cents 50000, cents 50000, zeroCents)
+          in savingsGroupParity [acc] txs (testId 1) [cat] mb `shouldBe` (cents 50000, cents 50000, zeroCents)
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "reports the exact mismatch when the accounts and the envelopes disagree" $
-      case (mkAccount (AccountId 1) "Spaarrekening" SavingsAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Vakantie") of
+      case (mkAccount (testId 1) "Spaarrekening" SavingsAccount "", mkCategory (testId 1) (testId 1) "Vakantie") of
         (Right acc, Right cat) ->
-          let txs = [mkInflowTransaction (TransactionId 1) acc.id (fromGregorian 2026 1 1) "Opening" Cleared (cents 80000) Nothing]
+          let txs = [mkInflowTransaction (testId 1) acc.id (fromGregorian 2026 1 1) "Opening" Cleared (cents 80000) Nothing]
               cm = CategoryMonth cat.id january2026 (cents 50000) zeroCents zeroCents -- available = 50000, but the account holds 80000
               mb = MonthlyBudget january2026 [cm] zeroCents
-          in savingsGroupParity [acc] txs (CategoryGroupId 1) [cat] mb `shouldBe` (cents 80000, cents 50000, cents 30000)
+          in savingsGroupParity [acc] txs (testId 1) [cat] mb `shouldBe` (cents 80000, cents 50000, cents 30000)
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "ignores a non-Savings account and a category outside the given group" $
-      case ( mkAccount (AccountId 1) "Checking" CheckingAccount ""
-           , mkAccount (AccountId 2) "Spaarrekening" SavingsAccount ""
-           , mkCategory (CategoryId 1) (CategoryGroupId 1) "Vakantie"
-           , mkCategory (CategoryId 2) (CategoryGroupId 2) "Groceries"
+      case ( mkAccount (testId 1) "Checking" CheckingAccount ""
+           , mkAccount (testId 2) "Spaarrekening" SavingsAccount ""
+           , mkCategory (testId 1) (testId 1) "Vakantie"
+           , mkCategory (testId 2) (testId 2) "Groceries"
            ) of
         (Right checking, Right savings, Right vakantie, Right groceries) ->
           let txs =
-                [ mkInflowTransaction (TransactionId 1) checking.id (fromGregorian 2026 1 1) "Salary" Cleared (cents 999900) Nothing
-                , mkInflowTransaction (TransactionId 2) savings.id (fromGregorian 2026 1 1) "Opening" Cleared (cents 5000) Nothing
+                [ mkInflowTransaction (testId 1) checking.id (fromGregorian 2026 1 1) "Salary" Cleared (cents 999900) Nothing
+                , mkInflowTransaction (testId 2) savings.id (fromGregorian 2026 1 1) "Opening" Cleared (cents 5000) Nothing
                 ]
               cmVakantie = CategoryMonth vakantie.id january2026 (cents 5000) zeroCents zeroCents
               cmGroceries = CategoryMonth groceries.id january2026 (cents 999900) zeroCents zeroCents
               mb = MonthlyBudget january2026 [cmVakantie, cmGroceries] zeroCents
-          in savingsGroupParity [checking, savings] txs (CategoryGroupId 1) [vakantie, groceries] mb `shouldBe` (cents 5000, cents 5000, zeroCents)
+          in savingsGroupParity [checking, savings] txs (testId 1) [vakantie, groceries] mb `shouldBe` (cents 5000, cents 5000, zeroCents)
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
     it "ignores an archived category within the group, and an archived Savings account (AUDIT SET4-03)" $
-      case (mkAccount (AccountId 1) "Spaarrekening" SavingsAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Vakantie", mkCategory (CategoryId 2) (CategoryGroupId 1) "Oude Auto") of
+      case (mkAccount (testId 1) "Spaarrekening" SavingsAccount "", mkCategory (testId 1) (testId 1) "Vakantie", mkCategory (testId 2) (testId 1) "Oude Auto") of
         (Right acc, Right vakantie, Right oldCat) ->
           let archivedAcc = unsafeReconstructAccount AccountFields {id = acc.id, name = acc.name, kind = SavingsAccount, archivedAt = Just (UTCTime (fromGregorian 2026 1 1) 0), iban = Nothing, lastReconciledAt = Nothing}
               archivedCat = unsafeReconstructCategory CategoryFields {id = oldCat.id, groupId = oldCat.groupId, name = oldCat.name, archivedAt = Just (UTCTime (fromGregorian 2026 1 1) 0), sortOrder = 0, overspendOverride = Nothing, surplusOverride = Nothing}
-              txs = [mkInflowTransaction (TransactionId 1) acc.id (fromGregorian 2026 1 1) "Opening" Cleared (cents 50000) Nothing]
+              txs = [mkInflowTransaction (testId 1) acc.id (fromGregorian 2026 1 1) "Opening" Cleared (cents 50000) Nothing]
               cmVakantie = CategoryMonth vakantie.id january2026 (cents 50000) zeroCents zeroCents
               cmOld = CategoryMonth oldCat.id january2026 (cents 999900) zeroCents zeroCents
               mb = MonthlyBudget january2026 [cmVakantie, cmOld] zeroCents
-          in savingsGroupParity [archivedAcc] txs (CategoryGroupId 1) [vakantie, archivedCat] mb `shouldBe` (zeroCents, cents 50000, negateCents (cents 50000))
+          in savingsGroupParity [archivedAcc] txs (testId 1) [vakantie, archivedCat] mb `shouldBe` (zeroCents, cents 50000, negateCents (cents 50000))
         _ -> expectationFailure "mkAccount/mkCategory should succeed for valid input"
 
 -- | A minimal, concrete Step SET-4 §5.1 scenario: one 'Checking'
@@ -577,22 +578,22 @@ data CreditCardScenario = CreditCardScenario
 -- spending category (hence also its @available@ before the purchase,
 -- since it starts with no other activity) and a @purchaseAmt@-sized
 -- card purchase against it, then returns both it and the single-month
--- 'MonthlyBudget' 'rolloverMonths' produces for it (the credit-card
+-- 'MonthlyBudget' 'rolloverMonthsDefault' produces for it (the credit-card
 -- envelope law, AUDIT SET4-01, now lives inside that fold itself,
 -- rather than as a separate post-hoc pass over a bare 'CategoryMonth'
 -- list) — 'Nothing' only on the unreachable 'mkAccount'\/'mkCategory'
 -- failure branch (every name here is a fixed, valid literal).
 creditCardFixture :: Cents -> Cents -> Maybe (CreditCardScenario, MonthlyBudget)
 creditCardFixture assignedAmt purchaseAmt =
-  case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment") of
+  case (mkAccount (testId 1) "Checking" CheckingAccount "", mkCategory (testId 1) (testId 1) "Groceries", mkCategory (testId 2) (testId 1) "Card Payment") of
     (Right checking, Right groceries, Right payment) ->
-      let card = unsafeReconstructAccount AccountFields {id = AccountId 2, name = "ICS Visa", kind = CreditCardAccount payment.id, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
+      let card = unsafeReconstructAccount AccountFields {id = testId 2, name = "ICS Visa", kind = CreditCardAccount payment.id, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
           accounts' = [checking, card]
           line = TransactionLine groceries.id (negateCents purchaseAmt) :| []
-          tx = mkSpendingTransaction (TransactionId 1) card.id (fromGregorian 2026 6 15) "Bol.com" Cleared line Nothing
+          tx = mkSpendingTransaction (testId 1) card.id (fromGregorian 2026 6 15) "Bol.com" Cleared line Nothing
           assignments = [Assignment groceries.id month' assignedAmt]
           month' = fromRight month' (mkYearMonth 2026 6)
-          mb = budgetFor month' (rolloverMonths accounts' [groceries.id, payment.id] [month'] assignments [tx])
+          mb = budgetFor month' (rolloverMonthsDefault accounts' [groceries.id, payment.id] [month'] assignments [tx])
           ccs = CreditCardScenario accounts' groceries payment month' assignedAmt purchaseAmt tx
       in Just (ccs, mb)
     _ -> Nothing
@@ -619,7 +620,7 @@ genCreditCardScenario = do
 -- category shape as 'CreditCardScenario'): a card purchase in @month1@,
 -- optionally followed by a @Checking -> CreditCard@ payoff transfer in
 -- @month2@ — used by the generalized-Invariant-1 QuickCheck property
--- above, which folds both months through 'rolloverMonths' at once.
+-- above, which folds both months through 'rolloverMonthsDefault' at once.
 data MultiMonthCardScenario = MultiMonthCardScenario
   { mmAccounts    :: [Account]
   , mmSpendingCat :: Category
@@ -642,18 +643,18 @@ data MultiMonthCardScenario = MultiMonthCardScenario
 -- @payoffAmt@ into two already-distinct accounts).
 multiMonthCardFixture :: Cents -> Cents -> Cents -> Maybe MultiMonthCardScenario
 multiMonthCardFixture assignedAmt purchaseAmt payoffAmt =
-  case (mkAccount (AccountId 1) "Checking" CheckingAccount "", mkCategory (CategoryId 1) (CategoryGroupId 1) "Groceries", mkCategory (CategoryId 2) (CategoryGroupId 1) "Card Payment") of
+  case (mkAccount (testId 1) "Checking" CheckingAccount "", mkCategory (testId 1) (testId 1) "Groceries", mkCategory (testId 2) (testId 1) "Card Payment") of
     (Right checking, Right groceries, Right payment) ->
-      let card = unsafeReconstructAccount AccountFields {id = AccountId 2, name = "ICS Visa", kind = CreditCardAccount payment.id, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
+      let card = unsafeReconstructAccount AccountFields {id = testId 2, name = "ICS Visa", kind = CreditCardAccount payment.id, archivedAt = Nothing, iban = Nothing, lastReconciledAt = Nothing}
           accounts' = [checking, card]
           month1' = fromRight month1' (mkYearMonth 2026 6)
           month2' = nextYearMonth month1'
           purchaseLine = TransactionLine groceries.id (negateCents purchaseAmt) :| []
-          purchaseTx = mkSpendingTransaction (TransactionId 1) card.id (fromGregorian 2026 6 15) "Bol.com" Cleared purchaseLine Nothing
+          purchaseTx = mkSpendingTransaction (testId 1) card.id (fromGregorian 2026 6 15) "Bol.com" Cleared purchaseLine Nothing
           assignments' = [Assignment groceries.id month1' assignedAmt]
       in if payoffAmt == zeroCents
            then Just (MultiMonthCardScenario accounts' groceries payment month1' month2' assignments' [purchaseTx])
-           else case mkTransferPair (TransferId 1) (TransactionId 2, checking.id) (TransactionId 3, card.id) (fromGregorian 2026 7 5) Cleared payoffAmt of
+           else case mkTransferPair (testId 1) (testId 2, checking.id) (testId 3, card.id) (fromGregorian 2026 7 5) Cleared payoffAmt of
                   Right (checkingLeg, cardLeg) -> Just (MultiMonthCardScenario accounts' groceries payment month1' month2' assignments' [purchaseTx, checkingLeg, cardLeg])
                   Left _ -> Nothing -- unreachable: checking.id /= card.id and payoffAmt > zeroCents here
     _ -> Nothing

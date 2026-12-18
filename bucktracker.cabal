@@ -140,6 +140,7 @@ library
       Domain.Import.Camt053
       Domain.Import.Csv
       Domain.Import.Rules
+      Domain.Internal.Reconstruct
       Domain.Money
       Domain.Parse
       Domain.Percentage
@@ -281,6 +282,8 @@ test-suite bucktracker-test
       Api.TransactionsSpec
       Api.V1Spec
       Api.View.NudgeSpec
+      App.LedgerServiceSpec
+      App.LedgerStateMachineSpec
       CliSpec
       ConfigSpec
       Db.AccountSpec

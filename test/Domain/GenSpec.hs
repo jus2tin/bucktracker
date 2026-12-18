@@ -20,7 +20,7 @@ import Domain.Category (Category, isArchivedCategory)
 import Domain.Gen
 import Domain.Percentage (BasisPoints, mkRawBasisPoints)
 import Domain.Settings (CategoryRolloverPolicy (..), OverspendPolicy (..), SurplusPolicy (..))
-import Domain.Transaction (Categorization (..), Transaction, TransactionLine (..))
+import Domain.Transaction (Categorization (Categorized), Transaction, TransactionLine (..), pattern TransferLeg)
 import Domain.Types
 import Test.Hspec
 import Test.QuickCheck
@@ -99,8 +99,8 @@ worldSpec gen toLedger = do
   it "numbers its transfers 1, 2, 3, ..., exactly two legs each" $
     forAll gen $ \w ->
       let tids = [tid | tx <- (toLedger w).transactions, TransferLeg tid _ _ <- [tx.categorization]]
-          n = fromIntegral (length tids `div` 2)
-       in sort tids === concat [[TransferId i, TransferId i] | i <- [1 .. n]]
+          n = length tids `div` 2
+       in sort tids === concat [[testId i, testId i] | i <- [1 .. n]]
 
   it "is internally consistent" $
     forAll gen (inconsistencies . toLedger)

@@ -48,7 +48,7 @@ module App.LedgerService
   ) where
 
 import Control.Monad (unless, void, when)
-import Control.Monad.Except (ExceptT (ExceptT), throwError)
+import Control.Monad.Except (ExceptT (ExceptT), liftEither, throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.List.NonEmpty (NonEmpty, toList)
 import qualified Data.Set as Set
@@ -78,6 +78,7 @@ import Domain.Transaction.Filter
   , resolveMonthScope
   , validateFilterRanges
   )
+import Domain.Validation (boundedDayToDay, mkBoundedDay, mkPayeeText, payeeTextToText)
 import Domain.Types
   ( AccountId
   , CategoryId
@@ -118,13 +119,25 @@ data SpendingOutcome = SpendingOutcome
     -- first, whether or not this write is what took it there.
   }
 
+-- | Re-validates @day@\/@payee@ itself (AUDIT-48) rather than trusting
+-- that every caller already did — every current one does (each
+-- transport surface calls 'Domain.Validation.validateDayBounds'\/
+-- 'validatePayee' before ever reaching here), but this is the one
+-- "command/query seam shared by HTML forms, \/api\/v1 and --mcp" the
+-- module header promises, so that invariant belongs enforced once
+-- here rather than duplicated (and possibly, someday, missed) at every
+-- surface that calls it.
 recordInflow
   :: LedgerEnv -> AccountId -> Day -> Text -> TransactionStatus -> Cents -> Maybe ImportHash -> ExceptT DomainError IO InflowOutcome
 recordInflow env accountId day payee status amount importHash = do
-  tx <- ExceptT (Db.insertInflow env.conn accountId day payee status amount importHash)
+  validDay <- boundedDayToDay <$> liftEither (mkBoundedDay day)
+  validPayee <- payeeTextToText <$> liftEither (mkPayeeText payee)
+  tx <- ExceptT (Db.insertInflow env.conn accountId validDay validPayee status amount importHash)
   liftIO (inflowOutcome env True tx)
 
--- | Line amounts are signed: negative is an expense, positive a refund.
+-- | Line amounts are signed: negative is an expense, positive a
+-- refund. See 'recordInflow''s own Haddock for why @day@\/@payee@ are
+-- re-validated here (AUDIT-48).
 recordSpending
   :: LedgerEnv
   -> AccountId
@@ -135,11 +148,15 @@ recordSpending
   -> Maybe ImportHash
   -> ExceptT DomainError IO SpendingOutcome
 recordSpending env accountId day payee status splitLines importHash = do
-  tx <- ExceptT (Db.insertSpending env.conn accountId day payee status splitLines importHash)
+  validDay <- boundedDayToDay <$> liftEither (mkBoundedDay day)
+  validPayee <- payeeTextToText <$> liftEither (mkPayeeText payee)
+  tx <- ExceptT (Db.insertSpending env.conn accountId validDay validPayee status splitLines importHash)
   liftIO (spendingOutcome env splitLines tx LedgerChange {added = [tx], removed = []})
 
 -- | Moves money between two accounts: no envelope and no Ready to
--- Assign is involved, so there is nothing to report.
+-- Assign is involved, so there is nothing to report. See
+-- 'recordInflow''s own Haddock for why @day@ is re-validated here
+-- (AUDIT-48).
 recordTransfer
   :: LedgerEnv
   -> (AccountId, AccountId)
@@ -148,8 +165,9 @@ recordTransfer
   -> Cents
   -> (Maybe ImportHash, Maybe ImportHash)
   -> ExceptT DomainError IO (Transaction, Transaction)
-recordTransfer env accountIds day status amount hashes =
-  ExceptT (Db.insertTransferWithHashes env.conn accountIds day status amount hashes)
+recordTransfer env accountIds day status amount hashes = do
+  validDay <- boundedDayToDay <$> liftEither (mkBoundedDay day)
+  ExceptT (Db.insertTransferWithHashes env.conn accountIds validDay status amount hashes)
 
 -- * Changing
 
@@ -164,23 +182,32 @@ recordTransfer env accountIds day status amount hashes =
 -- a real TOCTOU a concurrent edit of the same row could land inside.
 editInflow :: LedgerEnv -> TransactionId -> AccountId -> Day -> Text -> Cents -> ExceptT DomainError IO (Maybe InflowOutcome)
 editInflow env txId accountId day payee amount = do
-  edited <- ExceptT (Db.updateInflow env.conn txId accountId day payee amount)
+  validDay <- boundedDayToDay <$> liftEither (mkBoundedDay day)
+  validPayee <- payeeTextToText <$> liftEither (mkPayeeText payee)
+  edited <- ExceptT (Db.updateInflow env.conn txId accountId validDay validPayee amount)
   liftIO (traverse (\(old, tx) -> inflowOutcome env (money old /= money tx) tx) edited)
   where
     money tx = (tx.accountId, tx.date, transactionAmount tx)
 
 -- | 'Nothing' for an unknown id, which is a no-op rather than an error.
 -- AUDIT-47: see 'editInflow''s own Haddock — 'Db.updateSpending' now
--- hands back @(old, new)@ atomically, closing the same TOCTOU.
+-- hands back @(old, new)@ atomically, closing the same TOCTOU. See
+-- 'recordInflow''s own Haddock for why @day@\/@payee@ are re-validated
+-- here (AUDIT-48).
 editSpending
   :: LedgerEnv -> TransactionId -> AccountId -> Day -> Text -> NonEmpty TransactionLine -> ExceptT DomainError IO (Maybe SpendingOutcome)
 editSpending env txId accountId day payee splitLines = do
-  edited <- ExceptT (Db.updateSpending env.conn txId accountId day payee splitLines)
+  validDay <- boundedDayToDay <$> liftEither (mkBoundedDay day)
+  validPayee <- payeeTextToText <$> liftEither (mkPayeeText payee)
+  edited <- ExceptT (Db.updateSpending env.conn txId accountId validDay validPayee splitLines)
   liftIO (traverse (\(old, tx) -> spendingOutcome env splitLines tx LedgerChange {added = [tx], removed = [old]}) edited)
 
+-- | See 'recordInflow''s own Haddock for why @day@ is re-validated
+-- here (AUDIT-48).
 editTransfer :: LedgerEnv -> TransactionId -> (AccountId, AccountId) -> Day -> Cents -> ExceptT DomainError IO ()
-editTransfer env txId accountIds day amount =
-  void (ExceptT (Db.updateTransfer env.conn txId accountIds day amount))
+editTransfer env txId accountIds day amount = do
+  validDay <- boundedDayToDay <$> liftEither (mkBoundedDay day)
+  void (ExceptT (Db.updateTransfer env.conn txId accountIds validDay amount))
 
 deleteTransaction :: LedgerEnv -> TransactionId -> ExceptT DomainError IO ()
 deleteTransaction env txId = ExceptT (Db.deleteTransaction env.conn txId)

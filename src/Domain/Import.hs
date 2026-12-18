@@ -45,7 +45,7 @@ import qualified Data.Text.Encoding as TextEncoding
 import Data.Time (Day, addDays)
 import Domain.Account (normalizeIban)
 import Domain.Transaction (Transaction, transactionAmount)
-import Domain.Types (AccountId, CategoryId, Cents, ImportHash (..), TransactionId, centsValue)
+import Domain.Types (AccountId, CategoryId, Cents, ImportHash, TransactionId, centsValue, mkImportHash)
 
 -- | Which bank-statement format a @POST \/import\/preview@ upload
 -- turned out to be — auto-detected in "Api.Import" by sniffing the
@@ -161,7 +161,7 @@ sha256Hex = TextEncoding.decodeUtf8 . Base16.encode . SHA256.hash
 -- which string prefix it uses.
 hashFields :: Text -> [Text] -> ImportHash
 hashFields prefix fields =
-  ImportHash (prefix <> sha256Hex (TextEncoding.encodeUtf8 (Text.intercalate "\n" fields)))
+  mkImportHash (prefix <> sha256Hex (TextEncoding.encodeUtf8 (Text.intercalate "\n" fields)))
 
 -- | CAMT.053 Primary rule (§2.2.1): used whenever @\<AcctSvcrRef\>@ (or
 -- its entry-level fallback) is present and not the sentinel

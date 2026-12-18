@@ -41,7 +41,7 @@ import Api.Html
   )
 import Api.Middleware (CsrfToken)
 import Domain.Money (centsToEuroText)
-import Api.View.Common (RenderTarget (HtmxSwap), ReturnTarget (ReturnBudgetPage), categoryGroupIdText, categoryIdText, categoryNameMap, groupNameMap, lookupNameOrDash, monthNav)
+import Api.View.Common (RenderTarget (HtmxSwap), ReturnTarget (ReturnBudgetPage), idKeyText, categoryNameMap, groupNameMap, lookupNameOrDash, monthNav)
 import Api.View.Nudge (coverDrawer, coverSources)
 import Domain.Budget (CategoryMonth (..), available)
 import Domain.Category
@@ -274,7 +274,7 @@ newCategoryForm csrf ym groups =
       button_ [type_ "submit"] "+ Add category"
   where
     groupOption :: CategoryGroup -> Html ()
-    groupOption cg = option_ [value_ (categoryGroupIdText cg.id)] (toHtml cg.name)
+    groupOption cg = option_ [value_ (idKeyText cg.id)] (toHtml cg.name)
 
 archivedSection :: CsrfToken -> YearMonth -> [CategoryGroup] -> [Category] -> Html ()
 archivedSection csrf ym groups categories
@@ -295,7 +295,7 @@ archivedGroupRow csrf ym cg = div_ [class_ "archived-row"] $ do
 
 unarchiveGroupForm :: CsrfToken -> YearMonth -> CategoryGroupId -> Html ()
 unarchiveGroupForm csrf ym gid =
-  let routePath = "/budget/groups/" <> categoryGroupIdText gid <> "/unarchive"
+  let routePath = "/budget/groups/" <> idKeyText gid <> "/unarchive"
   in hxPostForm_ csrf routePath "#budget-content" $ do
        input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
        button_ [type_ "submit", class_ "secondary outline btn-sm"] "Unarchive"
@@ -307,7 +307,7 @@ archivedCategoryRow csrf ym groupMap cat = div_ [class_ "archived-row"] $ do
 
 unarchiveCategoryForm :: CsrfToken -> YearMonth -> CategoryId -> Html ()
 unarchiveCategoryForm csrf ym cid =
-  let routePath = "/budget/categories/" <> categoryIdText cid <> "/unarchive"
+  let routePath = "/budget/categories/" <> idKeyText cid <> "/unarchive"
   in hxPostForm_ csrf routePath "#budget-content" $ do
        input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
        button_ [type_ "submit", class_ "secondary outline btn-sm"] "Unarchive"
@@ -378,17 +378,17 @@ renameGroupToggle :: CsrfToken -> YearMonth -> CategoryGroup -> Html ()
 renameGroupToggle csrf ym g = do
   button_ [type_ "button", class_ "secondary outline btn-sm", popovertarget_ popoverId] "Rename"
   div_ [id_ popoverId, popover_ "auto", class_ "rename-popover"] $ do
-    let routePath = "/budget/groups/" <> categoryGroupIdText g.id <> "/rename"
+    let routePath = "/budget/groups/" <> idKeyText g.id <> "/rename"
     hxPostForm_ csrf routePath "#budget-content" $ do
       input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
       input_ [type_ "text", name_ "renameName", value_ g.name]
       button_ [type_ "submit", class_ "btn-sm"] "Save"
   where
-    popoverId = "rename-group-" <> categoryGroupIdText g.id
+    popoverId = "rename-group-" <> idKeyText g.id
 
 reorderGroupButton :: CsrfToken -> YearMonth -> CategoryGroupId -> ReorderDirection -> Text -> Html ()
 reorderGroupButton csrf ym gid dir label =
-  let routePath = "/budget/groups/" <> categoryGroupIdText gid <> "/reorder"
+  let routePath = "/budget/groups/" <> idKeyText gid <> "/reorder"
   in hxPostForm_ csrf routePath "#budget-content" $ do
        input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
        input_ [type_ "hidden", name_ "reorderDirection", value_ (reorderDirectionText dir)]
@@ -396,7 +396,7 @@ reorderGroupButton csrf ym gid dir label =
 
 archiveGroupButton :: CsrfToken -> YearMonth -> CategoryGroupId -> Html ()
 archiveGroupButton csrf ym gid =
-  let routePath = "/budget/groups/" <> categoryGroupIdText gid <> "/archive"
+  let routePath = "/budget/groups/" <> idKeyText gid <> "/archive"
   in csrfForm_
        csrf
        [ method_ "post"
@@ -436,7 +436,7 @@ activityCell locale ym cm
   | cm.activity == zeroCents = toHtml (formatMoney locale cm.activity)
   | otherwise =
       a_
-        [class_ "activity-link", href_ ("/transactions?category=" <> categoryIdText cm.categoryId <> "&month=" <> yearMonthToText ym)]
+        [class_ "activity-link", href_ ("/transactions?category=" <> idKeyText cm.categoryId <> "&month=" <> yearMonthToText ym)]
         (toHtml (formatMoney locale cm.activity))
 
 -- | The "Available" column: @.avail-neg@\/@.avail-zero@\/@.avail-pos@
@@ -478,13 +478,13 @@ renameCategoryToggle :: CsrfToken -> YearMonth -> Category -> Html ()
 renameCategoryToggle csrf ym cat = do
   button_ [type_ "button", class_ "secondary outline btn-sm", popovertarget_ popoverId] "Rename"
   div_ [id_ popoverId, popover_ "auto", class_ "rename-popover"] $ do
-    let routePath = "/budget/categories/" <> categoryIdText cat.id <> "/rename"
+    let routePath = "/budget/categories/" <> idKeyText cat.id <> "/rename"
     hxPostForm_ csrf routePath "#budget-content" $ do
       input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
       input_ [type_ "text", name_ "renameName", value_ cat.name]
       button_ [type_ "submit", class_ "btn-sm"] "Save"
   where
-    popoverId = "rename-cat-" <> categoryIdText cat.id
+    popoverId = "rename-cat-" <> idKeyText cat.id
 
 -- | Edits @cat@'s own Step SET-2 rollover policy override (empty select
 -- values mean "no override — use the user's default", see
@@ -495,7 +495,7 @@ categoryPolicyToggle :: CsrfToken -> YearMonth -> Category -> Html ()
 categoryPolicyToggle csrf ym cat = do
   button_ [type_ "button", class_ "secondary outline btn-sm", popovertarget_ popoverId] "Rollover"
   div_ [id_ popoverId, popover_ "auto", class_ "rename-popover"] $ do
-    let routePath = "/budget/categories/" <> categoryIdText cat.id <> "/policy"
+    let routePath = "/budget/categories/" <> idKeyText cat.id <> "/policy"
     hxPostForm_ csrf routePath "#budget-content" $ do
       input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
       label_ $ do
@@ -516,7 +516,7 @@ categoryPolicyToggle csrf ym cat = do
         input_ [type_ "text", name_ "policySurplusCap", inputmode_ "decimal", value_ capText]
       button_ [type_ "submit", class_ "btn-sm"] "Save"
   where
-    popoverId = "policy-cat-" <> categoryIdText cat.id
+    popoverId = "policy-cat-" <> idKeyText cat.id
     currentOverspendTag = maybe "" overspendPolicyToText cat.overspendOverride
     overspendOption v lbl
       | v == currentOverspendTag = option_ [value_ v, selected_ ""] lbl
@@ -542,7 +542,7 @@ goalToggle :: NumberLocale -> CsrfToken -> YearMonth -> Category -> Maybe Catego
 goalToggle locale csrf ym cat mGoal = do
   button_ [type_ "button", class_ "secondary outline btn-sm", popovertarget_ popoverId] "Goal"
   div_ [id_ popoverId, popover_ "auto", class_ "rename-popover"] $ do
-    let routePath = "/budget/categories/" <> categoryIdText cat.id <> "/goal"
+    let routePath = "/budget/categories/" <> idKeyText cat.id <> "/goal"
     hxPostForm_ csrf routePath "#budget-content" $ do
       input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
       label_ $ do
@@ -564,7 +564,7 @@ goalToggle locale csrf ym cat mGoal = do
       button_ [type_ "submit", class_ "btn-sm"] "Save"
     goalProgressNote locale mGoal
   where
-    popoverId = "goal-cat-" <> categoryIdText cat.id
+    popoverId = "goal-cat-" <> idKeyText cat.id
     currentKindTag = maybe "" (goalKindToText . goalKind) mGoal
     goalKindOption v lbl
       | v == currentKindTag = option_ [value_ v, selected_ ""] lbl
@@ -605,7 +605,7 @@ goalProgressPill locale ym cm (Just goal)
 
 reorderCategoryButton :: CsrfToken -> YearMonth -> CategoryId -> ReorderDirection -> Text -> Html ()
 reorderCategoryButton csrf ym cid dir label =
-  let routePath = "/budget/categories/" <> categoryIdText cid <> "/reorder"
+  let routePath = "/budget/categories/" <> idKeyText cid <> "/reorder"
   in hxPostForm_ csrf routePath "#budget-content" $ do
        input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
        input_ [type_ "hidden", name_ "reorderDirection", value_ (reorderDirectionText dir)]
@@ -613,7 +613,7 @@ reorderCategoryButton csrf ym cid dir label =
 
 archiveCategoryButton :: CsrfToken -> YearMonth -> CategoryId -> Html ()
 archiveCategoryButton csrf ym cid =
-  let routePath = "/budget/categories/" <> categoryIdText cid <> "/archive"
+  let routePath = "/budget/categories/" <> idKeyText cid <> "/archive"
   in csrfForm_
        csrf
        [ method_ "post"
@@ -670,7 +670,7 @@ assignedCell csrf ym cm =
     , xRef_ "form"
     ]
     $ do
-      input_ [type_ "hidden", name_ "assignCategoryId", value_ (categoryIdText cm.categoryId)]
+      input_ [type_ "hidden", name_ "assignCategoryId", value_ (idKeyText cm.categoryId)]
       input_ [type_ "hidden", name_ "assignMonth", value_ (yearMonthToText ym)]
       span_
         [class_ "inline-assign-display", xShow_ "notEditing", xOn_ "click" "startEdit()", xText_ "displayValue"]
