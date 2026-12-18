@@ -23,7 +23,7 @@
 -- currently satisfiable.
 module App.LedgerStateMachineSpec (spec) where
 
-import App.LedgerService (LedgerEnv (..), recordInflow, recordSpending, recordTransfer)
+import App.LedgerService (LedgerEnv (..), coverOverspent, moveBudgetMoney, recordInflow, recordSpending, recordTransfer)
 import Control.Monad (void)
 import Control.Monad.Except (runExceptT)
 import Data.Either (fromRight)
@@ -35,24 +35,26 @@ import Data.Time (Day, UTCTime (UTCTime), addDays, fromGregorian)
 import Database.SQLite.Simple (Connection, query_)
 import Db.Account (insertAccount)
 import Db.Archive (RestoreMode (IntoEmpty), exportLedgerArchive, restoreLedgerArchive)
-import Domain.Archive (ArchiveEnvelope (..))
 import Db.Assignment (setAssignmentIfActive)
 import Db.Backup (checkIntegrity)
-import Db.Budget (BudgetHistorySnapshot (..), loadBudgetHistorySnapshot)
+import Db.Budget (BudgetHistorySnapshot (..), archiveCategoryIfClean, loadBudgetHistorySnapshot)
 import Db.Category (insertCategory, insertCategoryGroup)
 import Db.Handle (wrapDbConn)
 import Db.Setup (withTestDb)
-import Domain.Budget (MonthlyBudget (..), budgetBalancesAccounts)
+import Db.Transaction (listTransactionsForAccount, reconcileAccountIfMatches)
+import Domain.Archive (ArchiveEnvelope (..))
+import Domain.Budget (MonthlyBudget (..), MoveSource (..), budgetBalancesAccounts, clearedBalance)
 import Domain.Calendar (Months (..), addMonthsClamped)
 import Domain.Transaction (TransactionLine (..))
 import Domain.Types
   ( AccountId
-  , AccountType (Cash, Checking, Savings)
+  , AccountType
   , CategoryGroupId
   , CategoryId
   , TransactionStatus (Uncleared)
   , YearMonth
   , cents
+  , mkPositiveCents
   , mkYearMonth
   , negateCents
   )
@@ -73,18 +75,26 @@ data Cmd
   | Inflow Int Int Text Int
   | Spending Int Int Int Text Int
   | Transfer Int Int Int Int
+  | MoveBudgetMoney Bool Int Int Int Int
+  | CoverOverspent Int
+  | ReconcileAccount Int
+  | ArchiveCategory Int
   deriving stock (Show)
 
 instance Arbitrary Cmd where
   arbitrary =
     oneof
-      [ NewAccount <$> genName <*> elements [Checking, Savings, Cash]
+      [ NewAccount <$> genName <*> elements [minBound .. maxBound]
       , NewCategoryGroup <$> genName
       , NewCategory <$> arbitrary <*> genName
       , Assign <$> arbitrary <*> arbitrary <*> genCentsMagnitude
       , Inflow <$> arbitrary <*> arbitrary <*> genName <*> genCentsMagnitude
       , Spending <$> arbitrary <*> arbitrary <*> arbitrary <*> genName <*> genCentsMagnitude
       , Transfer <$> arbitrary <*> arbitrary <*> arbitrary <*> genCentsMagnitude
+      , MoveBudgetMoney <$> arbitrary <*> arbitrary <*> arbitrary <*> arbitrary <*> genCentsMagnitude
+      , CoverOverspent <$> arbitrary
+      , ReconcileAccount <$> arbitrary
+      , ArchiveCategory <$> arbitrary
       ]
 
 -- | A small pool of realistic, always-valid names: this fuzzer targets
@@ -181,6 +191,18 @@ exec env cmd st = case cmd of
   Transfer fromIdx toIdx dayOffset amount -> do
     runTransfer fromIdx toIdx dayOffset amount
     pure st
+  MoveBudgetMoney fromCategory sourceIdx targetIdx monthOffset amount -> do
+    runMoveBudgetMoney fromCategory sourceIdx targetIdx monthOffset amount
+    pure st
+  CoverOverspent monthOffset -> do
+    void . runExceptT $ coverOverspent env (monthFrom monthOffset)
+    pure st
+  ReconcileAccount accIdx -> do
+    traverse_ reconcileOne (pickFrom st.stAccounts accIdx)
+    pure st
+  ArchiveCategory catIdx -> do
+    traverse_ (archiveCategoryIfClean env.conn viewedMonth) (pickFrom st.stCategories catIdx)
+    pure st
   where
     runSpending accIdx catIdx dayOffset payee amount =
       case (,) <$> pickFrom st.stAccounts accIdx <*> pickFrom st.stCategories catIdx of
@@ -198,6 +220,26 @@ exec env cmd st = case cmd of
           | otherwise ->
               void . runExceptT $
                 recordTransfer env (fromAcc, toAcc) (dayFrom dayOffset) Uncleared (cents (fromIntegral amount)) (Nothing, Nothing)
+
+    -- | 'fromCategory' picks whether the source is an existing category
+    -- (falling back to Ready to Assign if none exists yet) or Ready to
+    -- Assign outright — either way a legitimate 'MoveSource' to fuzz.
+    runMoveBudgetMoney fromCategory sourceIdx targetIdx monthOffset amount =
+      case (,) <$> pickFrom st.stCategories targetIdx <*> mkPositiveCents (cents (fromIntegral amount)) of
+        Nothing -> pure ()
+        Just (target, pc) ->
+          let source
+                | fromCategory = maybe MoveFromReadyToAssign MoveFromCategory (pickFrom st.stCategories sourceIdx)
+                | otherwise = MoveFromReadyToAssign
+          in void . runExceptT $ moveBudgetMoney env (monthFrom monthOffset) source target pc
+
+    -- | Reconciles against the account's own real 'clearedBalance' (not
+    -- an arbitrary generated amount) so a reconcile is actually eligible
+    -- to lock rows (AUDIT-48-F2) rather than bouncing off a statement
+    -- mismatch every time.
+    reconcileOne aid = do
+      txs <- listTransactionsForAccount env.conn aid
+      void (reconcileAccountIfMatches env.conn aid (clearedBalance aid txs))
 
 -- | The three invariants (1)\/(2)\/(3) described in this module's own
 -- Haddock, checked against @conn@'s *current* state — called after
