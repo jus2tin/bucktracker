@@ -175,14 +175,21 @@ webhookUrlToText (WebhookUrl t) = t
 -- @"https:///etc/passwd"@), free of @\'\@\'@ userinfo (@API3-03@:
 -- rejects @"https://user:pass\@example.com/hook"@ — a classic
 -- URL-parser confusion vector, since a naive parser might treat
--- @user:pass@ as the host), must not start with @\'.\'@ or @\':\'@, and
--- (AUDIT-48) must not name @localhost@ or an IPv4 literal inside
--- @127.0.0.0\/8@ (loopback), @10.0.0.0\/8@\/@172.16.0.0\/12@\/@192.168.0.0\/16@
--- (RFC 1918 private ranges) or @169.254.0.0\/16@ (link-local, which is
--- where every major cloud's instance-metadata endpoint —
--- @169.254.169.254@ — lives): an @https://@ target reaching any of
--- those is just as much an SSRF vector as the @http://@ scheme this
--- gate already restricts to an explicit loopback allowance.
+-- @user:pass@ as the host), must not start with @\'.\'@ or @\':\'@, must
+-- not be a bracketed IPv6 literal (@AUDIT-48-F1@: rejects
+-- @"https://[::1]/webhook"@ and @"https://[::ffff:127.0.0.1]/webhook"@
+-- outright — 'parseIPv4' can never recognize one, so without this an
+-- IPv6 loopback\/mapped-IPv4 literal would otherwise sail straight
+-- past every check below it), and (AUDIT-48) must not name
+-- @localhost@ or an IPv4 literal inside @0.0.0.0\/8@ (@AUDIT-48-F1@:
+-- \"this host, this network\" — @0.0.0.0@ itself resolves to loopback
+-- on many stacks), @127.0.0.0\/8@ (loopback),
+-- @10.0.0.0\/8@\/@172.16.0.0\/12@\/@192.168.0.0\/16@ (RFC 1918 private
+-- ranges) or @169.254.0.0\/16@ (link-local, which is where every major
+-- cloud's instance-metadata endpoint — @169.254.169.254@ — lives): an
+-- @https://@ target reaching any of those is just as much an SSRF
+-- vector as the @http://@ scheme this gate already restricts to an
+-- explicit loopback allowance.
 mkWebhookUrl :: Text -> Either DomainError WebhookUrl
 mkWebhookUrl raw
   | Text.null stripped = Left InvalidWebhookUrl
@@ -214,14 +221,15 @@ authorityOf :: Text -> Text
 authorityOf = Text.takeWhile (\c -> c /= '/' && c /= '?' && c /= '#')
 
 -- | See 'mkWebhookUrl''s Haddock: the non-empty\/no-userinfo\/
--- no-leading-@\'.\'@-or-@\':\'@ rules applied to an @https://@ URL's
--- authority.
+-- no-leading-@\'.\'@-or-@\':\'@\/no-bracketed-IPv6 (@AUDIT-48-F1@) rules
+-- applied to an @https://@ URL's authority.
 isValidHttpsAuthority :: Text -> Bool
 isValidHttpsAuthority authority =
   not (Text.null authority)
     && not ("@" `Text.isInfixOf` authority)
     && not ("." `Text.isPrefixOf` authority)
     && not (":" `Text.isPrefixOf` authority)
+    && not ("[" `Text.isPrefixOf` authority)
 
 -- | The bare host portion of an already-validated HTTPS authority
 -- (AUDIT-48): everything before an optional trailing @:\<port\>@ — safe
@@ -252,11 +260,14 @@ parseIPv4 t = case Text.splitOn "." t of
   where
     octet = parseStrictInt 0 255
 
--- | @127.0.0.0\/8@ (loopback), @10.0.0.0\/8@\/@172.16.0.0\/12@\/@192.168.0.0\/16@
--- (RFC 1918 private) or @169.254.0.0\/16@ (link-local\/cloud metadata).
+-- | @0.0.0.0\/8@ (@AUDIT-48-F1@: \"this network\", loopback on many
+-- stacks), @127.0.0.0\/8@ (loopback),
+-- @10.0.0.0\/8@\/@172.16.0.0\/12@\/@192.168.0.0\/16@ (RFC 1918 private)
+-- or @169.254.0.0\/16@ (link-local\/cloud metadata).
 isPrivateOrLoopbackV4 :: (Int, Int, Int, Int) -> Bool
 isPrivateOrLoopbackV4 (a, b, _, _) =
-  a == 127
+  a == 0
+    || a == 127
     || a == 10
     || (a == 172 && b >= 16 && b <= 31)
     || (a == 192 && b == 168)

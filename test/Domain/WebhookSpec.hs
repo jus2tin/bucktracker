@@ -127,6 +127,25 @@ spec = do
     it "accepts an ordinary https:// target whose path-less URL only has a query string after the host" $
       validateWebhookUrl "https://example.com?x=1" `shouldBe` Right "https://example.com?x=1"
 
+    -- AUDIT-48-F1 (Carbon's adversarial review): 'isPrivateOrLoopbackV4'
+    -- can only ever recognize a dotted-quad IPv4 literal, so a bracketed
+    -- IPv6 literal (loopback '::1', or an IPv4-mapped '::ffff:a.b.c.d'
+    -- address reaching the very ranges this gate already blocks in
+    -- IPv4 form) used to sail straight past every host check below it.
+    it "rejects https:// to the IPv6 loopback literal [::1]" $
+      validateWebhookUrl "https://[::1]/webhook" `shouldBe` Left InvalidWebhookUrl
+
+    it "rejects https:// to the IPv4-mapped IPv6 loopback literal [::ffff:127.0.0.1]" $
+      validateWebhookUrl "https://[::ffff:127.0.0.1]/webhook" `shouldBe` Left InvalidWebhookUrl
+
+    it "rejects https:// to the IPv4-mapped IPv6 cloud-metadata literal [::ffff:169.254.169.254]" $
+      validateWebhookUrl "https://[::ffff:169.254.169.254]/webhook" `shouldBe` Left InvalidWebhookUrl
+
+    -- AUDIT-48-F1: 0.0.0.0/8 ("this network") resolves to loopback on
+    -- many stacks and was never in isPrivateOrLoopbackV4's range list.
+    it "rejects https:// to 0.0.0.0" $
+      validateWebhookUrl "https://0.0.0.0/webhook" `shouldBe` Left InvalidWebhookUrl
+
   describe "webhookEventType" $ do
     it "maps CategoryOverspentEvent to EventCategoryOverspent" $
       textEnumToText (webhookEventType (CategoryOverspentEvent january2026 (testId 1) "Groceries" (cents 1000) (cents 500)))
