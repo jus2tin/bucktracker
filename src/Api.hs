@@ -1,4 +1,4 @@
--- | The combined Servant API and the WAI 'Application' that Warp runs.
+-- | The combined Servant API and the WAI @Application@ that Warp runs.
 module Api
   ( application
   ) where
@@ -56,7 +56,7 @@ rootApi = Proxy
 -- itself has no idea whether a given request's URL carries MOD-4a's
 -- own @?v=\<8hex>@ content-hash suffix ('Api.Assets.AssetManifest'),
 -- so that decision instead lives in 'Api.Middleware.staticCacheMiddleware',
--- 'fmap'ped over the @Raw@ handler (@'Tagged' m 'Application'@'s own
+-- 'fmap'ped over the @Raw@ handler (@'Tagged' m @Application@@'s own
 -- 'Functor' instance): @immutable@ for a hashed URL, @no-cache@
 -- otherwise, so every un-hashed load still revalidates.
 server :: AppEnv -> ServerT RootApi AppM
@@ -83,7 +83,7 @@ rootHandler = do
   landing <- withConn (fmap (defaultLandingToText . (.defaultLanding)) . Db.getUserSettings)
   throwError err303 {errHeaders = [("Location", encodeUtf8 landing)]}
 
--- | Wraps the Servant 'Application' directly in 'securityMiddleware'
+-- | Wraps the Servant @Application@ directly in 'securityMiddleware'
 -- (Track B §2.2) so @app\/Main.hs@ and every @test\/Api\/*@ spec
 -- exercise the exact same middleware stack — wrapping inside
 -- 'application' rather than only in @app\/Main.hs@ is what guarantees

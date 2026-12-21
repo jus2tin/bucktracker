@@ -188,7 +188,7 @@ spec = do
           in worldBalances w'
 
 -- | A goal, in every one of the three shapes, for the given month — a
--- 'TargetByMonthGoal''s own target month is always @0..6@ months out,
+-- 'TargetByMonthGoal'’s own target month is always @0..6@ months out,
 -- exercising both "due this very month" and comfortably-ahead cases.
 genGoalFor :: YearMonth -> Gen CategoryGoal
 genGoalFor ym = do

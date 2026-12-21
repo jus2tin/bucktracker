@@ -3,7 +3,7 @@
 -- AUDIT-39) — not an end-to-end HTTP test (those already live in every
 -- other "Api.*Spec"), just the plumbing itself: 'HasAppEnv' capability
 -- lookups over 'ConnEnv' (which now embeds the whole 'AppEnv'), 'db'\/
--- 'dbE' against a real (pooled) 'DbConn', and 'runConnMutation''s
+-- 'dbE' against a real (pooled) 'DbConn', and 'runConnMutation'’s
 -- 'Left'\/'Right' routing.
 module Api.MonadSpec (spec) where
 

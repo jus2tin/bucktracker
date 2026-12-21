@@ -1,6 +1,6 @@
--- | 'ExceptT' ergonomics and 'Web.HttpApiData' instances shared across
+-- | @ExceptT@ ergonomics and 'Web.HttpApiData' instances shared across
 -- 'Api.*' route handlers (AUDIT-26) — lets later handlers flatten
--- nested 'Either'\/'Maybe' chains into a single linear 'ExceptT' do
+-- nested 'Either'\/'Maybe' chains into a single linear @ExceptT@ do
 -- block, and lets route 'Servant.Capture's parse straight into a
 -- Domain id\/'Domain.Types.YearMonth' instead of a bare 'Data.Int.Int64'
 -- that every handler then has to re-wrap by hand.
@@ -105,7 +105,7 @@ instance IdKey id => ToHttpApiData (AsPositiveId id) where
 -- 'Domain.Parse.parseStrictInt64' itself only ever decodes plain,
 -- sign-free decimal digits ('Data.Text.Read.decimal' never consumes a
 -- leading @"-"@), so a negative route segment is already rejected by
--- the parser itself, long before 'mkPositiveId''s own bound matters.
+-- the parser itself, long before 'mkPositiveId'’s own bound matters.
 parsePositiveIdPiece :: IdKey id => Text -> Either Text id
 parsePositiveIdPiece t = maybe (Left "invalid id") Right (parseStrictInt64 minBound maxBound t >>= mkPositiveId)
 

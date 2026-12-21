@@ -141,7 +141,7 @@ genericErrorResponse _ =
 -- no port is ever bound and nothing else on the machine can reach
 -- this process over the network. Forces UTF-8 + line buffering on
 -- both @stdin@ and @stdout@ (MOD-2-style, mirroring the console
--- encoding fix above) so 'Api.Mcp.runMcpStdio''s newline-delimited
+-- encoding fix above) so 'Api.Mcp.runMcpStdio'’s newline-delimited
 -- JSON-RPC framing is never split mid-line by a differing buffering
 -- mode; any startup note goes to @stderr@ only, exactly as the ticket
 -- requires, since a stray line on @stdout@ would otherwise corrupt
@@ -238,7 +238,7 @@ runExportArchive config outputPath = do
 -- pending migrations against a database this is about to overwrite
 -- wholesale), parses @inputPath@ as an 'Archive.ArchiveEnvelope', then
 -- delegates every actual safety check (the payload hash, every
--- cross-entity invariant, and the chosen 'Cli.ImportMode''s own
+-- cross-entity invariant, and the chosen 'Cli.ImportMode'’s own
 -- empty-target\/backup-and-erase precondition) to
 -- "Db.Archive".'Archive.restoreLedgerArchive'.
 runImportArchive :: Config -> FilePath -> ImportMode -> IO ()

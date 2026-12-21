@@ -89,7 +89,7 @@ extractBearerToken (Just h)
     (scheme, rest) = Text.splitAt 7 h
 
 -- | The monad every @\/api\/v1\/*@ handler body runs in: one
--- 'Api.Monad.ConnM' pool checkout, plus linear 'ExceptT' short-
+-- 'Api.Monad.ConnM' pool checkout, plus linear @ExceptT@ short-
 -- circuiting on a plain Servant 'ServerError' (never
 -- 'Api.Monad.AppError' — unlike the HTML\/HTMX stack, a JSON endpoint
 -- has no page to re-render on failure, only a status code and a body).
@@ -104,7 +104,7 @@ runV1 action = do
 
 -- | The one authorization gate every @\/api\/v1\/*@ handler calls
 -- first (§3.1): a missing or malformed @Authorization@ header is a
--- @401@ (see 'extractBearerToken''s Haddock for why there is no
+-- @401@ (see 'extractBearerToken'’s Haddock for why there is no
 -- legitimate caller that omits it), an invalid\/revoked token is a
 -- @401@, and a valid token lacking @scope@ is a @403@ — only a valid,
 -- sufficiently-scoped token reaches the handler body, via
@@ -129,9 +129,9 @@ unauthorized msg = base {errHeaders = ("WWW-Authenticate", "Bearer") : errHeader
   where
     base = jsonError err401 msg
 
--- | Lifts a @Db.*@ write's 'Either' 'DomainError' outcome into 'V1M',
+-- | Lifts a @Db.*@ write's 'Either' 'Domain.Error.DomainError' outcome into 'V1M',
 -- as a @404@\/@409@\/@422@ JSON body chosen by 'Api.Error.domainErrorStatus'
--- (AUDIT-45: this used to flatten every 'DomainError' to @422@
+-- (AUDIT-45: this used to flatten every 'Domain.Error.DomainError' to @422@
 -- regardless, even an unknown id or a reconciled-transaction conflict)
 -- — the @\/api\/v1\/*@ counterpart to 'Api.Monad.dbE', which targets
 -- 'Api.Monad.AppError' instead.

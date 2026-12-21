@@ -1,11 +1,11 @@
--- | Opaque handles that stand in for @sqlite-simple@'s 'Connection'\/
--- 'Pool' 'Connection' at the @Api.*@ boundary (Storage Decoupling Level
+-- | Opaque handles that stand in for @sqlite-simple@'s @Connection@\/
+-- 'Pool' @Connection@ at the @Api.*@ boundary (Storage Decoupling Level
 -- 1): @Api.*@ never imports @Database.SQLite.Simple@ at all, only ever
 -- threading a 'DbPool'\/'DbConn' it got from here through to @Db.*@.
 --
 -- @Db.*@ itself works with a 'DbConn' throughout too (AUDIT-43), down to
 -- the transaction tokens of "Db.Tx": a 'DbConn' carries the SQL trace
--- threshold, and passing a bare 'Connection' around is exactly how most
+-- threshold, and passing a bare @Connection@ around is exactly how most
 -- statements used to lose it. 'unwrapDbConn' is therefore left to
 -- "Db.Exec" (which runs the statements) and to the two places that need
 -- SQLite's own C-level handle ("Db.Backup", "Db.Migrations") — never
@@ -28,7 +28,7 @@ module Db.Handle
 import Data.Pool (Pool, withResource)
 import Database.SQLite.Simple (Connection)
 
--- | Opaque: a 'DbPool' carries no 'Connection'-shaped API of its own —
+-- | Opaque: a 'DbPool' carries no @Connection@-shaped API of its own —
 -- the only way to use one is 'withDbConn'. The 'Maybe' 'Int' is the
 -- configured @BUCKTRACKER_SQL_TRACE_MS@ threshold (profiling-and-
 -- benchmarks spec §2.3), set once at 'wrapDbPool' and handed down to

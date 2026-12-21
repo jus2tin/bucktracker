@@ -18,11 +18,11 @@
 --
 -- An edit form always keeps showing a transaction's *existing*
 -- account/category even if it's since been archived
--- ('Api.View.Transactions.Forms.accountChoices'\/'categoryChoices'),
+-- ('Api.View.Transactions.Forms.accountChoices'\/'Api.View.Transactions.Forms.categoryChoices'),
 -- but may never *move* it onto a *different*, newly chosen archived
 -- one (AUDIT-03.3) — enforced entirely at the Db layer now
 -- ('Db.Transaction.Write.requireActiveAccountUnless'\/
--- 'requireActiveCategoryUnless', AUDIT-39), which compares the posted
+-- 'Db.Transaction.Write.requireActiveCategoryUnless', AUDIT-39), which compares the posted
 -- id(s) against the transaction's pre-edit id(s) inside the same
 -- transaction as the write itself, rather than this module pre-fetching
 -- an unlocked account\/category list just to run that same comparison
@@ -115,7 +115,7 @@ import Domain.Types
 -- 'TransactionsApi' itself. 'NewInflowForm'\/'NewSpendingForm'\/
 -- 'NewTransferForm' themselves (extracted into 'Api.Transactions.Form',
 -- alongside their own 'Web.FormUrlEncoded.FromForm' instances) now
--- share plain field names via 'DuplicateRecordFields' — see that
+-- share plain field names via @DuplicateRecordFields@ — see that
 -- module's own Haddock for why that's safe despite three forms landing
 -- on one page.
 data TransactionsRoutes mode = TransactionsRoutes
@@ -216,7 +216,7 @@ data TransactionsPagePayload
 -- pre-rendered @cta :: Html ()@ blob; @nudge@'s own pure
 -- 'Api.View.Nudge.PostWriteNudge' needs @budgets@ alongside it so
 -- 'Api.View.Transactions.transactionsContent' can still render an
--- 'Api.View.Nudge.OverspentNudge''s cover drawer against the *whole*
+-- 'Api.View.Nudge.OverspentNudge'’s cover drawer against the *whole*
 -- ledger's 'Api.View.Nudge.coverSources', not just the categories named
 -- in the nudge itself.
 data RegisterPayload = RegisterPayload
@@ -265,7 +265,7 @@ instance RenderHtmlPage TransactionsPagePayload where
   renderMainHtml _ flash (QuickAddView dto) =
     quickAddPanel (flashErrorText flash) (flashOkText flash) dto.nudge dto.today dto.accounts dto.categories dto.budgets
 
-  -- | A JSON caller never sets the quick-add dialog's own
+  -- A JSON caller never sets the quick-add dialog's own
   -- @quickAddSource@ form field (that's an HTML-form-only concept), so
   -- 'QuickAddView' is never actually reachable with @Accept:
   -- application/json@ in practice — this exists purely so the type
@@ -275,7 +275,7 @@ instance RenderHtmlPage TransactionsPagePayload where
     toJSON (toTransactionsPageDto dto.resultPage)
   pageJson (QuickAddView _) = object ["ok" .= True]
 
--- | See 'Api.Budget.budgetServer''s own Haddock: a plain record value,
+-- | See 'Api.Budget.budgetServer'’s own Haddock: a plain record value,
 -- no 'Servant.API.Generic.toServant' needed.
 transactionsServer :: ServerT TransactionsApi AppM
 transactionsServer =
@@ -293,7 +293,7 @@ transactionsServer =
     }
 
 -- | One pool checkout per request (Track B §1.4): 'renderFragment'
--- folds its several reads into one 'withReadSnapshot'. Every facet
+-- folds its several reads into one 'Db.Tx.withReadSnapshot'. Every facet
 -- (Track G Step G-1) is assembled by the one shared
 -- 'buildTransactionFilter', so a real GET here and a mutation's own
 -- 'viewedContextFromCurrentUrl' read every query param exactly the
@@ -335,7 +335,7 @@ parseAccountFilterText t
   | Text.null (Text.strip t) = Nothing
   | otherwise = parsePositiveAccountId t
 
--- | @?min=@\/@?max=@: parses via 'Api.Money.parseSignedEuros', then
+-- | @?min=@\/@?max=@: parses via 'Domain.Money.parseSignedEuros', then
 -- rejects a negative bound (Track G Step G-1) — a magnitude filter is
 -- always compared against an ABS value (see
 -- 'Domain.Transaction.Filter.matchesFilter'), so @"-50.00"@ typed into
@@ -422,7 +422,7 @@ renderOutcome hx viewedCtx qas (Right ()) = respondOutcome . Right =<< renderDef
 
 -- | Like 'renderOutcome', but overriding 'Domain.Error.CannotModifyReconciledTransaction'\'s
 -- wording with @verb@ (AUDIT-40, preserving the exact per-call-site
--- phrasing 'dbE''s own removed @(DomainError -> Text)@ callback used to
+-- phrasing 'Api.Monad.dbE'’s own removed @(DomainError -> Text)@ callback used to
 -- carry) — see 'reconciledErrorText'. Shared by every edit\/delete
 -- handler below, each of which always passes @qas = Nothing@ (none of
 -- them are reachable from the quick-add dialog).
@@ -483,7 +483,7 @@ lookupQueryText key items = do
   pure (TextEncoding.decodeUtf8With TextEncodingError.lenientDecode value)
 
 -- | "Cannot <verb> a reconciled transaction." — the one
--- 'DomainError' constructor whose wording differs per call site
+-- 'Domain.Error.DomainError' constructor whose wording differs per call site
 -- (edit vs. delete); every other 'AppError', including an 'ErrForm' or
 -- any other 'Domain.Error.DomainError' constructor, takes
 -- 'appErrorText' as-is (AUDIT-40).
@@ -494,7 +494,7 @@ reconciledErrorText _ err = appErrorText err
 -- | Parses and validates an inflow form's fields — account existence
 -- and the archived-account rule (both brand new and "moves onto a
 -- different, newly chosen archived one", AUDIT-03.3) are now entirely
--- 'Db.insertInflow'\/'Db.updateInflow''s own job, inside the same
+-- 'Db.insertInflow'\/'Db.updateInflow'’s own job, inside the same
 -- transaction as the write (AUDIT-39): this module no longer
 -- pre-fetches an unlocked account list just to run that same check
 -- here first.
@@ -529,7 +529,7 @@ editInflowHandler hx currentUrl txId' form = do
 
 -- | Parses and validates a spending (split) form's fields — account\/
 -- category existence and the archived rules are now entirely
--- 'Db.insertSpending'\/'Db.updateSpending''s own job (AUDIT-39), same
+-- 'Db.insertSpending'\/'Db.updateSpending'’s own job (AUDIT-39), same
 -- reasoning as 'validateInflowForm'.
 validateSpendingForm :: NewSpendingForm -> ActionM (AccountId, Day, Text, NonEmpty TransactionLine)
 validateSpendingForm form = do
@@ -594,7 +594,7 @@ toggleClearedHandler hx currentUrl txId' = do
   runConnMutation (renderOutcome hx viewedCtx Nothing) $ db (`Db.setTransactionCleared` txId')
 
 -- | Deletes a transaction (both legs, for a transfer). Blocked
--- server-side on an already-'Reconciled' transaction; the page itself
+-- server-side on an already-'Domain.Types.Reconciled' transaction; the page itself
 -- never renders a Delete button for one, so this is defense in depth.
 deleteTransactionHandler :: Maybe Text -> Maybe Text -> TransactionId -> AppM (PageOutcome TransactionsPagePayload)
 deleteTransactionHandler hx currentUrl txId' = do
@@ -618,7 +618,7 @@ renderDefault :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> C
 renderDefault _ _ (Just "quick-add") = renderQuickAddPanel Nothing (Just "Transaction added.")
 renderDefault hx (ym, filters) _ = renderFragment hx ym filters Nothing
 
--- | 'createInflowHandler''s own single entry point (Track UX Step
+-- | 'createInflowHandler'’s own single entry point (Track UX Step
 -- UX-3) — like 'renderOutcome', plus the Payday Allocation CTA for the
 -- inflow's own month (which may differ from "today", if it was back- or
 -- forward-dated). Everything on the page comes out of the snapshot the
@@ -632,7 +632,7 @@ renderInflowOutcome hx viewedCtx qas (Right outcome) =
   where
     nudge = paydayNudgeIfPositive (dayToYearMonth outcome.transaction.date) outcome.snapshot.budgets
 
--- | 'createSpendingHandler''s own entry point — like
+-- | 'createSpendingHandler'’s own entry point — like
 -- 'renderInflowOutcome', with the Contextual Overspending Nudge (Track
 -- UX Step UX-4) instead of the CTA.
 renderSpendingOutcome :: Maybe Text -> (YearMonth, TransactionFilter) -> Maybe Text -> Either AppError SpendingOutcome -> ConnM (PageOutcome TransactionsPagePayload)
@@ -680,7 +680,7 @@ overspendingNudge outcome = overspentNudgeFrom (dayToYearMonth outcome.transacti
 -- 'Api.View.Common.pageOrFragmentWithStrip'). One read snapshot per
 -- request (Track B §1.4/DECOUPLE-01, MOD-3): 'renderRegisterFrom'
 -- folds what used to be three separate reads
--- ('Db.Transaction.loadTransactionsPage', 'loadAccountsStripSnapshot',
+-- ('Db.Transaction.loadTransactionsPage', 'Db.Transaction.loadAccountsStripSnapshot',
 -- 'Db.Budget.loadBudgetHistory') into that one single
 -- 'Db.Budget.loadBudgetHistory' call — it already carries every
 -- account, category, and the *whole* transaction history (needed for
@@ -706,13 +706,13 @@ renderFragment hx ym filters flash = do
 -- own uncleared\/overspent counts, which always reflect the *viewed*
 -- month regardless of any active search) is kept separate from the
 -- register's actually-rendered rows, which instead run
--- 'Domain.Transaction.Filter.matchesFilter' \/ 'paginateMatches' over
+-- 'Domain.Transaction.Filter.matchesFilter' \/ 'Domain.Transaction.Filter.paginateMatches' over
 -- the *whole* @allTxs@ snapshot — @filters.monthScope@ itself decides
 -- whether that narrows to one month or searches every month. The
 -- sibling-lookup context 'Api.View.Transactions.reconciledTransfers'
 -- needs (AUDIT-02.4) tracks that same scope: @transactionsInMonth@ when
 -- scoped to one month, the *whole* @allTxs@ when searching globally —
--- see 'Api.View.Transactions.TransactionsPageView''s own Haddock.
+-- see 'Api.View.Transactions.TransactionsPageView'’s own Haddock.
 renderRegisterFrom :: BudgetHistorySnapshot -> Maybe Text -> YearMonth -> TransactionFilter -> Maybe FlashBanner -> PostWriteNudge -> ConnM (PageResponse TransactionsPagePayload)
 renderRegisterFrom history hx ym filters flash nudge = do
   csrf <- askCsrfToken

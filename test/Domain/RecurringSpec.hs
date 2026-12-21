@@ -29,7 +29,7 @@ instance Arbitrary ObligationKind where
 
 -- | Pairs a cadence with a matching anchor month (or 'Nothing' for
 -- Monthly), so every generated rule already satisfies
--- 'validateRecurringInputs''s cadence\/anchor coupling.
+-- 'validateRecurringInputs'’s cadence\/anchor coupling.
 genCadenceAnchor :: Gen (RecurringCadence, Maybe Int)
 genCadenceAnchor =
   oneof
@@ -44,7 +44,7 @@ genCadenceAnchor =
 -- took, sealing @amount@\/@schedule@\/@expectedDay@ via their own smart
 -- constructors. Every call site in this module only ever passes
 -- already-valid literals, so the 'Left' branches are unreachable in
--- practice — mirrors 'genCategoryFor''s own "recurse on the
+-- practice — mirrors 'genCategoryFor'’s own "recurse on the
 -- unreachable Left" convention, just for a non-'Gen' context.
 testRule
   :: RecurringRuleId -> Text -> Text -> CategoryId -> Cents -> RecurringCadence -> Int -> Maybe Int -> Bool
@@ -283,12 +283,12 @@ spec = do
                rms.discretionaryRules `shouldBe` []
         _ -> expectationFailure "mkCategory/mkYearMonth should succeed for valid input"
 
-  -- | AUDIT-35: the older test above named "partial multi-rule funding"
+  -- AUDIT-35: the older test above named "partial multi-rule funding"
   -- places its two rules in *different* categories (cat1/cat2), so it
   -- never actually exercises same-category pooling
   -- ('categoryRequiredMap's 'Map.fromListWith' (<>)) at all — it's a
   -- real test, just not of pooling. This one puts two rules in the
-  -- *same* category, with the assignment only covering one rule's own
+  -- /same/ category, with the assignment only covering one rule's own
   -- accrual, so a broken per-rule (instead of per-category) comparison
   -- would wrongly show the cheaper rule as 'StatusFunded'.
   describe "evaluateRecurringMonth (AUDIT-35: true same-category pooling)" $
@@ -318,7 +318,7 @@ spec = do
           in map (.status) rms.discretionaryRules `shouldBe` [StatusDue]
         _ -> expectationFailure "mkCategory/mkAccount/mkYearMonth should succeed for valid input"
 
-  -- | AUDIT-35: 'genActiveRule' and every test above build a
+  -- AUDIT-35: 'genActiveRule' and every test above build a
   -- 'RecurringRule' via 'testRule'/'unsafeReconstructRecurringRule',
   -- bypassing 'validateRecurringInputs'/'mkRecurringRule' entirely. The
   -- blocks below test those sanctioned-construction paths directly.

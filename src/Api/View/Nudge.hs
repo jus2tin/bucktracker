@@ -37,11 +37,11 @@ import Domain.Types (Cents, CategoryId, YearMonth, negateCents, yearMonthToText,
 
 -- | What a mutating register\/import write might surface afterward —
 -- a plain data payload instead of a pre-rendered @Html ()@
--- ('Api.Transactions.RegisterPayload'\/'QuickAddPayload', 'Api.View.Transactions.TransactionsPageView'
+-- ('Api.Transactions.RegisterPayload'\/'Api.Transactions.QuickAddPayload', 'Api.View.Transactions.TransactionsPageView'
 -- used to each carry their own @cta :: Html ()@ field, decided once at
 -- write time and opaque from then on): a test can now inspect exactly
 -- which nudge a write produced without parsing rendered markup, and
--- this module stays the one place that ever turns one into 'Html'
+-- this module stays the one place that ever turns one into @Html@
 -- ('renderPostWriteNudge').
 data PostWriteNudge
   = NoNudge
@@ -51,7 +51,7 @@ data PostWriteNudge
 
 -- | Pure core of 'paydayCtaIfPositive' (Track UX Step UX-3): @ym@'s own
 -- Ready to Assign, taken out of an already-folded 'MonthlyBudget'
--- history, as a 'PostWriteNudge' instead of already-rendered 'Html'.
+-- history, as a 'PostWriteNudge' instead of already-rendered @Html@.
 paydayNudgeIfPositive :: YearMonth -> [MonthlyBudget] -> PostWriteNudge
 paydayNudgeIfPositive ym budgets
   | rta > zeroCents = PaydayNudge ym rta
@@ -66,10 +66,10 @@ overspentNudgeFrom :: YearMonth -> [(Category, Cents)] -> PostWriteNudge
 overspentNudgeFrom _ [] = NoNudge
 overspentNudgeFrom ym overspent = OverspentNudge ym overspent
 
--- | The one place a 'PostWriteNudge' becomes 'Html' — @returnTo@\/
+-- | The one place a 'PostWriteNudge' becomes @Html@ — @returnTo@\/
 -- @categories@\/@budgets@ are rendering-time context the pure value
 -- itself deliberately doesn't carry (see 'PostWriteNudge'): an
--- 'OverspentNudge''s own 'coverDrawer' still needs the *whole* ledger's
+-- 'OverspentNudge'’s own 'coverDrawer' still needs the *whole* ledger's
 -- worth of 'coverSources' to offer every "move from" choice, not just
 -- the handful of categories that are actually overspent.
 renderPostWriteNudge :: ReturnTarget -> [Category] -> [MonthlyBudget] -> PostWriteNudge -> View
@@ -129,7 +129,7 @@ paydayCtaBanner locale rta ym =
 -- and @\/import@ — none of which have a @#budget-content@ element in
 -- their DOM (UX4-01) — so its own 'coverDrawer' is always the plain,
 -- non-HTMX form: a real browser POST, never an @hx-post@ targeting a
--- swap target that only exists on \/budget. See 'coverDrawer''s own
+-- swap target that only exists on \/budget. See 'coverDrawer'’s own
 -- Haddock.
 overspendingNudgeBanner :: NumberLocale -> CsrfToken -> YearMonth -> ReturnTarget -> [Category] -> MonthlyBudget -> [(Category, Cents)] -> Html ()
 overspendingNudgeBanner locale csrf ym returnTarget categories mb = mapM_ oneBanner
@@ -147,9 +147,9 @@ overspendingNudgeBanner locale csrf ym returnTarget categories mb = mapM_ oneBan
 -- column it's anchored to just by opening. Opens onto a small form
 -- posting straight to @POST \/budget\/move@ — pre-filled with @amt@
 -- (the exact shortfall) and @targetCid@, offering every source
--- 'moveFromOptions' lists out of the page's shared 'coverSources'.
+-- @moveFromOptions@ lists out of the page's shared 'coverSources'.
 -- @returnTarget@ becomes the hidden @moveReturnTo@ field
--- ('Api.Budget.moveMoneyHandler''s allowlisted redirect target) via
+-- ('Api.Budget.moveMoneyHandler'’s allowlisted redirect target) via
 -- 'Api.View.Common.returnTargetHiddenValue' — 'Api.View.Common.ReturnBudgetPage'
 -- omits it entirely for the \/budget page's own inline trigger, which
 -- just wants @#budget-content@ re-rendered in place. @popoverId@ is
@@ -194,7 +194,7 @@ coverDrawer locale renderTarget csrf ym returnTarget rta sources targetCid amt =
       HtmxSwap -> [method_ "post", action_ "/budget/move", hxPost_ "/budget/move", hxTarget_ "#budget-content", hxSwap_ "morph:outerHTML"]
       FullDocument -> [method_ "post", action_ "/budget/move"]
 
--- | Every active category that currently has a positive 'available'
+-- | Every active category that currently has a positive 'Domain.Budget.available'
 -- balance to give up, with that balance. The same for every drawer on
 -- a page, so a page builds it once and hands it to each 'coverDrawer'
 -- (AUDIT-43) instead of every overspent row working it out again.

@@ -86,11 +86,11 @@ import GHC.Records (HasField (getField))
 -- Entertainment); @isFixedObligation@ is a completely orthogonal axis
 -- — a non-negotiable baseline bill vs. a cancellable subscription
 -- (Track E §1). The data constructor and its @_rr*@ fields are
--- deliberately unexported (under 'NoFieldSelectors', no top-level
+-- deliberately unexported (under @NoFieldSelectors@, no top-level
 -- selector function exists for them anyway): the only public, *read-only*
--- access is via the 'HasField' instances below, reached through
--- 'OverloadedRecordDot' (@rule.amount@); the only ways to *build* one
--- are 'mkRecurringRule' and 'unsafeReconstructRecurringRule'.
+-- access is via the @HasField@ instances below, reached through
+-- @OverloadedRecordDot@ (@rule.amount@); the only ways to *build* one
+-- are 'mkRecurringRule' and 'Domain.Internal.Reconstruct.unsafeReconstructRecurringRule'.
 data RecurringRule = RecurringRule
   { _rrId              :: RecurringRuleId
   , _rrName            :: Text
@@ -107,7 +107,7 @@ data RecurringRule = RecurringRule
 -- (Track E §1, AUDIT-48) — an explicit sum type in place of the old
 -- bare @_rrIsFixedObligation :: Bool@ field, so the two states are
 -- named rather than left to a boolean's own meaning at every call
--- site. 'RecurringRuleDraft'\/'RecurringRuleFields' (and every existing
+-- site. 'RecurringRuleDraft'\/'Domain.Internal.Reconstruct.RecurringRuleFields' (and every existing
 -- caller) still speak the plain 'Bool' this always meant — see
 -- 'obligationKindFromBool'\/'obligationKindToBool' — so this is purely
 -- an internal-representation change, not a ripple into "Api.Recurring"\/
@@ -155,7 +155,7 @@ instance HasField "obligationKind" RecurringRule ObligationKind where
   {-# INLINE getField #-}
   getField RecurringRule {_rrObligationKind = x} = x
 
--- | Derived from 'obligationKind' (AUDIT-48), not a stored field —
+-- | Derived from @obligationKind@ (AUDIT-48), not a stored field —
 -- every existing reader of @rule.isFixedObligation@ keeps working
 -- unchanged.
 instance HasField "isFixedObligation" RecurringRule Bool where
@@ -197,7 +197,7 @@ mkRecurringSchedule cadence mAnchor = case (cadence, mAnchor) of
   where
     onInvalid = Left (InvalidAnchorMonth mAnchor)
 
--- | The inverse of 'mkRecurringSchedule''s cadence half — the
+-- | The inverse of 'mkRecurringSchedule'’s cadence half — the
 -- @Db.Field@\/HTML-form text-edge representation ('Domain.Types.cadenceToText')
 -- a 'RecurringSchedule' round-trips through at storage\/the @\<select\>@
 -- edge.
@@ -206,7 +206,7 @@ scheduleCadence ScheduleMonthly       = CadenceMonthly
 scheduleCadence (ScheduleQuarterly _) = CadenceQuarterly
 scheduleCadence (ScheduleAnnual _)    = CadenceAnnual
 
--- | The inverse of 'mkRecurringSchedule''s anchor-month half.
+-- | The inverse of 'mkRecurringSchedule'’s anchor-month half.
 scheduleAnchorMonth :: RecurringSchedule -> Maybe MonthOfYear
 scheduleAnchorMonth ScheduleMonthly       = Nothing
 scheduleAnchorMonth (ScheduleQuarterly m) = Just m
@@ -216,7 +216,7 @@ scheduleAnchorMonth (ScheduleAnnual m)    = Just m
 -- on @name@\/@payeeMatch@ (AUDIT-29, D-4A) — replaces the 8-tuple
 -- 'Api.Recurring.parseRecurringForm' used to return, and the 9-10
 -- positional parameters 'Db.Recurring.insertRecurringRule'\/
--- 'updateRecurringRule' used to take. @amount@\/@schedule@\/@expectedDay@
+-- 'Db.Recurring.updateRecurringRule' used to take. @amount@\/@schedule@\/@expectedDay@
 -- are already sealed by the time a 'RecurringRuleDraft' exists (their
 -- own smart constructors are the only way to produce one at all); only
 -- @name@\/@payeeMatch@ still need 'validateRecurringInputs' downstream,
@@ -374,8 +374,8 @@ data RecurringStatus
   deriving stock (Eq, Ord, Show)
 
 -- | A pure view/report record (no cross-field invariant): plain
--- unprefixed fields under 'NoFieldSelectors', reached via
--- 'OverloadedRecordDot' (@view.status@) rather than hand-rolled
+-- unprefixed fields under @NoFieldSelectors@, reached via
+-- @OverloadedRecordDot@ (@view.status@) rather than hand-rolled
 -- @rrv*@ accessors.
 data RecurringRuleView = RecurringRuleView
   { rule           :: RecurringRule
@@ -385,7 +385,7 @@ data RecurringRuleView = RecurringRuleView
   } deriving stock (Eq, Show)
 
 -- | A pure report record (no cross-field invariant): plain unprefixed
--- fields under 'NoFieldSelectors', reached via 'OverloadedRecordDot'
+-- fields under @NoFieldSelectors@, reached via @OverloadedRecordDot@
 -- (@rms.fixedBaseline@) rather than hand-rolled @rms*@ accessors.
 data RecurringMonthSummary = RecurringMonthSummary
   { month                 :: YearMonth
@@ -411,7 +411,7 @@ data FundMode
 -- counts as having paid the bill. The @not (Text.null needle)@ guard
 -- (AUDIT-35) is defense-in-depth: 'validateRecurringInputs' already
 -- rejects a blank @payeeMatch@ for any rule built the sanctioned way,
--- but 'unsafeReconstructRecurringRule' (storage-row reconstruction, and
+-- but 'Domain.Internal.Reconstruct.unsafeReconstructRecurringRule' (storage-row reconstruction, and
 -- any test fixture built the same way) bypasses that check, and
 -- @Text.isInfixOf "" _ == True@ for *every* string — so a blank needle
 -- would otherwise mark every transaction in the month as "paid" instead

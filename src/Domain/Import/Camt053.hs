@@ -94,7 +94,7 @@ signedByCreditDebit Credit = id
 
 -- | Everything 'entryToRows' can extract from one @\<Ntry\>@ (or one of
 -- its @\<TxDtls\>@) before we know whether it takes the Primary or
--- Fallback 'ImportHash' rule — that's only decided once every entry in
+-- Fallback 'Domain.Types.ImportHash' rule — that's only decided once every entry in
 -- the statement has been collected, in 'finalize'.
 data RawRow = RawRow
   { rrIndex            :: Int
@@ -285,7 +285,7 @@ textOfPath path cur = elementText <$> followPath path cur
 attrByLocalName :: Text -> Cursor -> Maybe Text
 attrByLocalName name cur = listToMaybe (laxAttribute name cur)
 
--- * Finalizing: deciding Primary vs. Fallback 'ImportHash' per row
+-- * Finalizing: deciding Primary vs. Fallback 'Domain.Types.ImportHash' per row
 
 -- | §2.2: a row takes the 'PrimaryRow' rule whenever it carries a real
 -- @\<AcctSvcrRef\>@ (direct, or via the @Refs\/\<Ntry\>\<NtryRef\>@

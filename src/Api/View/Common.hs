@@ -115,12 +115,12 @@ data RenderCtx = RenderCtx
 -- | A fragment of markup that reads its 'RenderCtx' ambiently, instead
 -- of having it threaded in as an explicit argument — every page-level
 -- @Api.View.*@ entrypoint (and this module's own Accounts
--- Strip\/reconcile\/archive-toggle helpers) builds one of these; 'Lucid'
--- itself still only ever renders a concrete 'Html' (), via 'runView', at
+-- Strip\/reconcile\/archive-toggle helpers) builds one of these; @Lucid@
+-- itself still only ever renders a concrete @Html@ (), via 'runView', at
 -- the handler\/response boundary ('Api.Response').
 type View = HtmlT (Reader RenderCtx) ()
 
--- | Runs a 'View' down to plain 'Html' (), given the ambient context —
+-- | Runs a 'View' down to plain @Html@ (), given the ambient context —
 -- via Lucid's own 'commuteHtmlT' (swapping 'View'\'s inner 'Reader'
 -- monad out for 'Data.Functor.Identity.Identity') composed with
 -- 'runReader'.
@@ -130,7 +130,7 @@ runView ctx v = runReader (commuteHtmlT v) ctx
 -- | The one place a 'View' ever reads its whole ambient 'RenderCtx' —
 -- 'askCsrf'\/'askManifest'\/'askSettings'\/'askLocale' are all just this,
 -- projected; exported in its own right for a 'View' that needs to
--- 'runView' an already-ambient sub-'View' down to plain 'Html' () before
+-- 'runView' an already-ambient sub-'View' down to plain @Html@ () before
 -- handing it to a still-unmigrated, concretely-@Html ()@-typed helper
 -- (e.g. 'Api.View.Accounts.accountsTable' composing 'Api.View.Common.tableWrapper').
 askRenderCtx :: HtmlT (Reader RenderCtx) RenderCtx
@@ -159,7 +159,7 @@ monthNav :: Text -> YearMonth -> Html ()
 monthNav basePath = monthNavWithSuffix basePath ""
 
 -- | Like 'monthNav', with an extra literal suffix appended to both
--- links' query string (e.g. @"&account=3"@, for 'Api.Transactions''s
+-- links' query string (e.g. @"&account=3"@, for 'Api.Transactions'’s
 -- account filter) — kept as a separate function instead of a 'Maybe'
 -- third argument on 'monthNav' so the common, no-filter call sites stay
 -- two-argument.
@@ -180,7 +180,7 @@ kpiCard label value = div_ [class_ "kpi-card"] $ do
 
 -- | An "Archive"\/"Unarchive" toggle button posting to
 -- @\<routeBase\>\/archive@ or @\<routeBase\>\/unarchive@ — the shape
--- shared by 'Api.Accounts'\/'Api.Categories''s per-entity archive
+-- shared by 'Api.Accounts'\/'Api.Categories'’s per-entity archive
 -- controls. Only archiving (never unarchiving, which is always
 -- harmless) asks for an @hx-confirm@ first, so one misclick doesn't
 -- silently hide a row.
@@ -230,7 +230,7 @@ data RenderTarget = FullDocument | HtmxSwap
 -- | The one place @Header "HX-Request" Text@'s raw value is ever
 -- matched directly against @"true"@ — a caller still holding that raw
 -- header converts it through this as soon as it reaches
--- 'pageOrFragmentWithStrip', instead of carrying the bare 'Maybe'
+-- 'Api.View.Common.pageOrFragmentWithStrip', instead of carrying the bare 'Maybe'
 -- 'Text' any further into view code.
 renderTargetFromHx :: Maybe Text -> RenderTarget
 renderTargetFromHx (Just "true") = HtmxSwap
@@ -291,7 +291,7 @@ pageOrFragmentWithStrip FullDocument title items content = pageWithStrip title i
 -- second @\<nav\>@: fragment-vs-page tests tell the two apart by that
 -- element's absence). 'OobStrip' attaches @hx-swap-oob="outerHTML"@ so
 -- this same markup can also ride along, out-of-band, inside an
--- unrelated HTMX response (see 'pageOrFragmentWithStrip'). No banner
+-- unrelated HTMX response (see 'Api.View.Common.pageOrFragmentWithStrip'). No banner
 -- slot of its own — see 'accountsStripAsideWithBanner'.
 accountsStripAside :: StripPlacement -> [AccountStripItem] -> View
 accountsStripAside placement = accountsStripAsideWithBanner placement Nothing Nothing
@@ -366,7 +366,7 @@ stripChip locale item = div_ [class_ "strip-acc account-chip"] $ do
     popoverId = "strip-reconcile-" <> idKeyText item.account.id
 
 -- | "Reconciled YYYY-MM-DD", or "Never reconciled" — see
--- 'Domain.Account.Account''s @lastReconciledAt@ field.
+-- 'Domain.Account.Account'’s @lastReconciledAt@ field.
 reconciledStatusText :: Maybe UTCTime -> Text
 reconciledStatusText Nothing = "Never reconciled"
 reconciledStatusText (Just t) = "Reconciled " <> Text.pack (formatTime defaultTimeLocale "%Y-%m-%d" t)

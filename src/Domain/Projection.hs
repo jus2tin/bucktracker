@@ -2,7 +2,7 @@
 -- the real ledger (DECISIONS.md §10) — never a ledger write, and never
 -- imports "Db.*"\/"Api.*" (CLAUDE.md "Architecture"). Reuses Track E's
 -- 'Domain.Recurring.RecurringRule's as the automatic recurring-outflow
--- backbone, augmented by a 'ForecastScenario''s own 'ForecastEvent's,
+-- backbone, augmented by a 'ForecastScenario'’s own 'ForecastEvent's,
 -- 'ForecastRuleOverride's and 'AccountGrowthRate's.
 --
 -- Design note on recurring-rule cash attribution: a
@@ -128,7 +128,7 @@ forecastCadenceFromText = textEnumFromText
 instance TextEnum ForecastCadence where
   textEnumToText = forecastCadenceToText
 
--- | Where a 'ForecastEvent''s amount goes.
+-- | Where a 'ForecastEvent'’s amount goes.
 data ForecastAction
   = PlannedInflow
   | PlannedExpense CategoryId      -- ^ Requires an OnBudget target account.
@@ -137,11 +137,11 @@ data ForecastAction
 
 -- | A single planned future cash event inside one 'ForecastScenario'.
 -- The data constructor and its @_*@ fields are deliberately unexported
--- (under 'NoFieldSelectors', no top-level selector function exists for
--- them anyway): the only public, read-only access is via the 'HasField'
--- instances below, reached through 'OverloadedRecordDot' (@ev.amount@);
+-- (under @NoFieldSelectors@, no top-level selector function exists for
+-- them anyway): the only public, read-only access is via the @HasField@
+-- instances below, reached through @OverloadedRecordDot@ (@ev.amount@);
 -- the only ways to *build* one are 'mkForecastEvent' and
--- 'unsafeReconstructForecastEvent' (CLAUDE.md "Invariant Encapsulation").
+-- 'Domain.Internal.Reconstruct.unsafeReconstructForecastEvent' (CLAUDE.md "Invariant Encapsulation").
 data ForecastEvent = ForecastEvent
   { _id          :: ForecastEventId
   , _scenarioId  :: ScenarioId
@@ -283,7 +283,7 @@ data ForecastRuleOverride
 -- Investment\/Tracking assets, or Debt\/Loan interest). The data
 -- constructor and its @_agr*@ fields are deliberately unexported — the
 -- only ways to build one are 'mkAccountGrowthRate' and
--- 'unsafeReconstructAccountGrowthRate'.
+-- 'Domain.Internal.Reconstruct.unsafeReconstructAccountGrowthRate'.
 data AccountGrowthRate = AccountGrowthRate
   { _agrAccountId    :: AccountId
   , _agrAnnualRateBp :: BasisPoints
@@ -299,7 +299,7 @@ instance HasField "annualRateBp" AccountGrowthRate BasisPoints where
 
 -- | Rejects a rate outside @[-5000, 5000]@ basis points (@+/-50.00%@) —
 -- a wider annual rate than that is never a realistic savings\/investment
--- yield or loan interest rate, and keeps 'applyMonthlyGrowth''s monthly
+-- yield or loan interest rate, and keeps 'applyMonthlyGrowth'’s monthly
 -- delta comfortably bounded over a 20-year, 240-month horizon.
 mkAccountGrowthRate :: AccountId -> BasisPoints -> Either DomainError AccountGrowthRate
 mkAccountGrowthRate aid bp
@@ -317,8 +317,8 @@ unsafeAccountGrowthRateCtor = AccountGrowthRate
 -- @excludeDiscretionary@), plus this scenario's own @events@\/
 -- @accountRates@. A pure view record (no cross-field invariant of its
 -- own — each piece inside it is already individually sealed), so its
--- fields are plain and unprefixed under 'DuplicateRecordFields'\/
--- 'NoFieldSelectors' (@id@ included: there is no ambient top-level
+-- fields are plain and unprefixed under @DuplicateRecordFields@\/
+-- @NoFieldSelectors@ (@id@ included: there is no ambient top-level
 -- @id@ function for it to collide with).
 data ForecastScenario = ForecastScenario
   { id                   :: ScenarioId
@@ -403,7 +403,7 @@ emergencyRunwayTenths liquidOnBudgetCash fixedBaseline
             )
         )
 
--- | Whether a 'ForecastScenario''s own tweak pauses @r@ for this
+-- | Whether a 'ForecastScenario'’s own tweak pauses @r@ for this
 -- scenario — either explicitly ('PauseRule'), or implicitly via
 -- @excludeDiscretionary@ on a rule that isn't a fixed obligation.
 isRulePausedInScenario :: ForecastScenario -> RecurringRule -> Bool
@@ -453,7 +453,7 @@ cutoffOk today m fireDate = m /= dayToYearMonth today || fireDate > today
 -- month (quarterly, phased off @startDate@'s own month), or the same
 -- calendar month every year (annual) — always within
 -- @[startDate, endDate]@, checked at *both* month and day granularity
--- (TF1-04: the boundary month's own clamped 'fireDate' can fall before
+-- (TF1-04: the boundary month's own clamped @fireDate@ can fall before
 -- @startDate@ or after @endDate@ even though the month itself is in
 -- range, e.g. @startDate = 2026-01-20, expectedDay = 5@ would otherwise
 -- fire on 2026-01-05, five days before the event even starts).
@@ -485,7 +485,7 @@ eventOccursInMonth ev m
 -- never touch a category (invariant F-3), the same way
 -- 'Domain.Budget.rolloverMonthsWith' already skips every real
 -- 'Domain.Transaction.TransferLeg'. Negative, strictly descending
--- synthetic 'TransactionId's (never persisted — these values exist only
+-- synthetic 'Domain.Id.TransactionId's (never persisted — these values exist only
 -- for this one in-memory fold) keep every synthetic row distinct from
 -- any real one, which only ever has a positive id. @realTxs@ is the
 -- real ledger, consulted only for 'Domain.Recurring.isPaidInMonth'
@@ -591,7 +591,7 @@ accountBalanceOf aid txs = mconcat [tx.amount | tx <- txs, tx.accountId == aid]
 -- 'Domain.Export.buildBudgetCsvRows') — passing
 -- @const defaultCategoryRolloverPolicy@ reproduces this function's old,
 -- override-blind behavior, but every real caller must resolve it
--- against the category's own override and 'UserSettings' (AUDIT-41:
+-- against the category's own override and 'Domain.Settings.UserSettings' (AUDIT-41:
 -- @\/forecast@ and MCP @simulate_forecast@ used to always apply
 -- 'Domain.Budget.defaultCategoryRolloverPolicy' regardless of any
 -- per-category override, drifting from what @\/budget@ itself shows).

@@ -343,7 +343,7 @@ genUserSettings = do
   surplus <- arbitrary
   pure defaultUserSettings { defaultOverspendPolicy = overspend, defaultSurplusPolicy = surplus }
 
--- | F-2 (post-AUDIT-41): resolving 'projectScenario''s @policyFor@ the
+-- | F-2 (post-AUDIT-41): resolving 'projectScenario'’s @policyFor@ the
 -- exact same way a real caller must (@\\cid -> maybe
 -- defaultCategoryRolloverPolicy (effectivePolicy settings) ...@, see
 -- 'Api.Forecast.renderPage'\/'Api.Mcp.toolSimulateForecast') must stay

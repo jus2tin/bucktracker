@@ -6,7 +6,7 @@
 -- @docs\/phases\/track-d-reporting-spec.md@ §1). Presentation is always
 -- a CSS class (styled in @\/static\/app.css@ against Pico's
 -- @--pico-*@ tokens), never an inline @style=\"...\"@ attribute, so a
--- strict @style-src 'self'@ CSP never has anything to block here.
+-- strict @style-src @self@@ CSP never has anything to block here.
 --
 -- Deliberately generic (no 'Domain.Types.Cents'\/'Domain.Report' in
 -- sight): 'Api.Reports' projects its own domain values onto this
@@ -16,7 +16,7 @@
 module Api.Svg
   ( -- * Elements
 
-    -- | 'Lucid.svg_' (plain 'Lucid', re-used rather than redefined — it
+    -- | 'Lucid.svg_' (plain @Lucid@, re-used rather than redefined — it
     -- already supports @svg_ [attrs] children@) is the root element;
     -- everything below it is this module's own.
     g_

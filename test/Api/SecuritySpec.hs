@@ -580,7 +580,7 @@ postAccounts headers nameValue =
     (LBS.fromStrict (renderSimpleQuery False [("name", nameValue), ("accountType", "checking")]))
 
 -- | A same-origin, CSRF-equipped POST to @path@ with arbitrary form
--- fields — for tests that need more than 'postAccounts''s fixed
+-- fields — for tests that need more than 'postAccounts'’s fixed
 -- @name@\/@accountType@ shape (e.g. Track G Step G-1's own multi-month
 -- fixture data).
 postForm :: CsrfToken -> BS.ByteString -> [(BS.ByteString, BS.ByteString)] -> SRequest
@@ -620,7 +620,7 @@ setCookieOf = lookup "Set-Cookie" . simpleHeaders
 -- otherwise block outright: an inline @style="..."@ attribute, an
 -- inline @on*="..."@ event handler, a @\<script\>@ tag with literal JS
 -- content rather than just a @src="..."@ reference (every real one
--- here, 'Api.Html.page''s own @htmx.min.js@\/@app.min.js@\/
+-- here, 'Api.Html.page'’s own @htmx.min.js@\/@app.min.js@\/
 -- @alpine-csp.min.js@, is @\<script defer src="..."\>\</script\>@ with
 -- an empty body), and an 'Api.Html.xData_' expression built by
 -- interpolating a dynamic value into an object literal

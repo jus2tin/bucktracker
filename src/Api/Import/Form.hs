@@ -1,7 +1,7 @@
 -- | Commit-row parsing\/validation and 'Domain.Import.CommitAction'
 -- resolution for @POST \/import\/commit@ (AUDIT-10\/AUDIT-23),
 -- extracted out of 'Api.Import' so that module stays HTTP translation
--- only — see 'resolveCommitBatch''s own Haddock for the full
+-- only — see 'resolveCommitBatch'’s own Haddock for the full
 -- re-validation contract.
 module Api.Import.Form
   ( maxCommitRows
@@ -63,10 +63,10 @@ lookupAccount aid = find ((== aid) . (.id))
 -- minutes earlier), in $O(N \log N)$ (AUDIT-38): @params@ is indexed
 -- into @paramIndex@ exactly once — first-key-wins
 -- ('Data.Map.Strict.fromListWith'' own @\_new old -> old@, matching
--- 'Data.List.lookup''s first-occurrence semantics on the original
+-- 'Data.List.lookup'’s first-occurrence semantics on the original
 -- @[Param]@ list exactly, so a crafted request repeating the same
 -- field name twice resolves the same way it always did) — rather than
--- 'resolveOneRow' re-scanning the whole list per field, per row; same
+-- @resolveOneRow@ re-scanning the whole list per field, per row; same
 -- for @accountsById@\/@categoriesById@ against the once-indexed
 -- 'Domain.Id.IdMap' the caller already built, rather than a linear
 -- 'Data.List.find' per row.
@@ -136,7 +136,7 @@ resolveOneRow targetAccount accountsById categoriesById paramIndex i
 -- | An @existingId@ form field is blank for every row but a possible
 -- transfer match (AUDIT-11) — never a parse failure in its own right,
 -- so an empty field is 'Nothing' rather than falling through to
--- 'Api.Form.parsePositiveTransactionId''s own rejection of it.
+-- 'Api.Form.parsePositiveTransactionId'’s own rejection of it.
 parseOptionalExistingTransactionId :: Text -> Maybe TransactionId
 parseOptionalExistingTransactionId t
   | Text.null t = Nothing

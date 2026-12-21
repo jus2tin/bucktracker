@@ -131,7 +131,7 @@ rowField i row = listToMaybe (drop i row)
 
 -- | Reads a field by its distance from the *end* of @row@ (0 = the
 -- row's own last field) rather than a fixed index from the front —
--- see 'ycOutflowFromEnd' for why: a real YNAB "Register" export can
+-- see @ycOutflowFromEnd@ for why: a real YNAB "Register" export can
 -- drop its @Category@ cell entirely on a row with no subcategory
 -- (never leaving it blank), shifting every column after it one slot
 -- to the left, while @Outflow@\/@Inflow@\/@Cleared@ stay reliably the
@@ -389,7 +389,7 @@ applyDirection lineNum magnitude dirText = case Text.toLower (Text.strip dirText
 -- * YNAB Register CSV preset
 
 -- | @ycMemo@\/@ycOutflow@\/@ycInflow@ are stored as an offset from the
--- *end* of the header row, not a fixed index from the front — see
+-- /end/ of the header row, not a fixed index from the front — see
 -- 'rowFieldFromEnd'.
 data YnabColumns = YnabColumns
   { ycAccount :: Int

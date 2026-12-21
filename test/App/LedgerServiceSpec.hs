@@ -1,4 +1,4 @@
--- | 'App.LedgerService.recordInflow''s own Haddock (AUDIT-48): every
+-- | 'App.LedgerService.recordInflow'’s own Haddock (AUDIT-48): every
 -- current transport surface (HTML forms, @\/api\/v1@, @--mcp@) already
 -- validates its day\/payee before calling here, so this file exists to
 -- prove the module's own defense-in-depth re-validation actually
@@ -25,7 +25,7 @@ january2026 :: YearMonth
 january2026 = fromRight january2026 (mkYearMonth 2026 1)
 
 -- | A no-op-dispatcher 'LedgerEnv' over @conn@, viewed as
--- 'january2026' — every test below only cares about 'recordInflow''s
+-- 'january2026' — every test below only cares about 'recordInflow'’s
 -- own 'Either' result, never any webhook or snapshot it would produce.
 testEnv :: DbConn -> LedgerEnv
 testEnv conn = LedgerEnv {conn, dispatcher = noopWebhookDispatcher, viewedMonth = january2026}

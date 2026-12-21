@@ -1,8 +1,8 @@
 -- | Parsing and formatting euro amounts, consolidated (AUDIT-20) from
 -- what used to be independently-copy-pasted parsers in "Api.Money" and
 -- "Domain.Import" into the one place both can share: lives under
--- 'Domain' (not 'Api') specifically so "Domain.Import"'s statement
--- parsers can use it directly without 'Domain' ever depending on 'Api'
+-- @Domain@ (not @Api@) specifically so "Domain.Import"'s statement
+-- parsers can use it directly without @Domain@ ever depending on @Api@
 -- (CLAUDE.md "Architecture"). "Api.Money" re-exports this module.
 --
 -- Three signed-ness variants because the three things on the page

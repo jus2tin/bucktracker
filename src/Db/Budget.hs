@@ -9,7 +9,7 @@
 -- @\/recurring@ both need — history plus goals plus recurring rules —
 -- nested around 'BudgetHistorySnapshot' rather than flattened into it,
 -- so the two record types never need to share field names.
--- 'archiveCategoryIfClean' (Wave 3 audit follow-up) lives here rather
+-- 'Db.Budget.archiveCategoryIfClean' (Wave 3 audit follow-up) lives here rather
 -- than in 'Db.Category' for the same reason: checking "zero balance
 -- from now on" needs this same five-table rollover fold, which
 -- 'Db.Category' has no business importing just for one write path.
@@ -111,8 +111,8 @@ loadBudgetHistorySnapshot :: DbConn -> YearMonth -> IO BudgetHistorySnapshot
 loadBudgetHistorySnapshot conn ym =
   withSpanIO "snapshot:budget-history" (withReadTx conn (`loadBudgetHistorySnapshotTx` ym))
 
--- | 'loadBudgetHistorySnapshot''s body, without its own 'withReadTx'
--- (MOD-2): for a caller ('loadBudgetPageSnapshotTx', 'archiveCategoryIfClean',
+-- | 'loadBudgetHistorySnapshot'’s body, without its own 'withReadTx'
+-- (MOD-2): for a caller ('loadBudgetPageSnapshotTx', 'Db.Budget.archiveCategoryIfClean',
 -- 'applyCoverOverspent', 'applyFundUnderfunded') that needs this same
 -- read sharing *its own* already-open snapshot instead of nesting a
 -- second one — SQLite refuses a @BEGIN@ inside an already-open
@@ -166,7 +166,7 @@ loadBudgetPageSnapshotTx tx ym = do
 -- 'Api.Categories.archiveCategoryHandler' used to check and write as
 -- three separate, unlocked pool checkouts: a balance read, then a
 -- second, independently-locked recurring-rule check (AUDIT-34), then
--- the write itself. All three now share one 'withWriteTxE', closing the
+-- the write itself. All three now share one 'Db.Tx.withWriteTxE', closing the
 -- window where an assignment/transaction landing in @cid@'s future, or
 -- a recurring rule being re-targeted at it, could slip in between the
 -- old separate checks. @ym@ is the caller's "today" (DECISIONS.md §11,
@@ -176,7 +176,7 @@ loadBudgetPageSnapshotTx tx ym = do
 -- exist" check: an unknown id is simply absent from every
 -- 'CategoryMonth' the rollover fold produces (so the balance check
 -- trivially passes), has no recurring rule targeting it, and
--- 'archiveCategory' itself is a no-op on an id that doesn't match any
+-- 'Db.Category.Internal.archiveCategory' itself is a no-op on an id that doesn't match any
 -- row — exactly how 'Db.Account.archiveAccountIfClean' falls through to
 -- a no-op on an unknown 'Domain.Types.AccountId' too, without a
 -- separate check.
@@ -190,9 +190,9 @@ archiveCategoryIfClean dbConn ym cid = withWriteTxE dbConn $ \tx -> do
   when active (throwError CategoryHasActiveRecurringRules)
   liftIO (archiveByIdWrite tx "UPDATE categories SET archived_at = ? WHERE id = ? AND archived_at IS NULL" cid)
 
--- | 'Api.Reports''s one read-snapshot (DECOUPLE-01): every account,
+-- | 'Api.Reports'’s one read-snapshot (DECOUPLE-01): every account,
 -- category group, category and transaction ever recorded, all on one
--- 'Db.Tx.withReadTx' — 'Domain.Report''s builders then fold these four
+-- 'Db.Tx.withReadTx' — 'Domain.Report'’s builders then fold these four
 -- lists however each chart needs, entirely in pure code.
 loadReportsSnapshot :: DbConn -> IO ([Account], [CategoryGroup], [Category], [Transaction])
 loadReportsSnapshot dbConn = withReadTx dbConn loadReportsSnapshotTx
@@ -239,9 +239,9 @@ loadQuickAddSnapshotTx tx = (,,) <$> listAccountsTx tx <*> listCategoriesTx tx <
 -- 'Api.Budget.copyPreviousHandler' used to read categories and
 -- assignments via one unlocked pool checkout, fold
 -- 'Domain.Budget.copyAssignmentsFromPreviousMonth' over them, then
--- write the result via 'Db.Assignment.setAssignmentsBatchIfActive''s
+-- write the result via 'Db.Assignment.setAssignmentsBatchIfActive'’s
 -- own, separately-opened transaction. Both reads, the pure fold, and
--- the write now share one 'withWriteTxE'. Returns the number of
+-- the write now share one 'Db.Tx.withWriteTxE'. Returns the number of
 -- categories copied into.
 applyCopyPreviousMonth :: DbConn -> YearMonth -> CopyAssignmentMode -> IO (Either DomainError Int)
 applyCopyPreviousMonth dbConn ym mode = withWriteTxE dbConn $ \tx -> do

@@ -10,7 +10,7 @@
 -- (every mutation can change every rule's computed status), that a
 -- plain redirect back to the full page is simpler to reason about than
 -- an HTMX fragment target. A validation\/'Domain.Error.DomainError'
--- failure instead re-renders the full page with an 'errorBanner',
+-- failure instead re-renders the full page with an 'Api.Html.errorBanner',
 -- under a real @400@\/@404@ status — never a bare @500@. See
 -- 'Api.View.Recurring'\'s module header for the exact convention this
 -- implies for 'Api.View.Recurring.fundedBanner'.
@@ -165,7 +165,7 @@ recurringServer =
 -- read into one 'Db.Budget.loadBudgetPageSnapshot' on the single
 -- 'Db.Handle.DbConn' 'withConnEnv' borrows here — same data 'renderPage'
 -- loads for a mutation's own error re-render, just assembled into a
--- content-negotiated 'PageResponse' instead of a bare 'Html' (), since
+-- content-negotiated 'PageResponse' instead of a bare @Html@ (), since
 -- @GET \/recurring@ never mutates and so has no @422@ case to report.
 listRecurringHandler :: Maybe Text -> Maybe Int -> AppM (PageResponse RecurringPageDto)
 listRecurringHandler monthParam fundedParam = withConnEnv $ do
@@ -196,7 +196,7 @@ listRecurringHandler monthParam fundedParam = withConnEnv $ do
 
 -- | Every GET (and every error re-render) goes through this, on the one
 -- checked-out 'Db.Handle.DbConn' — same shape as
--- 'Api.Budget.renderFragment', just always a full 'page' (no HTMX
+-- 'Api.Budget.renderFragment', just always a full 'Api.Html.page' (no HTMX
 -- fragment branch here, see the module header). @stripItems@ (MOD-3) is
 -- computed purely from this same snapshot's @(accounts, txs)@ via
 -- 'Domain.Account.buildAccountsStrip' rather than a second, redundant
@@ -221,7 +221,7 @@ renderPage ym fundedParam err = do
 
 -- | Wraps an already-rendered error page as a real @400@\/@404@
 -- 'ServerError' (never a bare @500@, Track E spec §5.3) — Servant's own
--- @HTML@ 'MimeRender' path only ever applies to a handler's *successful*
+-- @HTML@ @MimeRender@ path only ever applies to a handler's *successful*
 -- return, so a non-2xx response has to carry its body\/content-type
 -- explicitly here instead.
 htmlError :: ServerError -> Html () -> ServerError
@@ -274,7 +274,7 @@ archiveRecurringHandler rid = do
 -- | Unlike 'archiveRecurringHandler', this has a real failure case
 -- (AUDIT-34): 'Db.Recurring.unarchiveRecurringRule' rejects unarchiving
 -- onto a target category that's itself archived or missing, so a
--- 'Left' re-renders the full page with an 'errorBanner' under a @400@ —
+-- 'Left' re-renders the full page with an 'Api.Html.errorBanner' under a @400@ —
 -- same Post\/Redirect\/Get shape as 'createRecurringHandler'\/'editRecurringHandler'.
 unarchiveRecurringHandler :: RecurringRuleId -> AppM (Html ())
 unarchiveRecurringHandler rid = do
@@ -310,7 +310,7 @@ parseFundMode _       = Nothing
 -- @expectedDay@ via their own smart constructors (AUDIT-29) — any
 -- failure (including, via 'mkRecurringSchedule', an anchor month that
 -- doesn't match the chosen cadence) becomes a plain error message on
--- 'Left', ready to drop straight into an 'errorBanner'. @name@\/
+-- 'Left', ready to drop straight into an 'Api.Html.errorBanner'. @name@\/
 -- @payeeMatch@ stay raw 'Text' in the resulting 'RecurringRuleDraft' —
 -- 'Db.Recurring' itself runs 'Domain.Recurring.validateRecurringInputs'
 -- on those before ever writing.

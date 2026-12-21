@@ -6,7 +6,7 @@
 -- on this page is a real Post\/Redirect\/Get, never an HTMX fragment
 -- swap, so a re-render of this content after a failed mutation always
 -- comes back under a real @400@\/@404@ 'Servant.ServerError' (see
--- 'Api.Recurring.htmlError'), carrying an 'errorBanner' — there is no
+-- 'Api.Recurring.htmlError'), carrying an 'Api.Html.errorBanner' — there is no
 -- @200@-with-inline-error-banner HTMX path on this page the way there
 -- is on 'Api.Accounts'\/'Api.Budget'\/'Api.Categories'\/'Api.Transactions'.
 module Api.View.Recurring
@@ -129,7 +129,7 @@ activeCategories = filter (not . isArchivedCategory)
 categoryOption :: Category -> Html ()
 categoryOption cat = option_ [value_ (idKeyText cat.id)] (toHtml cat.name)
 
--- | Categories offered in 'editRuleForm''s picker: active categories,
+-- | Categories offered in 'editRuleForm'’s picker: active categories,
 -- plus — same reasoning as 'Api.View.Transactions.Forms.categoryChoices'
 -- — @selected@ itself, even if it's since been archived, so the
 -- @\<select\>@ never loses its currently-targeted category and
@@ -249,7 +249,7 @@ recurringRulePath :: RecurringRule -> Text -> Text
 recurringRulePath rule suffix = "/recurring/" <> idKeyText rule.id <> "/" <> suffix
 
 -- | Collapsible, and only shown at all when there's at least one
--- archived rule — matching 'Api.View.Accounts'\/'Api.View.Categories''s
+-- archived rule — matching 'Api.View.Accounts'\/'Api.View.Categories'’s
 -- treatment of archived rows.
 archivedSection :: NumberLocale -> CsrfToken -> [Category] -> [RecurringRule] -> Html ()
 archivedSection _ _ _ [] = mempty

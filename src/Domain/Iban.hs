@@ -1,4 +1,4 @@
--- | The sealed 'Iban' newtype, in a leaf module of its own (AUDIT-42,
+-- | The sealed 'Domain.Iban.Iban' newtype, in a leaf module of its own (AUDIT-42,
 -- moved out of "Domain.Types", which re-exports all of it unchanged):
 -- 'Domain.Error.DuplicateIban' carries one, and "Domain.Types" itself
 -- imports "Domain.Error" — the same reason "Domain.Id" is a leaf.
@@ -28,7 +28,7 @@ newtype Iban = Iban Text
 -- @"NL91ABNA0417164300"@ both normalize identically. Exported (not
 -- just 'mkIban') for AUDIT-30: 'Domain.Import.Camt053' needs this same
 -- normalization on counterparty text that may turn out empty or
--- over-length, i.e. before deciding whether it's a usable 'Iban' at
+-- over-length, i.e. before deciding whether it's a usable 'Domain.Iban.Iban' at
 -- all. 'Domain.Account.normalizeIban' also delegates here (MOD-1), so
 -- the alphanumeric-uppercase rule is written exactly once.
 normalizeIbanText :: Text -> Text

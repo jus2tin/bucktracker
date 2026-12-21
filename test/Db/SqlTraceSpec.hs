@@ -97,7 +97,7 @@ spec = describe "SQL tracing at a 0 ms threshold" $ do
               trace <- Text.readFile (dir </> "trace.log")
               Text.count "FROM assignments" trace `shouldBe` 1
 
-  -- | AUDIT-47-F2: a read-only @GET@ page handler that doesn't fold its
+  -- AUDIT-47-F2: a read-only @GET@ page handler that doesn't fold its
   -- own reads onto one 'Db.Tx.ReadTx' would instead open several
   -- separate pool checkouts, each its own @BEGIN DEFERRED@ (the same
   -- "load the ledger at most once" regression this file's AUDIT-44

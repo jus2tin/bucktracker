@@ -63,7 +63,7 @@ spec = do
 
 -- | A raw, 'Connection'-level @conn@ (unlike every other @describe@
 -- block below): these rows are crafted to violate migration 0004's own
--- @CHECK@ constraints, which 'Db.Recurring''s own smart constructors
+-- @CHECK@ constraints, which 'Db.Recurring'’s own smart constructors
 -- would simply refuse to let through — 'execute' bypasses that layer
 -- entirely to prove the constraint itself still rejects them at the
 -- schema level.

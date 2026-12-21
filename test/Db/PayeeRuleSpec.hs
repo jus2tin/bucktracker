@@ -39,7 +39,7 @@ withCategory conn = do
 
 -- | A raw, 'Database.SQLite.Simple.Connection'-level @conn@: these rows
 -- are crafted to violate migration @0008_payee_rules.sql@'s own
--- @CHECK@ constraints, which 'Db.PayeeRule''s own smart constructors
+-- @CHECK@ constraints, which 'Db.PayeeRule'’s own smart constructors
 -- would simply refuse to let through (mirrors
 -- 'Db.RecurringSpec.checkConstraintSpec').
 checkConstraintSpec :: Spec

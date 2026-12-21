@@ -56,9 +56,9 @@ import Domain.Types
 
 -- | Plain row shape of the @recurring_rules@ table, before
 -- 'assembleRecurringRule' seals @amount@\/@cadence@+@anchor_month@\/
--- @expected_day@ into 'Domain.Recurring.RecurringRule''s sealed fields
+-- @expected_day@ into 'Domain.Recurring.RecurringRule'’s sealed fields
 -- (AUDIT-29) — mirrors 'Db.Transaction.Row.TransactionRow': a private,
--- non-orphan 'FromRow' for an intermediate shape, instead of an orphan
+-- non-orphan @FromRow@ for an intermediate shape, instead of an orphan
 -- instance directly on 'RecurringRule' (whose constructor is private
 -- anyway).
 data RawRecurringRuleRow = RawRecurringRuleRow
@@ -86,7 +86,7 @@ instance FromRow RawRecurringRuleRow where
 -- 'Domain.Types.mkPositiveCents'\/'Domain.Recurring.mkRecurringSchedule'\/
 -- 'Domain.Types.mkDayOfMonth' on the way back out of storage
 -- (AUDIT-29), the same defense-in-depth stance as every other
--- @Db.Field@ 'FromField' instance that re-checks an enum\/bounded
+-- @Db.Field@ @FromField@ instance that re-checks an enum\/bounded
 -- column. Only ever throws 'Db.Error.CorruptDatabaseRow' if a row has a
 -- shape that, given @migrations/0004_recurring_rules.sql@'s own
 -- @CHECK@ constraint on @(cadence, anchor_month)@, should be
@@ -130,9 +130,9 @@ listRecurringRules conn = do
 
 -- | Like 'listRecurringRules', but for a caller
 -- ('Db.Recurring.loadRecurringSnapshot') that already holds an open
--- 'ReadTx' and needs this read on that *exact* snapshot, not a fresh
+-- 'Db.Tx.ReadTx' and needs this read on that *exact* snapshot, not a fresh
 -- unsnapshotted one (MOD-2, the fix for the race this module's own
--- 'loadRecurringSnapshot' used to have).
+-- @loadRecurringSnapshot@ used to have).
 listRecurringRulesTx :: ReadTx -> IO [RecurringRule]
 listRecurringRulesTx tx = do
   rows <-
@@ -153,7 +153,7 @@ getRecurringRule dbConn rid = do
   traverse assembleRecurringRule (listToMaybe rows)
 
 -- | Like 'getRecurringRule', scoped to an open 'Db.Tx.ReadTx'
--- (AUDIT-47-F1) — for 'updateRecurringRule'\/'unarchiveRecurringRule',
+-- (AUDIT-47-F1) — for 'Db.Recurring.updateRecurringRule'\/'unarchiveRecurringRule',
 -- which already hold one (via 'Db.Tx.writeAsRead').
 getRecurringRuleTx :: ReadTx -> RecurringRuleId -> IO (Maybe RecurringRule)
 getRecurringRuleTx tx rid = do
@@ -166,7 +166,7 @@ getRecurringRuleTx tx rid = do
   traverse assembleRecurringRule (listToMaybe rows)
 
 -- | Validates the draft's name\/payee, then (inside one
--- 'withImmediateTransaction', so the category lookup and the insert
+-- 'Db.Tx.withImmediateTransaction', so the category lookup and the insert
 -- see a consistent snapshot) checks that the target category exists
 -- and isn't archived before the row is ever written — an archived
 -- category is a dead end for new recurring rules too (mirrors
@@ -203,10 +203,10 @@ insertRecurringRule conn draft =
           }
 
 -- | Like 'Db.Sql.requireActiveCategory', but rejects with
--- 'ArchivedTargetCategory' instead of the generic 'ArchivedCategory'
+-- 'ArchivedTargetCategory' instead of the generic 'Domain.Error.ArchivedCategory'
 -- — this module's own, more specific error for "the category a
 -- recurring rule points at" (distinct from a transaction line's
--- category), shared by 'insertRecurringRule', 'updateRecurringRule'
+-- category), shared by 'insertRecurringRule', 'Db.Recurring.updateRecurringRule'
 -- and 'unarchiveRecurringRule' (previously each ran its own copy of
 -- the same @isActiveCategory@-then-branch). Scoped to an open
 -- 'Db.Tx.WriteTx' (AUDIT-47-F1).
@@ -217,7 +217,7 @@ requireActiveTargetCategoryTx tx cid = do
 
 -- | Same validation and archived-category guard as 'insertRecurringRule',
 -- then updates every mutable field. 'Right Nothing' iff @id@ doesn't
--- exist (@changes conn == 0@) — matching 'Db.Account'/'Db.Transaction''s
+-- exist (@changes conn == 0@) — matching 'Db.Account'/'Db.Transaction'’s
 -- 404 pattern instead of silently doing nothing.
 updateRecurringRule :: DbConn -> RecurringRuleId -> RecurringRuleDraft -> IO (Either DomainError (Maybe RecurringRule))
 updateRecurringRule conn rid draft =
@@ -263,7 +263,7 @@ archiveRecurringRule dbConn =
   archiveById dbConn "UPDATE recurring_rules SET archived_at = ? WHERE id = ? AND archived_at IS NULL"
 
 -- | The undo for 'archiveRecurringRule', guarded (AUDIT-34): the target
--- category's status and the write share one 'withImmediateTransactionE'
+-- category's status and the write share one 'Db.Tx.withImmediateTransactionE'
 -- (AUDIT-21), so a concurrent archive of that category can't land
 -- between the check and the unarchive. Returns 'Left ArchivedTargetCategory'
 -- if @rid@'s target category is itself archived or missing — unarchiving
@@ -283,13 +283,13 @@ unarchiveRecurringRule dbConn rid = withWriteTxE dbConn $ \tx -> do
 
 -- | The one-click "Fund Fixed Obligations" \/ "Fund All Recurring"
 -- write: the whole read-compute-write cycle runs inside one
--- 'withImmediateTransaction', so a concurrent assignment edit can never
+-- 'Db.Tx.withImmediateTransaction', so a concurrent assignment edit can never
 -- land between 'computeFundingPlan' reading the existing assignments
 -- and this writing its plan back out. The whole plan upserts in one
--- 'executeMany' (MOD-2, replacing an N+1 loop of individual
+-- @executeMany@ (MOD-2, replacing an N+1 loop of individual
 -- 'Db.Assignment.setAssignment' calls) — same upsert SQL as
 -- 'Db.Assignment.setAssignment', never a synthetic transaction
--- (DECISIONS.md §10), so none of 'Domain.Budget''s invariants need a
+-- (DECISIONS.md §10), so none of 'Domain.Budget'’s invariants need a
 -- special case for recurring rules at all. Returns how many categories
 -- were actually updated (@0@ on an idempotent second click).
 applyFundingPlan :: DbConn -> YearMonth -> FundMode -> IO Int
@@ -310,7 +310,7 @@ applyFundingPlan conn ym mode = withWriteTx conn $ \tx -> do
     )
   pure (Map.size plan)
 
--- | 'Api.Recurring''s one read-snapshot moved to
+-- | 'Api.Recurring'’s one read-snapshot moved to
 -- 'Db.Budget.loadBudgetPageSnapshotTx' (AUDIT-39): that module already
 -- owns the rollover fold this needed to pair with 'listRecurringRulesTx',
 -- and having it call back in here for the rules would have made

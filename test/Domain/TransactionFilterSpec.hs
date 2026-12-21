@@ -3,12 +3,12 @@ module Domain.TransactionFilterSpec (spec) where
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import qualified Data.Text as Text
 import Data.Time (Day, fromGregorian)
--- | Just the constructor, deliberately not @TransactionLine(..)@: that
+-- Just the constructor, deliberately not @TransactionLine(..)@: that
 -- would also import its @categoryId@ field label, which collides with
--- 'TransactionFilter''s own @categoryId@ under 'DuplicateRecordFields'
+-- 'TransactionFilter'’s own @categoryId@ under @DuplicateRecordFields@
 -- and makes any record *update* of either ambiguous (record update,
 -- unlike '.'-field access, isn't disambiguated by the updated value's
--- type) — this module never needs to read a 'TransactionLine''s own
+-- type) — this module never needs to read a 'TransactionLine'’s own
 -- fields.
 import Domain.Gen (testId)
 import Domain.Transaction (Transaction, TransactionLine (TransactionLine), mkInflowTransaction, mkSpendingTransaction)

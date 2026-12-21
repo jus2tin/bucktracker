@@ -1,6 +1,6 @@
 -- | Track 7 Step T7-1's portable ledger archive (AUDIT-40, split out of
 -- the former ~1050-LOC @Domain.Archive@): the canonical envelope\/ledger
--- *shapes* only — no @aeson@ codec ("Domain.Archive.Codec") and no
+-- /shapes/ only — no @aeson@ codec ("Domain.Archive.Codec") and no
 -- cross-entity verification ("Domain.Archive.Verify") — so a module that
 -- only needs to talk about "an archive" (e.g. a future caller wanting
 -- just the type) never pulls in either.

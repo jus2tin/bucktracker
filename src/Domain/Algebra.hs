@@ -125,7 +125,7 @@ monus :: Cents -> Cents -> Cents
 monus a b = max zeroCents (a Group.~~ b)
 
 -- | A strictly-positive 'Cents' amount (AUDIT-29, D-4A): the constructor
--- is deliberately not exported, so a 'Domain.Recurring.RecurringRule''s
+-- is deliberately not exported, so a 'Domain.Recurring.RecurringRule'’s
 -- amount can only ever be built through 'mkPositiveCents' — unlike a
 -- bare 'Cents' field, there is no way to hold a zero or negative
 -- recurring amount in memory at all.
@@ -140,11 +140,11 @@ newtype PositiveCents = PositiveCents Cents
 instance Semigroup PositiveCents where
   PositiveCents a <> PositiveCents b = PositiveCents (a <> b)
 
--- | AUDIT-45: returns 'Nothing' rather than a hardcoded 'DomainError' —
+-- | AUDIT-45: returns 'Nothing' rather than a hardcoded 'Domain.Error.DomainError' —
 -- "Domain.Error" itself depends on "Domain.Algebra" for 'Cents' (the
 -- 'Domain.Error.ReconcileBalanceMismatch' payload), so this leaf module
 -- cannot depend back on it without a cycle. Every caller maps 'Nothing'
--- to whichever 'DomainError' fits its own context (plain
+-- to whichever 'Domain.Error.DomainError' fits its own context (plain
 -- 'Domain.Error.AmountMustBePositive', or a more specific one such as
 -- 'Domain.Error.GoalTargetMustBePositive').
 mkPositiveCents :: Cents -> Maybe PositiveCents

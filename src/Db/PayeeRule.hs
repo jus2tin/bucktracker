@@ -44,7 +44,7 @@ import Domain.Types (AccountId, CategoryId, PayeeRuleId)
 
 -- | Plain row shape of the @payee_rules@ table, before 'assemblePayeeRule'
 -- seals @action_kind@\/@target_category_id@\/@target_account_id@ into
--- 'Domain.Import.Rules.PayeeRule''s sealed 'Domain.Import.Rules.PayeeRuleAction'
+-- 'Domain.Import.Rules.PayeeRule'’s sealed 'Domain.Import.Rules.PayeeRuleAction'
 -- (mirrors 'Db.Recurring.RawRecurringRuleRow').
 data RawPayeeRuleRow = RawPayeeRuleRow
   { rawId :: PayeeRuleId
@@ -122,7 +122,7 @@ getPayeeRule dbConn rid = do
   traverse assemblePayeeRule (listToMaybe rows)
 
 -- | Like 'getPayeeRule', scoped to an open 'Db.Tx.ReadTx' (AUDIT-47-F1)
--- — for 'unarchivePayeeRule''s own check, which already holds one (via
+-- — for 'unarchivePayeeRule'’s own check, which already holds one (via
 -- 'Db.Tx.writeAsRead').
 getPayeeRuleTx :: ReadTx -> PayeeRuleId -> IO (Maybe PayeeRule)
 getPayeeRuleTx tx rid = do
@@ -221,7 +221,7 @@ unarchivePayeeRule dbConn rid = withWriteTxE dbConn $ \tx -> do
 
 -- | A hard delete (unlike archive\/unarchive): a payee rule carries no
 -- history worth keeping around once the user asks to remove it
--- entirely (mirrors 'Db.Forecast''s own @DELETE FROM@ helpers) — a
+-- entirely (mirrors 'Db.Forecast'’s own @DELETE FROM@ helpers) — a
 -- single statement needs no transaction of its own.
 deletePayeeRule :: DbConn -> PayeeRuleId -> IO ()
 deletePayeeRule dbConn rid = sqlExecute dbConn "DELETE FROM payee_rules WHERE id = ?" (Only rid)
@@ -238,13 +238,13 @@ deletePayeeRule dbConn rid = sqlExecute dbConn "DELETE FROM payee_rules WHERE id
 -- already inside one 'Db.Tx.withWriteTxE' (AUDIT-10), and SQLite
 -- refuses a nested @BEGIN@. Never fails the surrounding commit: a payee
 -- whose pattern doesn't validate (migration 0008's own 120-character
--- cap — narrower than 'Domain.Validation.validatePayee''s own 160) is
+-- cap — narrower than 'Domain.Validation.validatePayee'’s own 160) is
 -- silently skipped rather than aborting an otherwise-valid import over
 -- a convenience feature.
 -- | Like 'upsertPayeeRuleForPayeeTx', opening its own 'Db.Tx.WriteTx'
 -- (AUDIT-47-F1) — for a caller ("test\/Db\/PayeeRuleSpec.hs") that only
 -- has a bare 'DbConn' and isn't already inside
--- 'Db.Import.commitImportBatch''s own open transaction.
+-- 'Db.Import.commitImportBatch'’s own open transaction.
 upsertPayeeRuleForPayee :: DbConn -> Text -> PayeeRuleAction -> IO ()
 upsertPayeeRuleForPayee conn payee action = withWriteTx conn $ \tx -> upsertPayeeRuleForPayeeTx tx payee action
 

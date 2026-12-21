@@ -79,14 +79,14 @@ data ArchiveError
     ArchiveForecastEventEndBeforeStart ForecastEventId
   | -- | AUDIT-41 (holes 2\/3): a 'Domain.Projection.PlannedTransfer'
     -- event onto its own account, or onto a counterpart of mismatched
-    -- budget status — mirrors 'Domain.Projection.mkForecastEvent''s
+    -- budget status — mirrors 'Domain.Projection.mkForecastEvent'’s
     -- own @validateAction@.
     ArchiveForecastEventTransferInvalid ForecastEventId Text
   | -- | AUDIT-41 (hole 4): a 'Domain.Projection.PlannedExpense' event
     -- posted to an account that isn't on-budget.
     ArchiveForecastEventRequiresOnBudgetAccount ForecastEventId
   | -- | AUDIT-41 (hole 5): a 'Domain.Types.TransferId' @<= 0@ on a
-    -- transfer leg — 'checkTransfers' itself never looks at the id's
+    -- transfer leg — @checkTransfers@ itself never looks at the id's
     -- own sign, only at how many legs share it.
     ArchiveNonPositiveTransferId TransferId
   | -- | AUDIT-41 (hole 6): a transaction or forecast event 'Data.Time.Day'
@@ -328,7 +328,7 @@ checkDuplicateIban accounts =
   ]
 
 -- | Every 'Domain.Types.TransferId' appearing on a transfer leg must be
--- strictly positive (AUDIT-41 hole 5) — 'checkTransfers' only ever
+-- strictly positive (AUDIT-41 hole 5) — @checkTransfers@ only ever
 -- checks how many legs share a given id, how they sum, and their
 -- accounts/budget status; it never looks at the id's own sign, so a
 -- @TransferId 0@ (or negative) pair that is otherwise perfectly

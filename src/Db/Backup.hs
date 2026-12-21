@@ -9,7 +9,7 @@
 -- always paired with @PRAGMA integrity_check@ before it's trusted.
 --
 -- sqlite-simple itself doesn't have the online backup API; we go via
--- 'connectionHandle' to the underlying direct-sqlite 'Database' —
+-- 'connectionHandle' to the underlying direct-sqlite @Database@ —
 -- explicitly sanctioned by sqlite-simple for exactly this kind of
 -- functionality.
 module Db.Backup
@@ -78,15 +78,15 @@ data BackupError
 -- no pause) for the CLI's @--backup@, which runs with the server not
 -- even started and nothing else to yield to. Retries on
 -- @SQLITE_BUSY@\/@SQLITE_LOCKED@ for up to ~5s regardless. Built on
--- 'ExceptT' (MOD-2, replacing nested 'case' matches on the same
+-- @ExceptT@ (MOD-2, replacing nested 'case' matches on the same
 -- "clean up @tmpPath@, then report this error" shape): 'bracketOnError'
 -- guards @tmpPath@ against being leaked by an *exception* out of
--- 'runRawBackup' itself, while 'cleanupAndThrow' is the matching
+-- @runRawBackup@ itself, while @cleanupAndThrow@ is the matching
 -- cleanup for an ordinary 'Left' already-caught failure. The copy is
 -- staged at a fresh, UUID-suffixed path (AUDIT-25 — not the fixed
 -- @destPath <.> "tmp"@ this used to be: two concurrent backups whose
 -- own @destPath@s happen to collide, e.g. from
--- 'uniqueBackupPath''s own existence-check racing across two
+-- @uniqueBackupPath@’s own existence-check racing across two
 -- processes, would otherwise also collide on the exact same @.tmp@
 -- staging file) and only 'renameFile'd into place once
 -- @PRAGMA integrity_check@ confirms it — @destPath@ itself is therefore
@@ -117,14 +117,14 @@ backupTo conn stepPages yieldMicros sourceDbPath destPath = runExceptT $ do
       liftIO (ignoringExceptions (removeFile tmpPath))
       throwError err
 
--- | 'backupTo''s @stepPages@\/@yieldMicros@ while the Warp server (and
--- its concurrent HTMX writers) is up: 'mkSerializedBackupAction''s own
--- backup button, and 'Db.Pool.createPool''s pre-migration auto-backup.
+-- | 'backupTo'’s @stepPages@\/@yieldMicros@ while the Warp server (and
+-- its concurrent HTMX writers) is up: 'mkSerializedBackupAction'’s own
+-- backup button, and 'Db.Pool.createPool'’s pre-migration auto-backup.
 onlineStepPages, onlineYieldMicros :: Int
 onlineStepPages = 100
 onlineYieldMicros = 10000
 
--- | 'backupTo''s @stepPages@\/@yieldMicros@ for the CLI's @--backup@
+-- | 'backupTo'’s @stepPages@\/@yieldMicros@ for the CLI's @--backup@
 -- (MOD-2): nothing else has the database open while this runs, so
 -- there's no concurrent writer left to yield to, and no reason not to
 -- step through it as fast as @SQLITE_BUSY@\/@SQLITE_LOCKED@ retries
@@ -174,7 +174,7 @@ isSelfOverwrite sourceDbPath destPath
 
 -- | Opens the destination @.tmp@ file as a raw direct-sqlite
 -- 'Raw.Database' (the online backup API needs that, not a sqlite-simple
--- 'Connection') and steps the backup to completion, @stepPages@ pages
+-- @Connection@) and steps the backup to completion, @stepPages@ pages
 -- at a time with a @yieldMicros@ pause after each successful step.
 runRawBackup :: DbConn -> Int -> Int -> FilePath -> IO (Either BackupError ())
 runRawBackup conn stepPages yieldMicros tmpPath =
@@ -254,7 +254,7 @@ uniqueBackupPath backupsDir baseName = go (0 :: Int)
 
 -- | Deletes every @\<prefix\>-*.db@ file in @backupsDir@ beyond the
 -- newest @keepCount@ — the timestamp-plus-zero-padded-counter naming
--- 'uniqueBackupPath' always produces sorts lexicographically in the
+-- @uniqueBackupPath@ always produces sorts lexicographically in the
 -- same order as chronologically, so a plain descending text sort is
 -- enough to find the newest ones. A no-op if @backupsDir@ doesn't exist
 -- (nothing to prune).
@@ -281,13 +281,13 @@ ignoringExceptions io = void (tryAny io)
 -- a fresh 'Control.Concurrent.MVar.MVar' lock, closed over so every
 -- call this action's caller makes shares the same lock (AUDIT-25 —
 -- without it, two concurrent @POST \/accounts\/backup@ clicks could
--- both pass 'uniqueBackupPath''s own existence check for the same
+-- both pass @uniqueBackupPath@’s own existence check for the same
 -- timestamped name before either has created it). Borrows a connection
 -- from @pool@ per call via 'Db.Handle.withDbConn' rather than once up
 -- front, since a backup taken on a long-since-closed connection would
 -- be pointless. Renders any 'BackupError' as a plain, user-safe
 -- message — never the raw constructor/exception text — matching
--- 'Api.Monad.appCreateBackup''s own 'Data.Text.Text'-errored contract.
+-- 'Api.Monad.appCreateBackup'’s own 'Data.Text.Text'-errored contract.
 mkSerializedBackupAction :: DbPool -> FilePath -> IO (IO (Either Text FilePath))
 mkSerializedBackupAction pool dbPath = do
   lock <- newMVar ()

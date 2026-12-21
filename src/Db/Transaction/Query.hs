@@ -90,7 +90,7 @@ listTransactionsForAccountTx tx accId = do
     predicateClause = "account_id = ?"
 
 -- | All transactions dated within the given calendar month. Needed to
--- feed 'Domain.Budget.categoryActivity'/'accountInflows' (the Db layer
+-- feed 'Domain.Budget.categoryActivity'/'Domain.Budget.accountInflows' (the Db layer
 -- delivers rows, the actual rollover calculation stays in Domain.Budget
 -- — see CLAUDE.md "Architecture"). See 'listTransactionsForAccount' on
 -- why @predicateClause@ is shared with 'rowsToTransactions'.
@@ -110,7 +110,7 @@ listTransactionsInMonth conn ym = do
 
 -- | Like 'listTransactionsInMonth', scoped to an open 'Db.Tx.ReadTx'
 -- (AUDIT-47-F1) — also used by "Db.Transaction"'s own
--- @loadTransactionsPage@ (MOD2-03), which must run this on the 'ReadTx'
+-- @loadTransactionsPage@ (MOD2-03), which must run this on the 'Db.Tx.ReadTx'
 -- it already holds open rather than nesting a second @BEGIN@.
 listTransactionsInMonthTx :: ReadTx -> YearMonth -> IO [Transaction]
 listTransactionsInMonthTx tx ym = do
@@ -145,18 +145,18 @@ listAllTransactions conn = do
 -- | Like 'listAllTransactions', scoped to an open 'Db.Tx.ReadTx'
 -- (AUDIT-47-F1) — also used by "Db.Transaction"'s own
 -- @loadAccountsSnapshotTx@\/@loadAccountsStripSnapshotTx@ (MOD2-03),
--- which must run this on the 'ReadTx' they already hold open rather
+-- which must run this on the 'Db.Tx.ReadTx' they already hold open rather
 -- than nesting a second @BEGIN@.
 listAllTransactionsTx :: ReadTx -> IO [Transaction]
 listAllTransactionsTx tx = do
   rows <- queryRead_ tx ("SELECT " <> transactionColumnsSelect <> " FROM transactions ORDER BY date, id")
   allRowsToTransactionsTx tx rows
 
--- | For a 'TransferLeg', every *other* row still sharing the same
+-- | For a 'Domain.Transaction.TransferLeg', every *other* row still sharing the same
 -- 'Domain.Types.TransferId' (there's exactly one: the other leg) —
 -- fetched before any row is ever deleted, so
--- 'Db.Transaction.Edit.withReplaceable''s callers can check or
--- preserve that sibling leg's own state (AUDIT-02: its 'Reconciled'
+-- 'Db.Transaction.Edit.withReplaceable'’s callers can check or
+-- preserve that sibling leg's own state (AUDIT-02: its 'Domain.Types.Reconciled'
 -- lock status; 'Db.Transaction.Edit.updateTransfer': its independent
 -- 'Domain.Types.TransactionStatus'). Always @[]@ for
 -- 'Domain.Transaction.Inflow'\/'Domain.Transaction.Categorized'.

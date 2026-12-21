@@ -12,12 +12,12 @@
 -- transfer's stays strictly positive (the direction is already chosen
 -- by which account is "from"/"to").
 --
--- MOD-3b: 'DuplicateRecordFields' lets 'NewInflowForm' and
+-- MOD-3b: @DuplicateRecordFields@ lets 'NewInflowForm' and
 -- 'NewSpendingForm' share plain field names (@accountId@\/@date@\/
 -- @payee@\/@quickAddSource@) instead of the old @inflow*@\/@spending*@
 -- prefix soup — each still posts to its own @\<form\>@, so identical
 -- HTML @name@ attributes across the three never collide (only *within*
--- one @\<form\>@ would that matter). 'NewTransferForm''s own two
+-- one @\<form\>@ would that matter). 'NewTransferForm'’s own two
 -- account fields keep their @from@\/@to@ prefixes since *that* is a
 -- real same-record collision, not a cosmetic one.
 
@@ -51,7 +51,7 @@ data NewInflowForm = NewInflowForm
 
 -- | A manual 'FromForm' instance instead of 'Generic' deriving:
 -- @lineCategoryId@/@lineAmount@ each repeat once per split line
--- ('lookupAll' collects every value under that key, in submission
+-- (@lookupAll@ collects every value under that key, in submission
 -- order). @quickAddSource@: see 'NewInflowForm'.
 data NewSpendingForm = NewSpendingForm
   { accountId       :: Text

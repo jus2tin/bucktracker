@@ -2,8 +2,8 @@
 -- 'Api.Budget' so that module stays HTTP translation only.
 --
 -- Track UX Step UX-3 adds inline category\/group management
--- ('manageCategoriesDrawer', 'groupRowActions'\/'categoryRowActions')
--- and the payday allocation loop's sticky @.rta-bar@ ('rtaBar'),
+-- (@manageCategoriesDrawer@, @groupRowActions@\/@categoryRowActions@)
+-- and the payday allocation loop's sticky @.rta-bar@ (@rtaBar@),
 -- replacing the old, static @.rta-banner@.
 
 module Api.View.Budget
@@ -69,7 +69,7 @@ import Domain.Settings
   )
 import Domain.Types (Cents, CategoryGroupId, CategoryId, YearMonth, negateCents, positiveCentsToCents, yearMonthToText, zeroCents)
 
--- | 'budgetContent''s arguments, bundled (MOD-3b) so its own call site
+-- | 'budgetContent'’s arguments, bundled (MOD-3b) so its own call site
 -- in 'Api.Budget.renderFragment' doesn't have to line up a long
 -- positional argument list by hand.
 data BudgetPageView = BudgetPageView
@@ -87,26 +87,26 @@ data BudgetPageView = BudgetPageView
   , goalPlanTotal  :: Cents
     -- ^ Step SET-3: the total 'Domain.Goal.fundUnderfundedGoals' would
     -- add across every goal-carrying category this month — what the
-    -- "Fund Underfunded" button in 'rtaBar' shows\/applies.
+    -- "Fund Underfunded" button in @rtaBar@ shows\/applies.
   , savingsParity  :: Maybe (Cents, Cents, Cents)
     -- ^ Step SET-4 §5.2: @'Just' (accountsTotal, categoriesTotal, delta)@
     -- from 'Domain.Budget.savingsGroupParity' when the user has a
     -- @"Savings Goals"@ category group, 'Nothing' (no banner at all,
-    -- not an empty one) otherwise — see 'savingsParityBanner'.
+    -- not an empty one) otherwise — see @savingsParityBanner@.
   }
 
 -- | The page\/fragment body for @\/budget@ — see
 -- 'Api.Budget.renderFragment'. Every *display-only* euro figure
 -- rendered directly in this module (the RTA bar, carried-in,
 -- activity, available) goes through @locale@\/'formatMoney' rather
--- than the plain, ungrouped 'Api.Money.centsToEuroText' every other
+-- than the plain, ungrouped 'Domain.Money.centsToEuroText' every other
 -- page still uses (Track Settings SET-1 §6.1.1's concrete acceptance
 -- target is specifically @GET \/budget@) — with one deliberate
--- exception, 'assignedCell''s own @displayText@ (SET1-01): that one
+-- exception, @assignedCell@’s own @displayText@ (SET1-01): that one
 -- also feeds the editable @assignAmount@ input's
 -- @data-initial-value@, which gets posted straight back to
--- 'Api.Money.parseSignedEuros', so it stays on the plain formatter
--- even here. 'Api.View.Nudge.coverDrawer''s own inline amounts are a
+-- 'Domain.Money.parseSignedEuros', so it stays on the plain formatter
+-- even here. 'Api.View.Nudge.coverDrawer'’s own inline amounts are a
 -- separate, similarly deliberate exception (see its own module
 -- header), left on the plain formatter for this step.
 budgetContent :: BudgetPageView -> View
@@ -192,7 +192,7 @@ copyPreviousForm csrf ym =
     input_ [type_ "hidden", name_ "returnMonth", value_ (yearMonthToText ym)]
     button_ [type_ "submit", class_ "secondary outline btn-sm"] "Copy Last Month"
 
--- | "Copy Last Month" in 'OverwriteAllActive' mode (Track G Step G-3):
+-- | "Copy Last Month" in 'Domain.Budget.OverwriteAllActive' mode (Track G Step G-3):
 -- unlike 'copyPreviousForm', this can discard a manual assignment
 -- already made this month, so it's gated behind an explicit
 -- 'hxConfirm_' — the same pattern 'archiveGroupButton' already uses
@@ -317,7 +317,7 @@ unarchiveCategoryForm csrf ym cid =
 -- | Categories are grouped visually under their 'CategoryGroup'
 -- heading instead of repeating the group name as a flat column. An
 -- archived category whose carried-in/assigned/activity amounts (and
--- therefore 'available') are all zero is hidden entirely — it's not
+-- therefore 'Domain.Budget.available') are all zero is hidden entirely — it's not
 -- carrying any money and has nothing left to clean up — but it stays
 -- in @categoryMonths@ (built from *every* category, archived or not)
 -- so invariant 1 keeps holding over the full ledger regardless of
@@ -447,7 +447,7 @@ activityCell locale ym cm
 -- beside it, so overspending can be fixed from the budget table itself
 -- without a separate trip to \/transactions — withheld for an already
 -- -archived category (its own row offers no other actions either, see
--- 'categoryRowActions'): 'Domain.Budget.planMoveMoney''s target must be
+-- @categoryRowActions@): 'Domain.Budget.planMoveMoney'’s target must be
 -- active, so a click there could only ever come back as
 -- 'Domain.Error.ArchivedCategory'.
 availableCell :: NumberLocale -> CsrfToken -> YearMonth -> IdMap CategoryId Category -> Cents -> [(Category, Cents)] -> CategoryMonth -> Html ()
@@ -462,7 +462,7 @@ availableCell locale csrf ym catsById rta sources cm
     archived = maybe False isArchivedCategory (lookupId cm.categoryId catsById)
 
 -- | Rename\/reorder\/archive\/goal, only for an active category — same
--- reasoning as 'groupRowActions'.
+-- reasoning as @groupRowActions@.
 categoryRowActions :: NumberLocale -> CsrfToken -> YearMonth -> IdMap CategoryId Category -> Map CategoryId CategoryGoal -> CategoryId -> Html ()
 categoryRowActions locale csrf ym catsById goals cid = case lookupId cid catsById of
   Nothing -> mempty
@@ -490,7 +490,7 @@ renameCategoryToggle csrf ym cat = do
 
 -- | Edits @cat@'s own Step SET-2 rollover policy override (empty select
 -- values mean "no override — use the user's default", see
--- 'Api.Budget.parseOverspendOverride'\/'parseSurplusOverride') — same
+-- 'Api.Budget.parseOverspendOverride'\/'Api.Budget.parseSurplusOverride') — same
 -- popover shape as 'renameCategoryToggle', posting to
 -- @\/budget\/categories\/:id\/policy@ instead.
 categoryPolicyToggle :: CsrfToken -> YearMonth -> Category -> Html ()
@@ -657,7 +657,7 @@ archiveCategoryButton csrf ym cid =
 -- HTML-decodes attribute values (@\&#39;@ -\> @'@) before that parser
 -- ever runs — so the very first field here that *can* contain a quote
 -- (a payee, an account/category name) would have broken out of the
--- @'...'@ argument straight into that parser.
+-- @\'...\'@ argument straight into that parser.
 assignedCell :: CsrfToken -> YearMonth -> CategoryMonth -> Html ()
 assignedCell csrf ym cm =
   csrfForm_
@@ -691,18 +691,18 @@ assignedCell csrf ym cm =
         , xOn_ "keydown.arrow-up.prevent" "moveRow(-1)"
         ]
   where
-    -- | Deliberately plain, ungrouped 'Api.Money.centsToEuroText'
+    -- Deliberately plain, ungrouped 'Domain.Money.centsToEuroText'
     -- (SET1-01), not 'formatMoney locale': this is also what
     -- @data-initial-value@ feeds the editable @assignAmount@ input's
     -- own Alpine state (see 'dataInitialValue_' below), which gets
     -- posted straight back to @\/budget\/assign@'s
-    -- 'Api.Money.parseSignedEuros' — a locale-grouped thousands
+    -- 'Domain.Money.parseSignedEuros' — a locale-grouped thousands
     -- separator there (@"1,200.00"@\/@"1.200,00"@) turns into 3
     -- dot-separated parts after comma\/dot normalization and fails to
     -- parse. Every other, display-only cell on this page still uses
     -- 'formatMoney locale'.
     displayText = centsToEuroText cm.assigned
 
--- | @data-initial-value@ — see the AUDIT-06.1 note on 'assignedCell'.
+-- | @data-initial-value@ — see the AUDIT-06.1 note on @assignedCell@.
 dataInitialValue_ :: Text -> Attribute
 dataInitialValue_ = makeAttribute "data-initial-value"

@@ -5,7 +5,7 @@
 -- idempotency-key replay, the @POST \/api\/v1\/import\/sync@
 -- dedup + payee-rule auto-categorization, and @\/api\/v1\/openapi.json@
 -- itself. Seeds its fixtures directly through "Db.*" (via
--- 'Api.Setup.withRawTestAppAndPool''s own 'Db.Handle.DbPool') rather
+-- 'Api.Setup.withRawTestAppAndPool'’s own 'Db.Handle.DbPool') rather
 -- than through HTTP, since there is no @\/accounts@\/@\/categories@ HTML
 -- flow this module is responsible for exercising — only @\/api\/v1\/*@
 -- itself.
@@ -712,7 +712,7 @@ genInstant = UTCTime <$> arbitrary <*> (secondsToDiffTime <$> choose (0, 86399))
 
 -- * HTTP plumbing (mirrors "Api.SecuritySpec"'s own raw
 -- 'Network.Wai.Test' request-building, which needs the same level of
--- control over headers that 'Api.Setup.withTestApp''s higher-level
+-- control over headers that 'Api.Setup.withTestApp'’s higher-level
 -- hspec-wai wrapper doesn't give).
 
 bearer :: Text -> Header

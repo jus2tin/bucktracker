@@ -41,7 +41,7 @@ class (Bounded a, Enum a, Eq a, Typeable a) => TextEnum a where
   textEnumInverseMap = Map.fromList [(textEnumToText x, x) | x <- [minBound .. maxBound]]
 
 -- | The inverse of 'textEnumToText', via 'textEnumInverseMap' — never
--- rebuilds the lookup map itself (see 'TextEnum''s own Haddock).
+-- rebuilds the lookup map itself (see 'TextEnum'’s own Haddock).
 textEnumFromText :: TextEnum a => Text -> Maybe a
 textEnumFromText t = Map.lookup t textEnumInverseMap
 
@@ -53,7 +53,7 @@ textEnumFromText t = Map.lookup t textEnumInverseMap
 -- targets of this newtype.
 newtype AsTextEnum a = AsTextEnum a
 
--- | A @deriving via@ target for one of 'Domain.Id''s id newtypes:
+-- | A @deriving via@ target for one of 'Domain.Id'’s id newtypes:
 -- "any @IdKey a@ instance parses\/renders as the strictly positive
 -- 'Data.Int.Int64' underneath it, rejecting @<= 0@" — see "Api.Form"'s
 -- @ToHttpApiData@\/@FromHttpApiData@ instance for @AsPositiveId id@,

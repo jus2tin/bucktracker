@@ -95,10 +95,10 @@ webhookEventTypesFromText raw
 -- back out, as the HMAC key for every delivery's own
 -- 'signWebhookPayload', so there is nothing to hash away. The data
 -- constructor and its @_wh*@ fields are deliberately unexported (under
--- 'NoFieldSelectors'): the only public, read-only access is via the
--- 'HasField' instances below, reached through
--- 'OverloadedRecordDot' (@hook.targetUrl@); the only way to *build* one
--- is 'unsafeReconstructWebhook'.
+-- @NoFieldSelectors@): the only public, read-only access is via the
+-- @HasField@ instances below, reached through
+-- @OverloadedRecordDot@ (@hook.targetUrl@); the only way to *build* one
+-- is 'Domain.Internal.Reconstruct.unsafeReconstructWebhook'.
 data Webhook = Webhook
   { _whId :: WebhookId
   , _whName :: Text
@@ -220,7 +220,7 @@ validateWebhookUrl = fmap webhookUrlToText . mkWebhookUrl
 authorityOf :: Text -> Text
 authorityOf = Text.takeWhile (\c -> c /= '/' && c /= '?' && c /= '#')
 
--- | See 'mkWebhookUrl''s Haddock: the non-empty\/no-userinfo\/
+-- | See 'mkWebhookUrl'’s Haddock: the non-empty\/no-userinfo\/
 -- no-leading-@\'.\'@-or-@\':\'@\/no-bracketed-IPv6 (@AUDIT-48-F1@) rules
 -- applied to an @https://@ URL's authority.
 isValidHttpsAuthority :: Text -> Bool
@@ -235,14 +235,14 @@ isValidHttpsAuthority authority =
 -- (AUDIT-48): everything before an optional trailing @:\<port\>@ — safe
 -- to take unconditionally here, since 'isValidHttpsAuthority' has
 -- already ruled out an @\'\@\'@ userinfo that could otherwise make a
--- naive @':'@-split land on the wrong segment.
+-- naive @\':\'@-split land on the wrong segment.
 hostOf :: Text -> Text
 hostOf = Text.takeWhile (/= ':')
 
 -- | Whether @host@ (already lowercased by the caller — see
 -- 'isPrivateOrLoopbackHost') names @localhost@ or an IPv4 literal
 -- inside a loopback\/RFC 1918\/link-local range (AUDIT-48) — see
--- 'mkWebhookUrl''s Haddock for exactly which ranges and why.
+-- 'mkWebhookUrl'’s Haddock for exactly which ranges and why.
 isPrivateOrLoopbackHost :: Text -> Bool
 isPrivateOrLoopbackHost rawHost =
   loweredHost == "localhost" || maybe False isPrivateOrLoopbackV4 (parseIPv4 loweredHost)
@@ -288,7 +288,7 @@ data WebhookDraft = WebhookDraft
 -- | Validates a webhook registration's four raw inputs in one call
 -- (AUDIT-48, replacing "Db.Webhook.insertWebhook"'s own hand-rolled
 -- @do@ block of separate validators): the name (non-empty, @<= 80@
--- chars), the target URL ('mkWebhookUrl''s SSRF gate), the event-type
+-- chars), the target URL ('mkWebhookUrl'’s SSRF gate), the event-type
 -- subscription (at least one), and the secret (exactly 64 lowercase
 -- hex characters, via 'Domain.Validation.mkSha256Hex').
 mkWebhook :: Text -> Text -> Set WebhookEventType -> Text -> Either DomainError WebhookDraft

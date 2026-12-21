@@ -95,7 +95,7 @@ spec = do
     -- Only the file name's case is flipped, never the temp directory's:
     -- flipping the whole path turned @/tmp/...@ into @/TMP/...@ on Linux,
     -- a different (non-existent, root-owned) directory that
-    -- 'backupTo''s 'createDirectoryIfMissing' then failed to create.
+    -- 'backupTo'’s 'createDirectoryIfMissing' then failed to create.
     -- The expectation follows the platform's own path semantics
     -- ('equalFilePath'): on Windows the case-flipped name is the very
     -- same file and must be refused; on case-sensitive POSIX it is a

@@ -156,11 +156,11 @@ instance TextEnum OverspendPolicy where
   textEnumToText = overspendPolicyToText
 
 -- | What happens to a category's positive leftover at rollover —
--- 'CapCarryAt''s own cap is never negative: unlike 'KeepInCategory'\/
+-- 'CapCarryAt'’s own cap is never negative: unlike 'KeepInCategory'\/
 -- 'SweepToRta' (both plain, invariant-free, and freely constructible),
 -- the real capped constructor ('CapCarryAtRaw') is never exported
 -- (AUDIT-36); 'CapCarryAt' is instead a read-only pattern synonym
--- (matching 'Domain.Algebra.PosCents'), so 'mkSurplusPolicy' is the only
+-- (matching 'Domain.Algebra.PosCents'), so 'Domain.Settings.mkSurplusPolicy' is the only
 -- way to build one from outside this module, and a negative cap is
 -- unrepresentable rather than merely rejected at the Db boundary.
 data SurplusPolicy = KeepInCategory | SweepToRta | CapCarryAtRaw Cents
@@ -205,7 +205,7 @@ mkSurplusPolicy tag mCap = case (tag, mCap) of
 -- | The resolved rollover policy for one category in one month — the
 -- pair 'Domain.Budget.rolloverCategoryMonthWith' actually pattern-matches
 -- on, after 'Domain.Budget.effectivePolicy' has already fallen back from
--- a category's own override to these 'UserSettings' defaults (Step
+-- a category's own override to these 'Domain.Settings.UserSettings' defaults (Step
 -- SET-2, docs/phases/track-settings-and-budget-algebra-spec.md §3.1).
 data CategoryRolloverPolicy = CategoryRolloverPolicy
   { overspend :: OverspendPolicy
@@ -219,7 +219,7 @@ data CategoryRolloverPolicy = CategoryRolloverPolicy
 -- own smart constructor\/enum codec before it ever reaches here, so
 -- unlike 'Domain.Recurring.RecurringRule' this needs no sealed
 -- constructor or 'GHC.Records.HasField' of its own — plain,
--- unprefixed fields under 'NoFieldSelectors' (record-update syntax is
+-- unprefixed fields under @NoFieldSelectors@ (record-update syntax is
 -- exactly how 'Api.Settings.updateSettingsHandler' builds one).
 data UserSettings = UserSettings
   { themeMode :: ThemeMode

@@ -18,7 +18,7 @@ import Domain.Types (AccountType (CreditCard), Cents, accountTypeToText, ibanToT
 
 -- | The page\/fragment body for @\/accounts@ — see
 -- 'Api.Accounts.renderFragment'. @canBackUp@ (DECOUPLE-02) hides
--- 'backupButton' entirely when 'Api.Monad.appCreateBackup' is
+-- @backupButton@ entirely when 'Api.Monad.appCreateBackup' is
 -- 'Nothing' — this backend has no file-level local backup of its own.
 -- @stripItems@ are the balances the page's own accounts strip already
 -- shows, so the table below never re-sums the ledger (AUDIT-43).

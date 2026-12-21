@@ -105,7 +105,7 @@ mkCategoryGoal kind rawCents mYear mMonth = do
     (MonthlyFunding, _, _) -> Left InvalidGoalTargetMonth
     (TargetBalance, _, _)  -> Left InvalidGoalTargetMonth
 
--- | The inverse of 'mkCategoryGoal''s kind half — what
+-- | The inverse of 'mkCategoryGoal'’s kind half — what
 -- @Db.Goal@ writes back into the @goal_kind@ column.
 goalKind :: CategoryGoal -> GoalKind
 goalKind (MonthlyFundingGoal _)  = MonthlyFunding

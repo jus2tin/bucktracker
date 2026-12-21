@@ -18,12 +18,12 @@
 -- target still exists and is still active) rather than trusting
 -- whatever the preview page rendered minutes ago (AUDIT-10).
 --
--- 'previewSteps'\/'commitSteps' are each written as a flat 'ExceptT'
+-- 'previewSteps'\/'commitSteps' are each written as a flat @ExceptT@
 -- early-exit chain (AUDIT-28): every early exit (a validation failure,
 -- a missing field, an archived target) is a fully-rendered alternative
 -- 'Lucid.Html' thrown with 'Control.Monad.Except.throwError' instead of
 -- another level of nested @case@, and each top-level handler's final
--- line just collapses "early exit" and "success" back into one 'Html'
+-- line just collapses "early exit" and "success" back into one @Html@
 -- (and, for 'commitSteps' only — the one path that can genuinely fail
 -- with a non-200 status — one status code to go with it).
 module Api.Import
@@ -130,11 +130,11 @@ importShowFormHandler = do
   withConn (\conn -> renderImportPageConn manifest csrf conn Nothing)
 
 -- | `TG2-02`: the actual page render, run on a 'DbConn' the caller has
--- *already* checked out of the pool — never checks one out itself, so
+-- /already/ checked out of the pool — never checks one out itself, so
 -- every caller below gets exactly one 'withConn' per request (Track B
 -- §1.4's single-checkout invariant) instead of one for its own
 -- mutation and a second, separate one for this render. Reads
--- 'Db.Import.loadImportPageSnapshot''s one consistent
+-- 'Db.Import.loadImportPageSnapshot'’s one consistent
 -- 'Db.Tx.withReadTx' snapshot (accounts, every transaction, every
 -- category, every payee rule) rather than three independent,
 -- uncoordinated queries that could each observe a different point in
@@ -247,7 +247,7 @@ importPreviewHandler hx requestVault = do
   manifest <- askAssetManifest
   either id id <$> runExceptT (previewSteps manifest csrf hx multipart)
 
--- | 'importPreviewHandler''s body, as a flat early-exit chain — see the
+-- | 'importPreviewHandler'’s body, as a flat early-exit chain — see the
 -- module header. Never writes anything (the module header's own
 -- "stateless... preview, never writes"), so @stripItems@ fetched once
 -- up front stays accurate for every branch here.
@@ -256,7 +256,7 @@ previewSteps manifest csrf hx (params, files) = do
   result <- lift (withConn (runPreviewSteps manifest csrf hx params files))
   either throwError pure result
 
--- | 'previewSteps''s body, inside the single pool checkout
+-- | 'previewSteps'’s body, inside the single pool checkout
 -- 'previewSteps' now makes (AUDIT-39 -- this used to be 2 separate
 -- 'withConn' checkouts: one for @(accounts, stripItems, settings)@,
 -- a second, further down, for 'preparePreview'). Every validation step
@@ -303,7 +303,7 @@ importCommitHandler hx requestVault = do
     Right html -> pure html
     Left (code, html) -> throwError (htmlStatus code html)
 
--- | 'importCommitHandler''s body, as a flat early-exit chain — see the
+-- | 'importCommitHandler'’s body, as a flat early-exit chain — see the
 -- module header. @invalidSubmission@ (a malformed or unrecognizable
 -- submission shape: a missing/unparseable field, an unknown or
 -- archived target account) renders at @422@ (AUDIT-45: previously a
@@ -323,10 +323,10 @@ commitSteps manifest csrf dispatcher hx (params, _files) = do
   result <- lift (withConn (runCommitSteps manifest csrf dispatcher hx params))
   either throwError pure result
 
--- | 'commitSteps''s body, inside the single pool checkout 'commitSteps'
+-- | 'commitSteps'’s body, inside the single pool checkout 'commitSteps'
 -- now makes (AUDIT-39 -- this used to be 3 separate 'withConn'
 -- checkouts: the initial account\/category\/strip\/settings read,
--- 'commitImportBatch''s own write, and a third, conditional read for
+-- 'Db.Import.commitImportBatch'’s own write, and a third, conditional read for
 -- the success path's fresh strip\/CTA\/nudge banners). All three now
 -- run sequentially against the one connection 'commitSteps' borrows
 -- once.
@@ -351,7 +351,7 @@ runCommitSteps manifest csrf dispatcher hx params conn = runExceptT $ do
   -- archived target, ...) used to be silently dropped here, so "OK: N
   -- row(s) imported" could quietly undercount what the user actually
   -- asked for. Any such row now aborts the whole commit — before
-  -- 'commitImportBatch' ever runs — with a 400 naming every offending
+  -- 'Db.Import.commitImportBatch' ever runs — with a 400 naming every offending
   -- row.
   inputs <- case resolveCommitBatch targetAccount accountsById categoriesById params rowCount of
     Left invalidRows -> throwError (400, errorForm (Just (invalidRowsMessage invalidRows)))
@@ -421,7 +421,7 @@ hasInflowImpact row = row.criAmount > zeroCents && case row.criAction of
 
 -- | Every month a committed 'CommitCategory' row touched, paired with
 -- the (deduplicated) 'CategoryId's it touched in that month —
--- 'nudgeBannerForTouchedMonth''s own grouping key.
+-- 'nudgeBannerForTouchedMonth'’s own grouping key.
 touchedCategoriesByMonth :: [CommitRowInput] -> [(YearMonth, [CategoryId])]
 touchedCategoriesByMonth inputs =
   [ (ym, nub [cid | (m, cid) <- touchedRows, m == ym])

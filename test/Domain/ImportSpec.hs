@@ -543,7 +543,7 @@ testImportedRow day amt hash =
     }
 
 -- | Forces enough of a parse result to actually exercise the parser
--- (every field is already 'StrictData', but a @[ImportedRow]@ field is
+-- (every field is already @StrictData@, but a @[ImportedRow]@ field is
 -- only forced to its outermost cons cell by that alone) — used only by
 -- the crash-freedom properties above, which care about "did this
 -- throw", not the resulting value.
@@ -645,7 +645,7 @@ parsedRows path = do
 
 -- | Like 'parsedRows', fixed to one specific parser — used by the
 -- Track G Step G-4 golden-fixture tests above, which (unlike
--- 'parsedRows''s CAMT.053-vs-.TAB dispatch) never need to guess which
+-- 'parsedRows'’s CAMT.053-vs-.TAB dispatch) never need to guess which
 -- parser a path implies.
 parsedWith :: (LBS.ByteString -> Either ImportParseError ParsedStatement) -> FilePath -> IO [ImportedRow]
 parsedWith parser path = do

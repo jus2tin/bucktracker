@@ -187,7 +187,7 @@ restoreLedgerArchive conn dbPath mode envelope
 -- — a single scalar aggregate query, so there is nothing to parse
 -- besides the one row @COUNT(*)@ (with no grouping) always returns.
 -- Scoped to an open 'Db.Tx.ReadTx' (AUDIT-47-F1) — for
--- 'restoreLedgerArchive''s own 'IntoEmpty' check, which already holds
+-- 'restoreLedgerArchive'’s own 'IntoEmpty' check, which already holds
 -- one (via 'Db.Tx.writeAsRead').
 isLedgerEmptyTx :: ReadTx -> IO Bool
 isLedgerEmptyTx tx = do
@@ -207,7 +207,7 @@ isLedgerEmptyTx tx = do
 -- a credit card's own @payment_category_id@ must already exist — then
 -- transfers\/transactions\/lines, then everything else), preserving
 -- every original id exactly, by delegating to each owning @Db.*@
--- module's own explicit-id @*WithId@ 'WriteTx' helper (AUDIT-40) —
+-- module's own explicit-id @*WithId@ 'Db.Tx.WriteTx' helper (AUDIT-40) —
 -- so there is exactly one place each table's own @INSERT@ column list
 -- is spelled out (Track 8 @schema-squash-v1@), this module included.
 -- @asOf@ stands in for the one column no domain type here carries

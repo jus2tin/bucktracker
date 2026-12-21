@@ -12,8 +12,8 @@
 -- value (or, for a request DTO, raw caller input still to be
 -- validated by "Api.V1" itself) by the time a DTO is built, so there
 -- is nothing left for a smart constructor to guard — hence
--- 'DuplicateRecordFields'\/'NoFieldSelectors' with plain, unprefixed
--- field names, reached via 'OverloadedRecordDot', instead of the
+-- @DuplicateRecordFields@\/@NoFieldSelectors@ with plain, unprefixed
+-- field names, reached via @OverloadedRecordDot@, instead of the
 -- @HasField@ ceremony an invariant-bearing 'Domain.*' type needs.
 module Api.V1.Dto
   ( -- * Accounts
@@ -164,7 +164,7 @@ instance HasCodec CategoryGroupDto where
         <*> requiredField' "archived" .= (.archived)
 
 -- | @overspendOverride@\/@surplusOverrideTag@\/@surplusOverrideCapCents@
--- mirror 'Db.Category.RawCategoryRow''s own column shape: 'Nothing'
+-- mirror 'Db.Category.RawCategoryRow'’s own column shape: 'Nothing'
 -- means "no per-category override, falls back to @\/settings@'s own
 -- default" (the same tag\/cap-pair coupling 'Domain.Settings.mkSurplusPolicy'
 -- enforces on the way in).

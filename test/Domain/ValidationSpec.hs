@@ -123,12 +123,12 @@ isJustHash :: Maybe a -> Bool
 isJustHash Nothing  = False
 isJustHash (Just _) = True
 
--- | Exactly 64 lowercase hex characters, for 'mkSha256Hex''s round-trip
+-- | Exactly 64 lowercase hex characters, for 'mkSha256Hex'’s round-trip
 -- property.
 genHexDigest :: Gen Text
 genHexDigest = Text.pack <$> vectorOf 64 (elements (['0' .. '9'] ++ ['a' .. 'f']))
 
--- | An arbitrary 'Text', including non-ASCII, for 'mkImportHash''s
+-- | An arbitrary 'Text', including non-ASCII, for 'mkImportHash'’s
 -- idempotence property (mirrors "Api.V1Spec"'s own @genText@).
 genText :: Gen Text
 genText = Text.pack . getUnicodeString <$> arbitrary

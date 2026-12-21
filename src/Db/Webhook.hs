@@ -130,7 +130,7 @@ listEnabledWebhooksForEvent dbConn eventType = do
 -- 'Domain.Webhook.validateWebhookUrl'), @eventTypes@ (must subscribe to
 -- at least one event), and @secretHex@ (defense in depth — every
 -- caller already generates a well-formed 64-hex-char secret) — then
--- inserts, all inside one 'withWriteTxE', so a concurrent reader never
+-- inserts, all inside one 'Db.Tx.withWriteTxE', so a concurrent reader never
 -- observes a half-written row.
 insertWebhook :: DbConn -> Text -> Text -> Set WebhookEventType -> Text -> IO (Either DomainError Webhook)
 insertWebhook dbConn rawNm rawUrl rawEventTypes rawSecret =

@@ -523,7 +523,7 @@ chartPoints cls body = case findPolylineTag body >>= extractAttr "points" of
   where
     classMarker = "class=\"" <> cls <> "\""
 
-    -- | The full text of the first @\<polyline ...\>@ tag (up to, but
+    -- The full text of the first @\<polyline ...\>@ tag (up to, but
     -- not including, its closing @\>@) whose attributes contain
     -- @class="cls"@ verbatim — re-tried against every later @\<polyline@
     -- occurrence until one matches or the body runs out, so a

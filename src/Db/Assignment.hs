@@ -51,7 +51,7 @@ setAssignment conn cid ym amount =
     (ym.year, ym.month, cid, amount)
 
 -- | Like 'setAssignment', inside a caller's own already-open
--- 'Db.Tx.WriteTx' (AUDIT-39) — for 'Db.Budget''s atomic @\/budget@
+-- 'Db.Tx.WriteTx' (AUDIT-39) — for 'Db.Budget'’s atomic @\/budget@
 -- batch writes.
 setAssignmentTx :: WriteTx -> CategoryId -> YearMonth -> Cents -> IO ()
 setAssignmentTx tx cid ym amount =
@@ -65,15 +65,15 @@ setAssignmentTx tx cid ym amount =
 -- ('Domain.Error.UnknownCategoryId', AUDIT-39 — distinct from
 -- "exists but archived") or that's already archived
 -- ('Domain.Error.ArchivedCategory') — shared by 'setAssignmentIfActive',
--- 'setAssignmentsBatchIfActive' and 'moveAssignment'. Always runs
--- inside the caller's own 'withImmediateTransactionE' (AUDIT-22) so a
+-- 'Db.Assignment.setAssignmentsBatchIfActive' and 'moveAssignment'. Always runs
+-- inside the caller's own 'Db.Tx.withImmediateTransactionE' (AUDIT-22) so a
 -- concurrent archive can never land in the gap between this check and
 -- whatever write follows it.
 -- | Rejects a target category that doesn't exist at all
 -- ('Domain.Error.UnknownCategoryId', AUDIT-39 — distinct from "exists
 -- but archived") or that's already archived ('Domain.Error.ArchivedCategory')
 -- — the 'Db.Tx.WriteTx'-scoped core shared by 'setAssignmentIfActiveTx',
--- 'setAssignmentsBatchIfActiveTx' and (via 'requireActiveCategory')
+-- 'setAssignmentsBatchIfActiveTx' and (via 'Db.Sql.requireActiveCategory')
 -- 'moveAssignment'. One @SELECT archived_at IS NULL@ (AUDIT-45:
 -- this used to be two separate queries — an existence check, then
 -- 'Db.Sql.isActiveCategory' — for exactly this one row).
@@ -95,8 +95,8 @@ setAssignmentIfActive :: DbConn -> CategoryId -> YearMonth -> Cents -> IO (Eithe
 setAssignmentIfActive dbConn cid ym amount =
   withWriteTxE dbConn (\tx -> setAssignmentIfActiveTx tx cid ym amount)
 
--- | 'setAssignmentIfActive''s body, inside a caller's own already-open
--- 'Db.Tx.WriteTx' (AUDIT-39) — for 'Db.Budget''s atomic batch writes.
+-- | 'setAssignmentIfActive'’s body, inside a caller's own already-open
+-- 'Db.Tx.WriteTx' (AUDIT-39) — for 'Db.Budget'’s atomic batch writes.
 setAssignmentIfActiveTx :: WriteTx -> CategoryId -> YearMonth -> Cents -> ExceptT DomainError IO ()
 setAssignmentIfActiveTx tx cid ym amount = do
   requireActiveCategoryTx tx cid
@@ -113,8 +113,8 @@ setAssignmentsBatchIfActive :: DbConn -> YearMonth -> [(CategoryId, Cents)] -> I
 setAssignmentsBatchIfActive dbConn ym assignmentsBatch =
   withWriteTxE dbConn (\tx -> setAssignmentsBatchIfActiveTx tx ym assignmentsBatch)
 
--- | 'setAssignmentsBatchIfActive''s body, inside a caller's own
--- already-open 'Db.Tx.WriteTx' (AUDIT-39) — for 'Db.Budget''s atomic
+-- | 'Db.Assignment.setAssignmentsBatchIfActive'’s body, inside a caller's own
+-- already-open 'Db.Tx.WriteTx' (AUDIT-39) — for 'Db.Budget'’s atomic
 -- @applyCopyPreviousMonth@\/@applyCoverOverspent@\/@applyFundUnderfunded@,
 -- which must run their own read-plan-write cycle, including this
 -- write, as a single lock instead of a separate read followed by this
@@ -136,13 +136,13 @@ setAssignmentsBatchIfActiveTx tx ym assignmentsBatch = do
 -- | "Cover from another category" \/ "Move to category" (Track UX
 -- Step UX-4): checks @targetCid@ (and, for 'MoveFromCategory', the
 -- source category too) exist and are unarchived, then writes
--- 'Domain.Budget.planMoveMoney''s plan — both in one
--- 'withImmediateTransactionE', so a concurrent archive of either
+-- 'Domain.Budget.planMoveMoney'’s plan — both in one
+-- 'Db.Tx.withImmediateTransactionE', so a concurrent archive of either
 -- category can never land in the gap between checking and writing.
 -- Builds its own minimal 'MonthlyBudget' (just the two categories' own
 -- current @ym@ assignment rows, read directly — no accounts\/
 -- transactions\/rollover fold needed, since 'planMoveMoney' only ever
--- reads a 'CategoryMonth''s @assigned@ field) purely so the atomic
+-- reads a 'CategoryMonth'’s @assigned@ field) purely so the atomic
 -- write can reuse that same pure plan instead of duplicating its
 -- arithmetic here.
 moveAssignment :: DbConn -> YearMonth -> MoveSource -> CategoryId -> PositiveCents -> IO (Either DomainError ())
@@ -154,7 +154,7 @@ moveAssignment dbConn ym source targetCid amt = withWriteTxE dbConn $ \tx -> do
   assignments <- liftIO (listAssignmentsForMonthTx (writeAsRead tx) ym)
   let relevantCids = targetCid : [srcCid | MoveFromCategory srcCid <- [source]]
       assignedIn cid = mconcat [a.amount | a <- assignments, a.categoryId == cid]
-      -- Record syntax now that this module enables 'DuplicateRecordFields'
+      -- Record syntax now that this module enables @DuplicateRecordFields@
       -- (UX4-06): 'CategoryMonth' and 'MonthlyBudget' both have a
       -- @month@ field, which used to force positional construction here.
       miniBudget =
@@ -177,7 +177,7 @@ listAssignmentsForMonth dbConn ym =
       (ym.year, ym.month)
 
 -- | Like 'listAssignmentsForMonth', scoped to an open 'Db.Tx.ReadTx'
--- (AUDIT-47-F1) — for 'moveAssignment''s own check, which already
+-- (AUDIT-47-F1) — for 'moveAssignment'’s own check, which already
 -- holds one (via 'Db.Tx.writeAsRead').
 listAssignmentsForMonthTx :: ReadTx -> YearMonth -> IO [Assignment]
 listAssignmentsForMonthTx tx ym =
@@ -196,7 +196,7 @@ listAllAssignments conn = map toAssignment <$> sqlQuery_ conn "SELECT category_i
 
 -- | Like 'listAllAssignments', but for a caller
 -- ('Db.Forecast.loadForecastSnapshot', TF1-02) that already holds an
--- open 'ReadTx' and needs this read on that *exact* snapshot, not a
+-- open 'Db.Tx.ReadTx' and needs this read on that *exact* snapshot, not a
 -- fresh unsnapshotted one — the same reasoning as
 -- 'Db.Recurring.listRecurringRulesTx'.
 listAllAssignmentsTx :: ReadTx -> IO [Assignment]

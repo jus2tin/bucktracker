@@ -4,7 +4,7 @@
 -- lives in 'Api.View.Budget' (AUDIT-28).
 --
 -- Shows whichever month @?month=YYYY-MM@ names (defaulting to today's
--- *local* calendar month, not UTC — see 'Api.Monad.localToday', Track A
+-- /local/ calendar month, not UTC — see 'Api.Monad.localToday', Track A
 -- Step 5, S-4), with its carry-in (both per-category and Ready to
 -- Assign) folded forward from every earlier month with any activity via
 -- 'Db.Budget.loadBudgetPageSnapshot'\/'Domain.Budget.rolloverMonthsWith',
@@ -12,12 +12,12 @@
 --
 -- Track UX Step UX-3 folds category\/group management directly into
 -- this page (@budget\/groups@\/@budget\/categories@ and friends,
--- mirroring 'Db.Category''s own rename\/reorder\/archive\/unarchive —
+-- mirroring 'Db.Category'’s own rename\/reorder\/archive\/unarchive —
 -- 'Api.Categories' stays mounted separately for compatibility, see its
 -- own module header) and the payday allocation loop ("Copy Last
 -- Month"\/"Fund Recurring", 'Api.View.Budget.rtaBar'). Every mutation
 -- here carries its own hidden @returnMonth@ field (MOD-3b: one shared
--- name across every form via 'DuplicateRecordFields', not a
+-- name across every form via @DuplicateRecordFields@, not a
 -- per-form-prefixed synonym) so acting on a past\/future viewed month
 -- never silently jumps the page back to the current one.
 
@@ -178,7 +178,7 @@ data NewAssignmentForm = NewAssignmentForm
   deriving anyclass (FromForm)
 
 -- | Field names must match 'Api.View.Budget.newGroupForm'. @returnMonth@
--- (MOD-3b: shared, via 'DuplicateRecordFields', by every form below
+-- (MOD-3b: shared, via @DuplicateRecordFields@, by every form below
 -- that needs one) carries whichever month the page was viewing when
 -- submitted.
 data NewCategoryGroupForm = NewCategoryGroupForm
@@ -231,9 +231,9 @@ newtype MonthContextForm = MonthContextForm
 -- (Step SET-2). @policyOverspend@\/@policySurplus@ are each either
 -- @""@ (no override — fall back to the user's own
 -- 'Domain.Settings.UserSettings' default) or one of
--- 'Domain.Settings.overspendPolicyFromText'\/'Domain.Settings.mkSurplusPolicy''s
+-- 'Domain.Settings.overspendPolicyFromText'\/'Domain.Settings.mkSurplusPolicy'’s
 -- own tags; @policySurplusCap@ is only read back when @policySurplus@
--- is exactly @"cap_carry_at"@ — see 'parseCategoryPolicyForm'.
+-- is exactly @"cap_carry_at"@ — see @parseCategoryPolicyForm@.
 data CategoryPolicyForm = CategoryPolicyForm
   { policyOverspend  :: Text
   , policySurplus    :: Text
@@ -245,11 +245,11 @@ data CategoryPolicyForm = CategoryPolicyForm
 
 -- | Field names must match 'Api.View.Budget.goalToggle' (Step SET-3).
 -- @formGoalKind@ is @""@ (clear any existing goal) or one of
--- 'Domain.Goal.goalKindFromText''s own tags; @formGoalYear@\/
+-- 'Domain.Goal.goalKindFromText'’s own tags; @formGoalYear@\/
 -- @formGoalMonth@ are only read back when @formGoalKind@ is exactly
 -- @"target_by_month"@ — see 'parseCategoryGoalForm'. Field names are
 -- prefixed (unlike most forms on this page) specifically so they never
--- collide with 'Domain.Goal''s own top-level @goalKind@\/@goalTarget@\/
+-- collide with 'Domain.Goal'’s own top-level @goalKind@\/@goalTarget@\/
 -- @goalTargetMonth@ accessors, which this module also imports.
 data CategoryGoalForm = CategoryGoalForm
   { formGoalKind  :: Text
@@ -265,7 +265,7 @@ data CategoryGoalForm = CategoryGoalForm
 -- 'Api.View.Budget.copyPreviousOverwriteForm' (Track G Step G-3).
 -- @copyMode@ is @Nothing@ or anything other than @"overwrite"@ for
 -- 'FillEmptyOnly' (the original Track UX Step UX-3 button, still the
--- default), and exactly @Just "overwrite"@ for 'OverwriteAllActive' —
+-- default), and exactly @Just "overwrite"@ for 'Domain.Budget.OverwriteAllActive' —
 -- see 'parseCopyAssignmentMode'.
 data CopyPreviousForm = CopyPreviousForm
   { returnMonth :: Text
@@ -290,7 +290,7 @@ data MoveMoneyForm = MoveMoneyForm
   deriving stock (Generic)
   deriving anyclass (FromForm)
 
--- | @ServerT BudgetApi AppM@ reduces (via 'NamedRoutes''s own
+-- | @ServerT BudgetApi AppM@ reduces (via 'NamedRoutes'’s own
 -- 'HasServer' instance) directly to @BudgetRoutes (AsServerT AppM)@
 -- (MOD-3b) — the record itself, not a flattened @:\<|>@ chain — so
 -- this is just an ordinary record value; no 'Servant.API.Generic.toServant'
@@ -445,13 +445,13 @@ unarchiveBudgetCategoryHandler hx cid form = do
     db (`Db.unarchiveCategory` cid)
     pure Nothing
 
--- | @""@ -> no override; otherwise one of 'overspendPolicyFromText''s
+-- | @""@ -> no override; otherwise one of 'overspendPolicyFromText'’s
 -- own tags — see 'CategoryPolicyForm'.
 parseOverspendOverride :: Text -> Either Text (Maybe OverspendPolicy)
 parseOverspendOverride "" = Right Nothing
 parseOverspendOverride t = maybe (Left "Invalid overspend policy.") (Right . Just) (overspendPolicyFromText t)
 
--- | @""@ -> no override; otherwise validated via 'mkSurplusPolicy' —
+-- | @""@ -> no override; otherwise validated via 'Domain.Settings.mkSurplusPolicy' —
 -- the cap field is only read back when @tag@ is exactly @"cap_carry_at"@
 -- (SET1-02's own lesson, see 'Api.Settings.updateSettingsHandler'): a
 -- stale cap left over from a previous save must never block switching
@@ -496,7 +496,7 @@ parseOptionalBoundedField lo hi errMsg mt = case Text.strip <$> mt of
 -- @400@ or a silently-wrong write.
 --
 -- @formGoalYear@\/@formGoalMonth@ are only parsed when @kind ==
--- 'TargetByMonth'@ (SET3-01, mirroring 'parseSurplusOverride''s own
+-- 'TargetByMonth'@ (SET3-01, mirroring 'Api.Budget.parseSurplusOverride'’s own
 -- SET1-02 lesson): the popover pre-fills both fields once a
 -- @target_by_month@ goal has ever been saved, so switching the
 -- @\<select\>@ to @monthly_funding@\/@target_balance@ without first
@@ -535,7 +535,7 @@ categoryGoalHandler hx cid form = do
         pure ()
     pure Nothing
 
--- | @Just "overwrite"@ -> 'OverwriteAllActive', anything else
+-- | @Just "overwrite"@ -> 'Domain.Budget.OverwriteAllActive', anything else
 -- (including 'Nothing') -> 'FillEmptyOnly' — see 'CopyPreviousForm'.
 parseCopyAssignmentMode :: Maybe Text -> CopyAssignmentMode
 parseCopyAssignmentMode (Just "overwrite") = OverwriteAllActive
@@ -611,7 +611,7 @@ fundUnderfundedHandler hx form = do
 -- | Parses\/validates every field of a 'MoveMoneyForm' in one place
 -- (Track UX Step UX-4) — a plain 'Either' chain, same shape as
 -- 'Api.Recurring.parseRecurringForm', since 'moveMoneyHandler' needs
--- this *before* deciding whether to redirect, not inside an 'ActionM'
+-- this *before* deciding whether to redirect, not inside an 'Api.Monad.ActionM'
 -- that always re-renders @#budget-content@ on error.
 validateMoveForm :: MoveMoneyForm -> Either Text (MoveSource, CategoryId, PositiveCents)
 validateMoveForm form = do
@@ -622,7 +622,7 @@ validateMoveForm form = do
   pure (source, targetCid, posAmt)
 
 -- | A plain HTTP redirect — see 'Api.Recurring.redirectTo' (duplicated
--- here rather than shared, same reasoning 'Api.Recurring''s own module
+-- here rather than shared, same reasoning 'Api.Recurring'’s own module
 -- header gives for a small, self-contained helper).
 redirectTo :: Text -> ServerError
 redirectTo location = err303 {errHeaders = [("Location", TextEncoding.encodeUtf8 location)]}
@@ -634,7 +634,7 @@ redirectTo location = err303 {errHeaders = [("Location", TextEncoding.encodeUtf8
 -- this drawer can be opened from — anything else, including
 -- 'Nothing', falls back to @#budget-content@): a bare
 -- 'Api.Monad.ConnM' has no 'Control.Monad.Except.MonadError' instance
--- to redirect from, so 'runMove' decides *within* the one
+-- to redirect from, so @runMove@ decides *within* the one
 -- 'withConnEnv' checkout (Track B §1.4 — one pool checkout per
 -- request) whether a redirect is even called for, returning
 -- @Right Nothing@ when it is (handled by 'throwError'\/'redirectTo'

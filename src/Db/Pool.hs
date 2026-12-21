@@ -5,7 +5,7 @@
 -- pool-independent (a test just opens its own @:memory:@ connection
 -- and calls 'Db.Migrations.runMigrations' + the repository functions
 -- directly, no pool needed). The pool is purely infrastructure for the
--- (later) Api layer: each request borrows one 'Connection', uses it, and
+-- (later) Api layer: each request borrows one @Connection@, uses it, and
 -- returns it.
 module Db.Pool
   ( Pool
@@ -57,7 +57,7 @@ import System.IO (hPutStrLn, stderr)
 -- exists).
 --
 -- @journal_mode = WAL@ is set exactly once here, on a single borrowed
--- connection, rather than on every connection 'openConfigured' opens:
+-- connection, rather than on every connection @openConfigured@ opens:
 -- it's persisted in the database file's own header, not per-connection
 -- state, so repeating it on each new pooled connection only risked a
 -- @PRAGMA journal_mode = WAL@ racing a concurrent writer before
@@ -141,7 +141,7 @@ withConnection = withResource
 -- the same data, since @:memory:@ is its own empty db per connection)
 -- needs every connection closed before its temp file gets removed —
 -- otherwise that blocks on Windows on a still-open handle. The two
--- statements here are the only ones 'BUCKTRACKER_SQL_TRACE_MS' doesn't
+-- statements here are the only ones @BUCKTRACKER_SQL_TRACE_MS@ doesn't
 -- cover: a 'Pool' doesn't know its threshold, and shutdown housekeeping
 -- is not what anyone traces a request for.
 closePool :: Pool Connection -> IO ()
@@ -180,7 +180,7 @@ data MaintenanceMode = MaintenanceReadOnly | MaintenanceReadWrite
 -- import or erase that writes rows through this connection without it
 -- could silently leave dangling references that regular pooled
 -- connections, which always run with @foreign_keys = ON@
--- ('openConfigured'), would have rejected. Sets @query_only = ON@ for
+-- (@openConfigured@), would have rejected. Sets @query_only = ON@ for
 -- 'MaintenanceReadOnly', so even a programming mistake elsewhere in the
 -- maintenance path can't accidentally write through this connection.
 -- A single, unpooled connection — these commands run once and exit.

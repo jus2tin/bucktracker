@@ -38,7 +38,7 @@ import Domain.Transaction (Transaction, TransactionLine (..))
 import Domain.Types (AccountId, AccountType (Checking), CategoryId, Cents, negateCents, zeroCents)
 
 -- | Which accounts an account picker offers (AUDIT-46, replacing a
--- positional @Bool@) — every active account, or ('newSpendingForm''s
+-- positional @Bool@) — every active account, or ('newSpendingForm'’s
 -- own picker) on-budget accounts only, since an expense can never post
 -- against a pure 'Domain.Account.TrackingAccount'.
 data AccountScope = AllActiveAccounts | OnBudgetOnly
@@ -136,7 +136,7 @@ emptyGuardBanner guardKey message linkHref linkLabel =
 dataEmptyGuard_ :: Text -> Attribute
 dataEmptyGuard_ = makeAttribute "data-empty-guard"
 
--- | Marks 'newSpendingForm''s own @\<details\>@ wrapper for
+-- | Marks 'newSpendingForm'’s own @\<details\>@ wrapper for
 -- @static\/app.js@'s @payeeCategoryMemory@ Alpine component (Step
 -- UX-5) — a plain, static marker attribute (AUDIT-06.1: never an
 -- interpolated value), not read by anything server-side.
@@ -190,7 +190,7 @@ drawerId :: EntrySurface -> Text -> Attribute
 drawerId QuickAddDialog  suffix = id_ ("quick-add-" <> suffix <> "-details")
 drawerId RegisterToolbar suffix = id_ ("new-" <> suffix <> "-details")
 
--- | The native exclusive-@\<details\>@ grouping ('openEntryDrawer' in
+-- | The native exclusive-@\<details\>@ grouping (@openEntryDrawer@ in
 -- @static\/app.js@, and any browser with
 -- @HTMLDetailsElement.prototype.name@ support) — the quick-add
 -- dialog's own three drawers group only amongst themselves
@@ -237,7 +237,7 @@ editInflowForm csrf accounts tx amt =
 -- DOM cloning in the Alpine @splitEditor@ component
 -- (@static/app.min.js@). Every line's two inputs share the same @name@
 -- attributes (@lineCategoryId@\/@lineAmount@) regardless of how many
--- lines exist — 'lookupAll' on the server collects all of them. The
+-- lines exist — @lookupAll@ on the server collects all of them. The
 -- "Receipt total" field is never submitted (no @name@ attribute): it
 -- only feeds the live client-side "Unallocated" calculation.
 -- Wrapped in @\<details\>@ (id @new-expense-details@, the @n@ keyboard
@@ -254,17 +254,17 @@ editInflowForm csrf accounts tx amt =
 -- transaction's real, already-saved category. @x-on:submit@\/
 -- @x-on:change@ sit on this same @\<details\>@ (not the inner
 -- @\<form\>@\/@\<select\>@ directly) so they reach every cloned split
--- line 'splitEditor' adds via plain DOM cloning (@static\/app.js@'s
+-- line @splitEditor@ adds via plain DOM cloning (@static\/app.js@'s
 -- @addLine()@) through ordinary event bubbling, with nothing new to
 -- wire up per clone. See @static\/app.js@'s own Haddock-style comment
--- on @Alpine.data('payeeCategoryMemory', ...)@ for exactly what it
+-- on @Alpine.data(@payeeCategoryMemory@, ...)@ for exactly what it
 -- stores and reads — Haskell\/'Domain.Validation.validatePayee' and
 -- the chosen category's own server-side existence\/archived checks
 -- remain the sole source of truth either way.
 -- | UX-P2 item 2: zero active on-budget accounts, or (those existing)
 -- zero active categories, each replace this whole drawer with
 -- 'emptyGuardBanner' instead of ever rendering a @\<select\>@ with no
--- real options — see 'spendingDrawer' for the unguarded shape.
+-- real options — see @spendingDrawer@ for the unguarded shape.
 newSpendingForm :: CsrfToken -> EntrySurface -> Day -> [Account] -> [Category] -> Html ()
 newSpendingForm csrf surface today accounts categories
   | null (accountChoices OnBudgetOnly Nothing accounts) =

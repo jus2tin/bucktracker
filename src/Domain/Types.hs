@@ -98,7 +98,7 @@ import Data.Char (isControl)
 newtype ImportHash = ImportHash Text
   deriving stock (Eq, Ord, Show)
 
--- | Normalizes any 'Text' into a sealed 'ImportHash' — strips control
+-- | Normalizes any 'Text' into a sealed 'Domain.Types.ImportHash' — strips control
 -- characters and caps the length at 256 (AUDIT-48). Total by
 -- construction, not a rejecting validator: a real
 -- 'Domain.Import.sha256Hex' fingerprint (64 lowercase hex chars, plus
@@ -114,7 +114,7 @@ importHashToText :: ImportHash -> Text
 importHashToText (ImportHash t) = t
 
 -- | Checking/Savings/Cash/CreditCard are "on-budget"; Tracking doesn't
--- count toward Ready to Assign (e.g. investments). 'CreditCard' (Step
+-- count toward Ready to Assign (e.g. investments). @CreditCard@ (Step
 -- SET-4, DECISIONS.md §5): a card purchase is real on-budget spending
 -- the moment it's categorized — its negative balance is exactly how
 -- much of that spending hasn't been paid off in cash yet — not a
@@ -158,7 +158,7 @@ instance TextEnum TransactionStatus where
   textEnumToText = transactionStatusToText
 
 -- | Toggling a transaction's cleared state from the register:
--- 'Uncleared' becomes 'Cleared' and back. A 'Reconciled' transaction is
+-- 'Domain.Types.Uncleared' becomes 'Domain.Types.Cleared' and back. A 'Domain.Types.Reconciled' transaction is
 -- a no-op here — reconciling is a deliberate, account-wide action (see
 -- 'Db.Transaction.reconcileAccount'/'Domain.Budget.clearedBalance'),
 -- not something a single click on one row should be able to undo.
@@ -201,7 +201,7 @@ dayOfMonthToInt :: DayOfMonth -> Int
 dayOfMonthToInt (DayOfMonth d) = d
 
 -- | A calendar month number, @[1,12]@ (AUDIT-29, D-4A) — the anchor
--- month payload of 'Domain.Recurring.RecurringSchedule''s quarterly\/
+-- month payload of 'Domain.Recurring.RecurringSchedule'’s quarterly\/
 -- annual constructors, so an out-of-range anchor can never be carried
 -- inside one.
 newtype MonthOfYear = MonthOfYear Int

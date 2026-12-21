@@ -225,7 +225,7 @@ spec = describe "Api.Import (Track C §4.2)" $ do
     -- caches that very parse result in the Vault for "Api.Import" to
     -- read back. Without a file-part check of its own, 'handleCommit'
     -- would return that cached (params, files) pair straight through,
-    -- completely bypassing 'commitParseOptions''s 0-file cap, since the
+    -- completely bypassing 'commitParseOptions'’s 0-file cap, since the
     -- body is never reparsed with those options at all.
     it "rejects a file part reaching /import/commit only through the CSRF middleware's own cached parse, with 400" $
       withRawTestApp $ \(csrf, app) -> do
@@ -339,7 +339,7 @@ spec = describe "Api.Import (Track C §4.2)" $ do
         -- comma — the visible cell must show it...
         bodyContains "-1,234.56" resp `shouldBe` True
         -- ...but the hidden 'row0_amount' field (posted straight back to
-        -- 'Api.Import.handleCommit''s 'Domain.Money.parseSignedEuros')
+        -- 'Api.Import.handleCommit'’s 'Domain.Money.parseSignedEuros')
         -- must stay ungrouped, or re-submitting this exact preview page
         -- unmodified would fail to parse its own amount.
         bodyContains "name=\"row0_amount\" value=\"-1234.56\"" resp `shouldBe` True

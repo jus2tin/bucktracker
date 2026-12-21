@@ -75,7 +75,7 @@ instance RenderHtmlPage AccountsPageDto where
   renderMainHtml _ flash dto = accountsContent (flashErrorText flash) (flashOkText flash) dto.canBackUp dto.accounts dto.stripItems
   pageJson dto = toJSON (AccountsResponseDto (map toAccountDto dto.stripItems))
 
--- | Field names must match the @name@ attributes of 'newAccountForm'
+-- | Field names must match the @name@ attributes of 'Api.View.Accounts.newAccountForm'
 -- below — 'FromForm' parses by field name. @accountIban@ is optional
 -- (Track C §4.1): a blank value normalizes to 'Nothing' via
 -- 'Domain.Account.normalizeIban'/'Db.Account.insertAccount', not a
@@ -101,7 +101,7 @@ data ReconcileForm = ReconcileForm
   deriving stock (Generic)
   deriving anyclass (FromForm)
 
--- | Field name must match the @name@ attribute of 'ibanCell' below
+-- | Field name must match the @name@ attribute of 'Api.View.Accounts.ibanCell' below
 -- (Track C §4.1): links (or, on a blank submission, unlinks) an
 -- existing account's IBAN after the fact, independent of
 -- 'NewAccountForm' — so existing Checking\/Savings accounts can be
@@ -140,7 +140,7 @@ renderOutcome :: Maybe Text -> Either AppError (Maybe Text) -> ConnM (PageOutcom
 renderOutcome hx (Left err) = respondOutcome . Left =<< renderFragment hx Nothing (Just (FlashError (accountErrorText err)))
 renderOutcome hx (Right successMsg) = respondOutcome . Right =<< renderFragment hx Nothing (FlashSuccess <$> successMsg)
 
--- | Like 'renderOutcome', but threading 'ReconcileForm''s own
+-- | Like 'renderOutcome', but threading 'ReconcileForm'’s own
 -- @returnTo@ through — the one mutation here the persistent strip's
 -- own inline reconcile drawer can also trigger (Track UX Step UX-2).
 renderReconcileOutcome :: Maybe Text -> Maybe Text -> Either AppError (Maybe Text) -> ConnM (PageOutcome AccountsPageDto)
@@ -166,7 +166,7 @@ createAccountHandler hx form = runConnMutation (renderOutcome hx) $ do
   pure Nothing
 
 -- | Blocks archiving an account that still has a non-zero balance, or
--- that still has any not-yet-'Reconciled' transaction even at a zero
+-- that still has any not-yet-'Domain.Types.Reconciled' transaction even at a zero
 -- balance (DECISIONS.md §11, AUDIT-04): archiving hides it from every
 -- "new entry" picker and permanently hides 'Api.View.Accounts.reconcileCell',
 -- so an account with offsetting Uncleared rows (e.g. +€100/-€100) would

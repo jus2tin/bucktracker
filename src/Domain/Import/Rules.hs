@@ -52,7 +52,7 @@ import Domain.Types (AccountId, CategoryId, PayeeRuleId)
 import GHC.Records (HasField (getField))
 
 -- | How a rule's 'pattern' is compared against a transaction's payee —
--- always case-insensitively (§3.2; matches 'Domain.Recurring.isPaidInMonth''s
+-- always case-insensitively (§3.2; matches 'Domain.Recurring.isPaidInMonth'’s
 -- own 'Text.toCaseFold' convention for the same kind of free-form bank
 -- payee text).
 data PayeeMatchMode = MatchContains | MatchExact | MatchPrefix
@@ -73,7 +73,7 @@ instance TextEnum PayeeMatchMode where
   textEnumToText = payeeMatchModeToText
 
 -- | @MatchExact > MatchPrefix > MatchContains@ (§3.2\/§6.1.2): the
--- @specificity DESC@ half of 'findMatchingRule''s own sort key — a
+-- @specificity DESC@ half of 'findMatchingRule'’s own sort key — a
 -- higher number is more specific and therefore preferred.
 matchSpecificity :: PayeeMatchMode -> Int
 matchSpecificity MatchExact = 3
@@ -83,7 +83,7 @@ matchSpecificity MatchContains = 1
 -- | Whether @pattern@ matches @payee@ under @mode@ — always
 -- case-insensitive (see 'PayeeMatchMode'). @pattern@ is compared as
 -- given: every sanctioned way to build a 'PayeeRule' already trims it
--- via 'validatePayeeRulePattern', so trimming again here would only
+-- via 'Domain.Import.Rules.validatePayeeRulePattern', so trimming again here would only
 -- ever be a no-op for a genuinely well-formed rule.
 matchesPayee :: PayeeMatchMode -> Text -> Text -> Bool
 matchesPayee mode pat payee = case mode of
@@ -130,10 +130,10 @@ payeeRuleActionParts (ActionTransfer aid) = ("transfer", Nothing, Just aid)
 
 -- | A persistent payee auto-categorization rule. The data constructor
 -- and its @_pr*@ fields are deliberately unexported (no top-level
--- selector exists anyway, under 'NoFieldSelectors'): the only public,
--- *read-only* access is via the 'HasField' instances below
--- ('OverloadedRecordDot', @rule.action@); the only ways to *build* one
--- are 'mkPayeeRule' and 'unsafeReconstructPayeeRule' — see
+-- selector exists anyway, under @NoFieldSelectors@): the only public,
+-- /read-only/ access is via the @HasField@ instances below
+-- (@OverloadedRecordDot@, @rule.action@); the only ways to /build/ one
+-- are 'mkPayeeRule' and 'Domain.Internal.Reconstruct.unsafeReconstructPayeeRule' — see
 -- 'Domain.Recurring.RecurringRule' for the same convention.
 data PayeeRule = PayeeRule
   { _prId :: PayeeRuleId
@@ -184,7 +184,7 @@ maxPatternLength = 120
 validatePayeeRulePattern :: Text -> Either DomainError Text
 validatePayeeRulePattern = fmap payeePatternToText . mkPayeePattern
 
--- | A sealed, already-'validatePayeeRulePattern'-checked pattern
+-- | A sealed, already-'Domain.Import.Rules.validatePayeeRulePattern'-checked pattern
 -- (AUDIT-48) — the constructor is deliberately not exported, same
 -- convention as 'Domain.Validation.NonEmptyName'.
 newtype PayeePattern = PayeePattern Text
@@ -202,7 +202,7 @@ mkPayeePattern raw
 payeePatternToText :: PayeePattern -> Text
 payeePatternToText (PayeePattern t) = t
 
--- | A new-or-updated rule's input data, pre-'validatePayeeRulePattern'
+-- | A new-or-updated rule's input data, pre-'Domain.Import.Rules.validatePayeeRulePattern'
 -- (mirrors 'Domain.Recurring.RecurringRuleDraft') — @action@ is already
 -- sealed by the time a draft exists (only 'mkPayeeRuleAction' can
 -- produce one), so there is nothing further to validate about it here.

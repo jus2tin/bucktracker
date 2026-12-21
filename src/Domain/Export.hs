@@ -6,8 +6,8 @@
 -- loaded on one consistent read-only snapshot. Every DTO here is a
 -- brand-new, non-invariant view record of its own (never one of
 -- "Domain.*"'s own invariant-bearing types reused directly), so its
--- fields are plain and unprefixed under 'DuplicateRecordFields'\/
--- 'NoFieldSelectors' (CLAUDE.md "Invariant Encapsulation"), and every
+-- fields are plain and unprefixed under @DuplicateRecordFields@\/
+-- @NoFieldSelectors@ (CLAUDE.md "Invariant Encapsulation"), and every
 -- 'Data.Aeson.ToJSON' instance below is 'Generic'-derived, never
 -- hand-written — CLAUDE.md's QuickCheck-lawfulness rule for
 -- 'Data.Aeson.ToJSON' only binds a *non-derived* instance.
@@ -96,7 +96,7 @@ import Domain.Types
 -- injection — the exact security invariant named in
 -- @docs\/phases\/track-g-daily-driver-polish-spec.md@ §5.2. The leading
 -- @'@ itself is not a CSV-special character, so it survives
--- 'csvField''s own quoting untouched and simply renders as a leading
+-- 'csvField'’s own quoting untouched and simply renders as a leading
 -- apostrophe a spreadsheet treats as "force text", neutralizing the
 -- formula without otherwise altering the cell's visible content.
 sanitizeCsvCell :: Text -> Text
@@ -146,7 +146,7 @@ ledgerCsvHeader :: [Text]
 ledgerCsvHeader = ["date", "account", "status", "kind", "category", "payee", "amount_eur", "transfer_id", "import_hash"]
 
 -- | Every cell goes through 'sanitizeCsvCell' except @amount_eur@
--- (§5.2: it's always 'Domain.Money.centsToEuroText''s own fixed
+-- (§5.2: it's always 'Domain.Money.centsToEuroText'’s own fixed
 -- @-?[0-9]+\\.[0-9]{2}@ shape, never attacker-controlled free text —
 -- sanitizing it would corrupt a legitimate negative amount instead of
 -- defending anything) — including @date@, which is likewise never
@@ -217,7 +217,7 @@ budgetCsvHeader = ["month", "group", "category", "assigned_eur", "activity_eur",
 
 -- | Every cell goes through 'sanitizeCsvCell' except the three euro
 -- amounts — same reasoning as 'ledgerRowToFields': those are always
--- 'Domain.Money.centsToEuroText''s own fixed numeric shape, never
+-- 'Domain.Money.centsToEuroText'’s own fixed numeric shape, never
 -- attacker-controlled free text.
 budgetRowToFields :: BudgetCsvRow -> [Text]
 budgetRowToFields row =

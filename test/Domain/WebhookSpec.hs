@@ -1,7 +1,7 @@
 -- | Track 9 Step API-3 (@docs\/phases\/track-api-json-plugins-spec.md@
 -- §4): 'signWebhookPayload' against a known RFC 4231 HMAC-SHA256
--- vector, 'validateWebhookUrl''s SSRF gate (positive\/negative cases),
--- and 'webhookEventPayload''s exact JSON shape for every
+-- vector, 'validateWebhookUrl'’s SSRF gate (positive\/negative cases),
+-- and 'webhookEventPayload'’s exact JSON shape for every
 -- 'WebhookEvent' constructor.
 module Domain.WebhookSpec (spec) where
 
@@ -88,7 +88,7 @@ spec = do
     -- stopped an attacker from reaching the exact same hosts over
     -- https://, which this gate otherwise treats as universally
     -- trusted. Each of the IPv4 literals below is deliberately a
-    -- *literal*, never a hostname, so DNS can't be used to redirect
+    -- /literal/, never a hostname, so DNS can't be used to redirect
     -- around this check after the fact.
     it "rejects https:// to a loopback IPv4 literal (127.0.0.0/8)" $
       validateWebhookUrl "https://127.0.0.1/webhook" `shouldBe` Left InvalidWebhookUrl

@@ -1,5 +1,5 @@
 -- | Track 9 Step API-2's @api_tokens@ repository: insert\/list CRUD,
--- and 'insertApiToken''s own AUDIT-47 validation (name\/scopes\/hash)
+-- and 'insertApiToken'’s own AUDIT-47 validation (name\/scopes\/hash)
 -- ahead of migration @0002@'s own @CHECK@ constraints.
 module Db.ApiTokenSpec (spec) where
 
@@ -57,7 +57,7 @@ spec = around withTestDbConn $
     -- AUDIT-47-F2 Red-Green: before 'Db.ApiToken.validateApiTokenHash' was
     -- tightened to lowercase-only ASCII hex, 'Data.Char.isHexDigit' also
     -- accepted uppercase 'A'..'F', so this hash would have been *accepted*
-    -- here yet never again match 'authenticateToken''s case-sensitive
+    -- here yet never again match 'authenticateToken'’s case-sensitive
     -- @WHERE token_sha256 = ?@ lookup on the lowercase hash
     -- 'Domain.ApiToken.hashToken' actually computes.
     it "rejects a 64-character hash that uses uppercase hex digits" $ \conn -> do
