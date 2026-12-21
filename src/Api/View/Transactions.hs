@@ -27,7 +27,7 @@ module Api.View.Transactions
 import Control.Monad (unless, when)
 import Data.List.NonEmpty (NonEmpty ((:|)), toList)
 import Data.Map.Strict (Map)
-import Data.Maybe (catMaybes, fromMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
@@ -51,6 +51,7 @@ import Api.View.Transactions.Forms
   , accountOption
   , categoryChoices
   , categoryOption
+  , emptyGuardBanner
   , newInflowForm
   , newSpendingForm
   , newTransferForm
@@ -58,7 +59,7 @@ import Api.View.Transactions.Forms
   , editSpendingForm
   , editTransferForm
   )
-import Domain.Account (Account)
+import Domain.Account (Account, isArchived)
 import Domain.Budget (MonthlyBudget)
 import Domain.Category (Category)
 import Domain.Transaction
@@ -172,10 +173,18 @@ transactionsContent TransactionsPageView {..} = do
       monthNavWithSuffix "/transactions" (filterQuerySuffix filters) ym
       searchFilterToolbar filters accounts categories
       activeFiltersBanner locale ym accounts categories filters
-      div_ [class_ "entry-toolbar"] $ do
-        newSpendingForm csrf RegisterToolbar today accounts categories
-        newInflowForm csrf RegisterToolbar today accounts
-        newTransferForm csrf RegisterToolbar today accounts
+      div_ [class_ "entry-toolbar"] $
+        if null (activeAccounts accounts)
+          then
+            emptyGuardBanner
+              "no-accounts"
+              "Recording a transaction needs at least one active account."
+              "/accounts"
+              "Create an account"
+          else do
+            newSpendingForm csrf RegisterToolbar today accounts categories
+            newInflowForm csrf RegisterToolbar today accounts
+            newTransferForm csrf RegisterToolbar today accounts
       transactionsTable locale csrf accounts categories allTxsInMonth resultPage.items
       paginationLinks filters resultPage
 
@@ -193,10 +202,26 @@ quickAddPanel err successMsg nudge today accounts categories budgets = do
       errorBanner err
       successBanner successMsg
     renderPostWriteNudge ReturnTransactionsPage categories budgets nudge
-    relaxHtmlT $ do
-      newSpendingForm csrf QuickAddDialog today accounts categories
-      newInflowForm csrf QuickAddDialog today accounts
-      newTransferForm csrf QuickAddDialog today accounts
+    relaxHtmlT $
+      if null (activeAccounts accounts)
+        then
+          emptyGuardBanner
+            "no-accounts"
+            "Recording a transaction needs at least one active account."
+            "/accounts"
+            "Create an account"
+        else do
+          newSpendingForm csrf QuickAddDialog today accounts categories
+          newInflowForm csrf QuickAddDialog today accounts
+          newTransferForm csrf QuickAddDialog today accounts
+
+-- | UX-P2 item 2's shared "is there even one usable account" guard,
+-- reused by 'transactionsContent''s own toolbar and this panel (both
+-- replace all 3 entry drawers with 'emptyGuardBanner' when this is
+-- empty, rather than 'newInflowForm' quietly rendering an unsubmittable
+-- @\<select accountId\>@ with zero real options).
+activeAccounts :: [Account] -> [Account]
+activeAccounts = filter (not . isArchived)
 
 -- | A plain, zero-JS @GET \/transactions@ @\<form\>@ (Track G Step G-1):
 -- payee search, account\/category\/status pickers, a date range and an
@@ -224,19 +249,39 @@ quickAddPanel err successMsg nudge today accounts categories budgets = do
 searchFilterToolbar :: TransactionFilter -> [Account] -> [Category] -> Html ()
 searchFilterToolbar filters accounts categories =
   form_ [method_ "get", action_ "/transactions", class_ "filter-toolbar"] $ do
-    input_ [type_ "search", name_ "q", placeholder_ "Search payee", value_ (fromMaybe "" filters.queryText)]
-    select_ [name_ "account"] $ do
-      option_ [value_ ""] "All accounts"
-      mapM_ (accountOption filters.accountId) (accountChoices AllActiveAccounts filters.accountId accounts)
-    select_ [name_ "category"] $ do
-      option_ [value_ ""] "All categories"
-      mapM_ (categoryOption filters.categoryId) (categoryChoices filters.categoryId categories)
-    select_ [name_ "status"] (mapM_ (statusFilterOption filters.status) [AnyStatus, OnlyUncleared, OnlyCleared, OnlyReconciled])
-    input_ [type_ "date", name_ "from", value_ (maybe "" dayText filters.dateFrom)]
-    input_ [type_ "date", name_ "to", value_ (maybe "" dayText filters.dateTo)]
-    input_ [type_ "text", name_ "min", placeholder_ "Min \8364", value_ (maybe "" centsToEuroText filters.minCents)]
-    input_ [type_ "text", name_ "max", placeholder_ "Max \8364", value_ (maybe "" centsToEuroText filters.maxCents)]
-    button_ [type_ "submit", class_ "secondary outline btn-sm"] "Search"
+    div_ [class_ "filter-toolbar-primary"] $ do
+      input_ [type_ "search", name_ "q", placeholder_ "Search payee", value_ (fromMaybe "" filters.queryText)]
+      select_ [name_ "account"] $ do
+        option_ [value_ ""] "All accounts"
+        mapM_ (accountOption filters.accountId) (accountChoices AllActiveAccounts filters.accountId accounts)
+      select_ [name_ "category"] $ do
+        option_ [value_ ""] "All categories"
+        mapM_ (categoryOption filters.categoryId) (categoryChoices filters.categoryId categories)
+      select_ [name_ "status"] (mapM_ (statusFilterOption filters.status) [AnyStatus, OnlyUncleared, OnlyCleared, OnlyReconciled])
+      button_ [type_ "submit", class_ "secondary outline btn-sm"] "Search"
+    details_ (class_ "filter-more" : [open_ "" | hasActiveSecondaryFacet filters]) $ do
+      summary_ "More filters"
+      div_ [class_ "filter-more-fields"] $ do
+        label_ $ do
+          "From "
+          input_ [type_ "date", name_ "from", value_ (maybe "" dayText filters.dateFrom)]
+        label_ $ do
+          "To "
+          input_ [type_ "date", name_ "to", value_ (maybe "" dayText filters.dateTo)]
+        label_ $ do
+          "Min \8364 "
+          input_ [type_ "text", name_ "min", placeholder_ "Min \8364", value_ (maybe "" centsToEuroText filters.minCents)]
+        label_ $ do
+          "Max \8364 "
+          input_ [type_ "text", name_ "max", placeholder_ "Max \8364", value_ (maybe "" centsToEuroText filters.maxCents)]
+
+-- | Whether @\<details class="filter-more"\>@ should render @open@
+-- (UX-P2 item 1): any of the 4 secondary facets tucked inside it being
+-- active, so a date\/amount filter carried in from a link (or a
+-- previous submission) is never hidden behind an extra click.
+hasActiveSecondaryFacet :: TransactionFilter -> Bool
+hasActiveSecondaryFacet filters =
+  or [isJust filters.dateFrom, isJust filters.dateTo, isJust filters.minCents, isJust filters.maxCents]
 
 statusFilterOption :: StatusFilter -> StatusFilter -> Html ()
 statusFilterOption selectedStatus s =

@@ -91,3 +91,74 @@ html:root[data-density="compact"] table th,
 html:root[data-density="compact"] table td {
   padding: calc(var(--pico-spacing) * 0.35) calc(var(--pico-spacing) * 0.5);
 }
+
+/* UX-P2 item 3: pure-HTML/CSS segmented radio pills replacing /settings'
+   7 small-enum <select>s (Api.View.Settings.segmentedRadioField) — each
+   <input type="radio"> stays visually hidden, its sibling <span> styled
+   as the visible pill; :checked flips that span to the primary accent,
+   same focus-visible treatment as every other control here. */
+.segmented-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-block-end: var(--pico-spacing);
+}
+.segmented-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--pico-muted-border-color);
+  border-radius: 999px;
+  font-size: 0.875rem;
+  cursor: pointer;
+  user-select: none;
+}
+.segmented-pill input[type="radio"] {
+  position: absolute;
+  opacity: 0;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+.segmented-pill:has(input:checked) {
+  border-color: var(--pico-primary);
+  color: var(--pico-primary-inverse);
+  background-color: var(--pico-primary);
+}
+.segmented-pill:has(input:focus-visible) {
+  outline: 2px solid CanvasText;
+  outline-offset: 2px;
+}
+
+/* UX-P2 item 3: a small color-preview dot on each accent pill
+   (Api.View.Settings.accentPillsField) — swatch colors mirror this same
+   file's own [data-accent="..."] --pico-primary overrides above, so
+   what's previewed here is exactly what Save applies. "slate" is Pico's
+   own default primary (no [data-accent] override exists for it). */
+.accent-swatch {
+  display: inline-block;
+  inline-size: 0.85em;
+  block-size: 0.85em;
+  border-radius: 50%;
+  border: 1px solid color-mix(in oklab, CanvasText 25%, transparent);
+}
+.accent-swatch[data-swatch="slate"] {
+  background-color: light-dark(#4b6bfb, #7d95fc);
+}
+.accent-swatch[data-swatch="emerald"] {
+  background-color: light-dark(#0b815a, #3dd68c);
+}
+.accent-swatch[data-swatch="nord"] {
+  background-color: light-dark(#4c6ef5, #81a1f7);
+}
+.accent-swatch[data-swatch="amber"] {
+  background-color: light-dark(#a3690a, #f0b44c);
+}
+.accent-swatch[data-swatch="contrast"] {
+  background-color: light-dark(#000, #fff);
+}

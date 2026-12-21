@@ -846,6 +846,10 @@ routesSpec = withTestApp $ do
 
   describe "GET /transactions/quick-add (Track UX Step UX-2)" $ do
     it "returns 200 with the three csrfForm_ entry forms and zero <nav>" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/accounts" [("name", "Savings"), ("accountType", "savings")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
       response <- get "/transactions/quick-add"
       liftIO (simpleStatus response `shouldBe` status200)
       liftIO (bodyContains "<nav" response `shouldBe` False)
@@ -856,12 +860,46 @@ routesSpec = withTestApp $ do
       liftIO (bodyContains "/transactions/transfer" response `shouldBe` True)
 
     it "uses quick-add-expense-details (not new-expense-details), already open (UX2-02)" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/accounts" [("name", "Savings"), ("accountType", "savings")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
       response <- get "/transactions/quick-add"
       liftIO (bodyContains "id=\"quick-add-expense-details\"" response `shouldBe` True)
       liftIO (bodyContains "id=\"new-expense-details\"" response `shouldBe` False)
       liftIO (bodyContains "id=\"quick-add-expense-details\" class=\"entry-drawer\" name=\"quick-add-drawer\" open" response `shouldBe` True)
       liftIO (bodyContains "id=\"quick-add-inflow-details\"" response `shouldBe` True)
       liftIO (bodyContains "id=\"quick-add-transfer-details\"" response `shouldBe` True)
+
+  describe "UX-P2 item 2: empty-account/category/transfer guards" $ do
+    it "GET /transactions and GET /transactions/quick-add render the no-accounts guard on a fresh ledger, with no accountId <select>" $ do
+      response <- get "/transactions"
+      liftIO (bodyContains "data-empty-guard=\"no-accounts\"" response `shouldBe` True)
+      liftIO (bodyContains "href=\"/accounts\" role=\"button\"" response `shouldBe` True)
+      liftIO (bodyContains "name=\"accountId\"" response `shouldBe` False)
+
+      quickAdd <- get "/transactions/quick-add"
+      liftIO (bodyContains "data-empty-guard=\"no-accounts\"" quickAdd `shouldBe` True)
+      liftIO (bodyContains "name=\"accountId\"" quickAdd `shouldBe` False)
+
+    it "with 1 active checking account and 0 categories, shows no-categories inside Expense and need-two-accounts inside Transfer, while Inflow stays usable" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      response <- get "/transactions"
+      liftIO (bodyContains "data-empty-guard=\"no-accounts\"" response `shouldBe` False)
+      liftIO (bodyContains "data-empty-guard=\"no-categories\"" response `shouldBe` True)
+      liftIO (bodyContains "data-empty-guard=\"need-two-accounts\"" response `shouldBe` True)
+      liftIO (bodyContains "data-empty-guard=\"no-on-budget-accounts\"" response `shouldBe` False)
+      liftIO (bodyContains "/transactions/inflow" response `shouldBe` True)
+
+    it "a second active account clears need-two-accounts, and a category clears no-categories" $ do
+      _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]
+      _ <- postHtmlForm "/accounts" [("name", "Savings"), ("accountType", "savings")]
+      _ <- postHtmlForm "/category-groups" [("name", "Everyday Expenses")]
+      _ <- postHtmlForm "/categories" [("categoryName", "Groceries"), ("groupId", "1")]
+      response <- get "/transactions"
+      liftIO (bodyContains "data-empty-guard" response `shouldBe` False)
+      liftIO (bodyContains "/transactions/spending" response `shouldBe` True)
+      liftIO (bodyContains "/transactions/transfer" response `shouldBe` True)
 
   describe "persistent Accounts Strip OOB updates (Track UX Step UX-2)" $
     it "an HTMX POST /transactions/spending carries an out-of-band #accounts-strip update" $ do
@@ -1023,6 +1061,20 @@ routesSpec = withTestApp $ do
     it "the search toolbar does not emit a hidden name=\"month\" field that would lock every search submission to one month (TG1-01)" $ do
       response <- get "/transactions"
       liftIO (bodyContains "name=\"month\"" response `shouldBe` False)
+
+    it "UX-P2 item 1: renders a .filter-toolbar-primary row and a closed <details class=\"filter-more\"> with no active secondary facet" $ do
+      response <- get "/transactions"
+      liftIO (bodyContains "class=\"filter-toolbar-primary\"" response `shouldBe` True)
+      liftIO (bodyContains "<details class=\"filter-more\">" response `shouldBe` True)
+      liftIO (bodyContains "class=\"filter-more\" open" response `shouldBe` False)
+      -- every pre-existing name= is still present, just relocated
+      mapM_
+        (\field -> liftIO (bodyContains ("name=\"" <> field <> "\"") response `shouldBe` True))
+        ["q", "account", "category", "status", "from", "to", "min", "max"]
+
+    it "UX-P2 item 1: ?min=10 auto-opens <details class=\"filter-more\">" $ do
+      response <- get "/transactions?min=10.00"
+      liftIO (bodyContains "class=\"filter-more\" open" response `shouldBe` True)
 
     it "a global multi-page search (monthScope == Nothing) renders its Next link without month= (TG1-01)" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]

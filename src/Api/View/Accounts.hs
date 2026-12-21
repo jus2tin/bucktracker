@@ -43,12 +43,13 @@ onboardingBanner _  = mempty
 
 newAccountForm :: CsrfToken -> Html ()
 newAccountForm csrf =
-  hxPostForm_ csrf "/accounts" "#accounts-content" $
-    div_ [class_ "form-grid"] $ do
-      input_ [type_ "text", name_ "name", placeholder_ "Name"]
-      select_ [name_ "accountType"] (mapM_ accountTypeOption [minBound .. maxBound])
-      input_ [type_ "text", name_ "accountIban", placeholder_ "IBAN (optional)"]
-      button_ [type_ "submit"] "Add"
+  div_ [class_ "form-card"] $
+    hxPostForm_ csrf "/accounts" "#accounts-content" $
+      div_ [class_ "form-grid"] $ do
+        input_ [type_ "text", name_ "name", placeholder_ "Name"]
+        select_ [name_ "accountType"] (mapM_ accountTypeOption [minBound .. maxBound])
+        input_ [type_ "text", name_ "accountIban", placeholder_ "IBAN (optional)"]
+        button_ [type_ "submit"] "Add"
 
 -- | A single-button form posting to @\/accounts\/backup@ — see
 -- 'Api.Accounts.createBackupHandler'.
