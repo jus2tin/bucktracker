@@ -73,6 +73,10 @@ jobs:
       - name: Compile-check benchmarks (-Werror)
         run: stack bench --no-run-benchmarks --fast --ghc-options="-Werror"
 
+      - name: Build Haddock documentation (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
+        run: stack haddock --no-haddock-deps --fast
+
       - name: Verify CLI init-db, integrity-check, and backup flags on fresh DB
         shell: bash
         run: |
