@@ -110,17 +110,18 @@ fundingToolbar csrf ym = div_ [class_ "entry-toolbar"] $ do
 
 newRuleForm :: CsrfToken -> [Category] -> Html ()
 newRuleForm csrf categories =
-  csrfForm_ csrf [method_ "post", action_ "/recurring"] $
-    div_ [class_ "form-grid"] $ do
-      input_ [type_ "text", name_ "name", placeholder_ "Name (e.g. Netflix)"]
-      input_ [type_ "text", name_ "rfPayeeMatch", placeholder_ "Payee match (optional, defaults to name)"]
-      select_ [name_ "rfCategoryId"] (mapM_ categoryOption (activeCategories categories))
-      input_ [type_ "text", name_ "rfAmount", placeholder_ "Cycle amount (EUR)"]
-      cadenceSelect Nothing
-      input_ [type_ "text", name_ "rfExpectedDay", placeholder_ "Expected day (1-31)"]
-      input_ [type_ "text", name_ "rfAnchorMonth", placeholder_ "Anchor month (1-12, quarterly/annual only)"]
-      fixedCheckbox False
-      button_ [type_ "submit"] "Add rule"
+  div_ [class_ "form-card"] $
+    csrfForm_ csrf [method_ "post", action_ "/recurring"] $
+      div_ [class_ "form-grid"] $ do
+        input_ [type_ "text", name_ "name", placeholder_ "Name (e.g. Netflix)"]
+        input_ [type_ "text", name_ "rfPayeeMatch", placeholder_ "Payee match (optional, defaults to name)"]
+        select_ [name_ "rfCategoryId"] (mapM_ categoryOption (activeCategories categories))
+        input_ [type_ "text", name_ "rfAmount", placeholder_ "Cycle amount (EUR)"]
+        cadenceSelect Nothing
+        input_ [type_ "text", name_ "rfExpectedDay", placeholder_ "Expected day (1-31)"]
+        input_ [type_ "text", name_ "rfAnchorMonth", placeholder_ "Anchor month (1-12, quarterly/annual only)"]
+        fixedCheckbox False
+        button_ [type_ "submit"] "Add rule"
 
 activeCategories :: [Category] -> [Category]
 activeCategories = filter (not . isArchivedCategory)

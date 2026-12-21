@@ -73,14 +73,15 @@ wrapPage hx stripItems cta err successMsg content =
 uploadForm :: CsrfToken -> [Account] -> Maybe ImportParseError -> Html ()
 uploadForm csrf accounts parseErr = do
   maybe mempty (errorBanner . Just . parseErrorMessage) parseErr
-  csrfForm_
-    csrf
-    [method_ "post", action_ "/import/preview", enctype_ "multipart/form-data"]
-    $ div_ [class_ "form-grid"] $ do
-      select_ [name_ "targetAccountId"] (mapM_ accountOption (filter (not . isArchived) accounts))
-      input_ [type_ "file", name_ "statementFile", accept_ ".xml,.tab,.txt,.csv"]
-      csvFormatFieldset
-      button_ [type_ "submit"] "Preview import"
+  div_ [class_ "form-card"] $
+    csrfForm_
+      csrf
+      [method_ "post", action_ "/import/preview", enctype_ "multipart/form-data"]
+      $ div_ [class_ "form-grid"] $ do
+        select_ [name_ "targetAccountId"] (mapM_ accountOption (filter (not . isArchived) accounts))
+        input_ [type_ "file", name_ "statementFile", accept_ ".xml,.tab,.txt,.csv"]
+        csvFormatFieldset
+        button_ [type_ "submit"] "Preview import"
   where
     accountOption :: Account -> Html ()
     accountOption acc = option_ [value_ (idKeyText acc.id)] (toHtml acc.name)

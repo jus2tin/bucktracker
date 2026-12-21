@@ -149,6 +149,15 @@ spec = withTestApp $ do
       -- default (included) response.
       liftIO (occurrences "500.00" includedResponse - occurrences "500.00" excludedResponse `shouldBe` 2)
 
+  describe "UX-P2: opening-balance toggle is a matching outline toggle button" $ do
+    it "renders role=\"button\" aria-pressed=\"false\" by default" $ do
+      response <- get "/reports"
+      liftIO (bodyContains "role=\"button\" class=\"outline btn-sm\" aria-pressed=\"false\"" response `shouldBe` True)
+
+    it "renders aria-pressed=\"true\" once ?excludeOpening=true is active" $ do
+      response <- get "/reports?excludeOpening=true"
+      liftIO (bodyContains "aria-pressed=\"true\"" response `shouldBe` True)
+
   describe "CSP compliance" $
     it "never renders an inline style=\" attribute, even with chart data present" $ do
       _ <- postHtmlForm "/accounts" [("name", "Checking"), ("accountType", "checking")]

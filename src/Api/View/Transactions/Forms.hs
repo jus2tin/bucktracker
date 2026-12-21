@@ -16,6 +16,7 @@ module Api.View.Transactions.Forms
   , splitLineRow
   , newTransferForm
   , editTransferForm
+  , emptyGuardBanner
   ) where
 
 import Data.List (find)
@@ -116,6 +117,24 @@ categoryOption selected cat =
 
 dataArchivedExtra_ :: Text -> Attribute
 dataArchivedExtra_ = makeAttribute "data-archived-extra"
+
+-- | The inline callout standing in for a create form that can never
+-- succeed on a fresh ledger (UX-P2 item 2) — a @\<select\>@ with zero
+-- real options always posts an unknown\/missing id, which the Db layer
+-- would reject anyway, so this is shown instead of ever rendering that
+-- unsubmittable form at all. @guardKey@ is a stable, test-facing hook
+-- (@data-empty-guard="..."@, never the visible wording itself, which is
+-- free to change): @"no-accounts"@ (zero active accounts anywhere on
+-- the page), @"no-on-budget-accounts"@\/@"no-categories"@ (inside
+-- 'newSpendingForm'), @"need-two-accounts"@ (inside 'newTransferForm').
+emptyGuardBanner :: Text -> Text -> Text -> Text -> Html ()
+emptyGuardBanner guardKey message linkHref linkLabel =
+  div_ [class_ "onboarding-banner", dataEmptyGuard_ guardKey] $ do
+    p_ (toHtml message)
+    a_ [href_ linkHref, role_ "button", class_ "outline btn-sm"] (toHtml linkLabel)
+
+dataEmptyGuard_ :: Text -> Attribute
+dataEmptyGuard_ = makeAttribute "data-empty-guard"
 
 -- | Marks 'newSpendingForm''s own @\<details\>@ wrapper for
 -- @static\/app.js@'s @payeeCategoryMemory@ Alpine component (Step
@@ -242,8 +261,28 @@ editInflowForm csrf accounts tx amt =
 -- stores and reads — Haskell\/'Domain.Validation.validatePayee' and
 -- the chosen category's own server-side existence\/archived checks
 -- remain the sole source of truth either way.
+-- | UX-P2 item 2: zero active on-budget accounts, or (those existing)
+-- zero active categories, each replace this whole drawer with
+-- 'emptyGuardBanner' instead of ever rendering a @\<select\>@ with no
+-- real options — see 'spendingDrawer' for the unguarded shape.
 newSpendingForm :: CsrfToken -> EntrySurface -> Day -> [Account] -> [Category] -> Html ()
-newSpendingForm csrf surface today accounts categories =
+newSpendingForm csrf surface today accounts categories
+  | null (accountChoices OnBudgetOnly Nothing accounts) =
+      emptyGuardBanner
+        "no-on-budget-accounts"
+        "Recording an expense needs at least one active on-budget account."
+        "/accounts"
+        "Create an account"
+  | null (categoryChoices Nothing categories) =
+      emptyGuardBanner
+        "no-categories"
+        "Recording an expense needs at least one active category."
+        "/categories"
+        "Create a category"
+  | otherwise = spendingDrawer csrf surface today accounts categories
+
+spendingDrawer :: CsrfToken -> EntrySurface -> Day -> [Account] -> [Category] -> Html ()
+spendingDrawer csrf surface today accounts categories =
   details_ (expenseDrawerAttrs ++ [open_ "" | surface == QuickAddDialog] ++ payeeMemoryAttrs) $ do
     summary_ [role_ "button", class_ "outline"] ("+ New Expense " <> kbd_ "n")
     csrfForm_
@@ -335,19 +374,30 @@ splitLineRow categories prefill =
     button_ [type_ "button", class_ "secondary outline btn-sm", xOn_ "click" "removeLine($event)"] "Remove"
 
 -- | Wrapped in @\<details\>@ (id @new-transfer-details@, the @t@
--- keyboard shortcut) — see 'newInflowForm'.
+-- keyboard shortcut) — see 'newInflowForm'. UX-P2 item 2: fewer than
+-- two active accounts can never post a valid transfer (both pickers
+-- would offer the same single option, always failing server-side with
+-- 'Domain.Error.TransferRequiresDistinctAccounts'), so this renders
+-- 'emptyGuardBanner' instead.
 newTransferForm :: CsrfToken -> EntrySurface -> Day -> [Account] -> Html ()
-newTransferForm csrf surface today accounts =
-  details_ [drawerId surface "transfer", class_ "entry-drawer", drawerGroupName surface] $ do
-    summary_ [role_ "button", class_ "secondary outline"] ("+ New Transfer " <> kbd_ "t")
-    hxPostForm_ csrf "/transactions/transfer" (quickAddTarget surface) $ do
-      quickAddHiddenField surface
-      div_ [class_ "form-grid"] $ do
-        accountSelect "fromAccountId" AllActiveAccounts Nothing accounts
-        accountSelect "toAccountId" AllActiveAccounts Nothing accounts
-        input_ [type_ "date", name_ "date", value_ (dayText today)]
-        input_ [type_ "text", inputmode_ "decimal", name_ "amount", placeholder_ "0.00"]
-      button_ [type_ "submit"] "Add transfer"
+newTransferForm csrf surface today accounts
+  | length (accountChoices AllActiveAccounts Nothing accounts) < 2 =
+      emptyGuardBanner
+        "need-two-accounts"
+        "Transfers need at least two active accounts."
+        "/accounts"
+        "Create an account"
+  | otherwise =
+      details_ [drawerId surface "transfer", class_ "entry-drawer", drawerGroupName surface] $ do
+        summary_ [role_ "button", class_ "secondary outline"] ("+ New Transfer " <> kbd_ "t")
+        hxPostForm_ csrf "/transactions/transfer" (quickAddTarget surface) $ do
+          quickAddHiddenField surface
+          div_ [class_ "form-grid"] $ do
+            accountSelect "fromAccountId" AllActiveAccounts Nothing accounts
+            accountSelect "toAccountId" AllActiveAccounts Nothing accounts
+            input_ [type_ "date", name_ "date", value_ (dayText today)]
+            input_ [type_ "text", inputmode_ "decimal", name_ "amount", placeholder_ "0.00"]
+          button_ [type_ "submit"] "Add transfer"
 
 -- | The same shape as 'newTransferForm', pre-filled and pointed at
 -- @edit-transfer@ instead of @transfer@. @counterpartAcc@/@legAmount@

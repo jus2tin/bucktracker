@@ -33,6 +33,7 @@ module Api.Html
   , ariaLabel_
   , ariaLabelledby_
   , ariaCurrent_
+  , ariaPressed_
   , inputmode_
   , dataQuickAddUrl_
   , dataCloseDialog_
@@ -416,6 +417,12 @@ ariaLabelledby_ = makeAttribute "aria-labelledby"
 -- helper.
 ariaCurrent_ :: Text -> Attribute
 ariaCurrent_ = makeAttribute "aria-current"
+
+-- | @aria-pressed="true"\/"false"@ on a toggle button rendered as
+-- @\<a role="button"\>@ (see 'Api.View.Reports.reportsNav''s opening-
+-- balance toggle) — not a Lucid built-in attribute helper.
+ariaPressed_ :: Text -> Attribute
+ariaPressed_ = makeAttribute "aria-pressed"
 
 -- | @inputmode="decimal"@ — not a Lucid built-in attribute helper.
 -- Paired with @type_ "text"@ (MOD-3), never @type_ "number"@, on every

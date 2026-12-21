@@ -40,10 +40,29 @@ settingsEndpointSpec = do
 
     it "shows the default theme/accent/locale/landing selections before any POST ever happens" $ do
       response <- get "/settings"
-      liftIO (bodyContains "value=\"system\" selected" response `shouldBe` True)
-      liftIO (bodyContains "value=\"slate\" selected" response `shouldBe` True)
-      liftIO (bodyContains "value=\"en-US\" selected" response `shouldBe` True)
-      liftIO (bodyContains "value=\"/budget\" selected" response `shouldBe` True)
+      liftIO (bodyContains "value=\"system\" checked" response `shouldBe` True)
+      liftIO (bodyContains "value=\"slate\" checked" response `shouldBe` True)
+      liftIO (bodyContains "value=\"en-US\" checked" response `shouldBe` True)
+      liftIO (bodyContains "value=\"/budget\" checked" response `shouldBe` True)
+
+  describe "UX-P2: segmented radio pills replace the old <select>s" $ do
+    it "renders every small-enum field as type=\"radio\" inputs, never a <select>" $ do
+      response <- get "/settings"
+      forM_ ["theme", "accent", "density", "locale", "landing", "overspendPolicy", "surplusPolicy"] $ \field ->
+        liftIO (bodyContains ("name=\"" <> field <> "\"") response `shouldBe` True)
+      liftIO (bodyContains "<select name=\"theme\"" response `shouldBe` False)
+      liftIO (bodyContains "<select name=\"accent\"" response `shouldBe` False)
+      liftIO (bodyContains "<select name=\"surplusPolicy\"" response `shouldBe` False)
+
+    it "renders a data-swatch accent-preview dot on every accent pill" $ do
+      response <- get "/settings"
+      forM_ ["slate", "emerald", "nord", "amber", "contrast"] $ \accent ->
+        liftIO (bodyContains ("data-swatch=\"" <> accent <> "\"") response `shouldBe` True)
+
+    it "renders concrete format previews on the locale pills" $ do
+      response <- get "/settings"
+      liftIO (bodyContains "en-US (1,234.56)" response `shouldBe` True)
+      liftIO (bodyContains "nl-NL (1.234,56)" response `shouldBe` True)
 
   describe "fragment vs. full page" $ do
     it "a plain (non-HTMX) POST gets a full page back, not a bare fragment" $ do
@@ -58,11 +77,11 @@ settingsEndpointSpec = do
   describe "POST /settings persists and is reflected on other pages" $ do
     it "saves every field and re-renders /settings with the new selections" $ do
       response <- postHtmlForm "/settings" settingsForm
-      liftIO (bodyContains "value=\"dark\" selected" response `shouldBe` True)
-      liftIO (bodyContains "value=\"nord\" selected" response `shouldBe` True)
-      liftIO (bodyContains "value=\"compact\" selected" response `shouldBe` True)
-      liftIO (bodyContains "value=\"nl-NL\" selected" response `shouldBe` True)
-      liftIO (bodyContains "value=\"/reports\" selected" response `shouldBe` True)
+      liftIO (bodyContains "value=\"dark\" checked" response `shouldBe` True)
+      liftIO (bodyContains "value=\"nord\" checked" response `shouldBe` True)
+      liftIO (bodyContains "value=\"compact\" checked" response `shouldBe` True)
+      liftIO (bodyContains "value=\"nl-NL\" checked" response `shouldBe` True)
+      liftIO (bodyContains "value=\"/reports\" checked" response `shouldBe` True)
 
     it "the new data-theme/data-accent/data-density attributes show up on every other page" $ do
       _ <- postHtmlForm "/settings" settingsForm
@@ -82,14 +101,14 @@ settingsEndpointSpec = do
       liftIO (simpleStatus response `shouldBe` status422)
       liftIO (bodyContains "Unknown theme" response `shouldBe` True)
       settingsPage <- get "/settings"
-      liftIO (bodyContains "value=\"system\" selected" settingsPage `shouldBe` True)
+      liftIO (bodyContains "value=\"system\" checked" settingsPage `shouldBe` True)
 
     it "rejects an open-redirect-shaped landing page value at a real 422" $ do
       response <- postHtmlForm "/settings" (replaceField "landing" "//evil.com" settingsForm)
       liftIO (simpleStatus response `shouldBe` status422)
       liftIO (bodyContains "Unknown default landing page" response `shouldBe` True)
       settingsPage <- get "/settings"
-      liftIO (bodyContains "value=\"/budget\" selected" settingsPage `shouldBe` True)
+      liftIO (bodyContains "value=\"/budget\" checked" settingsPage `shouldBe` True)
 
     it "rejects a negative surplus cap at a real 422, without saving sweep_to_rta" $ do
       let form = replaceField "surplusPolicy" "cap_carry_at" (replaceField "surplusCap" "-5.00" settingsForm)
@@ -237,7 +256,7 @@ settingsEndpointSpec = do
       liftIO (bodyContains "Invalid surplus policy." second `shouldBe` False)
 
       settingsPage <- get "/settings"
-      liftIO (bodyContains "value=\"keep_in_category\" selected" settingsPage `shouldBe` True)
+      liftIO (bodyContains "value=\"keep_in_category\" checked" settingsPage `shouldBe` True)
 
 -- | Every field @\/settings@'s form posts, set to values that all
 -- differ from 'Domain.Settings.defaultUserSettings' at once — so a

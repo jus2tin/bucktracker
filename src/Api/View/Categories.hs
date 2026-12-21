@@ -37,10 +37,11 @@ onboardingBanner _ _  = mempty
 
 newCategoryGroupForm :: CsrfToken -> Html ()
 newCategoryGroupForm csrf =
-  hxPostForm_ csrf "/category-groups" "#categories-content" $
-    div_ [class_ "form-grid"] $ do
-      input_ [type_ "text", name_ "name", placeholder_ "Group name"]
-      button_ [type_ "submit"] "Add group"
+  div_ [class_ "form-card"] $
+    hxPostForm_ csrf "/category-groups" "#categories-content" $
+      div_ [class_ "form-grid"] $ do
+        input_ [type_ "text", name_ "name", placeholder_ "Group name"]
+        button_ [type_ "submit"] "Add group"
 
 categoryGroupsTable :: [CategoryGroup] -> View
 categoryGroupsTable groups = do
@@ -60,11 +61,12 @@ categoryGroupRow cg = tr_ $ do
 
 newCategoryForm :: CsrfToken -> [CategoryGroup] -> Html ()
 newCategoryForm csrf groups =
-  hxPostForm_ csrf "/categories" "#categories-content" $
-    div_ [class_ "form-grid"] $ do
-      input_ [type_ "text", name_ "categoryName", placeholder_ "Category name"]
-      select_ [name_ "groupId"] (mapM_ groupOption (filter (not . isArchivedGroup) groups))
-      button_ [type_ "submit"] "Add category"
+  div_ [class_ "form-card"] $
+    hxPostForm_ csrf "/categories" "#categories-content" $
+      div_ [class_ "form-grid"] $ do
+        input_ [type_ "text", name_ "categoryName", placeholder_ "Category name"]
+        select_ [name_ "groupId"] (mapM_ groupOption (filter (not . isArchivedGroup) groups))
+        button_ [type_ "submit"] "Add category"
 
 groupOption :: CategoryGroup -> Html ()
 groupOption cg = option_ [value_ (idKeyText cg.id)] (toHtml cg.name)

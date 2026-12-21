@@ -2,6 +2,47 @@
    plus the closely-related Import Preview table's own duplicate-row
    treatment. */
 
+/* UX-P2 item 1: the compact, 1-row /transactions filter toolbar
+   (Api.View.Transactions.searchFilterToolbar) — payee/account/category/
+   status/Search on one flex row on desktop, wrapping cleanly on mobile;
+   From/To/Min/Max tucked into a <details class="filter-more">. */
+.filter-toolbar {
+  margin-block-end: var(--pico-spacing);
+}
+.filter-toolbar-primary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.filter-toolbar-primary input[type="search"] {
+  flex: 1 1 14rem;
+}
+.filter-toolbar-primary input,
+.filter-toolbar-primary select,
+.filter-toolbar-primary button {
+  margin-block-end: 0;
+  inline-size: auto;
+}
+details.filter-more {
+  margin-block-start: 0.5rem;
+}
+details.filter-more > summary {
+  inline-size: auto;
+  font-size: 0.875rem;
+  color: var(--pico-secondary);
+}
+.filter-more-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block-start: 0.5rem;
+}
+.filter-more-fields input {
+  margin-block-end: 0;
+  inline-size: auto;
+}
+
 /* Horizontal quick-entry toolbar on /transactions (New Expense / New
    Inflow / New Transfer), replacing three full-width stacked
    accordions. */

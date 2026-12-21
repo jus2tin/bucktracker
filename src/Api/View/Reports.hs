@@ -11,7 +11,7 @@ import qualified Data.Text as Text
 import Lucid
 import Lucid.Base (relaxHtmlT)
 
-import Api.Html (ariaLabel_, ariaLabelledby_)
+import Api.Html (ariaLabel_, ariaLabelledby_, ariaPressed_)
 import Domain.Money (basisPointsToPercentText)
 import Domain.Settings (NumberLocale, formatMoney)
 import Api.Svg
@@ -95,13 +95,20 @@ reportsContent ReportsPageView {..} = do
 -- styling 'Api.View.Common.monthNav' already established rather than
 -- adding a near-identical class.
 reportsNav :: YearMonth -> Int -> Bool -> Html ()
-reportsNav ym range excludeOpening = do
-  ul_ [class_ "month-nav"] $ do
-    li_ (a_ [href_ (reportsLink (prevYearMonth ym) range excludeOpening)] "<- Prev")
-    li_ (toHtml (yearMonthToText ym))
-    li_ (a_ [href_ (reportsLink (nextYearMonth ym) range excludeOpening)] "Next ->")
-  ul_ [class_ "month-nav"] (mapM_ rangeOption [6, 12, 24])
-  p_ (a_ [href_ (reportsLink ym range (not excludeOpening))] (toHtml toggleLabel))
+reportsNav ym range excludeOpening =
+  div_ [class_ "reports-toolbar"] $ do
+    ul_ [class_ "month-nav"] $ do
+      li_ (a_ [href_ (reportsLink (prevYearMonth ym) range excludeOpening)] "<- Prev")
+      li_ (toHtml (yearMonthToText ym))
+      li_ (a_ [href_ (reportsLink (nextYearMonth ym) range excludeOpening)] "Next ->")
+    ul_ [class_ "month-nav"] (mapM_ rangeOption [6, 12, 24])
+    a_
+      [ href_ (reportsLink ym range (not excludeOpening))
+      , role_ "button"
+      , class_ "outline btn-sm"
+      , ariaPressed_ (if excludeOpening then "true" else "false")
+      ]
+      (toHtml toggleLabel)
   where
     rangeOption :: Int -> Html ()
     rangeOption r

@@ -388,3 +388,64 @@ dialog.cmd-palette > article > header {
 .reconcile-inline input {
   margin-block-end: 0;
 }
+
+/* UX-P2 item 2: the inline callout replacing an unsubmittable,
+   empty-<select> create form (Api.View.Transactions.Forms.emptyGuardBanner)
+   — zero active accounts/categories on a fresh ledger, or fewer than
+   two active accounts for a transfer. */
+.onboarding-banner {
+  padding: 0.75rem 1rem;
+  border-radius: var(--pico-border-radius);
+  border: 1px dashed var(--pico-muted-border-color);
+  background-color: var(--pico-card-background-color);
+  margin-block-end: var(--pico-spacing);
+}
+.onboarding-banner p {
+  margin-block-end: 0.6rem;
+}
+.onboarding-banner a[role="button"] {
+  margin: 0;
+}
+
+/* UX-P2 item 4: /reports' month-nav + range + opening-balance toggle,
+   aligned on one row (Api.View.Reports.reportsNav). */
+.reports-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-block-end: var(--pico-spacing);
+}
+.reports-toolbar ul.month-nav {
+  margin-block-end: 0;
+}
+.reports-toolbar a[role="button"] {
+  margin: 0;
+}
+
+/* UX-P2 item 3: comfortable desktop single-column form widths
+   (Api.View.Settings/.Accounts/.Categories/.Recurring/.Forecast/.Import)
+   — a plain card, never full-bleed, so a settings/danger-zone/create
+   form doesn't stretch edge-to-edge on a wide desktop window. */
+.form-card {
+  max-inline-size: 46rem;
+  padding: 1rem 1.25rem;
+  margin-block-end: var(--pico-spacing);
+  background-color: var(--pico-card-background-color);
+  border: 1px solid var(--pico-muted-border-color);
+  border-radius: var(--pico-border-radius);
+}
+.form-card > :last-child {
+  margin-block-end: 0;
+}
+.form-section {
+  margin-block-end: var(--pico-spacing);
+}
+.form-section:last-child {
+  margin-block-end: 0;
+}
+@media (min-width: 640px) {
+  .form-card button[type="submit"] {
+    inline-size: auto;
+  }
+}

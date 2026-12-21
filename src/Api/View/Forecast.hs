@@ -421,27 +421,28 @@ addEventForm :: ForecastPageView -> View
 addEventForm view = do
   csrf <- askCsrf
   relaxHtmlT $
-    hxPostForm_ csrf path "#forecast-content" $
-      div_ [class_ "form-grid"] $ do
-        ctxHidden view
-        input_ [type_ "text", name_ "evName", placeholder_ "Name"]
-        select_ [name_ "evActionKind"] $ do
-          option_ [value_ "inflow"] "Inflow"
-          option_ [value_ "expense"] "Expense"
-          option_ [value_ "transfer"] "Transfer"
-        select_ [name_ "evAccountId"] (mapM_ accountOption activeAccounts)
-        select_ [name_ "evCategoryId"] $ do
-          option_ [value_ ""] "(for Expense only)"
-          mapM_ categoryOption view.categories
-        select_ [name_ "evCounterpartId"] $ do
-          option_ [value_ ""] "(for Transfer only)"
-          mapM_ accountOption activeAccounts
-        input_ [type_ "text", name_ "evAmount", placeholder_ "Amount (EUR)", inputmode_ "decimal"]
-        select_ [name_ "evCadence"] (mapM_ cadenceOption [ForecastOnce, ForecastMonthly, ForecastQuarterly, ForecastAnnual])
-        input_ [type_ "text", name_ "evStartDate", placeholder_ "Start date (YYYY-MM-DD)"]
-        input_ [type_ "text", name_ "evEndDate", placeholder_ "End date (optional)"]
-        input_ [type_ "text", name_ "evExpectedDay", placeholder_ "Expected day (1-31)"]
-        button_ [type_ "submit"] "Add Event"
+    div_ [class_ "form-card"] $
+      hxPostForm_ csrf path "#forecast-content" $
+        div_ [class_ "form-grid"] $ do
+          ctxHidden view
+          input_ [type_ "text", name_ "evName", placeholder_ "Name"]
+          select_ [name_ "evActionKind"] $ do
+            option_ [value_ "inflow"] "Inflow"
+            option_ [value_ "expense"] "Expense"
+            option_ [value_ "transfer"] "Transfer"
+          select_ [name_ "evAccountId"] (mapM_ accountOption activeAccounts)
+          select_ [name_ "evCategoryId"] $ do
+            option_ [value_ ""] "(for Expense only)"
+            mapM_ categoryOption view.categories
+          select_ [name_ "evCounterpartId"] $ do
+            option_ [value_ ""] "(for Transfer only)"
+            mapM_ accountOption activeAccounts
+          input_ [type_ "text", name_ "evAmount", placeholder_ "Amount (EUR)", inputmode_ "decimal"]
+          select_ [name_ "evCadence"] (mapM_ cadenceOption [ForecastOnce, ForecastMonthly, ForecastQuarterly, ForecastAnnual])
+          input_ [type_ "text", name_ "evStartDate", placeholder_ "Start date (YYYY-MM-DD)"]
+          input_ [type_ "text", name_ "evEndDate", placeholder_ "End date (optional)"]
+          input_ [type_ "text", name_ "evExpectedDay", placeholder_ "Expected day (1-31)"]
+          button_ [type_ "submit"] "Add Event"
   where
     path = "/forecast/scenarios/" <> idKeyText view.viewed.id <> "/events"
     activeAccounts = filter (not . isArchived) view.accounts

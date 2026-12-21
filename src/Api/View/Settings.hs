@@ -16,19 +16,27 @@ import Data.Time (UTCTime)
 import Lucid
 import Lucid.Base (makeAttribute, relaxHtmlT)
 
-import Api.Html (csrfForm_, errorBanner, inputmode_, successBanner)
+import Api.Html (ariaLabel_, csrfForm_, errorBanner, inputmode_, successBanner)
 import Api.Middleware (CsrfToken)
 import Api.View.Common (View, askCsrf, askSettings)
 import Domain.ApiToken (ApiToken, TokenScope (..), isRevoked, scopesToText)
 import Domain.Codec (TextEnum (textEnumToText))
 import Domain.Id (IdKey (idKeyInt64))
 import Domain.Money (centsToEuroText)
+import Domain.Types (cents)
 import Domain.Webhook (Webhook, WebhookEventType, webhookEventTypesToText)
 import Domain.Settings
-  ( SurplusPolicy (CapCarryAt, KeepInCategory, SweepToRta)
+  ( AccentPalette
+  , DefaultLanding
+  , NumberLocale
+  , OverspendPolicy (CarryCategoryDebt, StrictRtaReset)
+  , SurplusPolicy (CapCarryAt, KeepInCategory, SweepToRta)
+  , ThemeMode
+  , UiDensity
   , UserSettings (..)
   , accentPaletteToText
   , defaultLandingToText
+  , formatMoney
   , numberLocaleToText
   , overspendPolicyToText
   , surplusPolicyTag
@@ -85,26 +93,27 @@ settingsContent view = do
       -- fragment-only swap would leave the page showing the old
       -- theme/accent/density until a manual reload. A real full navigation
       -- re-renders the whole document, <html> attributes included.
-      csrfForm_
-        csrf
-        [method_ "post", action_ "/settings"]
-        $ do
-          fieldset_ $ do
-            legend_ "Appearance"
-            selectField "theme" "Theme" themeModeToText settings.themeMode
-            selectField "accent" "Accent palette" accentPaletteToText settings.accentPalette
-            selectField "density" "Table density" uiDensityToText settings.uiDensity
-          fieldset_ $ do
-            legend_ "Locale"
-            selectField "locale" "Number format" numberLocaleToText settings.numberLocale
-          fieldset_ $ do
-            legend_ "Navigation"
-            selectField "landing" "Default landing page" defaultLandingToText settings.defaultLanding
-          fieldset_ $ do
-            legend_ "Rollover defaults (applied starting Step SET-2)"
-            selectField "overspendPolicy" "When a category goes negative" overspendPolicyToText settings.defaultOverspendPolicy
-            surplusPolicyFields settings.defaultSurplusPolicy
-          button_ [type_ "submit"] "Save settings"
+      div_ [class_ "form-card"] $
+        csrfForm_
+          csrf
+          [method_ "post", action_ "/settings"]
+          $ do
+            fieldset_ [class_ "form-section"] $ do
+              legend_ "Appearance"
+              segmentedRadioField "theme" "Theme" themeModeToText themeModeLabel settings.themeMode
+              accentPillsField settings.accentPalette
+              segmentedRadioField "density" "Table density" uiDensityToText uiDensityLabel settings.uiDensity
+            fieldset_ [class_ "form-section"] $ do
+              legend_ "Locale"
+              localePillsField settings.numberLocale
+            fieldset_ [class_ "form-section"] $ do
+              legend_ "Navigation"
+              segmentedRadioField "landing" "Default landing page" defaultLandingToText defaultLandingLabel settings.defaultLanding
+            fieldset_ [class_ "form-section"] $ do
+              legend_ "Rollover defaults (applied starting Step SET-2)"
+              segmentedRadioField "overspendPolicy" "When a category goes negative" overspendPolicyToText overspendPolicyLabel settings.defaultOverspendPolicy
+              surplusPolicyFields settings.defaultSurplusPolicy
+            button_ [type_ "submit"] "Save settings"
       tokensSection csrf view.tokens view.newRawToken
       webhooksSection csrf view.webhooks view.newWebhookSecret
       dangerZone csrf
@@ -268,50 +277,129 @@ dangerZone :: CsrfToken -> Html ()
 dangerZone csrf =
   section_ [class_ "danger-zone"] $ do
     h2_ "Danger Zone — Erase All Ledger Data"
-    p_ "Permanently deletes every account, category, transaction, and rule — forensic-clean, with no way to undo it. Export a backup first if you want to keep a copy."
-    csrfForm_ csrf [method_ "post", action_ "/settings/erase-ledger"] $ do
-      label_ $ do
-        "Type ERASE to confirm "
-        input_ [type_ "text", name_ "confirmPhrase", autocomplete_ "off"]
-      button_ [type_ "submit"] "Erase all ledger data"
+    div_ [class_ "form-card"] $ do
+      p_ "Permanently deletes every account, category, transaction, and rule — forensic-clean, with no way to undo it. Export a backup first if you want to keep a copy."
+      csrfForm_ csrf [method_ "post", action_ "/settings/erase-ledger"] $ do
+        label_ $ do
+          "Type ERASE to confirm "
+          input_ [type_ "text", name_ "confirmPhrase", autocomplete_ "off"]
+        button_ [type_ "submit"] "Erase all ledger data"
 
--- | One @\<select name="fieldName"\>@ over every value of a 'Bounded'\/
--- 'Enum' codec, pre-selecting @current@ — shared by every plain enum
--- field above.
-selectField :: forall a. (Bounded a, Enum a, Eq a) => Text -> Text -> (a -> Text) -> a -> Html ()
-selectField fieldName label toText current =
-  label_ $ do
-    toHtml (label <> " ")
-    select_ [name_ fieldName] (mapM_ optionFor [minBound .. maxBound])
+-- | UX-P2 item 3: a pure-HTML/CSS @\<div class="segmented-pills"
+-- role="radiogroup"\>@ of @\<input type="radio"\>@ pills over every
+-- value of a 'Bounded'\/'Enum' codec, pre-checking @current@ — zero
+-- JavaScript, replacing 'selectField''s old @\<select\>@ for every
+-- plain enum field above. @toValue@ keeps the exact existing @name@\/
+-- @value@ strings 'Api.Settings.parseUpdateSettingsForm' already reads
+-- back (the crucial invariant AUDIT-28's successor ticket calls for);
+-- @toLabel@ is purely the visible text, free to read nicer than the raw
+-- wire value (see 'themeModeLabel' and friends below).
+segmentedRadioField :: forall a. (Bounded a, Enum a, Eq a) => Text -> Text -> (a -> Text) -> (a -> Text) -> a -> Html ()
+segmentedRadioField fieldName label toValue toLabel current =
+  settingsField label $
+    pillsGroup label (mapM_ pillFor [minBound .. maxBound])
   where
-    optionFor :: a -> Html ()
-    optionFor v
-      | v == current = option_ [value_ (toText v), selected_ ""] (toHtml (toText v))
-      | otherwise = option_ [value_ (toText v)] (toHtml (toText v))
+    pillFor :: a -> Html ()
+    pillFor v =
+      label_ [class_ "segmented-pill"] $ do
+        input_ (type_ "radio" : name_ fieldName : value_ (toValue v) : [checked_ | v == current])
+        span_ (toHtml (toLabel v))
+
+-- | A field label above its own @\<div class="segmented-pills"\>@ —
+-- shared by every segmented field below.
+settingsField :: Text -> Html () -> Html ()
+settingsField label body = div_ [class_ "settings-field"] $ do
+  span_ [class_ "settings-field-label"] (toHtml (label <> " "))
+  body
+
+pillsGroup :: Text -> Html () -> Html ()
+pillsGroup label = div_ [class_ "segmented-pills", role_ "radiogroup", ariaLabel_ label]
+
+themeModeLabel :: ThemeMode -> Text
+themeModeLabel = toTitleCase . themeModeToText
+
+uiDensityLabel :: UiDensity -> Text
+uiDensityLabel = toTitleCase . uiDensityToText
+
+defaultLandingLabel :: DefaultLanding -> Text
+defaultLandingLabel v = case Text.stripPrefix "/" (defaultLandingToText v) of
+  Just rest -> toTitleCase rest
+  Nothing -> toTitleCase (defaultLandingToText v)
+
+overspendPolicyLabel :: OverspendPolicy -> Text
+overspendPolicyLabel StrictRtaReset = "Strict RTA reset"
+overspendPolicyLabel CarryCategoryDebt = "Carry category debt"
+
+-- | Capitalizes just the first character of an already-lowercase word
+-- (e.g. @"system"@ -> @"System"@) — total: 'Data.Text.uncons' on an
+-- empty 'Text' is 'Nothing', left as-is.
+toTitleCase :: Text -> Text
+toTitleCase t = case Text.uncons t of
+  Nothing -> t
+  Just (c, rest) -> Text.toUpper (Text.singleton c) <> rest
+
+-- | The 5 accent pills (UX-P2 item 3): each carries a
+-- @\<span class="accent-swatch" data-swatch="\<value\>"\>@ color-preview
+-- dot, styled in @frontend\/css\/themes.css@ from the exact same
+-- @[data-accent="..."]@ tokens 'Api.Html.pageShell' applies on save —
+-- so what's previewed here is exactly what Save applies.
+accentPillsField :: AccentPalette -> Html ()
+accentPillsField current =
+  settingsField "Accent palette" $
+    pillsGroup "Accent palette" (mapM_ pillFor [minBound .. maxBound])
+  where
+    pillFor :: AccentPalette -> Html ()
+    pillFor v =
+      label_ [class_ "segmented-pill"] $ do
+        input_ (type_ "radio" : name_ "accent" : value_ (accentPaletteToText v) : [checked_ | v == current])
+        span_ [class_ "accent-swatch", dataSwatch_ (accentPaletteToText v), ariaHidden_] mempty
+        span_ (toHtml (toTitleCase (accentPaletteToText v)))
+
+-- | The 2 locale pills (UX-P2 item 3): each shows a concrete format
+-- preview (@"en-US (1,234.56)"@\/@"nl-NL (1.234,56)"@) computed via
+-- 'formatMoney' itself, so the preview can never drift out of sync with
+-- what 'Domain.Settings.formatMoney' actually renders elsewhere.
+localePillsField :: NumberLocale -> Html ()
+localePillsField current =
+  settingsField "Number format" $
+    pillsGroup "Number format" (mapM_ pillFor [minBound .. maxBound])
+  where
+    pillFor :: NumberLocale -> Html ()
+    pillFor v =
+      label_ [class_ "segmented-pill"] $ do
+        input_ (type_ "radio" : name_ "locale" : value_ (numberLocaleToText v) : [checked_ | v == current])
+        span_ (toHtml (numberLocaleToText v <> " (" <> formatMoney v (cents 123456) <> ")"))
+
+dataSwatch_ :: Text -> Attribute
+dataSwatch_ = makeAttribute "data-swatch"
+
+ariaHidden_ :: Attribute
+ariaHidden_ = makeAttribute "aria-hidden" "true"
 
 -- | 'SurplusPolicy' isn't a plain 'Bounded'\/'Enum' codec (its
 -- 'CapCarryAt' variant carries a 'Domain.Types.Cents' payload), so it
--- gets its own tag @\<select\>@ plus a companion amount field — always
--- rendered (never JS-toggled, DECISIONS.md §12's "Alpine strictly for
--- ephemeral UI" bias): 'Api.Settings.updateSettingsHandler' only ever
--- reads the amount back when the tag it was submitted alongside is
--- actually @cap_carry_at@.
+-- gets its own tag segmented-pills group plus a companion amount field
+-- — always rendered (never JS-toggled, DECISIONS.md §12's "Alpine
+-- strictly for ephemeral UI" bias): 'Api.Settings.updateSettingsHandler'
+-- only ever reads the amount back when the tag it was submitted
+-- alongside is actually @cap_carry_at@.
 surplusPolicyFields :: SurplusPolicy -> Html ()
 surplusPolicyFields surplus = do
-  label_ $ do
-    "Surplus handling "
-    select_ [name_ "surplusPolicy"] $ do
-      tagOption "keep_in_category" "Keep in category"
-      tagOption "sweep_to_rta" "Sweep to Ready to Assign"
-      tagOption "cap_carry_at" "Cap carry at amount below"
+  settingsField "Surplus handling" $
+    pillsGroup "Surplus handling" $ do
+      tagPill "keep_in_category" "Keep in category"
+      tagPill "sweep_to_rta" "Sweep to Ready to Assign"
+      tagPill "cap_carry_at" "Cap carry at amount below"
   label_ $ do
     "Surplus cap (only used for \"Cap carry at\") "
     input_ [type_ "text", name_ "surplusCap", inputmode_ "decimal", value_ capText]
   where
     currentTag = surplusPolicyTag surplus
-    tagOption v lbl
-      | v == currentTag = option_ [value_ v, selected_ ""] lbl
-      | otherwise = option_ [value_ v] lbl
+    tagPill :: Text -> Text -> Html ()
+    tagPill v lbl =
+      label_ [class_ "segmented-pill"] $ do
+        input_ (type_ "radio" : name_ "surplusPolicy" : value_ v : [checked_ | v == currentTag])
+        span_ (toHtml lbl)
     capText = case surplus of
       CapCarryAt c -> centsToEuroText c
       KeepInCategory -> ""
