@@ -137,7 +137,7 @@ instance Arbitrary SignSplit where
   arbitrary = SignSplit <$> genCents <*> genCents
 
 -- | A strictly positive 'PositiveCents' (Track UX Step UX-4's
--- move-money loop needs one for 'Domain.Budget.planMoveMoney''s own
+-- move-money loop needs one for 'Domain.Budget.planMoveMoney'’s own
 -- amount). The 'mkPositiveCents' failure branch is unreachable (@n@ is
 -- always @>= 1@) but, per the module header, never assumed away with
 -- a partial function.
@@ -154,7 +154,7 @@ instance Arbitrary PositiveCents where
 -- need an ambient 'Arbitrary' for whichever concrete 'IdMap'\/
 -- 'MonoidalMap' instantiation 'Domain.IdSpec' exercises — built via
 -- 'fromListId'\/'fromListMM' from an arbitrary association list (a
--- shorter list than 'AccountId''s own @(1, 20)@ generation range
+-- shorter list than 'AccountId'’s own @(1, 20)@ generation range
 -- regularly produces duplicate keys, exactly what exercises the
 -- 'Semigroup' merge instead of every key always being distinct).
 instance Arbitrary v => Arbitrary (IdMap AccountId v) where
@@ -168,7 +168,7 @@ instance Arbitrary AccountType where
 
 -- | Every 'AccountKind', including a 'CreditCardAccount' with an
 -- arbitrary payment 'CategoryId' — the Post-Track 9 AccountKind
--- refactor's own ambient 'Arbitrary' for 'Domain.AccountSpec''s
+-- refactor's own ambient 'Arbitrary' for 'Domain.AccountSpec'’s
 -- property tests (mirrors the already-shared 'Arbitrary' 'AccountType'
 -- above).
 instance Arbitrary AccountKind where
@@ -268,7 +268,7 @@ instance Arbitrary OverspendPolicy where
   arbitrary = elements [minBound .. maxBound]
   shrink policy = filter (< policy) [minBound .. maxBound]
 
--- | 'CapCarryAt''s payload is always non-negative (unlike 'genCents'):
+-- | 'CapCarryAt'’s payload is always non-negative (unlike 'genCents'):
 -- a negatively-capped value could never itself come back out of
 -- 'Domain.Settings.mkSurplusPolicy' (its own "cap >= zeroCents" guard),
 -- so generating one here would make a round-trip property over this
@@ -347,7 +347,7 @@ genCategory n gid =
     Left _    -> genCategory n gid -- unreachable: the name is never empty
 
 -- | An archived 'Account' (AUDIT-33) — 'mkAccount' can only ever
--- produce a fresh, active one ('Domain.Account.mkAccount''s own
+-- produce a fresh, active one ('Domain.Account.mkAccount'’s own
 -- Haddock), so this goes through 'unsafeReconstructAccount' instead,
 -- the same way 'Db.Account' rebuilds an archived row read back from
 -- storage. The exact archival timestamp never matters to any property
@@ -388,7 +388,7 @@ fixedArchivedAt = UTCTime (fromGregorian 2026 1 1) 0
 
 -- | A plain-digit 'Text' at least 20 characters long — always past the
 -- 19-digit max an unsigned 'Data.Int.Int64' can hold, and often past
--- 'Domain.Parse.parseBoundedInteger''s own 30-character cap too — for
+-- 'Domain.Parse.parseBoundedInteger'’s own 30-character cap too — for
 -- exercising every parser built on 'Domain.Parse.parseStrictInt'\/
 -- 'parseStrictInt64' with the exact shape of input that used to wrap
 -- silently via 'Data.Text.Read.decimal' before AUDIT-20 bounded it.
@@ -753,7 +753,7 @@ nextCarriedInDefault :: CategoryMonth -> Cents
 nextCarriedInDefault = (.carry) . rolloverCategoryMonthDefault
 
 -- | 'Domain.Budget.rolloverMonthsWith' with every category on the
--- pre-SET-2 default policy (AUDIT-48: see 'rolloverCategoryMonthDefault''s
+-- pre-SET-2 default policy (AUDIT-48: see 'rolloverCategoryMonthDefault'’s
 -- own Haddock — test-only, same reasoning).
 rolloverMonthsDefault
   :: [Account] -> [CategoryId] -> [YearMonth] -> [Assignment] -> [Transaction] -> [MonthlyBudget]

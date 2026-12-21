@@ -155,7 +155,7 @@ spec = do
           reExported <- exportLedgerArchive (wrapDbConn targetConn) asOf
           reExported.ledger `shouldBe` envelope.ledger
 
-  -- | AUDIT-41 (ARCH-1): "Domain.ArchiveSpec"'s own ARCH-1 property only
+  -- AUDIT-41 (ARCH-1): "Domain.ArchiveSpec"'s own ARCH-1 property only
   -- ever round-trips through 'Data.Aeson.encode'\/'Data.Aeson.eitherDecode'
   -- in memory — it never actually touches a real, migrated SQLite
   -- database. This closes that gap: every 'Domain.ArchiveSpec.genLedger'

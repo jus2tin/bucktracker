@@ -22,7 +22,7 @@ import Domain.Iban (Iban)
 import Domain.Id (AccountId, CategoryGroupId, CategoryId, RecurringRuleId, ScenarioId)
 
 -- Note: 'PayeeRuleId' is deliberately not imported here — no
--- 'DomainError' constructor below needs to carry one (an unknown\/
+-- 'Domain.Error.DomainError' constructor below needs to carry one (an unknown\/
 -- archived payee rule id never arises on a Track G Step G-2 write path:
 -- 'Db.PayeeRule' only ever archives\/unarchives\/deletes by an id a
 -- caller already fetched, so there is nothing analogous to
@@ -57,7 +57,7 @@ data DomainError
     -- a tracking account. Would also break invariant 1 (a tracking
     -- account's balance is excluded from 'Domain.Budget.onBudgetBalanceTotal',
     -- but its categorized activity would still count toward
-    -- 'Domain.Budget.categoryActivity'/'available'). Enforced by
+    -- 'Domain.Budget.categoryActivity'/'Domain.Budget.available'). Enforced by
     -- 'Db.Transaction.insertSpending'.
     CategorizedTransactionRequiresOnBudgetAccount
   | -- | A delete or edit targeted a transaction whose status is
@@ -88,9 +88,9 @@ data DomainError
   | -- | A name or payee exceeded its maximum length (AUDIT-08). The
     -- 'Int' is that maximum.
     NameTooLong Text Int
-  | -- | A transfer's amount was zero or negative. 'Api.Money.parsePositiveEuros'
+  | -- | A transfer's amount was zero or negative. 'Domain.Money.parsePositiveEuros'
     -- already rejects this at the edge, but 'Domain.Transaction.mkTransferPair'
-    -- and 'Db.Transaction.insertTransfer'/'updateTransfer' enforce it
+    -- and 'Db.Transaction.insertTransfer'/'Db.Transaction.updateTransfer' enforce it
     -- again as defense in depth (AUDIT-08) — the sign of a transfer is
     -- decided entirely by which account is "from" and which is "to",
     -- never by the amount itself.
@@ -101,13 +101,13 @@ data DomainError
     -- amount, a forecast event's amount, a move-money amount, ...).
     -- Previously hardcoded as a recurring-rule-specific error even for
     -- a forecast event or a move-money amount; a caller that needs its
-    -- own more specific wording (e.g. 'Domain.Goal.mkCategoryGoal''s
+    -- own more specific wording (e.g. 'Domain.Goal.mkCategoryGoal'’s
     -- own 'GoalTargetMustBePositive') maps this to that wording itself.
     AmountMustBePositive
-  | -- | A 'Domain.Recurring.RecurringRule''s expected billing day was
+  | -- | A 'Domain.Recurring.RecurringRule'’s expected billing day was
     -- outside [1,31]. The 'Int' is the rejected day.
     InvalidExpectedDay Int
-  | -- | A 'Domain.Recurring.RecurringRule''s anchor month didn't match
+  | -- | A 'Domain.Recurring.RecurringRule'’s anchor month didn't match
     -- its cadence: present (and outside [1,12]) for a monthly rule, or
     -- missing (or outside [1,12]) for a quarterly/annual one. The
     -- 'Maybe' 'Int' is the rejected value, as submitted.
@@ -121,7 +121,7 @@ data DomainError
     -- transaction) named an 'Domain.Id.AccountId' that doesn't
     -- exist at all (AUDIT-22) — replaces the uncaught @UnknownAccount@
     -- IO exception 'Db.Transaction.requireAccount' used to throw
-    -- (an unhandled @500@) with an ordinary, catchable 'DomainError'.
+    -- (an unhandled @500@) with an ordinary, catchable 'Domain.Error.DomainError'.
     UnknownAccountId AccountId
   | -- | A write targeted an account that exists but is already
     -- archived (AUDIT-22) — e.g. a transfer whose "to"\/"from" account
@@ -194,7 +194,7 @@ data DomainError
     -- upsert) named a 'Domain.Id.ScenarioId' that doesn't exist, or
     -- that's already archived (TF1-03) — replaces an uncaught SQLite
     -- @FOREIGN KEY constraint failed@ error (an unhandled @500@ in
-    -- Step F-2) with an ordinary, catchable 'DomainError'.
+    -- Step F-2) with an ordinary, catchable 'Domain.Error.DomainError'.
     UnknownScenarioId ScenarioId
   | -- | 'Db.Forecast.upsertRuleOverride' targeted a
     -- 'Domain.Id.RecurringRuleId' that doesn't exist at all (TF1-03) —
@@ -228,14 +228,14 @@ data DomainError
     SurplusCapMustBeNonNegative
   | -- | Track Settings SET-3's 'Domain.Goal.mkCategoryGoal' rejected a
     -- @target_cents@ that wasn't strictly positive — mirrors
-    -- 'AmountMustBePositive' for a 'Domain.Goal.CategoryGoal''s own
+    -- 'AmountMustBePositive' for a 'Domain.Goal.CategoryGoal'’s own
     -- target amount.
     GoalTargetMustBePositive
   | -- | Track Settings SET-3's 'Domain.Goal.mkCategoryGoal' got a
     -- @(goal_kind, target_year, target_month)@ combination
     -- migration @0011_category_goals.sql@'s own @CHECK@ already rules
     -- out — @target_year@\/@target_month@ present for anything other
-    -- than @'target_by_month'@, or missing for it. Mirrors
+    -- than @@target_by_month@@, or missing for it. Mirrors
     -- 'InvalidAnchorMonth': re-validated on the way back out of
     -- storage (defense in depth), even though the schema's own @CHECK@
     -- should make this unreachable for a row this application wrote.
@@ -248,12 +248,12 @@ data DomainError
     -- the two apart for the user-facing message.
     UnknownCategoryGroupId CategoryGroupId
   | -- | AUDIT-39: 'Db.Assignment.setAssignmentIfActive'\/
-    -- 'setAssignmentsBatchIfActive' targeted a 'Domain.Id.CategoryId'
-    -- that doesn't exist at all — distinct from 'ArchivedCategory'
+    -- 'Db.Assignment.setAssignmentsBatchIfActive' targeted a 'Domain.Id.CategoryId'
+    -- that doesn't exist at all — distinct from 'Domain.Error.ArchivedCategory'
     -- (which the category *does* exist but is archived), same
     -- reasoning as 'UnknownCategoryGroupId'.
     UnknownCategoryId CategoryId
-  | -- | AUDIT-39: 'Db.Transaction.Edit.updateInflow'\/'updateSpending'
+  | -- | AUDIT-39: 'Db.Transaction.Edit.updateInflow'\/'Db.Transaction.updateSpending'
     -- moved a transaction onto a *different*, newly chosen account
     -- that's already archived (AUDIT-03.3's rule, now enforced inside
     -- the Db layer's own write transaction instead of an unlocked

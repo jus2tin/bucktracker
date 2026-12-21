@@ -122,7 +122,7 @@ data SpendingOutcome = SpendingOutcome
 -- | Re-validates @day@\/@payee@ itself (AUDIT-48) rather than trusting
 -- that every caller already did — every current one does (each
 -- transport surface calls 'Domain.Validation.validateDayBounds'\/
--- 'validatePayee' before ever reaching here), but this is the one
+-- 'Domain.Validation.validatePayee' before ever reaching here), but this is the one
 -- "command/query seam shared by HTML forms, \/api\/v1 and --mcp" the
 -- module header promises, so that invariant belongs enforced once
 -- here rather than duplicated (and possibly, someday, missed) at every
@@ -136,7 +136,7 @@ recordInflow env accountId day payee status amount importHash = do
   liftIO (inflowOutcome env True tx)
 
 -- | Line amounts are signed: negative is an expense, positive a
--- refund. See 'recordInflow''s own Haddock for why @day@\/@payee@ are
+-- refund. See 'recordInflow'’s own Haddock for why @day@\/@payee@ are
 -- re-validated here (AUDIT-48).
 recordSpending
   :: LedgerEnv
@@ -155,7 +155,7 @@ recordSpending env accountId day payee status splitLines importHash = do
 
 -- | Moves money between two accounts: no envelope and no Ready to
 -- Assign is involved, so there is nothing to report. See
--- 'recordInflow''s own Haddock for why @day@ is re-validated here
+-- 'recordInflow'’s own Haddock for why @day@ is re-validated here
 -- (AUDIT-48).
 recordTransfer
   :: LedgerEnv
@@ -190,9 +190,9 @@ editInflow env txId accountId day payee amount = do
     money tx = (tx.accountId, tx.date, transactionAmount tx)
 
 -- | 'Nothing' for an unknown id, which is a no-op rather than an error.
--- AUDIT-47: see 'editInflow''s own Haddock — 'Db.updateSpending' now
+-- AUDIT-47: see 'editInflow'’s own Haddock — 'Db.updateSpending' now
 -- hands back @(old, new)@ atomically, closing the same TOCTOU. See
--- 'recordInflow''s own Haddock for why @day@\/@payee@ are re-validated
+-- 'recordInflow'’s own Haddock for why @day@\/@payee@ are re-validated
 -- here (AUDIT-48).
 editSpending
   :: LedgerEnv -> TransactionId -> AccountId -> Day -> Text -> NonEmpty TransactionLine -> ExceptT DomainError IO (Maybe SpendingOutcome)
@@ -202,7 +202,7 @@ editSpending env txId accountId day payee splitLines = do
   edited <- ExceptT (Db.updateSpending env.conn txId accountId validDay validPayee splitLines)
   liftIO (traverse (\(old, tx) -> spendingOutcome env splitLines tx LedgerChange {added = [tx], removed = [old]}) edited)
 
--- | See 'recordInflow''s own Haddock for why @day@ is re-validated
+-- | See 'recordInflow'’s own Haddock for why @day@ is re-validated
 -- here (AUDIT-48).
 editTransfer :: LedgerEnv -> TransactionId -> (AccountId, AccountId) -> Day -> Cents -> ExceptT DomainError IO ()
 editTransfer env txId accountIds day amount = do
@@ -225,7 +225,7 @@ data ImportOutcome = ImportOutcome
   , snapshot :: BudgetHistorySnapshot -- ^ Loaded once, after the commit.
   }
 
--- | A statement the user reviewed row by row, committed as 'Cleared'.
+-- | A statement the user reviewed row by row, committed as 'Domain.Types.Cleared'.
 commitImportBatchWithWebhooks :: LedgerEnv -> AccountId -> [CommitRowInput] -> ExceptT DomainError IO ImportOutcome
 commitImportBatchWithWebhooks env accountId rows = do
   booked <- ExceptT (commitImportBatchWithStatus env.conn Cleared accountId rows)
@@ -236,7 +236,7 @@ commitImportBatchWithWebhooks env accountId rows = do
     pure ImportOutcome {counts = batch.counts, snapshot}
 
 -- | An unattended bank sync, one batch per account, committed as
--- 'Uncleared' because nobody has looked at it yet. Batches commit one by
+-- 'Domain.Types.Uncleared' because nobody has looked at it yet. Batches commit one by
 -- one: when a later one is refused, the earlier ones are in the ledger
 -- for good, and are therefore still announced before the error is
 -- returned.

@@ -72,7 +72,7 @@ spec = describe "Api.Assets (MOD-4a content-hashed static URLs)" $ do
       manifest <- loadAssetManifest "/this/path/definitely/does/not/exist/bucktracker"
       assetUrl manifest "/static/app.css" `shouldBe` "/static/app.css"
 
-  -- * Node-free frontend bundle staleness gate (MOD-4b section 3.1 item 4)
+  -- Node-free frontend bundle staleness gate (MOD-4b section 3.1 item 4)
   describe "static/frontend.sha256 (MOD-4b Node-free staleness gate)" $
     -- Every string a failure could print here (this description, the
     -- expectationFailure message below) is kept plain ASCII on
@@ -109,7 +109,7 @@ spec = describe "Api.Assets (MOD-4a content-hashed static URLs)" $ do
       ("light-dark(" `BS.isInfixOf` cssBytes) `shouldBe` True
       ("--lightningcss-light" `BS.isInfixOf` cssBytes) `shouldBe` False
 
-  -- * MOD4B-02: the remaining §3.5 concrete positive/negative
+  -- MOD4B-02: the remaining §3.5 concrete positive/negative
   -- assertions - the cross-OS normalization helpers and the \0
   -- framing exercised directly, in isolation from any real file, plus
   -- a negative stale-stamp run against an isolated temporary

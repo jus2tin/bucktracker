@@ -1,8 +1,8 @@
--- | Single, exhaustive translation of every 'DomainError' constructor
+-- | Single, exhaustive translation of every 'Domain.Error.DomainError' constructor
 -- into the message shown to the user (AUDIT-26) — centralizes what
 -- used to be duplicated ad-hoc across 'Api.Accounts'\/'Api.Budget'\/
 -- 'Api.Categories'\/'Api.Recurring'\/'Api.Transactions'. Deliberately
--- has no wildcard @_ ->@ case: adding a 'DomainError' constructor
+-- has no wildcard @_ ->@ case: adding a 'Domain.Error.DomainError' constructor
 -- without also adding its wording here is a compile error under
 -- @-Werror@ ('-Wincomplete-patterns'), not a silently generic message
 -- at runtime.
@@ -115,11 +115,11 @@ domainErrorText (ReconcileBalanceMismatch cleared stmt) =
 domainErrorText ApiTokenRequiresAtLeastOneScope = "Select at least one scope."
 domainErrorText InvalidApiTokenHash = "Invalid token hash."
 
--- | AUDIT-45: the three honest HTTP status tiers every 'DomainError'
+-- | AUDIT-45: the three honest HTTP status tiers every 'Domain.Error.DomainError'
 -- maps onto for @\/api\/v1\/*@ ('Api.Auth.Token.hoistDomainError') — an
 -- unknown id is a 404, a state conflict (reconciled, archived-target,
 -- duplicate) is a 409, and every other rejection is a 422 validation
--- failure. Deliberately no wildcard @_ ->@ case on 'DomainError' here
+-- failure. Deliberately no wildcard @_ ->@ case on 'Domain.Error.DomainError' here
 -- either (see the module header): a newly added constructor must pick
 -- a tier explicitly, not fall through to whichever tier happens to be
 -- last.

@@ -50,7 +50,7 @@ import Domain.Types
   , zeroCents
   )
 
--- | 'reportsContent''s 10 arguments, bundled (MOD-3b) so its own call
+-- | 'reportsContent'’s 10 arguments, bundled (MOD-3b) so its own call
 -- site in 'Api.Reports.reportsHandler' doesn't have to line up 10
 -- positional arguments by hand.
 data ReportsPageView = ReportsPageView

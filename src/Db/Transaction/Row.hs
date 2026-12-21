@@ -50,9 +50,9 @@ import Domain.Types
   )
 
 -- | Only thrown if a row has a shape that, given the CHECK constraints
--- in the migrations, should be impossible (e.g. kind = 'inflow' but
+-- in the migrations, should be impossible (e.g. kind = @inflow@ but
 -- amount is NULL). Not a silent, wrong default: that would corrupt
--- data; a plain 'error'/'fromJust' would in turn break the
+-- data; a plain 'error'/@fromJust@ would in turn break the
 -- total-functions rule. 'Db.Error.CorruptDatabaseRow' is the IO
 -- equivalent: an explicit, typed, catchable exception.
 requireField :: TransactionId -> Text -> Maybe a -> IO a
@@ -88,8 +88,8 @@ instance FromRow TransactionRow where
 
 -- | A private row shape for @transaction_lines@ (category_id, amount)
 -- — kept separate from 'Domain.Transaction.TransactionLine' itself so
--- that type never needs its own 'FromRow' instance (which would be an
--- orphan: neither 'FromRow' nor 'TransactionLine' come from this
+-- that type never needs its own @FromRow@ instance (which would be an
+-- orphan: neither @FromRow@ nor 'TransactionLine' come from this
 -- module).
 data LineRow = LineRow CategoryId Cents
 
@@ -249,7 +249,7 @@ lookupLinesOrThrow linesMap row =
 
 -- | Every row of @transaction_lines@ belonging to a transaction
 -- matching @predicateClause@\/@predicateParams@, in one round trip,
--- grouped by 'TransactionId' (AUDIT-31: scoped via a correlated
+-- grouped by 'Domain.Id.TransactionId' (AUDIT-31: scoped via a correlated
 -- subquery against @transactions@ instead of scanning
 -- @transaction_lines@ unconditionally — the exact scope
 -- 'rowsToTransactions'\' callers need is whatever rows they themselves
@@ -268,7 +268,7 @@ fetchLinesGrouped conn predicateClause predicateParams = do
   pure (groupLines rows)
 
 -- | Like 'fetchLinesGrouped', but for every @transaction_lines@ row in
--- the whole table — 'allRowsToTransactions''s own unscoped read (MOD-2).
+-- the whole table — 'allRowsToTransactions'’s own unscoped read (MOD-2).
 fetchAllLinesGrouped :: DbConn -> IO (IdMap TransactionId (NonEmpty TransactionLine))
 fetchAllLinesGrouped conn = do
   rows <- sqlQuery_ conn "SELECT transaction_id, category_id, amount FROM transaction_lines ORDER BY transaction_id, id"
@@ -301,7 +301,7 @@ fetchAllLinesGroupedTx tx = do
 -- 'NonEmpty.groupBy' splits them into one run per transaction — each
 -- run already in the ascending-@id@ order 'fetchLines' itself relies
 -- on, no separate reverse needed — and those runs, themselves already
--- strictly ascending by 'TransactionId' (rows arrived in that order),
+-- strictly ascending by 'Domain.Id.TransactionId' (rows arrived in that order),
 -- build the 'IdMap' via 'Domain.Id.fromDistinctAscListId' rather than
 -- the @log@-factor 'Domain.Id.fromListId'.
 groupLines :: [GroupedLineRow] -> IdMap TransactionId (NonEmpty TransactionLine)

@@ -1,7 +1,7 @@
 -- | Track Settings Step SET-1 (docs\/phases\/track-settings-and-budget-algebra-spec.md
 -- §2, §6.1.1): concrete 'formatMoney' assertions for both locales,
 -- QuickCheck round-trip law coverage for the 6 new plain enum codecs
--- (CLAUDE.md "QuickCheck Lawfulness"), and 'mkSurplusPolicy''s
+-- (CLAUDE.md "QuickCheck Lawfulness"), and 'mkSurplusPolicy'’s
 -- positive\/negative cases.
 module Domain.SettingsSpec (spec) where
 

@@ -1,5 +1,5 @@
 -- | The 'Transaction' domain type. Every transaction is exactly one of
--- 'Categorized', 'Inflow', or a 'TransferLeg' ('Categorization') — a
+-- 'Categorized', 'Inflow', or a 'Domain.Transaction.TransferLeg' ('Categorization') — a
 -- type-level guarantee of invariant 5, not something validated after
 -- the fact (DECISIONS.md §3-5).
 module Domain.Transaction
@@ -35,7 +35,7 @@ import GHC.Records (HasField (getField))
 -- | One line of an (optionally split) transaction. A pure value with
 -- no cross-field invariant of its own, so its fields are plain and
 -- exported (@TransactionLine (..)@) rather than hidden behind
--- 'HasField' instances.
+-- @HasField@ instances.
 data TransactionLine = TransactionLine
   { categoryId :: CategoryId
   , amount     :: Cents
@@ -81,12 +81,12 @@ pattern TransferLeg tid acc amt <- TransferLegReal tid acc amt
 {-# COMPLETE Categorized, Inflow, TransferLeg #-}
 
 -- | The data constructor and its @_tx*@ fields are deliberately
--- unexported (under 'NoFieldSelectors', no top-level selector function
+-- unexported (under @NoFieldSelectors@, no top-level selector function
 -- exists for them anyway): the only public, read-only access is via
--- the 'HasField' instances below, reached through 'OverloadedRecordDot'
+-- the @HasField@ instances below, reached through @OverloadedRecordDot@
 -- (@tx.amount@, @tx.accountId@). The only ways to *build* one are
--- 'mkInflowTransaction', 'mkSpendingTransaction', 'mkTransferPair', and
--- 'unsafeReconstructTransaction' — so an external caller can no longer
+-- 'mkInflowTransaction', 'Domain.Transaction.mkSpendingTransaction', 'mkTransferPair', and
+-- 'Domain.Internal.Reconstruct.unsafeReconstructTransaction' — so an external caller can no longer
 -- substitute an unvalidated 'Categorization' into an existing
 -- 'Transaction' via record-update syntax.
 data Transaction = Transaction
@@ -176,9 +176,9 @@ mkSpendingTransaction tid acc day payee status lines' =
 -- is decided entirely by which account is "from" and which is "to", so
 -- a zero/negative amount here would be a second, conflicting way to
 -- flip that direction), or @day@ falls outside
--- 'Domain.Validation.validateDayBounds''s @[1900, 2200]@ (AUDIT-48 —
+-- 'Domain.Validation.validateDayBounds'’s @[1900, 2200]@ (AUDIT-48 —
 -- closing the same out-of-range-date gap 'mkInflowTransaction'\/
--- 'mkSpendingTransaction' already close, for the one 'Transaction'
+-- 'Domain.Transaction.mkSpendingTransaction' already close, for the one 'Transaction'
 -- constructor that previously had none at all).
 mkTransferPair
   :: TransferId

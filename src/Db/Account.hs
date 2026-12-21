@@ -31,7 +31,7 @@ import Domain.Types (AccountId, AccountType (Cash, Checking, CreditCard, Savings
 import Domain.Validation (nonEmptyName)
 
 -- | Plain row shape of the @accounts@ table, before 'assembleAccount'
--- seals @type@\/@payment_category_id@ into 'Domain.Account.Account''s
+-- seals @type@\/@payment_category_id@ into 'Domain.Account.Account'’s
 -- sealed 'AccountKind' (AUDIT-45: replaces an orphan @FromRow Account@
 -- instance that decoded @(type, payment_category_id)@ via a raw
 -- 'Database.SQLite.Simple.FromField.returnError', rather than the
@@ -54,7 +54,7 @@ instance FromRow RawAccountRow where
       <*> field <*> field <*> field
 
 -- | Seals a 'RawAccountRow' into a real 'Account' — only ever throws
--- 'CorruptDatabaseRow' if @(type, payment_category_id)@ fails
+-- 'Db.Error.CorruptDatabaseRow' if @(type, payment_category_id)@ fails
 -- 'Domain.Account.mkAccountKind' re-validation, which
 -- @migrations\/0012_credit_card_accounts.sql@'s own coupled @CHECK@
 -- should make unreachable for a row this application wrote.
@@ -76,7 +76,7 @@ assembleAccount raw = do
 
 -- | Validates the name and the optional IBAN
 -- ('Domain.Account.parseOptionalIban') and, if both are valid and no
--- other account owns that IBAN yet ('requireIbanUnused', AUDIT-42),
+-- other account owns that IBAN yet (@requireIbanUnused@, AUDIT-42),
 -- inserts a new account. The real ID comes from SQLite
 -- (@rowid@), so validation happens before the insert, without having
 -- to make up a fake ID to call 'Domain.Account.mkAccount' (see
@@ -84,8 +84,8 @@ assembleAccount raw = do
 --
 -- A 'Domain.Types.CreditCard' account additionally gets its own
 -- dedicated payment category (Step SET-4 §5.1), via
--- 'ensureCreditCardPaymentCategory', inside the very same
--- 'withImmediateTransaction' as the account row itself — never as two
+-- @ensureCreditCardPaymentCategory@, inside the very same
+-- 'Db.Tx.withImmediateTransaction' as the account row itself — never as two
 -- separate writes a crash between them could leave half-done.
 insertAccount :: DbConn -> Text -> AccountType -> Text -> IO (Either DomainError Account)
 insertAccount dbConn name ty rawIban = case (,) <$> nonEmptyName "account" name <*> parseOptionalIban rawIban of
@@ -119,8 +119,8 @@ insertAccount dbConn name ty rawIban = case (,) <$> nonEmptyName "account" name 
 -- | Rejects an IBAN some account other than @self@ already owns
 -- (AUDIT-42), archived accounts included — exactly the rows the
 -- @idx_accounts_iban@ unique index covers, so that index can no longer
--- be what reports the conflict (as an uncaught 'SQLError'). Takes the
--- caller's 'WriteTx' so no concurrent write can claim the IBAN between
+-- be what reports the conflict (as an uncaught @SQLError@). Takes the
+-- caller's 'Db.Tx.WriteTx' so no concurrent write can claim the IBAN between
 -- this check and the write it guards. @self@ is 'Nothing' for an account
 -- that doesn't exist yet: SQL's @id IS NOT NULL@ then excludes no row.
 requireIbanUnused :: WriteTx -> Maybe AccountId -> Maybe Iban -> ExceptT DomainError IO ()
@@ -152,7 +152,7 @@ creditCardPaymentsGroupName = "Credit Card Payments"
 -- since it already passed 'Domain.Validation.nonEmptyName' as an
 -- account name, and the two kinds share the same length\/control-
 -- character rules — so the only 'Left' this can realistically ever
--- propagate is threaded straight back out to 'insertAccount''s own
+-- propagate is threaded straight back out to 'insertAccount'’s own
 -- 'Either', never discarded.
 ensureCreditCardPaymentCategory :: WriteTx -> Text -> IO (Either DomainError CategoryId)
 ensureCreditCardPaymentCategory tx accountName = do
@@ -207,7 +207,7 @@ listAccountsTx tx = do
 -- sealing the raw form field into a 'Domain.Types.Iban' is the
 -- caller's job here (at the 'Api.Accounts' edge, same division of
 -- labor as every other validated field). Rejects an IBAN another
--- account already owns ('requireIbanUnused', AUDIT-42); re-setting an
+-- account already owns (@requireIbanUnused@, AUDIT-42); re-setting an
 -- account's own current IBAN is fine.
 setAccountIban :: DbConn -> AccountId -> Maybe Iban -> IO (Either DomainError ())
 setAccountIban dbConn aid iban = withWriteTxE dbConn $ \tx -> do
@@ -226,14 +226,14 @@ insertAccountWithId tx acc =
       \VALUES (?, ?, ?, ?, ?, ?, ?)"
     (acc.id, acc.name, acc.accountType, acc.archivedAt, acc.iban, acc.lastReconciledAt, acc.paymentCategoryId)
 
--- | The undo for 'archiveAccount' (DECISIONS.md §11, "Archiving is a
+-- | The undo for 'Db.Account.Internal.archiveAccount' (DECISIONS.md §11, "Archiving is a
 -- one-way trip" — now fixed): also idempotent, and a no-op on an
 -- already-active account.
 unarchiveAccount :: DbConn -> AccountId -> IO ()
 unarchiveAccount dbConn =
   unarchiveById dbConn "UPDATE accounts SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL"
 
--- | Like 'archiveAccount', but atomically (AUDIT-22) rejects archiving
+-- | Like 'Db.Account.Internal.archiveAccount', but atomically (AUDIT-22) rejects archiving
 -- an account that still has a non-zero balance, or that still has any
 -- not-yet-'Domain.Types.Reconciled' transaction even at a zero balance
 -- (DECISIONS.md §11, AUDIT-04): archiving hides it from every "new
@@ -241,7 +241,7 @@ unarchiveAccount dbConn =
 -- account with offsetting Uncleared rows (e.g. +€100/-€100) would
 -- otherwise lose its only path to ever reconciling those rows. The
 -- balance\/status check and the write both run inside one
--- 'withImmediateTransactionE' — 'Api.Accounts.archiveAccountHandler'
+-- 'Db.Tx.withImmediateTransactionE' — 'Api.Accounts.archiveAccountHandler'
 -- used to run this same check and write as two separate, unlocked pool
 -- checkouts, leaving a window for a concurrently-inserted transaction
 -- to slip in between them. Computes the balance directly in SQL
@@ -253,7 +253,7 @@ unarchiveAccount dbConn =
 -- checks), so depending on it back here would be an import cycle — see
 -- 'Domain.Budget.accountBalance'\/'Domain.Transaction.transactionAmount'
 -- for the Haskell-level definition this mirrors. A no-op (not an
--- error) on an unknown id, consistent with 'archiveAccount'.
+-- error) on an unknown id, consistent with 'Db.Account.Internal.archiveAccount'.
 archiveAccountIfClean :: DbConn -> AccountId -> IO (Either DomainError ())
 archiveAccountIfClean conn aid = withWriteTxE conn $ \tx -> do
   let readTx = writeAsRead tx

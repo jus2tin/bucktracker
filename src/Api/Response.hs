@@ -63,7 +63,7 @@ import Api.View.Common (RenderCtx (..), StripPlacement (InlineStrip, OobStrip), 
 import Domain.Account (AccountStripItem)
 import Domain.Settings (UserSettings)
 
--- | Which shape 'MimeRender' 'HTML' should actually assemble for a
+-- | Which shape @MimeRender@ @HTML@ should actually assemble for a
 -- given 'PageResponse' — see the module header.
 data RenderMode
   = FullPage
@@ -115,10 +115,10 @@ class RenderHtmlPage a where
   renderMainHtml :: RenderMode -> Maybe FlashBanner -> a -> View
   pageJson :: a -> Value
 
--- | Every field 'MimeRender' 'HTML'\/'Data.Aeson.ToJSON' need to
+-- | Every field @MimeRender@ @HTML@\/'Data.Aeson.ToJSON' need to
 -- assemble either representation from one value — see the module
--- header. @settings@\/@manifest@ are only ever read by the 'HTML'
--- rendering path ('Api.Html.pageShell''s own theme\/density\/asset-hash
+-- header. @settings@\/@manifest@ are only ever read by the @HTML@
+-- rendering path ('Api.Html.pageShell'’s own theme\/density\/asset-hash
 -- needs); the 'Data.Aeson.ToJSON' instance below never touches them.
 data PageResponse a = PageResponse
   { csrf :: CsrfToken
@@ -131,18 +131,18 @@ data PageResponse a = PageResponse
   }
 
 -- | Goes through 'servant-lucid''s own extension point ('Lucid.ToHtml')
--- instead of writing a second, directly-competing @'MimeRender' 'HTML'
+-- instead of writing a second, directly-competing @@MimeRender@ @HTML@
 -- a@ instance (Track 9 Step API-1, `API1-01`): servant-lucid's blanket
--- @'Lucid.ToHtml' a => 'MimeRender' 'HTML' a@ then picks this instance
+-- @'Lucid.ToHtml' a => @MimeRender@ @HTML@ a@ then picks this instance
 -- up on its own — the exact same pattern 'Data.Aeson.ToJSON' below
--- already uses for servant-server's blanket @'ToJSON' a => 'MimeRender'
--- 'JSON' a@ — with no instance-priority pragma of any kind needed.
+-- already uses for servant-server's blanket @'ToJSON' a => @MimeRender@
+-- @JSON@ a@ — with no instance-priority pragma of any kind needed.
 -- @toHtmlRaw = toHtml@ is sound here because 'pageWithStrip',
 -- 'accountsStripAsideWithBanner'\/'accountsStripAside', and every
--- page's own 'renderMainHtml' already return escaped 'Html' (), never a
+-- page's own 'renderMainHtml' already return escaped @Html@ (), never a
 -- raw, unescaped user string. 'relaxHtmlT' is the standard way to lift
--- that already-concrete @'Html' ()@ (@'Lucid.HtmlT' 'Data.Functor.Identity.Identity'
--- ()@) into 'toHtml''s own @'Monad' m => 'Lucid.HtmlT' m ()@ — nothing
+-- that already-concrete @@Html@ ()@ (@'Lucid.HtmlT' 'Data.Functor.Identity.Identity'
+-- ()@) into 'toHtml'’s own @'Monad' m => 'Lucid.HtmlT' m ()@ — nothing
 -- here ever runs an effect in @m@ itself.
 instance RenderHtmlPage a => ToHtml (PageResponse a) where
   toHtml pr = relaxHtmlT . runView ctx $ case pr.renderMode of

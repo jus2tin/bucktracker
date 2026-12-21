@@ -141,7 +141,7 @@ exportShowFormHandler :: AppM (Html ())
 exportShowFormHandler = withConnEnv (renderExportFragment Nothing Nothing)
 
 -- | The page render shared by 'exportShowFormHandler' and
--- 'exportRestoreJsonHandler''s own success\/failure outcome (AUDIT-28)
+-- 'exportRestoreJsonHandler'’s own success\/failure outcome (AUDIT-28)
 -- — see 'Api.Settings.renderFragment' for the same shape.
 renderExportFragment :: Maybe Text -> Maybe Text -> ConnM (Html ())
 renderExportFragment err successMsg = do
@@ -268,8 +268,8 @@ exportSnapshotDbHandler = do
 -- missing\/wrong phrase, a missing upload, or a file that isn't valid
 -- JSON with a real @400@, and a tampered\/invalid archive with a real
 -- @422@ (AUDIT-45: 'restoreErrorStatus') — mirrors
--- 'Api.Import.importCommitHandler''s own @(Int, Html ())@-carrying
--- 'ExceptT' shape (never 'Api.Monad.runConnMutation', whose friendly
+-- 'Api.Import.importCommitHandler'’s own @(Int, Html ())@-carrying
+-- @ExceptT@ shape (never 'Api.Monad.runConnMutation', whose friendly
 -- error banners always render at @200@). None of those early exits
 -- call 'Db.Archive.restoreLedgerArchive' at all, so none of them
 -- can themselves have written anything. CSRF is already enforced
@@ -312,7 +312,7 @@ restoreSteps params files = do
 
 -- | The only place 'Db.Archive.restoreLedgerArchive' is ever
 -- called — always 'Db.Archive.ReplaceWithBackup', see
--- 'exportRestoreJsonHandler''s own Haddock.
+-- 'exportRestoreJsonHandler'’s own Haddock.
 restoreArchiveAction :: ArchiveEnvelope -> ConnM (Either Archive.RestoreError ())
 restoreArchiveAction envelope = do
   conn <- askDbConn

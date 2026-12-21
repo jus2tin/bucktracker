@@ -88,9 +88,9 @@ instance FromRow YM where
   fromRow = YM <$> yearMonthField
 
 -- | An 'Iban' built from arbitrary uppercase alphanumeric text, always
--- within 'Domain.Types.mkIban''s own non-empty\/@<=34@-char bound —
+-- within 'Domain.Types.mkIban'’s own non-empty\/@<=34@-char bound —
 -- the 'Nothing' branch is unreachable, same convention as
--- 'Domain.Gen''s own retry-on-impossible-failure generators.
+-- 'Domain.Gen'’s own retry-on-impossible-failure generators.
 genIban :: Gen Iban
 genIban = do
   len <- choose (1, 34)

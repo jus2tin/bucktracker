@@ -1,4 +1,4 @@
--- | Track 7 Step T7-1: 'Domain.Archive''s own property-based coverage —
+-- | Track 7 Step T7-1: 'Domain.Archive'’s own property-based coverage —
 -- the @ARCH-1@ lossless round trip (export -> JSON -> decode -> verify
 -- reproduces identical entities, and therefore identical monthly
 -- totals too, since every budget figure is a pure function of the
@@ -722,7 +722,7 @@ spec = describe "Domain.Archive" $ do
             \\"counterAccountId\":2,\"amountCents\":0}]}"
       (Aeson.eitherDecode badJson :: Either String LedgerArchiveV1) `shouldSatisfy` isLeft
 
-    -- | Post-Track 9 AccountKind refactor: a CreditCard account missing
+    -- Post-Track 9 AccountKind refactor: a CreditCard account missing
     -- its payment category, or a non-CreditCard account carrying one,
     -- is now unrepresentable as an 'Domain.Account.AccountKind' at all
     -- (rejected by 'Domain.Account.mkAccountKind' itself) — so this
@@ -748,7 +748,7 @@ spec = describe "Domain.Archive" $ do
             \\"transactions\":[],\"recurringRules\":[],\"payeeRules\":[],\"forecastScenarios\":[]}"
       (Aeson.eitherDecode badJson :: Either String LedgerArchiveV1) `shouldSatisfy` isLeft
 
-    -- | AUDIT-46: a pre-AUDIT-46 archive never had an @isSavingsGroup@
+    -- AUDIT-46: a pre-AUDIT-46 archive never had an @isSavingsGroup@
     -- key at all — 'Domain.Archive.Codec.categoryGroupFromJSON' must
     -- still restore it cleanly, falling back to the same
     -- case-insensitive @"Savings Goals"@ name match a freshly created
@@ -763,7 +763,7 @@ spec = describe "Domain.Archive" $ do
         Left err -> expectationFailure err
         Right ledger -> map (.role) ledger.categoryGroups `shouldBe` [SavingsGoalsGroup]
 
-    -- | An explicit @isSavingsGroup@ key (AUDIT-46) always wins over the
+    -- An explicit @isSavingsGroup@ key (AUDIT-46) always wins over the
     -- name match, in both directions — the persisted flag, once set, is
     -- independent of the group's current name (DECISIONS.md §18.3).
     it "honors an explicit isSavingsGroup over a non-matching name" $ do

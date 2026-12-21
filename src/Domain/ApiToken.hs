@@ -95,10 +95,10 @@ hashToken = sha256Hex . encodeUtf8
 -- ever see either of those; everything else (the token list, the
 -- authenticated caller's own identity inside a request) only ever
 -- needs this. The data constructor and its @_at*@ fields are
--- deliberately unexported (under 'NoFieldSelectors'): the only public,
--- read-only access is via the 'HasField' instances below, reached
--- through 'OverloadedRecordDot' (@tok.scopes@); the only way to *build*
--- one is 'unsafeReconstructApiToken'.
+-- deliberately unexported (under @NoFieldSelectors@): the only public,
+-- read-only access is via the @HasField@ instances below, reached
+-- through @OverloadedRecordDot@ (@tok.scopes@); the only way to *build*
+-- one is 'Domain.Internal.Reconstruct.unsafeReconstructApiToken'.
 data ApiToken = ApiToken
   { _atId         :: ApiTokenId
   , _atName       :: Text

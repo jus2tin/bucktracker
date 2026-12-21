@@ -1,4 +1,4 @@
--- | Track Settings Step SET-1: 'Db.Settings''s own cold-start default
+-- | Track Settings Step SET-1: 'Db.Settings'’s own cold-start default
 -- and update\/read-back round-trip. AUDIT-36 sealed
 -- 'Domain.Settings.CapCarryAt' to a read-only pattern (only
 -- 'Domain.Settings.mkSurplusPolicy' can build a capped

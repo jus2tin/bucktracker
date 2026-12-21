@@ -5,7 +5,7 @@
 --
 -- Every timed 'bench' forces its result via 'nf'\/'nfIO' on a strict
 -- 'Int'\/'Data.Int.Int64'\/'LBS.ByteString' length — never a bare
--- 'whnf' on a lazy @[MonthlyBudget]@\/@Html ()@ thunk that 'StrictData'
+-- 'whnf' on a lazy @[MonthlyBudget]@\/@Html ()@ thunk that @StrictData@
 -- alone wouldn't deeply force — via small "digest" folds that touch
 -- every element of the result instead of hand-writing an 'NFData'
 -- instance for every @Domain.*@ record (@deepseq@ is a
@@ -23,6 +23,7 @@ import Api.Middleware (generateCsrfToken)
 import Api.Monad (AppEnv (AppEnv))
 import Infra.Webhook (noopWebhookDispatcher)
 import Api.View.Budget (BudgetPageView (..), budgetContent)
+import Api.View.Common (RenderCtx (..), runView)
 import BenchWorld (Scale (Large, Medium, Small), World (..), buildAndSeedWorld, scaleLabel)
 import Control.DeepSeq (force)
 import Control.Exception (bracket)
@@ -58,7 +59,7 @@ import Domain.Report
   , buildNetWorthSeries
   , buildSpendingBreakdown
   )
-import Domain.Settings (NumberLocale (LocaleEnUs))
+import Domain.Settings (NumberLocale (LocaleEnUs), defaultUserSettings)
 import Domain.Transaction (Transaction)
 import Domain.Types (ImportHash, YearMonth, centsValue, importHashToText, mkImportHash, zeroCents)
 import Lucid (renderBS)
@@ -240,7 +241,7 @@ runBenchmarks =
           ]
 
 -- | Builds one fresh temp-file pool, seeds it with exactly one
--- 'BenchWorld.Scale''s worth of data, and hands back that scale's
+-- 'BenchWorld.Scale'’s worth of data, and hands back that scale's
 -- 'World', 'Application' and raw 'DbPool' for the duration of
 -- @action@ — each scale gets its own isolated database, so "15k tx"
 -- and "50k tx" never mean "whatever's accumulated in one shared db so
@@ -319,7 +320,7 @@ toCommitRow n row =
     , criSaveRule = False
     }
 
--- | Appends @-\<n\>@ to an 'ImportHash''s underlying text — see
+-- | Appends @-\<n\>@ to an 'ImportHash'’s underlying text — see
 -- 'commitFreshBatch'. Goes through 'mkImportHash' rather than the
 -- (unexported, sealed) raw constructor, same as every other caller.
 suffixImportHash :: Int -> ImportHash -> ImportHash
@@ -332,8 +333,7 @@ loadAndRenderBudget pool ym = withDbConn pool $ \conn -> do
   let viewedBudget = budgetFor ym history.budgets
       view =
         BudgetPageView
-          { csrf = csrf
-          , err = Nothing
+          { err = Nothing
           , successMsg = Nothing
           , ym = ym
           , groups = history.groups
@@ -346,7 +346,8 @@ loadAndRenderBudget pool ym = withDbConn pool $ \conn -> do
           , goalPlanTotal = zeroCents
           , savingsParity = Nothing
           }
-  pure (renderBS (budgetContent view))
+      ctx = RenderCtx {csrf = csrf, manifest = emptyAssetManifest, settings = defaultUserSettings}
+  pure (renderBS (runView ctx (budgetContent view)))
 
 rolloverMonthsOf :: World -> [Transaction] -> [MonthlyBudget]
 rolloverMonthsOf w = rolloverMonthsWith (const defaultCategoryRolloverPolicy) w.wAccounts (map (.id) w.wCategories) (NonEmpty.toList w.wMonths) w.wAssignments
@@ -449,7 +450,7 @@ synthCsv n = LBS8.concat (header : map rowFor [1 .. n])
 
 -- | A 500-row synthetic ABN AMRO @.TAB@ statement — row shape mirrors
 -- "test/fixtures/abn-amro/abn_amro_sample.tab", with @startBal + amt ==
--- endBal@ held exactly per row ('Domain.Import.AbnTab.parseTabLine''s
+-- endBal@ held exactly per row ('Domain.Import.AbnTab.parseTabLine'’s
 -- one real cross-column invariant; it never checks continuity between
 -- rows), so every row is independently well-formed regardless of @n@.
 synthAbnTab :: Int -> LBS.ByteString

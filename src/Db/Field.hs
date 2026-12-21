@@ -1,4 +1,4 @@
--- | 'FromField'/'ToField' instances that connect the Domain newtypes to
+-- | @FromField@/'ToField' instances that connect the Domain newtypes to
 -- SQLite columns.
 --
 -- These are unavoidably orphan instances (neither the class nor the
@@ -6,7 +6,7 @@
 -- scattered around, so the "bridge" between domain and storage lives in
 -- one place. 'YearMonth' doesn't get its own instance: it's stored as
 -- two columns (year, month) (see DECISIONS.md §7), hence
--- 'yearMonthField' below instead of a 'FromField'/'ToField' pair.
+-- 'yearMonthField' below instead of a @FromField@/'ToField' pair.
 {-# OPTIONS_GHC -Wno-orphans #-}
 module Db.Field
   ( yearMonthField
@@ -47,17 +47,17 @@ import Domain.Settings
 import Domain.Types
 
 -- * IDs and money amounts: plain newtypes over an already-supported
--- type (MOD-2 — one 'DerivingVia' clause per type, via that
--- underlying type's own 'FromField'/'ToField', replacing 16 manual,
--- hand-unwrapping instances; 'Coercible' needs no exported
+-- type (MOD-2 — one @DerivingVia@ clause per type, via that
+-- underlying type's own @FromField@/'ToField', replacing 16 manual,
+-- hand-unwrapping instances; @Coercible@ needs no exported
 -- constructor, so this works for 'Cents' exactly as it did when that
--- instance unwrapped it via 'centsValue'\/'cents'). 'Iban' is the one
+-- instance unwrapped it via 'centsValue'\/'cents'). 'Domain.Iban.Iban' is the one
 -- invariant-bearing exception deliberately left out of this sweep
--- below: its 'FromField' must re-validate via 'mkIban', which a blind
+-- below: its @FromField@ must re-validate via 'mkIban', which a blind
 -- coercion can't do.
 
 -- | Every entity id now hides its real constructor (AUDIT-48), so
--- 'Coercible'-based 'DerivingVia' (which needs that constructor
+-- @Coercible@-based @DerivingVia@ (which needs that constructor
 -- visible here) no longer applies: 'toField' still goes out through
 -- the ordinary 'idKeyInt64' accessor, and 'fromField' re-validates via
 -- 'mkPositiveId' on the way back in, throwing the same
@@ -128,7 +128,7 @@ instance FromField WebhookId where
 
 -- 'Cents' is the one simple-newtype exception left as a manual
 -- instance: its constructor is deliberately unexported
--- (CLAUDE.md "Invariant Encapsulation"), and 'DerivingVia' needs the
+-- (CLAUDE.md "Invariant Encapsulation"), and @DerivingVia@ needs the
 -- coercion between a newtype and its representation to be visible
 -- where it's used — which, for an abstract newtype, it structurally
 -- can't be from outside its own defining module. 'cents'\/'centsValue'
@@ -156,7 +156,7 @@ instance ToField Iban where
 -- defense-in-depth stance as 'AsTextEnum' below: the column is
 -- already normalized at write time (via 'mkIban'), so this never
 -- actually fails against application-written data, but a row written
--- by anything else never gets to masquerade as a well-formed 'Iban'.
+-- by anything else never gets to masquerade as a well-formed 'Domain.Iban.Iban'.
 instance FromField Iban where
   fromField f = do
     t <- fromField f
@@ -167,7 +167,7 @@ instance FromField Iban where
 -- | @category_groups.is_savings_group@ (@migrations\/0003_category_group_role.sql@)
 -- is an @INTEGER ... CHECK (is_savings_group IN (0, 1))@ column, not
 -- TEXT — a plain 0\/1 flag, not an 'AsTextEnum' value, so it gets its
--- own manual instance pair instead of a 'DerivingVia' clause.
+-- own manual instance pair instead of a @DerivingVia@ clause.
 instance ToField GroupRole where
   toField StandardGroup      = toField (0 :: Int64)
   toField SavingsGoalsGroup  = toField (1 :: Int64)
@@ -185,8 +185,8 @@ instance FromField GroupRole where
 -- text <-> value mapping itself lives alongside each enum's own type
 -- (canonical, also used by the Api layer for form values) via its own
 -- 'TextEnum' instance ("Domain.Codec", AUDIT-38); 'AsTextEnum' just
--- gives every instance of it the exact same 'FromField'\/'ToField'
--- behaviour via one shared 'DerivingVia' clause per type below,
+-- gives every instance of it the exact same @FromField@\/'ToField'
+-- behaviour via one shared @DerivingVia@ clause per type below,
 -- instead of a hand-written copy of 'parseTextField' per enum.
 instance TextEnum a => ToField (AsTextEnum a) where
   toField (AsTextEnum v) = SQLText (textEnumToText v)
@@ -237,18 +237,18 @@ deriving via AsTextEnum GoalKind instance FromField GoalKind
 deriving via AsTextEnum WebhookEventType instance ToField WebhookEventType
 deriving via AsTextEnum WebhookEventType instance FromField WebhookEventType
 
--- 'Day' and 'UTCTime' already have a 'FromField'/'ToField' in
+-- 'Day' and 'UTCTime' already have a @FromField@/'ToField' in
 -- sqlite-simple itself (as TEXT, "YYYY-MM-DD" resp. ISO8601-ish, so
 -- sortable and consistent with our own TEXT columns) — no instance of
 -- our own needed.
 
 -- | 'YearMonth' reads itself from the *two* columns immediately at this
 -- position in the row (year, month) — use this instead of 'field' at
--- the spot where a 'YearMonth' belongs in a 'FromRow' instance.
+-- the spot where a 'YearMonth' belongs in a @FromRow@ instance.
 --
 -- 'RowParser' has no 'MonadFail' to report an invalid combination with;
--- instead, the month gets validated via its own 'FieldParser' (the same
--- error-reporting machinery as a normal 'FromField' instance), with the
+-- instead, the month gets validated via its own @FieldParser@ (the same
+-- error-reporting machinery as a normal @FromField@ instance), with the
 -- year as a free variable in it.
 yearMonthField :: RowParser YearMonth
 yearMonthField = do

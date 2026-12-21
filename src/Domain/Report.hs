@@ -1,7 +1,7 @@
 -- | Pure aggregation for the @\/reports@ page: net worth over time,
 -- monthly spending by category/group, and monthly cash flow. Reads only
 -- from the already-loaded ledger (accounts + transactions); never
--- touches 'Db' or 'Api' (CLAUDE.md "Architecture"). See
+-- touches @Db@ or @Api@ (CLAUDE.md "Architecture"). See
 -- @docs\/phases\/track-d-reporting-spec.md@ §§2-3 for the invariants
 -- ('R-1'..'R-5') this module's QuickCheck suite holds it to.
 module Domain.Report
@@ -209,7 +209,7 @@ instance Monoid SignSplit where
 
 -- | Builds the monthly spending breakdown for @month@, restricted to
 -- 'Categorized' lines on on-budget accounts (spec §2.2, point 3) — a
--- 'TransferLeg' never touches a category, and a tracking account's
+-- 'Domain.Transaction.TransferLeg' never touches a category, and a tracking account's
 -- activity isn't part of the budget at all, so neither can appear here.
 -- Each category's and group's @shareBp@ are each their own independent
 -- 'allocateBasisPoints' call (over all categories, and over all groups,
@@ -313,7 +313,7 @@ data OpeningBalancePolicy = IncludeOpeningBalances | ExcludeOpeningBalances
 -- | Builds the monthly cash-flow series, restricted to on-budget
 -- accounts (a tracking account's inflow/activity isn't part of the
 -- household's cash flow — spec §2.3). Deliberately leaves out every
--- 'TransferLeg': R-5 relies on a same-status transfer's two legs
+-- 'Domain.Transaction.TransferLeg': R-5 relies on a same-status transfer's two legs
 -- summing to zero within the on-budget total they both belong to, which
 -- only holds if cash flow doesn't double-count them on top of that.
 buildCashFlowSeries :: OpeningBalancePolicy -> [Account] -> [YearMonth] -> [Transaction] -> [CashFlowMonth]

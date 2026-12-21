@@ -42,7 +42,7 @@ data ExportSnapshot = ExportSnapshot
   } deriving stock (Eq, Show)
 
 -- | "Api.Export"'s own single pool checkout per request (Track B
--- §1.4): every collection below is read off the exact same 'ReadTx',
+-- §1.4): every collection below is read off the exact same 'Db.Tx.ReadTx',
 -- composing the same @*Tx@ helpers 'Db.Forecast.loadForecastSnapshot'\/
 -- 'Db.Import.loadImportPageSnapshot' already use, plus
 -- 'Db.PayeeRule.listPayeeRulesTx' (neither of those two snapshots

@@ -462,7 +462,7 @@ corruptCategorySurplusSpec =
     isLeftCorruptOn expectedTable (Left err) = err.table == expectedTable
     isLeftCorruptOn _ (Right _)              = False
 
-    -- | Drops the real @categories@ table's composite coupling @CHECK@
+    -- Drops the real @categories@ table's composite coupling @CHECK@
     -- (keeping every column, and the @category_groups@ foreign key, so
     -- 'insertCategoryGroup'\/'insertCategory' keep working unmodified)
     -- so a later raw 'execute' can write the otherwise-unreachable

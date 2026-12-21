@@ -1,7 +1,6 @@
 -- | Clearing, reconciling, deleting and editing an existing transaction
 -- (AUDIT-22, split out of the former 810-LOC @Db.Transaction@).
 --
--- $editing
 -- 'deleteTransaction' and the @update*@ family both go through
 -- 'withReplaceable': an "edit" is implemented as delete-then-reinsert
 -- within one SQL transaction, reusing the same raw row-insert helpers
@@ -69,7 +68,7 @@ import Domain.Types
 -- directly as one @UPDATE ... CASE@, MOD-2 — a single statement
 -- instead of a read-then-conditional-write, so there's no longer a
 -- separate select whose result could go stale before the matching
--- update). A no-op on an unknown id or an already-'Reconciled'
+-- update). A no-op on an unknown id or an already-'Domain.Types.Reconciled'
 -- transaction (the @ELSE status@ branch) — reconciling is the
 -- deliberate, account-wide action in 'reconcileAccount', not something
 -- a single click on one row should be able to undo.
@@ -84,8 +83,8 @@ setTransactionCleared conn txId' =
       \WHERE id = ?"
     (Only txId')
 
--- | The "commit" step of reconciling an account: every 'Cleared'
--- transaction on it becomes 'Reconciled'. Only ever called once the
+-- | The "commit" step of reconciling an account: every 'Domain.Types.Cleared'
+-- transaction on it becomes 'Domain.Types.Reconciled'. Only ever called once the
 -- caller has already confirmed 'Domain.Budget.clearedBalance' matches
 -- the bank statement ('Api.Accounts') — this function itself doesn't
 -- check that; it's just the write.
@@ -118,7 +117,7 @@ reconcileAccount conn aid =
 -- (AUDIT-45: replaces the former nested @Either DomainError (Either
 -- Cents ())@ shape with this one flat 'Either'); 'Right ()' means the write
 -- happened — which, from Track UX Step UX-1 onward, also stamps
--- 'Domain.Account.Account''s @lastReconciledAt@
+-- 'Domain.Account.Account'’s @lastReconciledAt@
 -- (@accounts.last_reconciled_at@) in the same transaction, so the two
 -- never drift apart. Left untouched on a mismatch.
 reconcileAccountIfMatches :: DbConn -> AccountId -> Cents -> IO (Either DomainError ())
@@ -141,26 +140,26 @@ reconcileAccountIfMatches conn aid statementBalance = withWriteTx conn $ \_tx ->
 -- | Deletes a transaction's row(s): both legs sharing a @transfer_id@
 -- plus the shared @transfers@ row for a transfer, otherwise just the
 -- one row (its @transaction_lines@, if any, cascade via the foreign
--- key). Blocks on an already-'Reconciled' transaction, or one whose
--- transfer sibling leg is already 'Reconciled' (AUDIT-02) — either way
--- 'CannotModifyReconciledTransaction': reconciling a transfer is meant
+-- key). Blocks on an already-'Domain.Types.Reconciled' transaction, or one whose
+-- transfer sibling leg is already 'Domain.Types.Reconciled' (AUDIT-02) — either way
+-- 'Domain.Error.CannotModifyReconciledTransaction': reconciling a transfer is meant
 -- to lock *both* legs, since deleting one leg always deletes the other
 -- too. A no-op on an unknown id, consistent with 'setTransactionCleared'.
 deleteTransaction :: DbConn -> TransactionId -> IO (Either DomainError ())
 deleteTransaction conn txId' = do
-  -- 'withReplaceable' already calls 'deleteRowsFor' itself before
+  -- 'withReplaceable' already calls @deleteRowsFor@ itself before
   -- invoking this callback — nothing left for 'deleteTransaction' to
   -- do here but accept the deletion that already happened.
   result <- withReplaceable conn txId' (pureCheck noKindCheck) (\_ _ _ -> pure ())
   pure (void result)
 
--- | A no-op 'precheck' for 'withReplaceable': 'deleteTransaction' is the
+-- | A no-op @precheck@ for 'withReplaceable': 'deleteTransaction' is the
 -- one caller that doesn't care what kind of transaction it's deleting.
 noKindCheck :: Transaction -> [Transaction] -> Either DomainError ()
 noKindCheck _ _ = Right ()
 
--- | Lifts a pure 'precheck' (one that needs no further database read)
--- into the 'ExceptT'-based shape 'withReplaceable' takes.
+-- | Lifts a pure @precheck@ (one that needs no further database read)
+-- into the @ExceptT@-based shape 'withReplaceable' takes.
 pureCheck
   :: (Transaction -> [Transaction] -> Either DomainError ())
   -> Transaction
@@ -169,7 +168,7 @@ pureCheck
 pureCheck f tx siblings = liftEither (f tx siblings)
 
 -- | Deletes whatever row(s) back a transaction, without the
--- 'Reconciled' guard or any surrounding transaction — a raw helper
+-- 'Domain.Types.Reconciled' guard or any surrounding transaction — a raw helper
 -- shared by 'deleteTransaction' and every @update*@ (via
 -- 'withReplaceable'). A transfer leg deletes via its shared
 -- @transfers@ row alone (Track 8): @transactions.transfer_id@ now
@@ -181,11 +180,11 @@ deleteRowsFor conn tx = case tx.categorization of
   TransferLeg transferId _ _ -> sqlExecute conn "DELETE FROM transfers WHERE id = ?" (Only transferId)
   _ -> sqlExecute conn "DELETE FROM transactions WHERE id = ?" (Only tx.id)
 
--- | Blocks on an already-'Reconciled' transaction, or one whose
--- transfer sibling leg is already 'Reconciled' (AUDIT-02): without the
+-- | Blocks on an already-'Domain.Types.Reconciled' transaction, or one whose
+-- transfer sibling leg is already 'Domain.Types.Reconciled' (AUDIT-02): without the
 -- second half of this check, deleting or editing the *not-yet-cleared*
 -- leg of a part-reconciled transfer would silently delete its
--- 'Reconciled' counterpart leg too (@deleteRowsFor@ always removes both
+-- 'Domain.Types.Reconciled' counterpart leg too (@deleteRowsFor@ always removes both
 -- legs together), corrupting the other account's already-confirmed
 -- balance.
 lockCheck :: Transaction -> [Transaction] -> Either DomainError ()
@@ -193,24 +192,25 @@ lockCheck tx siblings
   | tx.status == Reconciled || any ((== Reconciled) . (.status)) siblings = Left CannotModifyReconciledTransaction
   | otherwise = Right ()
 
--- | The shared guard+atomicity behind every "edit" (see "$editing") and
--- 'deleteTransaction': inside one SQL transaction — look up the
--- transaction (closing the read-before-transaction TOCTOU in AUDIT-05,
--- where two concurrent double-click requests could otherwise both see
--- "not yet deleted" and each insert their own replacement, duplicating
--- the edit), block with 'lockCheck' (AUDIT-02), run @precheck@ (e.g.
+-- | The shared guard+atomicity behind every "edit" (see the module-top
+-- note above) and 'deleteTransaction': inside one SQL transaction —
+-- look up the transaction (closing the read-before-transaction TOCTOU
+-- in AUDIT-05, where two concurrent double-click requests could
+-- otherwise both see "not yet deleted" and each insert their own
+-- replacement, duplicating the edit), block with @lockCheck@
+-- (AUDIT-02), run @precheck@ (e.g.
 -- "is this actually the kind of transaction this edit expects"
--- (AUDIT-03.2), or 'updateSpending'\/'updateTransfer''s own account
+-- (AUDIT-03.2), or 'Db.Transaction.updateSpending'\/'Db.Transaction.updateTransfer'’s own account
 -- existence/active/type checks, Track B §1.2) *before* touching any
 -- row, and only once both pass delete the old row(s) and run
--- @replaceWith@. Built entirely on 'ExceptT' over 'Db.Tx.withWriteTxE'
+-- @replaceWith@. Built entirely on @ExceptT@ over 'Db.Tx.withWriteTxE'
 -- (AUDIT-22, AUDIT-47-F1): a 'Left' from @lockCheck@, @precheck@ *or*
 -- @replaceWith@ now always rolls back the whole transaction via
 -- 'Db.Tx.withWriteTxE' itself — previously, running this under plain
 -- 'Db.Tx.withImmediateTransaction' meant a 'Left' returned (not thrown)
--- from @replaceWith@ would still @COMMIT@, keeping 'deleteRowsFor''s
+-- from @replaceWith@ would still @COMMIT@, keeping @deleteRowsFor@’s
 -- delete while silently discarding its replacement. The 'Db.Tx.WriteTx'
--- 'withWriteTxE' hands this is unused here: every helper this body
+-- 'Db.Tx.withWriteTxE' hands this is unused here: every helper this body
 -- calls (@conn@, passed through unchanged) already operates on a bare
 -- 'DbConn' with no 'Db.Tx' dependency of its own. 'Nothing' means the
 -- id doesn't exist: a no-op, not an error.
@@ -254,7 +254,7 @@ preservedImportHash newAccId tx
   | newAccId == tx.accountId = tx.importHash
   | otherwise = Nothing
 
--- | AUDIT-03.2 'precheck's: reject an edit whose target id doesn't
+-- | AUDIT-03.2 @precheck@s: reject an edit whose target id doesn't
 -- actually hold the kind of transaction that edit form expects (e.g.
 -- posting to @edit-inflow@ for an id that's really a split or a
 -- transfer leg) — without this, 'withReplaceable' would delete whatever
@@ -272,11 +272,11 @@ expectTransferLeg tx _ = case tx.categorization of
   _              -> Left TransactionKindMismatch
 
 -- | Edits an inflow's date/payee/account/amount in place (same shape,
--- new 'TransactionId' — see "$editing"). Repeats
--- 'Db.Transaction.Write.insertInflow''s own active-account validation
--- before touching anything (AUDIT-22), the same way 'updateSpending'
--- and 'updateTransfer' already do: that account lookup runs as part of
--- @precheck@, inside 'withReplaceable''s single transaction.
+-- new @TransactionId@ — see the module-top note above). Repeats
+-- 'Db.Transaction.Write.insertInflow'’s own active-account validation
+-- before touching anything (AUDIT-22), the same way 'Db.Transaction.updateSpending'
+-- and 'Db.Transaction.updateTransfer' already do: that account lookup runs as part of
+-- @precheck@, inside 'withReplaceable'’s single transaction.
 -- 'requireActiveAccountUnless' lets this edit *keep* an existing
 -- archived account (AUDIT-03.3), but never move onto a *different*,
 -- newly chosen archived one. AUDIT-47: returns the replaced
@@ -297,16 +297,16 @@ updateInflow conn txId' accId day payee amount =
       pure ()
 
 -- | Edits a split transaction's date/payee/account/lines in place (same
--- shape, new 'TransactionId'). Repeats
--- 'Db.Transaction.Write.insertSpending''s own on-budget-only/active-
+-- shape, new 'Domain.Id.TransactionId'). Repeats
+-- 'Db.Transaction.Write.insertSpending'’s own on-budget-only/active-
 -- account validation before touching anything, since the raw row
--- helper it reuses underneath does not — and, like 'insertSpending'
+-- helper it reuses underneath does not — and, like 'Db.Transaction.insertSpending'
 -- (Track B §1.2), that account lookup runs as part of @precheck@, so it
--- happens inside 'withReplaceable''s single transaction rather than
+-- happens inside 'withReplaceable'’s single transaction rather than
 -- before it. 'requireActiveAccountUnless' lets this edit *keep* an
 -- existing archived account (AUDIT-03.3), but never move onto a
--- *different*, newly chosen archived one (AUDIT-22). AUDIT-47: returns
--- @(old, new)@ — see 'updateInflow''s own Haddock.
+-- /different/, newly chosen archived one (AUDIT-22). AUDIT-47: returns
+-- @(old, new)@ — see 'Db.Transaction.updateInflow'’s own Haddock.
 updateSpending
   :: DbConn
   -> TransactionId
@@ -337,15 +337,15 @@ updateSpending conn txId' accId day payee lines' =
 -- pair). Repeats 'Db.Transaction.Write.insertTransfer's own distinct-
 -- accounts/positive-amount/matching-budget-status/active-account
 -- validation before touching anything — the two account lookups run as
--- part of @precheck@, inside 'withReplaceable''s single transaction
--- (Track B §1.2), same reasoning as 'updateSpending'; the pure
+-- part of @precheck@, inside 'withReplaceable'’s single transaction
+-- (Track B §1.2), same reasoning as 'Db.Transaction.updateSpending'; the pure
 -- distinct-accounts/positive-amount checks stay as fast-fail guards
 -- before any database access at all. Preserves each side's own prior
 -- 'TransactionStatus' individually (AUDIT-02) by matching the new
 -- "from"/"to" accounts back to whichever old leg (if any) was already
 -- on that account — a newly swapped-in account (the transfer's
 -- accounts changed, not just its amount/date) starts that side fresh
--- at 'Uncleared', same as a brand new transfer, and must be active
+-- at 'Domain.Types.Uncleared', same as a brand new transfer, and must be active
 -- (AUDIT-22); an account the transfer already involved may stay
 -- archived.
 updateTransfer

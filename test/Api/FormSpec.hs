@@ -1,8 +1,8 @@
--- | QuickCheck law coverage for 'Api.Form''s 'Web.HttpApiData'
+-- | QuickCheck law coverage for 'Api.Form'’s 'Web.HttpApiData'
 -- instances (CLAUDE.md "QuickCheck Lawfulness for Non-Derived Type
 -- Class Instances"): every id instance and 'Domain.Types.YearMonth'
 -- round-trips through 'parseUrlPiece' \/ 'toUrlPiece' for every
--- *strictly positive* 'Data.Int.Int64' (AUDIT-38: every id instance now
+-- /strictly positive/ 'Data.Int.Int64' (AUDIT-38: every id instance now
 -- goes through 'Domain.Id.mkPositiveId' via @AsPositiveId@ — a
 -- 'Servant.Capture'd route segment now rejects @0@ and every negative
 -- id outright, exactly like the @parsePositiveXxxId@ form-field
@@ -43,9 +43,9 @@ genPositiveInt64 = getPositive <$> arbitrary
 
 -- | A digit string of 20-40 characters, always starting with a nonzero
 -- digit — unlike 'Domain.Gen.genOverflowDigits' (which allows a leading
--- zero and so can, rarely, still land inside 'Data.Int.Int64''s range
+-- zero and so can, rarely, still land inside 'Data.Int.Int64'’s range
 -- once the leading zeroes are stripped), this one's numeric value is
--- always @>= 10^19@, which is always past 'Data.Int.Int64''s own
+-- always @>= 10^19@, which is always past 'Data.Int.Int64'’s own
 -- 19-digit max — so it's guaranteed to be rejected by every id's
 -- 'FromHttpApiData' instance, which (unlike @parseIsoDashedDate@'s much
 -- narrower @[1900,2200]@ window) accepts the *entire* @Int64@ range.

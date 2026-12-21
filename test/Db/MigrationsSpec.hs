@@ -419,7 +419,7 @@ spec = do
         it "rejects an action_kind = category row with no target_category_id" $ \conn ->
           shouldThrowSqlError (execute_ conn "INSERT INTO payee_rules (pattern, match_mode, action_kind) VALUES ('Netflix', 'contains', 'category')")
 
-      -- | Track 9 Step API-2: migration 0002_api_tokens_and_webhooks.sql.
+      -- Track 9 Step API-2: migration 0002_api_tokens_and_webhooks.sql.
       describe "api_tokens" $ do
         it "rejects a blank name" $ \conn ->
           shouldThrowSqlError

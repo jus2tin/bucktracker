@@ -54,7 +54,7 @@ import Domain.Types
 -- transactions:
 --
 -- * 'ExactDuplicate' — some existing row on this account already
---   carries exactly this 'ImportHash' (the @UNIQUE (account_id,
+--   carries exactly this 'Domain.Types.ImportHash' (the @UNIQUE (account_id,
 --   import_hash)@ index would reject a second insert of it anyway;
 --   classifying it here lets the Import Preview UI show it
 --   collapsed\/skipped *before* ever attempting that insert).
@@ -181,33 +181,33 @@ preparePreview dbConn aid rows = withReadTx dbConn $ \tx -> do
 -- batch (MOD-2 — previously implicit, re-derived nowhere; every raw
 -- row insert below trusts this one check instead of each
 -- re-validating it), and the active category set plus every already-
--- imported 'ImportHash' on this account are both fetched once up
--- front rather than once per row ('commitOneRow' folds its own newly-
+-- imported 'Domain.Types.ImportHash' on this account are both fetched once up
+-- front rather than once per row (@commitOneRow@ folds its own newly-
 -- inserted hashes into that same set as it goes, so a duplicate row
--- *within* this very batch is still caught without a fresh @SELECT@).
+-- /within/ this very batch is still caught without a fresh @SELECT@).
 -- Idempotent: a row whose @(account_id, import_hash)@ already exists
 -- is silently skipped (counted, not retried or errored) rather than
 -- throwing @SQLITE_CONSTRAINT_UNIQUE@ against the partial unique index
 -- — the same outcome a second, accidental double-click on "Import
--- selected rows" should always have. Any other 'DomainError' (AUDIT-23
+-- selected rows" should always have. Any other 'Domain.Error.DomainError' (AUDIT-23
 -- — e.g. a category archived, or an account archived, concurrently
 -- with this very commit) now rolls back the *entire* batch instead of
 -- silently discarding just that one row's write via @isRight@:
 -- "Api.Import" surfaces the failure as a @400@, with nothing imported,
 -- rather than a cheerful "N row(s) imported" that quietly undercounts.
 -- Returns @(importedCount, skippedCount)@ on success.
--- | The manual importer's own commit: every row lands as 'Cleared'
+-- | The manual importer's own commit: every row lands as 'Domain.Types.Cleared'
 -- (the user has a bank statement in hand confirming it already
 -- happened) — see 'commitImportBatchWithStatus' for the Track 9
--- @POST \/api\/v1\/import\/sync@ auto-sync endpoint's own 'Uncleared'
+-- @POST \/api\/v1\/import\/sync@ auto-sync endpoint's own 'Domain.Types.Uncleared'
 -- variant.
 commitImportBatch :: DbConn -> AccountId -> [CommitRowInput] -> IO (Either DomainError (Int, Int))
 commitImportBatch dbConn targetAccountId rows =
   fmap ((\n -> (n, length rows - n)) . length) <$> commitImportBatchWithStatus dbConn Cleared targetAccountId rows
 
--- | Like 'commitImportBatch', parameterized over the status every
+-- | Like 'Db.Import.commitImportBatch', parameterized over the status every
 -- committed row gets (AUDIT T9-API2): a human-reviewed manual import
--- commits as 'Cleared', while Track 9's unattended
+-- commits as 'Domain.Types.Cleared', while Track 9's unattended
 -- @POST \/api\/v1\/import\/sync@ commits as 'Domain.Types.Uncleared' —
 -- an API-sync row has had no human confirmation at all yet, so it must
 -- still surface in the register's own "N uncleared" triage pill for
@@ -227,8 +227,8 @@ commitImportBatchWithStatus dbConn status targetAccountId rows =
       (booked, _) <- foldM (commitOneRow status tx targetAcc activeCategoryIds) ([], existingHashes) rows
       pure (reverse booked)
 
--- | Every already-imported 'ImportHash' on @aid@, scoped to an open
--- 'Db.Tx.ReadTx' (AUDIT-47-F1) — for 'commitImportBatchWithStatus''s
+-- | Every already-imported 'Domain.Types.ImportHash' on @aid@, scoped to an open
+-- 'Db.Tx.ReadTx' (AUDIT-47-F1) — for 'commitImportBatchWithStatus'’s
 -- own already-open batch 'Db.Tx.WriteTx' (via 'Db.Tx.writeAsRead').
 fetchExistingHashesTx :: ReadTx -> AccountId -> IO (Set.Set ImportHash)
 fetchExistingHashesTx tx aid = do
@@ -237,11 +237,11 @@ fetchExistingHashesTx tx aid = do
       :: IO [Only ImportHash]
   pure (Set.fromList [h | Only h <- rows])
 
--- | Folded (via 'foldM') over 'commitImportBatch''s @rows@, threading
--- the rows booked so far (newest first) and the 'ImportHash' set through — the
+-- | Folded (via 'foldM') over 'Db.Import.commitImportBatch'’s @rows@, threading
+-- the rows booked so far (newest first) and the 'Domain.Types.ImportHash' set through — the
 -- 'Domain.Error.ArchivedCategory' check for 'CommitCategory' is now a
 -- pure 'memberIdSet' probe against the once-fetched active set
--- (MOD-2), rather than 'commitImportBatch''s old per-row,
+-- (MOD-2), rather than 'Db.Import.commitImportBatch'’s old per-row,
 -- freshly-re-fetched 'Db.Category.listCategories' read. Takes the
 -- whole already-validated @targetAcc@ (not just its id, MOD2-01): a
 -- 'CommitCategory' row also needs 'isOnBudget' on it, enforcing
@@ -250,9 +250,9 @@ fetchExistingHashesTx tx aid = do
 -- import batch targeting a 'Domain.Types.Tracking' account must not be
 -- able to create categorized activity Invariant 1 forbids there.
 -- | Track G Step G-2: the exact action a "Save rule for payee" checkbox
--- commits to memory for next time — 'CommitTransfer''s own
+-- commits to memory for next time — 'CommitTransfer'’s own
 -- @existingLegId@ (only ever meaningful for *this* row's write, see
--- 'CommitAction''s own Haddock) carries no information a saved rule
+-- 'CommitAction'’s own Haddock) carries no information a saved rule
 -- needs, so it's dropped here.
 commitActionToRuleAction :: CommitAction -> PayeeRuleAction
 commitActionToRuleAction CommitInflow = ActionInflow
@@ -260,18 +260,18 @@ commitActionToRuleAction (CommitCategory cid) = ActionCategory cid
 commitActionToRuleAction (CommitTransfer aid _) = ActionTransfer aid
 
 -- | `TG2-01`: 'PayeeRule.upsertPayeeRuleForPayeeTx' only ever runs
--- *after* this row's own write below has already succeeded — never
+-- /after/ this row's own write below has already succeeded — never
 -- before, and never at all for a duplicate row (the @Set.member@ guard
 -- short-circuits before the @case@ is even reached). Previously this
 -- ran unconditionally up front: a @criSaveRule@ row naming a
 -- nonexistent category\/account hit SQLite's own @FOREIGN KEY@
 -- constraint directly (an unhandled 'Database.SQLite.Simple.SQLError',
--- surfacing as a raw @500@, before 'ArchivedCategory' ever got a
+-- surfacing as a raw @500@, before 'Domain.Error.ArchivedCategory' ever got a
 -- chance to fire), and a duplicate row naming an already-archived
 -- category could still sneak an active rule into @payee_rules@ even
 -- though the row itself was never written at all. Both are now
 -- impossible: every @throwError@ below aborts the whole
--- 'ExceptT' (and, via 'withWriteTxE', the entire transaction) before
+-- @ExceptT@ (and, via 'Db.Tx.withWriteTxE', the entire transaction) before
 -- ever reaching the final @when@, and the duplicate guard never enters
 -- this @do@ block in the first place.
 commitOneRow
@@ -312,7 +312,7 @@ commitOneRow status tx targetAcc activeCategoryIds (booked, hashes) row
             )
         CommitTransfer otherAccountId Nothing ->
           -- Direction, and which leg gets the hash, both follow the
-          -- *sign* of this row's own amount on targetAccountId: negative
+          -- /sign/ of this row's own amount on targetAccountId: negative
           -- means targetAccountId is the "from" (losing) side, positive
           -- means it's the "to" (receiving) side (AUDIT-09) — never the
           -- other way around, and never independently chosen. Still

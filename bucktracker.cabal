@@ -173,7 +173,7 @@ library
       RecordWildCards
       DuplicateRecordFields
       NoFieldSelectors
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -Wincomplete-record-selectors -Wambiguous-fields -Woperator-whitespace -Wredundant-bang-patterns
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -Wincomplete-record-selectors -Wambiguous-fields -Woperator-whitespace -Wredundant-bang-patterns -haddock -Winvalid-haddock
   build-depends:
       aeson
     , async
@@ -238,7 +238,7 @@ executable bucktracker-exe
       RecordWildCards
       DuplicateRecordFields
       NoFieldSelectors
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -Wincomplete-record-selectors -Wambiguous-fields -Woperator-whitespace -Wredundant-bang-patterns -threaded -rtsopts "-with-rtsopts=-N4 -T -A16m -n2m -qn4"
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -Wincomplete-record-selectors -Wambiguous-fields -Woperator-whitespace -Wredundant-bang-patterns -haddock -Winvalid-haddock -threaded -rtsopts "-with-rtsopts=-N4 -T -A16m -n2m -qn4"
   build-depends:
       aeson
     , base >=4.7 && <5
@@ -354,7 +354,7 @@ test-suite bucktracker-test
       RecordWildCards
       DuplicateRecordFields
       NoFieldSelectors
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -Wincomplete-record-selectors -Wambiguous-fields -Woperator-whitespace -Wredundant-bang-patterns -threaded -rtsopts -with-rtsopts=-N
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -Wincomplete-record-selectors -Wambiguous-fields -Woperator-whitespace -Wredundant-bang-patterns -haddock -Winvalid-haddock -threaded -rtsopts -with-rtsopts=-N
   build-tool-depends:
       hspec-discover:hspec-discover
   build-depends:
@@ -412,7 +412,7 @@ benchmark bucktracker-bench
       RecordWildCards
       DuplicateRecordFields
       NoFieldSelectors
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -Wincomplete-record-selectors -Wambiguous-fields -Woperator-whitespace -Wredundant-bang-patterns -threaded -rtsopts "-with-rtsopts=-N -T -A32m -qn4" -O2
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -Wincomplete-record-selectors -Wambiguous-fields -Woperator-whitespace -Wredundant-bang-patterns -haddock -Winvalid-haddock -threaded -rtsopts "-with-rtsopts=-N -T -A32m -qn4" -O2
   build-depends:
       base >=4.7 && <5
     , bucktracker

@@ -634,7 +634,7 @@ isLeftCorruptRowOn :: Text.Text -> Either CorruptDatabaseRow (Maybe Transaction)
 isLeftCorruptRowOn expectedTable (Left err) = err.table == expectedTable
 isLeftCorruptRowOn _ (Right _) = False
 
--- | Replaces a 'Transaction''s status, keeping every other field — used
+-- | Replaces a 'Transaction'’s status, keeping every other field — used
 -- to build the expected value of an already-reconciled leg for
 -- equality assertions (the raw constructor and its fields are hidden,
 -- so this goes through 'unsafeReconstructTransaction' rather than
@@ -728,7 +728,7 @@ walConcurrencySpec =
               -- 'Db.Transaction.listTransactionsForAccountTx' race its
               -- own shared 'Db.Tx.ReadTx' snapshot exists to close — a
               -- transaction (and its lines) read mid-write by a
-              -- *different* connection must never surface as a
+              -- /different/ connection must never surface as a
               -- 'Db.Error.CorruptDatabaseRow'. Running clean to
               -- completion (no exception out of 'concurrently_') is
               -- itself the assertion; the final 'checkIntegrity' below

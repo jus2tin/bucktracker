@@ -87,7 +87,7 @@ import Domain.Types
 -- | How much money has been assigned to a category this month. This is
 -- a user budget entry, not a transaction. A pure value with no
 -- cross-field invariant, so its fields are plain and exported
--- (@Assignment (..)@) rather than hidden behind 'HasField' instances.
+-- (@Assignment (..)@) rather than hidden behind @HasField@ instances.
 data Assignment = Assignment
   { categoryId :: CategoryId
   , month      :: YearMonth
@@ -128,7 +128,7 @@ data Rollover = Rollover
 -- | nYNAB's strict reset, keep-in-category surplus — what every
 -- category rolled over as before Step SET-2's per-category\/per-user
 -- policies existed; 'Db.Budget.loadBudgetHistoryTx'\/
--- 'archiveCategoryIfClean' fall back to this for a category id that
+-- 'Db.Budget.archiveCategoryIfClean' fall back to this for a category id that
 -- (by construction) always actually has a matching 'Domain.Category.Category'.
 defaultCategoryRolloverPolicy :: CategoryRolloverPolicy
 defaultCategoryRolloverPolicy = CategoryRolloverPolicy StrictRtaReset KeepInCategory
@@ -186,7 +186,7 @@ rolloverCategoryMonthWith policy cm = Rollover (carryPlus <> carryMinus) (rtaPlu
 -- before it's ever persisted, but this function has no way to know
 -- that's true of its @txs@ argument — a future caller assembling @txs@
 -- some other way shouldn't be able to silently break invariant 1 just by
--- including a tracking account's transactions. Mirrors 'accountInflows'.
+-- including a tracking account's transactions. Mirrors 'Domain.Budget.accountInflows'.
 categoryActivity :: [Account] -> CategoryId -> YearMonth -> [Transaction] -> Cents
 categoryActivity accounts cid month' txs = mconcat
   [ l.amount
@@ -200,7 +200,7 @@ categoryActivity accounts cid month' txs = mconcat
 
 -- | Build the 'CategoryMonth' for one category from the raw ledger
 -- (assignments + transactions). @carriedIn@ comes from the previous
--- month (the previous 'CategoryMonth''s own 'Rollover' @.carry@), or is
+-- month (the previous 'CategoryMonth'’s own 'Rollover' @.carry@), or is
 -- 'zeroCents' for the very first month.
 buildCategoryMonth
   :: [Account] -> CategoryId -> YearMonth -> Cents -> [Assignment] -> [Transaction] -> CategoryMonth
@@ -227,7 +227,7 @@ accountInflows accounts month' txs = mconcat
   , Inflow amount <- [tx.categorization]
   ]
 
--- | Shared by 'accountInflows' and 'categoryActivity'.
+-- | Shared by 'Domain.Budget.accountInflows' and 'categoryActivity'.
 isOnBudgetAccountIn :: [Account] -> AccountId -> Bool
 isOnBudgetAccountIn accounts aid = any (\a -> a.id == aid && isOnBudget a) accounts
 
@@ -237,8 +237,8 @@ accountBalance aid txs = mconcat
   [ transactionAmount tx | tx <- txs, tx.accountId == aid ]
 
 -- | The balance reconciliation checks against a bank statement: only
--- transactions the bank has already shown ('Cleared' or 'Reconciled'),
--- never 'Uncleared' ones still in flight. Reconciliation itself stays a
+-- transactions the bank has already shown ('Domain.Types.Cleared' or 'Domain.Types.Reconciled'),
+-- never 'Domain.Types.Uncleared' ones still in flight. Reconciliation itself stays a
 -- pure comparison done by the caller
 -- (@clearedBalance aid txs == bankStatementBalance@) rather than a
 -- separate domain type — see DECISIONS.md §3, "Status & payees".
@@ -281,7 +281,7 @@ budgetBalancesAccounts
 budgetBalancesAccounts accounts categoryMonths rta txs =
   onBudgetBalanceTotal accounts txs == foldMap available categoryMonths <> rta
 
--- | Which 'CategoryId' is each 'CreditCard' account's own dedicated
+-- | Which 'CategoryId' is each @CreditCard@ account's own dedicated
 -- payment category (Step SET-4 §5.1, set up atomically by
 -- 'Db.Account.insertAccount') — built once per fold so nothing below
 -- re-scans @accounts@ once per month.
@@ -289,16 +289,16 @@ creditCardPaymentCategories :: [Account] -> Map AccountId CategoryId
 creditCardPaymentCategories accounts =
   Map.fromList [ (a.id, pid) | a <- accounts, CreditCardAccount pid <- [a.kind] ]
 
--- | The whole ledger's 'CreditCard' activity, pre-bucketed by month
+-- | The whole ledger's @CreditCard@ activity, pre-bucketed by month
 -- (AUDIT-31-style: built once per fold, never once per month) —
--- 'buildCreditCardLedger''s own fold accumulator, before it's regrouped
+-- 'buildCreditCardLedger'’s own fold accumulator, before it's regrouped
 -- below. Every card's 'Categorized' line is netted per
 -- @(month, category, card)@ — so a same-month purchase and its own
 -- refund on the same card cancel out before any reservation is even
--- considered (AUDIT SET4-01) — and every 'TransferLeg' touching a card
--- account is netted per @(month, card)@. 'StrictData' (a module
+-- considered (AUDIT SET4-01) — and every 'Domain.Transaction.TransferLeg' touching a card
+-- account is netted per @(month, card)@. @StrictData@ (a module
 -- default-extension) already makes both fields strict, the same reason
--- 'LedgerBuckets' above is a record rather than a lazy tuple.
+-- @LedgerBuckets@ above is a record rather than a lazy tuple.
 data CreditCardRawLedger = CreditCardRawLedger
   { ccPurchases :: Map (YearMonth, CategoryId, AccountId) Cents
   , ccTransfers :: Map (YearMonth, AccountId) Cents
@@ -315,7 +315,7 @@ data CreditCardLedger = CreditCardLedger
 -- | Builds 'CreditCardLedger' from the whole ledger in one pass —
 -- @cardPayCats@ (from 'creditCardPaymentCategories') says which
 -- 'AccountId's are even cards worth tracking; every other transaction
--- (including every non-card 'TransferLeg') is skipped outright.
+-- (including every non-card 'Domain.Transaction.TransferLeg') is skipped outright.
 buildCreditCardLedger :: Map AccountId CategoryId -> [Transaction] -> CreditCardLedger
 buildCreditCardLedger cardPayCats txs = CreditCardLedger
   { purchasesByMonth =
@@ -356,7 +356,7 @@ buildCreditCardLedger cardPayCats txs = CreditCardLedger
 --   law additionally subtracted the reservation a second time out of
 --   @C@ itself (a genuine double-debit, caught in adversarial review as
 --   @SET4-01@) purely to force a naive "accounts == categories" equality
---   at render time; see 'budgetBalancesAccounts''s Haddock and
+--   at render time; see 'budgetBalancesAccounts'’s Haddock and
 --   @Domain.BudgetSpec@'s own generalized conservation-law property for
 --   the (looser, but correct) invariant this law actually upholds.
 -- * __Purchase reservation (+r):__ for every spending category with net
@@ -367,8 +367,8 @@ buildCreditCardLedger cardPayCats txs = CreditCardLedger
 --   aggregate than @C@ actually had backed in cash — each card's own
 --   reservation still lands on *its own* payment category, never a
 --   shared pool.
--- * __Payoff settlement (−legAmt):__ every 'TransferLeg' touching a
---   'CreditCard' account this month debits that same (already signed)
+-- * __Payoff settlement (−legAmt):__ every 'Domain.Transaction.TransferLeg' touching a
+--   @CreditCard@ account this month debits that same (already signed)
 --   amount out of its payment category, settling the reservation as the
 --   bill is actually paid — an ordinary transfer between two on-budget
 --   accounts (DECISIONS.md §3), no special handling anywhere else.
@@ -418,7 +418,7 @@ creditCardEnvelopeDelta cardPayCats ledger month' categoryMonthsSoFar =
 
 -- | Dutch *Spaarpotjes* parity (Step SET-4 §5.2): compares the total
 -- balance of every active 'Savings' account against the total
--- 'available' of every active category in @groupId@ (the user's own
+-- 'Domain.Budget.available' of every active category in @groupId@ (the user's own
 -- @"Savings Goals"@ category group, resolved by the caller —
 -- 'Domain.Budget' has no opinion on which group that is). Returns
 -- @(accountsTotal, categoriesTotal, delta)@ so 'Api.View.Budget' can
@@ -455,12 +455,12 @@ data MonthlyBudget = MonthlyBudget
 -- categories use 'CarryCategoryDebt' and are currently sitting on
 -- carried-forward debt, which offsets positive @available@ elsewhere in
 -- @sum(available)@ without being obvious from the total alone — see
--- 'Api.View.Budget.rtaBar''s amber pill.
+-- 'Api.View.Budget.rtaBar'’s amber pill.
 carriedDebtTotal :: MonthlyBudget -> Cents
 carriedDebtTotal mb = mconcat [min zeroCents cm.carriedIn | cm <- mb.categoryMonths]
 
 -- | One ledger's worth of pre-bucketed per-month deltas (MOD-1):
--- strict (under 'StrictData') unpacked fields instead of the lazy
+-- strict (under @StrictData@) unpacked fields instead of the lazy
 -- @(Map, Map)@ pair 'rolloverMonthsWith' used to accumulate through its own
 -- @foldl'@ — a bare tuple accumulator only forces its outer constructor
 -- to WHNF on every step, never the 'Map's inside it, so the un-forced
@@ -504,7 +504,7 @@ data RolloverCarry = RolloverCarry
 -- AUDIT-31: @assignments@ and @txs@ are each bucketed into 'Map's
 -- exactly once before the month fold starts — assignments by
 -- @(YearMonth, CategoryId)@ and by @YearMonth@ alone; transactions into
--- a single strict 'LedgerBuckets' (MOD-1), both restricted to on-budget
+-- a single strict @LedgerBuckets@ (MOD-1), both restricted to on-budget
 -- accounts — so the fold itself is @O(M * C * log(M * C))@ map lookups
 -- instead of re-scanning all of @assignments@\/@txs@ for every @(month,
 -- category)@ pair (@O((A+T) * log(A+T) + M * C * log(M * C))@
@@ -535,7 +535,7 @@ rolloverMonthsWith policyFor accounts categoryIds months assignments txs =
 -- separately. This is what "Domain.Archive.checkConservation" needs to
 -- sum cumulatively for its generalized conservation law (AUDIT T71-02):
 -- a manual 'Assignment' made directly onto a payment category must
--- *not* leak into that sum, which rules out using @available@ on the
+-- /not/ leak into that sum, which rules out using @available@ on the
 -- resulting 'MonthlyBudget.categoryMonths' instead (that also counts
 -- the manual assignment).
 rolloverMonthsWithDeltas
@@ -559,7 +559,7 @@ rolloverMonthsWithDeltas policyFor accounts categoryIds months assignments txs =
 
     -- Per-@(month, category)@ 'Categorized' spending, and per-month
     -- 'Inflow' total, both restricted to on-budget accounts in one pass
-    -- over @txs@ — mirrors 'categoryActivity'\/'accountInflows' exactly,
+    -- over @txs@ — mirrors 'categoryActivity'\/'Domain.Budget.accountInflows' exactly,
     -- just bucketed once instead of re-filtered on every call.
     buckets :: LedgerBuckets
     buckets = foldl' bucketTx (LedgerBuckets Map.empty Map.empty) txs
@@ -579,7 +579,7 @@ rolloverMonthsWithDeltas policyFor accounts categoryIds months assignments txs =
     initialCarry :: RolloverCarry
     initialCarry = RolloverCarry emptyIdMap zeroCents
 
-    -- 'Data.Traversable.mapAccumL''s step: thread 'RolloverCarry'
+    -- 'Data.Traversable.mapAccumL'’s step: thread 'RolloverCarry'
     -- forward across @months@ (ascending), emitting each month's
     -- 'MonthlyBudget' as we go — no @reverse@ needed afterwards, since
     -- 'mapAccumL' already preserves the input list's order.
@@ -634,7 +634,7 @@ rolloverMonthsWithDeltas policyFor accounts categoryIds months assignments txs =
 -- any recorded activity, or after it, both still work — the range
 -- always includes @viewedMonth@ itself. Shared by 'Api.Budget' (to
 -- render the viewed month) and 'Api.Categories' (to check a category's
--- *current* balance before allowing it to be archived).
+-- /current/ balance before allowing it to be archived).
 monthsThrough :: YearMonth -> [Assignment] -> [Transaction] -> [YearMonth]
 monthsThrough viewedMonth assignments txs = takeWhile (<= end) (iterate nextYearMonth start)
   where
@@ -657,7 +657,7 @@ budgetHistory settings accounts categories viewedMonth assignments txs =
     assignments
     txs
 
--- | Which of @cids@ are active and now have a negative 'available'
+-- | Which of @cids@ are active and now have a negative 'Domain.Budget.available'
 -- balance in @budget@, worst shortfall first. Shared by the overspending
 -- nudge and the webhooks, so a banner and an alert about the same write
 -- can't name different envelopes. Duplicates in @cids@ are fine: a split
@@ -703,7 +703,7 @@ budgetFor viewedMonth budgets =
 -- it's no longer 'zeroCents' in @ym@, so a second call with the updated
 -- @assignments@ list no longer selects it — see @Domain.BudgetSpec@.
 --
--- Track G Step G-3 adds 'OverwriteAllActive' without duplicating this
+-- Track G Step G-3 adds 'Domain.Budget.OverwriteAllActive' without duplicating this
 -- logic: the only difference from 'FillEmptyOnly' is whether a
 -- category's *current* assignment in @ym@ is even checked before
 -- copying over it.
@@ -739,7 +739,7 @@ data CoverOverspentPlan = CoverOverspentPlan
   } deriving stock (Eq, Show)
 
 -- | "Cover Overspent from Ready to Assign" (Track G Step G-3): tops up
--- every active category in @mb@ with a negative 'available' balance
+-- every active category in @mb@ with a negative 'Domain.Budget.available' balance
 -- just enough to reach 'zeroCents', funded strictly out of
 -- @mb.readyToAssign@ and never beyond it — never inventing money, and
 -- never touching an archived category (which

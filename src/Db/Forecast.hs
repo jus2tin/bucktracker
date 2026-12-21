@@ -78,7 +78,7 @@ import Domain.Types
 import Domain.Validation (mkNonEmptyName, nonEmptyName, nonEmptyNameToText)
 
 -- | Re-validates a freshly-inserted @forecast_scenarios@ rowid as a
--- positive 'ScenarioId' (AUDIT-48) — shared by every insert site below
+-- positive 'Domain.Id.ScenarioId' (AUDIT-48) — shared by every insert site below
 -- that used to build one via the now-hidden raw constructor.
 requireScenarioId :: Int64 -> IO ScenarioId
 requireScenarioId n = DbErr.requireJust "forecast_scenarios" (Just n) "id" (mkPositiveId n)
@@ -123,10 +123,10 @@ requireUniqueName conn validName = do
 
 -- | Copies @srcId@'s events, rule overrides, and account growth rates
 -- into a new, never-baseline scenario named @rawName@, all inside one
--- 'withImmediateTransactionE' (Track F §4) — either every table copies
+-- 'Db.Tx.withImmediateTransactionE' (Track F §4) — either every table copies
 -- or none does. 'Right Nothing' iff @srcId@ doesn't exist (mirrors
--- 'Db.Recurring.updateRecurringRule''s "no such id" convention, rather
--- than inventing a dedicated 'DomainError' for it).
+-- 'Db.Recurring.updateRecurringRule'’s "no such id" convention, rather
+-- than inventing a dedicated 'Domain.Error.DomainError' for it).
 cloneScenario :: DbConn -> ScenarioId -> Text -> IO (Either DomainError (Maybe ScenarioId))
 cloneScenario conn srcId rawName = withWriteTxE conn $ \_tx -> do
   validName <- either throwError pure (nonEmptyName "scenario" rawName)
@@ -163,7 +163,7 @@ cloneScenario conn srcId rawName = withWriteTxE conn $ \_tx -> do
 -- | Rejects deleting the baseline scenario (Track F §4) — every fresh
 -- database always has exactly one, and @\/forecast@ always needs it to
 -- resolve a missing\/invalid @?scenario=@ to something that renders. A
--- no-op on an unknown id, matching 'Db.Recurring.archiveRecurringRule''s
+-- no-op on an unknown id, matching 'Db.Recurring.archiveRecurringRule'’s
 -- convention. @ON DELETE CASCADE@ on every child table takes the
 -- scenario's events\/overrides\/rates with it.
 deleteScenario :: DbConn -> ScenarioId -> IO (Either DomainError ())
@@ -183,7 +183,7 @@ toggleExcludeDiscretionary dbConn sid =
 
 -- | Where a 'ForecastAction' maps to the stored @kind@\/@category_id@\/
 -- @counterpart_account_id@ triple — the direct analogue of
--- 'Domain.Recurring.scheduleCadence'\/'scheduleAnchorMonth' for
+-- 'Domain.Recurring.scheduleCadence'\/'Domain.Recurring.scheduleAnchorMonth' for
 -- 'Domain.Projection.ForecastAction', since the action itself (unlike
 -- 'Domain.Projection.ForecastCadence') has no single-column text
 -- representation of its own.
@@ -214,7 +214,7 @@ assembleAction _ _ _ = Nothing
 -- type carries that column) — the scenario row only; its
 -- events\/rule overrides\/account rates are each the caller's own
 -- separate 'insertForecastEventWithId'\/'insertRuleOverrideRowWithId'\/
--- 'insertAccountRateRowWithId' call, mirroring 'ForecastScenario''s own
+-- 'insertAccountRateRowWithId' call, mirroring 'ForecastScenario'’s own
 -- shape. Shared by 'Db.Archive.insertVerifiedLedger' (Track 8
 -- @schema-squash-v1@).
 insertForecastScenarioRowWithId :: WriteTx -> UTCTime -> ForecastScenario -> IO ()
@@ -240,7 +240,7 @@ insertForecastEventWithId tx ev =
 
 -- | Like 'insertForecastScenarioRowWithId', for one
 -- @forecast_rule_overrides@ row (AUDIT-40) — a plain insert, unlike
--- 'upsertRuleOverride''s @ON CONFLICT@ upsert, since a freshly-emptied
+-- 'upsertRuleOverride'’s @ON CONFLICT@ upsert, since a freshly-emptied
 -- restore target never already has one for this @(scenarioId, rid)@
 -- pair.
 insertRuleOverrideRowWithId :: WriteTx -> ScenarioId -> (RecurringRuleId, ForecastRuleOverride) -> IO ()
@@ -257,7 +257,7 @@ insertRuleOverrideRowWithId tx scenarioId (rid, ov) =
 -- | Like 'insertForecastScenarioRowWithId', for one
 -- @forecast_account_rates@ row (AUDIT-40) — see
 -- 'insertRuleOverrideRowWithId' for why this is a plain insert, not
--- 'upsertAccountRate''s upsert.
+-- 'upsertAccountRate'’s upsert.
 insertAccountRateRowWithId :: WriteTx -> ScenarioId -> (AccountId, BasisPoints) -> IO ()
 insertAccountRateRowWithId tx scenarioId (aid, bp) =
   Sql.executeWrite
@@ -284,7 +284,7 @@ requireActiveAccount dbConn aid = do
 -- unknown\/stale @ScenarioId@ (e.g. a scenario deleted in another tab)
 -- would otherwise surface as an uncaught SQLite @FOREIGN KEY constraint
 -- failed@ exception — an unhandled @500@ in Step F-2 — instead of an
--- ordinary, catchable 'DomainError'.
+-- ordinary, catchable 'Domain.Error.DomainError'.
 requireActiveScenario :: DbConn -> ScenarioId -> ExceptT DomainError IO ()
 requireActiveScenario conn sid = do
   exists <- liftIO (queryExists conn "SELECT 1 FROM forecast_scenarios WHERE id = ? AND archived_at IS NULL" (Only sid))
@@ -349,7 +349,7 @@ insertForecastEvent conn sid aid draft = withWriteTxE conn $ \_tx -> do
 -- | Scoped by @(scenario_id, id)@ (TF1-03), not just @id@ — otherwise a
 -- @POST \/forecast\/scenarios\/:sid\/events\/:eventId\/delete@ route
 -- could delete an event belonging to a *different* scenario (including
--- Baseline) just by guessing\/reusing an 'ForecastEventId' from another
+-- Baseline) just by guessing\/reusing an 'Domain.Id.ForecastEventId' from another
 -- scenario's own page. A no-op if @eid@ doesn't belong to @sid@.
 deleteForecastEvent :: DbConn -> ScenarioId -> ForecastEventId -> IO ()
 deleteForecastEvent dbConn sid eid =
@@ -400,7 +400,7 @@ deleteRuleOverride dbConn sid rid =
 -- | Plain row shape of the @forecast_events@ table, before
 -- 'assembleForecastEvent' seals @name@\/@amount@\/@expected_day@\/
 -- @kind@+@category_id@+@counterpart_account_id@ into
--- 'Domain.Projection.ForecastEvent''s sealed fields — mirrors
+-- 'Domain.Projection.ForecastEvent'’s sealed fields — mirrors
 -- 'Db.Recurring.RawRecurringRuleRow'.
 data RawForecastEventRow = RawForecastEventRow
   { rawId :: ForecastEventId
@@ -425,7 +425,7 @@ instance FromRow RawForecastEventRow where
       <*> field <*> field
 
 -- | Seals a 'RawForecastEventRow' into a real 'ForecastEvent' — only
--- ever throws 'CorruptDatabaseRow' if a row has a shape that, given
+-- ever throws 'Db.Error.CorruptDatabaseRow' if a row has a shape that, given
 -- migration 0007's own @CHECK@ constraints, should be impossible (see
 -- "Db.Recurring"'s own @assembleRecurringRule@ for the same reasoning
 -- applied there).
@@ -466,7 +466,7 @@ data ScenarioFilter = ActiveScenariosOnly | AllScenarios deriving stock (Eq, Sho
 -- so an 'AllScenarios' caller gets it without a 5th re-query), every
 -- event, every rule override and every account rate across *all*
 -- scenarios at once — followed by a purely-in-Haskell grouping by
--- 'ScenarioId'. 'Db.Export.loadExportSnapshot' and
+-- 'Domain.Id.ScenarioId'. 'Db.Export.loadExportSnapshot' and
 -- 'Db.Archive.exportLedgerArchive' both fold this in too (Track G Step
 -- G-4), rather than each re-deriving their own scenario listing.
 listForecastScenariosTx :: ScenarioFilter -> ReadTx -> IO [ForecastScenario]
@@ -526,10 +526,10 @@ foldRatesBySid rows = Map.fromListWith Map.union <$> traverse toEntry rows
       Right _  -> pure (sid, Map.singleton aid (mkRawBasisPoints bp))
       Left _   -> throwIO (CorruptDatabaseRow "forecast_account_rates" (Just (idKeyInt64 aid)) "annual_rate_bp")
 
--- | 'Api.Forecast''s one read-snapshot (TF1-02): a plain view record
+-- | 'Api.Forecast'’s one read-snapshot (TF1-02): a plain view record
 -- (no cross-field invariant of its own — each piece inside it is
 -- already individually sealed), so its fields are plain and
--- unprefixed under 'DuplicateRecordFields'\/'NoFieldSelectors', the
+-- unprefixed under @DuplicateRecordFields@\/@NoFieldSelectors@, the
 -- same convention as 'Domain.Projection.ForecastScenario'.
 -- 'Domain.Projection.projectScenario' needs every field here —
 -- including @assignments@, previously missing (TF1-02): without it, a
@@ -550,7 +550,7 @@ data ForecastSnapshot = ForecastSnapshot
   , scenarios      :: [ForecastScenario]
   } deriving stock (Eq, Show)
 
--- | 'Db.Budget.loadBudgetHistorySnapshotTx''s usual rollover fold plus
+-- | 'Db.Budget.loadBudgetHistorySnapshotTx'’s usual rollover fold plus
 -- settings, Track E's rules, every assignment ever made, and every
 -- (unarchived) 'Domain.Projection.ForecastScenario' — each fully
 -- assembled via 'listForecastScenariosTx' (AUDIT-39, no more per-

@@ -30,7 +30,7 @@ spec =
           accounts <- withConnection pool (listAccounts . wrapDbConn)
           accounts `shouldBe` []
 
-    -- | Track B §1.2 \/ Track 8: every pooled connection gets the same
+    -- Track B §1.2 \/ Track 8: every pooled connection gets the same
     -- five pragmas, and the database file itself is switched into WAL
     -- mode once at pool creation.
     it "configures busy_timeout, foreign_keys, synchronous, temp_store, cache_size and WAL on every pooled connection" $
@@ -52,7 +52,7 @@ spec =
             cacheSize `shouldBe` (-16000) -- 16 MiB
             Text.toLower journalMode `shouldBe` "wal"
 
-    -- | Track B §3.2: a brand-new database (no @schema_migrations@ rows
+    -- Track B §3.2: a brand-new database (no @schema_migrations@ rows
     -- at all yet) must never trigger the pre-migration auto-backup —
     -- 'Db.Migrations.hasPendingUpgrade' is what tells this apart from a
     -- genuine upgrade, deliberately not the db file's size (the "fresh-DB
@@ -70,7 +70,7 @@ spec =
           files <- listDirectory backupsDir
           filter ("pre-migration-" `isPrefixOf`) files `shouldBe` []
 
-    -- | Track B §3.2 (adapted for Track 8's single-file squash, then
+    -- Track B §3.2 (adapted for Track 8's single-file squash, then
     -- Track 9's own @0002_api_tokens_and_webhooks.sql@): opening
     -- 'createPool' on a database that has some *other*, already-applied
     -- migration on record but neither @0001_initial.sql@ nor
@@ -103,7 +103,7 @@ spec =
         backupFiles <- listDirectory backupsDir
         filter ("pre-migration-" `isPrefixOf`) backupFiles `shouldSatisfy` (not . null)
 
-    -- | @--init-db@ (AUDIT-25, app/Main.hs's 'runInitDb') is exactly
+    -- @--init-db@ (AUDIT-25, app/Main.hs's 'runInitDb') is exactly
     -- 'createPool' followed by 'closePool' on a path that may not even
     -- exist yet — this verifies that flow actually leaves behind a
     -- database that 'openExistingForMaintenance' can then open clean,
@@ -205,7 +205,7 @@ spec =
           -- A placeholder "already applied" row, deliberately leaving
           -- the one real migration file (post-squash, just
           -- "0001_initial.sql") unrecorded -- i.e. genuinely pending,
-          -- the same convention 'Db.MigrationsSpec''s own
+          -- the same convention 'Db.MigrationsSpec'’s own
           -- "hasPendingUpgrade" tests use.
           bracket (open dbPath) close $ \conn -> do
             execute_
@@ -220,7 +220,7 @@ spec =
             Right rows -> length rows `shouldBe` 1 -- still only the placeholder — the real migration was never applied
             Left err -> expectationFailure ("expected Right, got " <> show err)
 
-    -- | AUDIT-47-F2: the pool-level read\/write capability tokens
+    -- AUDIT-47-F2: the pool-level read\/write capability tokens
     -- ("Db.Pool"'s own thin wrappers around "Db.Tx"'s, for a caller like
     -- "Api.Mcp"\/"Infra.Webhook" that only ever holds a
     -- 'Db.Handle.DbPool', never an already-checked-out

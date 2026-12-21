@@ -48,7 +48,7 @@ import Domain.Settings
 -- (AUDIT-46, replacing a positional @Maybe Text@): the hand-written
 -- 'Show' instance prints @"\<redacted\>"@ so one can never end up in a
 -- stray log line or test failure message carrying the real secret —
--- see 'tokensSection'\/'webhooksSection', the only places this ever
+-- see @tokensSection@\/@webhooksSection@, the only places this ever
 -- gets unwrapped back to 'Text' for rendering, right after the one
 -- request that minted it (§3.1's "shown exactly once" rule).
 newtype OneTimeSecret = OneTimeSecret Text
@@ -198,7 +198,7 @@ dataWebhookStatus_ = makeAttribute "data-webhook-status"
 -- | Track 9 Step API-3's @\/settings\/webhooks@ section
 -- (@docs\/phases\/track-api-json-plugins-spec.md@ §4): the one place an
 -- outbound signed webhook is created, listed, toggled, and deleted.
--- Mirrors 'tokensSection' exactly: the freshly-minted raw secret
+-- Mirrors @tokensSection@ exactly: the freshly-minted raw secret
 -- (@newWebhookSecret@) renders above the create form, once, right
 -- after this very request's own @POST@ — reloading the page afterward
 -- never shows it again (a webhook's secret is stored in the clear, so
@@ -268,7 +268,7 @@ webhooksSection csrf webhooks newWebhookSecret =
 -- | Track 7 Step T7-2's GDPR hard erasure (@docs\/phases\/gdpr-portable-bundle-spec.md@
 -- §4): a clearly separated section, outside the appearance\/locale
 -- form above — plain (non-HTMX) full-page @POST@, same SET1-03
--- reasoning as 'settingsContent''s own main form (and, here, no reason
+-- reasoning as 'settingsContent'’s own main form (and, here, no reason
 -- to mask this as a snappy fragment swap in the first place). Requires
 -- typing the exact phrase @"ERASE"@, never a plain checkbox (see
 -- 'Api.View.Export.restoreSection' for the same reasoning on the
@@ -288,7 +288,7 @@ dangerZone csrf =
 -- | UX-P2 item 3: a pure-HTML/CSS @\<div class="segmented-pills"
 -- role="radiogroup"\>@ of @\<input type="radio"\>@ pills over every
 -- value of a 'Bounded'\/'Enum' codec, pre-checking @current@ — zero
--- JavaScript, replacing 'selectField''s old @\<select\>@ for every
+-- JavaScript, replacing @selectField@’s old @\<select\>@ for every
 -- plain enum field above. @toValue@ keeps the exact existing @name@\/
 -- @value@ strings 'Api.Settings.parseUpdateSettingsForm' already reads
 -- back (the crucial invariant AUDIT-28's successor ticket calls for);

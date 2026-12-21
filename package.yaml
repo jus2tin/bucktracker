@@ -70,6 +70,8 @@ ghc-options:
 - -Wambiguous-fields
 - -Woperator-whitespace
 - -Wredundant-bang-patterns
+- -haddock
+- -Winvalid-haddock
 
 flags:
   release:

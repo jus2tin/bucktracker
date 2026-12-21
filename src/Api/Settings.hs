@@ -71,11 +71,11 @@ type SettingsApi =
     :<|> Header "HX-Request" Text :> "settings" :> "webhooks" :> Capture "id" WebhookId :> "toggle" :> Post '[HTML] (Html ())
     :<|> Header "HX-Request" Text :> "settings" :> "webhooks" :> Capture "id" WebhookId :> "delete" :> Post '[HTML] (Html ())
 
--- | Field names must match 'Api.View.Settings.settingsContent''s own
+-- | Field names must match 'Api.View.Settings.settingsContent'’s own
 -- @name@ attributes. Every enum field stays plain 'Data.Text.Text'
 -- here (never 'Domain.Settings.ThemeMode' etc. directly via
 -- 'Web.HttpApiData.FromHttpApiData') so an unrecognized value fails
--- inside 'updateSettingsHandler''s own pipeline as a friendly error
+-- inside 'updateSettingsHandler'’s own pipeline as a friendly error
 -- banner (AUDIT-45-F1: at a real @422@), never as Servant's generic,
 -- unstyled @400@ (Track Settings SET-1 §6.1.1).
 data UpdateSettingsForm = UpdateSettingsForm
@@ -92,7 +92,7 @@ data UpdateSettingsForm = UpdateSettingsForm
   deriving anyclass (FromForm)
 
 -- | @docs\/phases\/gdpr-portable-bundle-spec.md@ §4's own Danger Zone
--- confirmation field — mirrors 'UpdateSettingsForm''s own reasoning for
+-- confirmation field — mirrors 'UpdateSettingsForm'’s own reasoning for
 -- keeping 'confirmPhrase' plain 'Data.Text.Text' rather than a typed
 -- codec: 'eraseLedgerHandler' itself is the only place that needs to
 -- compare it against the literal phrase @"ERASE"@.
@@ -106,7 +106,7 @@ newtype EraseLedgerForm = EraseLedgerForm
 -- every checked @\<input type="checkbox" name="scopes"\>@ value (an
 -- unchecked box simply submits nothing under that name) — plain
 -- 'Data.Text.Text' values, parsed by 'parseScopeSet' below, mirroring
--- 'UpdateSettingsForm''s own "never a typed codec straight off
+-- 'UpdateSettingsForm'’s own "never a typed codec straight off
 -- 'Web.FormUrlEncoded.FromForm'" reasoning.
 data CreateTokenForm = CreateTokenForm
   { tokenName :: Text
@@ -118,7 +118,7 @@ data CreateTokenForm = CreateTokenForm
 -- | @POST \/settings\/webhooks@ (Track 9 Step API-3, §4): @eventTypes@
 -- collects every checked @\<input type="checkbox" name="eventTypes"\>@
 -- value, same "plain 'Data.Text.Text', never a typed codec straight off
--- 'Web.FormUrlEncoded.FromForm'" reasoning as 'CreateTokenForm''s own
+-- 'Web.FormUrlEncoded.FromForm'" reasoning as 'CreateTokenForm'’s own
 -- @scopes@.
 data CreateWebhookForm = CreateWebhookForm
   { webhookName :: Text
@@ -149,8 +149,8 @@ listSettingsHandler = withConnEnv (renderFragment Nothing Nothing Nothing Nothin
 -- | AUDIT-45-F1: an invalid field, or a 'Db.updateUserSettings'
 -- rejection, now answers with a real @422@ (via 'htmlStatus') and
 -- leaves persisted settings untouched, instead of the former
--- 'Api.Monad.runConnMutation''s generic @200@-with-banner — mirrors
--- 'Api.Forecast.createScenarioHandler''s own single-@withConnEnv@
+-- 'Api.Monad.runConnMutation'’s generic @200@-with-banner — mirrors
+-- 'Api.Forecast.createScenarioHandler'’s own single-@withConnEnv@
 -- @Either (Int, Html ()) (Html ())@ shape.
 updateSettingsHandler :: Maybe Text -> UpdateSettingsForm -> AppM (Html ())
 updateSettingsHandler hx form = do
@@ -170,7 +170,7 @@ updateSettingsHandler hx form = do
             pure (Left (422, html))
           Right () -> Right <$> renderFragment hx Nothing (Just "Settings saved.") Nothing Nothing
 
--- | AUDIT-38: pure extraction of 'updateSettingsHandler''s whole
+-- | AUDIT-38: pure extraction of 'updateSettingsHandler'’s whole
 -- field-by-field parse — every field here is a total parse against
 -- plain 'Text', with no 'ConnM' dependency.
 --
@@ -205,11 +205,11 @@ parseUpdateSettingsForm form = do
 -- single row is touched, rejecting a missing\/wrong phrase with a real
 -- @400@ (the spec calls for an explicit @400@ here, not merely a
 -- friendly-but-@200@ banner) — mirrors
--- 'Api.Import.importCommitHandler''s own @(Int, Html ())@-carrying
--- 'ExceptT' shape. 'Db.Maintenance.eraseAllLedgerData' is never
+-- 'Api.Import.importCommitHandler'’s own @(Int, Html ())@-carrying
+-- @ExceptT@ shape. 'Db.Maintenance.eraseAllLedgerData' is never
 -- called on that rejecting path, so a missing\/wrong phrase changes
 -- nothing. Forensic-clean, not a soft @archived_at@ delete — see
--- 'Db.Maintenance.eraseAllLedgerData''s own Haddock for exactly what
+-- 'Db.Maintenance.eraseAllLedgerData'’s own Haddock for exactly what
 -- "forensic-clean" means on SQLite (@PRAGMA secure_delete@, then
 -- @VACUUM@\/@wal_checkpoint(TRUNCATE)@ once the deletes themselves have
 -- committed). A 'Db.Maintenance.WalCheckpointBusy' is a @503@ banner,
@@ -245,7 +245,7 @@ eraseLedgerHandler hx form = do
 -- one-time secret).
 -- | AUDIT-45: an invalid name\/empty scope set now rejects at a real
 -- @422@ (via 'htmlStatus'), not a friendly-but-@200@ banner — mirrors
--- 'eraseLedgerHandler''s own @ExceptT (Int, Html ())@ shape.
+-- 'eraseLedgerHandler'’s own @ExceptT (Int, Html ())@ shape.
 createTokenHandler :: Maybe Text -> CreateTokenForm -> AppM (Html ())
 createTokenHandler hx form = do
   outcome <- runExceptT steps
@@ -265,10 +265,10 @@ createTokenHandler hx form = do
         | Set.null scopeSet -> reject "Select at least one scope."
         | otherwise -> lift (withConnEnv (createSteps name')) >>= either throwError pure
 
-    -- | AUDIT-47: 'createApiToken' now validates @name'@\/@scopeSet@\/the
+    -- AUDIT-47: 'createApiToken' now validates @name'@\/@scopeSet@\/the
     -- generated hash itself (defense in depth — both are already
     -- checked above) and can report a 'Left', so this mirrors
-    -- 'createWebhookHandler''s own single-checkout shape rather than
+    -- 'createWebhookHandler'’s own single-checkout shape rather than
     -- assuming an always-succeeding write.
     createSteps :: Text -> ConnM (Either (Int, Html ()) (Html ()))
     createSteps name' = do
@@ -282,7 +282,7 @@ createTokenHandler hx form = do
 
 -- | Every checked scope checkbox that parses as a real
 -- 'Domain.ApiToken.TokenScope' — an unrecognized value (never possible
--- from 'Api.View.Settings.tokensSection''s own fixed checkbox list,
+-- from 'Api.View.Settings.tokensSection'’s own fixed checkbox list,
 -- only from a hand-crafted request) is silently dropped rather than
 -- failing the whole submission, mirroring 'Domain.ApiToken.scopesFromText'.
 parseScopeSet :: [Text] -> Set TokenScope
@@ -300,7 +300,7 @@ revokeTokenHandler hx tid = withConnEnv $ do
 -- a validation failure) — @eventTypes@ validation and the 256-bit
 -- CSPRNG secret both happen here (the Api layer), since
 -- @\/settings\/webhooks@'s own name\/URL validation already happens one
--- layer down, inside 'Db.Webhook.insertWebhook''s own 'withWriteTxE'.
+-- layer down, inside 'Db.Webhook.insertWebhook'’s own 'Db.Tx.withWriteTxE'.
 -- AUDIT-45-F1: the write and the re-render now share one 'withConnEnv'
 -- checkout per request (previously two: one for 'Webhook.insertWebhook',
 -- a second for 'renderFragment'), matching every other handler here.
@@ -324,7 +324,7 @@ createWebhookHandler hx form = do
 
 -- | A fresh 256-bit CSPRNG hex secret (two 'Data.UUID.V4.nextRandom'
 -- values, hyphens stripped and concatenated — 64 lowercase hex chars)
--- — the bare-secret counterpart to 'Api.Auth.Token.generateRawToken''s
+-- — the bare-secret counterpart to 'Api.Auth.Token.generateRawToken'’s
 -- @bt_pat_...@-prefixed one; matches migration
 -- @0002_api_tokens_and_webhooks.sql@'s own @CHECK (length(secret_hex) = 64)@.
 generateWebhookSecret :: IO Text
@@ -352,7 +352,7 @@ deleteWebhookHandler hx wid = withConnEnv $ do
 -- HTMX request gets just the @#settings-content@ fragment it's about
 -- to swap in (hx-swap="morph:outerHTML"); see
 -- 'Api.View.Common.pageOrFragmentWithStrip'. @newRawToken@\/@newWebhookSecret@:
--- see 'Api.View.Settings.settingsContent''s own Haddock.
+-- see 'Api.View.Settings.settingsContent'’s own Haddock.
 renderFragment :: Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> ConnM (Html ())
 renderFragment hx err successMsg newRawToken newWebhookSecret = do
   csrf <- askCsrfToken

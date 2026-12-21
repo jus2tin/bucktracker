@@ -146,7 +146,7 @@ productionBackoffDelaysMicros = [0, 1_000_000, 5_000_000, 30_000_000]
 -- attempt (including an exception thrown by @sender@ itself) is
 -- 'tryAny'-isolated, so a worker draining many events never dies from
 -- one bad target — see the module header. Exposed directly (outside
--- 'withWebhookWorker''s own queue\/async plumbing) for
+-- 'withWebhookWorker'’s own queue\/async plumbing) for
 -- "Infra.WebhookSpec" to drive with a fake @sender@ and @[0,0,0]@
 -- delays.
 deliverToWebhook :: WebhookSender -> [Int] -> Webhook -> WebhookEvent -> IO ()

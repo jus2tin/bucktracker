@@ -4,7 +4,7 @@
 --
 -- Every mutating @\<form\>@ here goes through 'Api.Html.hxPostForm_'
 -- (@morph:outerHTML@ against @#forecast-content@) and carries the
--- currently-viewed scenario\/compare\/horizon forward via 'ctxHidden'
+-- currently-viewed scenario\/compare\/horizon forward via @ctxHidden@
 -- (the same "hidden context field" shape 'Api.Budget'\'s own
 -- @returnMonth@ uses) so a mutation's own re-render lands back on
 -- whatever the toolbar had selected, never silently resetting to the
@@ -68,8 +68,8 @@ import Domain.Types
   )
 import Domain.Validation (nonEmptyNameToText)
 
--- | 'forecastContent''s whole request-scoped render context (MOD-3b),
--- bundled so 'Api.Forecast''s several render call sites don't have to
+-- | 'forecastContent'’s whole request-scoped render context (MOD-3b),
+-- bundled so 'Api.Forecast'’s several render call sites don't have to
 -- line up a dozen positional arguments by hand.
 data ForecastPageView = ForecastPageView
   { err            :: Maybe Text
@@ -148,7 +148,7 @@ compareOption current s =
 
 -- | @3m | 6m | 12m | 24m | 5y | 10y | 20y@ — plain @\<a href=...\>@
 -- pills (never a form submit), same shape as
--- 'Api.View.Reports.reportsNav''s own range pills.
+-- 'Api.View.Reports.reportsNav'’s own range pills.
 horizonPills :: ForecastPageView -> Html ()
 horizonPills view = ul_ [class_ "month-nav"] (mapM_ pill horizonChoices)
   where
@@ -297,10 +297,10 @@ chartSection view
     actualPts = [(fromIntegral i * xStep, yFor pt.netWorth) | (i, pt) <- zip [0 :: Int ..] actualMonths]
 
     -- The shared vertex every dashed line below continues from: the
-    -- *actual* net worth at the join month, never the projected one for
+    -- /actual/ net worth at the join month, never the projected one for
     -- that same month (which usually differs — TF2-02 — whenever the
     -- current month still has future bills/events/interest left to
-    -- apply), so 'Api.Svg.continuationChart''s own "the join reads as
+    -- apply), so 'Api.Svg.continuationChart'’s own "the join reads as
     -- one continuous line" contract holds even then.
     joinVertex :: Maybe (Integer, Integer)
     joinVertex = case reverse actualMonths of

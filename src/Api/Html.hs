@@ -59,16 +59,16 @@ import Domain.Settings
 page :: AssetManifest -> CsrfToken -> UserSettings -> Text -> Html () -> Html ()
 page manifest csrf settings title = pageShell manifest csrf settings title mempty
 
--- | 'page', generalized with an extra slot between the header\/nav and
+-- | 'Api.Html.page', generalized with an extra slot between the header\/nav and
 -- @\<main\>@ for the persistent Accounts Strip (Track UX Step UX-2,
 -- @docs\/phases\/phase-02-hardening-and-forecasting.md@ lines 269-332);
--- 'page' itself just calls this with an empty slot. The strip's own
+-- 'Api.Html.page' itself just calls this with an empty slot. The strip's own
 -- rendering ('Api.View.Common.accountsStripAside') lives outside this
 -- module, not because it couldn't be inlined here, but because its
 -- inline reconcile drawer reuses 'Api.View.Common.reconcileForm' —
 -- and that already depends on this module for 'csrfForm_'\/the @hx*@
 -- helpers, so this module calling back into 'Api.View.Common' would be
--- an import cycle. 'Api.View.Common.pageWithStrip'\/'pageOrFragmentWithStrip'
+-- an import cycle. 'Api.View.Common.pageWithStrip'\/'Api.View.Common.pageOrFragmentWithStrip'
 -- are what actually fill this slot in for every page that renders the
 -- strip.
 pageShell :: AssetManifest -> CsrfToken -> UserSettings -> Text -> Html () -> Html () -> Html ()
@@ -80,13 +80,13 @@ pageShell manifest (CsrfToken tok) settings title stripHtml content = doctype_ <
     -- pickers to dark or light mode before stylesheets finish loading.
     meta_ [name_ "color-scheme", content_ "light dark"]
     -- Disables HTMX's own boot-time inline <style> injection
-    -- (AUDIT-07): a strict `style-src 'self'` CSP (Track B) would
+    -- (AUDIT-07): a strict `style-src @self@` CSP (Track B) would
     -- otherwise block it. The indicator styles it would have added live
     -- in /static/app.min.css instead.
     --
     -- responseHandling (Track 9 Step API-1): HTMX's own default table
     -- treats any non-2xx/3xx response as an error and refuses to swap
-    -- it in — a 422 from 'Api.Response.PageResponse''s own UVerb
+    -- it in — a 422 from 'Api.Response.PageResponse'’s own UVerb
     -- mutation routes carries the exact same already-rendered
     -- fragment/banner a 200 would, so it must still swap, the same way
     -- a 200 or a 3xx does.
@@ -219,7 +219,7 @@ globalAddTxButton =
     ("+ Transaction " <> kbd_ "n")
 
 -- | Empty on every page load — @static\/app.js@ fills @#global-tx-body@
--- via @htmx.ajax('GET', ..., '#global-tx-body')@ when
+-- via @htmx.ajax(@GET@, ..., '#global-tx-body')@ when
 -- 'globalAddTxButton' is clicked (@GET \/transactions\/quick-add@, see
 -- 'Api.Transactions.quickAddHandler'); @static\/app.js@'s own
 -- @htmx:afterSwap@ listener then calls @dialog.showModal()@ once that
@@ -283,7 +283,7 @@ commandPaletteDialog =
           ]
       ul_ [id_ "cmd-palette-results", role_ "listbox"] mempty
 
--- | Wraps @content@ in 'page' unless this came from an HTMX request
+-- | Wraps @content@ in 'Api.Html.page' unless this came from an HTMX request
 -- (the @HX-Request: true@ header; Servant hands this back as
 -- 'Nothing' when the header is absent). A plain browser POST — HTMX
 -- failed to load, is blocked, or JS is off — still gets a real,
@@ -320,7 +320,7 @@ errorBanner (Just msg) =
     toHtml msg
 
 -- | Positive confirmation (e.g. "account reconciled") — same shape as
--- 'errorBanner', styled differently so the two are never confused at a
+-- 'Api.Html.errorBanner', styled differently so the two are never confused at a
 -- glance.
 successBanner :: Maybe Text -> Html ()
 successBanner Nothing = mempty
@@ -357,7 +357,7 @@ hxSwap_ :: Text -> Attribute
 hxSwap_ = makeAttribute "hx-swap"
 
 -- | @hx-ext="morph"@ on @\<body\>@ (MOD-4a) — registers the vendored
--- Idiomorph @morph@ extension ('pageShell''s own
+-- Idiomorph @morph@ extension ('pageShell'’s own
 -- @idiomorph-ext.min.js@ @\<script\>@) for every @hx-swap="morph:*"@
 -- in the page, instead of each one needing its own @hx-ext@.
 hxExt_ :: Text -> Attribute
@@ -419,7 +419,7 @@ ariaCurrent_ :: Text -> Attribute
 ariaCurrent_ = makeAttribute "aria-current"
 
 -- | @aria-pressed="true"\/"false"@ on a toggle button rendered as
--- @\<a role="button"\>@ (see 'Api.View.Reports.reportsNav''s opening-
+-- @\<a role="button"\>@ (see 'Api.View.Reports.reportsNav'’s opening-
 -- balance toggle) — not a Lucid built-in attribute helper.
 ariaPressed_ :: Text -> Attribute
 ariaPressed_ = makeAttribute "aria-pressed"

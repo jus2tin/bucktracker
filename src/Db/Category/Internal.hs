@@ -5,11 +5,11 @@
 -- only reach the atomic, invariant-checked
 -- 'Db.Category.archiveCategoryGroupIfEmpty' and
 -- 'Db.Budget.archiveCategoryIfClean' (each of which keeps its own
--- 'WriteTx'-scoped @archiveCategoryGroupTx@\/@archiveCategoryTx@
+-- 'Db.Tx.WriteTx'-scoped @archiveCategoryGroupTx@\/@archiveCategoryTx@
 -- sibling in that very module instead of here — a 'Db.Tx.WriteTx'
 -- import is restricted to single-segment @Db.*@ modules, AUDIT-47-F1).
--- @test\/Db\/*Spec.hs@ imports the 'DbConn'-scoped 'archiveCategoryGroup'\/
--- 'archiveCategory' directly too, to set up already-archived fixture
+-- @test\/Db\/*Spec.hs@ imports the 'DbConn'-scoped 'Db.Category.Internal.archiveCategoryGroup'\/
+-- 'Db.Category.Internal.archiveCategory' directly too, to set up already-archived fixture
 -- rows without going through the guard they're testing around.
 module Db.Category.Internal
   ( archiveCategoryGroup

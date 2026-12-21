@@ -2,7 +2,7 @@
 -- applied @.sql@ file from @migrations/@ (see DECISIONS.md §7).
 --
 -- The files themselves are cabal @data-files@; their location on disk
--- comes from the generated 'Paths_bucktracker' module — that works both
+-- comes from the generated @Paths_bucktracker@ module — that works both
 -- in a local @stack build@/@stack test@ (resolves to the directory in
 -- the checkout then) and after a real install, with no TemplateHaskell.
 module Db.Migrations
@@ -107,7 +107,7 @@ instance Exception InvalidMigrationEncoding
 fkRebuildMarker :: Text.Text
 fkRebuildMarker = "REQUIRES-FOREIGN-KEYS-OFF"
 
--- | Thrown when a 'fkRebuildMarker' migration's rebuild leaves a
+-- | Thrown when a @fkRebuildMarker@ migration's rebuild leaves a
 -- dangling foreign key behind — @PRAGMA foreign_key_check@, run right
 -- after that migration's own @COMMIT@, found at least one violation.
 -- Deliberately no attempt at recovery (module header): a schema left in
@@ -118,7 +118,7 @@ instance Exception ForeignKeyViolationAfterMigration
 
 -- | Runs the whole file (which can contain multiple @;@-separated
 -- statements) via direct-sqlite's 'Raw.exec' — sqlite-simple's own
--- 'execute_' only prepares one statement and would silently ignore the
+-- @execute_@ only prepares one statement and would silently ignore the
 -- rest of the file.
 --
 -- Reads the file as raw bytes and decodes them as UTF-8 explicitly
@@ -126,7 +126,7 @@ instance Exception ForeignKeyViolationAfterMigration
 -- using the system locale encoding — wrong, and not even consistent
 -- across machines).
 --
--- A 'fkRebuildMarker' file additionally toggles @PRAGMA foreign_keys@
+-- A @fkRebuildMarker@ file additionally toggles @PRAGMA foreign_keys@
 -- off for the duration of the rebuild (outside the transaction the rest
 -- of this function opens — see that marker's own Haddock) and verifies
 -- @PRAGMA foreign_key_check@ comes back clean immediately after COMMIT,

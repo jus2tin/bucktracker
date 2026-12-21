@@ -12,7 +12,7 @@
 -- already use (never a second, parallel query) — see each tool's own
 -- Haddock below. Every write tool is gated by 'McpWriteMode': under
 -- 'Cli.McpReadOnly' (the default) only the four read tools are even
--- visible in 'toolSpecsFor', so a write tool call there fails the same
+-- visible in @toolSpecsFor@, so a write tool call there fails the same
 -- way an unknown tool name does (@-32602@), never silently.
 module Api.Mcp
   ( handleRpcLine
@@ -172,7 +172,7 @@ dispatchMethod writeMode _ hasId rid (Just "tools/list") _ =
   pure (respondIf hasId (encodeResult rid (object ["tools" .= map toolSpecSummary (toolSpecsFor writeMode)])))
 dispatchMethod writeMode env hasId rid (Just "tools/call") paramsObj = do
   -- AUDIT-42: 'runMcpStdio' is one process-long loop, so an exception a
-  -- tool didn't see coming (an 'SQLError', an 'IOException', ...) must
+  -- tool didn't see coming (an @SQLError@, an 'IOException', ...) must
   -- fail this one request, never the whole session. The message stays
   -- generic: exception text can quote SQL and bind values.
   attempted <- tryAny (dispatchToolCall writeMode env paramsObj)
@@ -189,10 +189,10 @@ initializeResult =
     , "serverInfo" .= object ["name" .= ("bucktracker" :: Text), "version" .= ("0.1.0.0" :: Text)]
     ]
 
--- | @params.name@ against 'toolSpecsFor', so a write tool's name is
+-- | @params.name@ against @toolSpecsFor@, so a write tool's name is
 -- simply absent (and therefore @-32602@, same as a genuinely unknown
 -- name) under 'McpReadOnly' — never a second, separate "write tool
--- under read-only" error path to keep in sync with 'toolSpecsFor'.
+-- under read-only" error path to keep in sync with @toolSpecsFor@.
 dispatchToolCall :: McpWriteMode -> McpEnv -> Aeson.Object -> IO (Either (Int, Text) Value)
 dispatchToolCall writeMode env paramsObj = case nameM of
   Nothing -> pure (Left (-32602, "Missing or invalid tool name."))
@@ -365,7 +365,7 @@ localToday :: IO Day
 localToday = localDay . zonedTimeToLocalTime <$> getZonedTime
 
 -- | @args.month@ if present and valid, else today's local month —
--- mirrors 'Api.Monad.resolveViewedMonth''s own "never error on a
+-- mirrors 'Api.Monad.resolveViewedMonth'’s own "never error on a
 -- missing/bad month" leniency.
 resolveMonthArg :: Aeson.Object -> IO YearMonth
 resolveMonthArg args = case argText "month" args >>= parseYearMonth of
@@ -377,7 +377,7 @@ resolveMonthArg args = case argText "month" args >>= parseYearMonth of
 -- | Reuses 'Db.Budget.loadBudgetPageSnapshot' and 'toMonthlyBudgetDto'
 -- (the exact same read \/budget's own @Accept: application\/json@ and
 -- @\/api\/v1\/budget\/:month@ already serve), plus every category whose
--- 'available' balance is negative (overspent) and every goal-carrying
+-- 'Domain.Budget.available' balance is negative (overspent) and every goal-carrying
 -- category 'goalUnderfunded' by more than zero.
 toolGetBudgetSnapshot :: Aeson.Object -> McpEnv -> IO ToolOutcome
 toolGetBudgetSnapshot args env = do
@@ -462,8 +462,8 @@ toolSimulateForecast args env = do
     Right scenario ->
       pure (ToolOk (projectedWorldJson (LedgerService.simulateForecastWithSettings today horizon snap scenario)))
 
--- | A scenario that exists only for this one call -- 'ScenarioId' @0@
--- and 'ForecastEventId' @0@ are synthetic, never written or looked up
+-- | A scenario that exists only for this one call -- 'Domain.Id.ScenarioId' @0@
+-- and 'Domain.Id.ForecastEventId' @0@ are synthetic, never written or looked up
 -- against storage (mirrors how 'Domain.Projection.syntheticBudgetTxs'
 -- already fabricates negative, never-persisted 'Domain.Types.TransactionId's
 -- for the same reason). With no @extraMonthlySavingsCents@ (zero or
@@ -549,7 +549,7 @@ runCommand env viewedMonth command =
   withDbConn env.pool $ \conn -> runExceptT (command LedgerEnv {conn, dispatcher = env.dispatcher, viewedMonth})
 
 -- | 'LedgerService.recordSpending', exactly as @POST
--- \/api\/v1\/transactions@ runs it for @kind: "spending"@ — always 'Uncleared', per the module header\/ticket (never silently
+-- \/api\/v1\/transactions@ runs it for @kind: "spending"@ — always 'Domain.Types.Uncleared', per the module header\/ticket (never silently
 -- 'Domain.Types.Cleared', so a quick-logged expense still shows up for
 -- human review).
 toolRecordQuickExpense :: Aeson.Object -> McpEnv -> IO ToolOutcome
@@ -577,10 +577,10 @@ parseRecordQuickExpenseArgs args = do
 nonBlank :: Text -> Maybe Text
 nonBlank t = if Text.null (Text.strip t) then Nothing else Just t
 
--- | Reuses 'Domain.Import.Rules.mkPayeeRuleAction'\/'validatePayeeRulePattern'
+-- | Reuses 'Domain.Import.Rules.mkPayeeRuleAction'\/'Domain.Import.Rules.validatePayeeRulePattern'
 -- (via 'Db.PayeeRule.insertPayeeRule') -- the same validation
 -- @\/import@'s own "Save rule for payee" checkbox goes through.
--- @priority@ is fixed at @100@, 'Db.PayeeRule''s own documented default
+-- @priority@ is fixed at @100@, 'Db.PayeeRule'’s own documented default
 -- for a freshly created rule (matches a plain @\/import@ save, which
 -- never exposes a priority field of its own either).
 toolProposePayeeRule :: Aeson.Object -> McpEnv -> IO ToolOutcome
@@ -617,7 +617,7 @@ payeeRuleJson rule =
 -- | Reuses 'LedgerService.moveBudgetMoney' (the same command
 -- @POST \/api\/v1\/budget\/:month\/move@ already calls), which itself
 -- runs 'Domain.Budget.planMoveMoney' and writes its plan inside one
--- atomic transaction (see 'Db.Assignment.moveAssignment''s own
+-- atomic transaction (see 'Db.Assignment.moveAssignment'’s own
 -- Haddock) -- preserving Invariant 1 the same way every other caller
 -- of that function already does.
 toolCoverOverspent :: Aeson.Object -> McpEnv -> IO ToolOutcome

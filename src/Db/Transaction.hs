@@ -19,9 +19,9 @@
 -- that must run them on a snapshot\/write lock it already holds open,
 -- rather than this facade opening a fresh one. AUDIT-47 also drops
 -- this facade's own re-export of the raw, guard-bypassing
--- 'Write.insertInflowInTx'\/'insertSpendingInTx'\/'insertTransferWithHashesInTx'\/
+-- 'Write.insertInflowInTx'\/'Db.Transaction.Write.insertSpendingInTx'\/'Db.Transaction.Write.insertTransferWithHashesInTx'\/
 -- 'Edit.reconcileAccount' — a caller outside "Db.*" may now only reach
--- the atomic, invariant-checked wrappers ('insertInflow'\/'insertSpending'\/
+-- the atomic, invariant-checked wrappers ('insertInflow'\/'Db.Transaction.insertSpending'\/
 -- 'insertTransferWithHashes'\/'reconcileAccountIfMatches').
 module Db.Transaction
   ( insertInflow
@@ -109,17 +109,17 @@ countAllTransactions conn = do
 -- | MOD2-03: snapshotted via 'withReadTx' — 'Query.listTransactionsForAccount'
 -- is itself two queries (the transaction rows, then their lines), and
 -- without a shared snapshot a transaction (and its lines) deleted by a
--- *different* connection in between those two could otherwise throw
+-- /different/ connection in between those two could otherwise throw
 -- 'Db.Error.CorruptDatabaseRow'. No public, 'DbConn'-taking multi-query
 -- read in this module may skip this and run directly against a bare
--- 'Connection' any more.
+-- @Connection@ any more.
 listTransactionsForAccount :: DbConn -> AccountId -> IO [Transaction]
 listTransactionsForAccount conn aid = withReadTx conn (`listTransactionsForAccountTx` aid)
 
 -- | Like 'listTransactionsForAccount', but for a caller
 -- ('Db.Import.classifyDuplicates') that must run this on an already-
--- open 'ReadTx' instead of opening its own fresh snapshot — SQLite
--- refuses a nested @BEGIN@. Taking a 'ReadTx' makes "already inside a
+-- open 'Db.Tx.ReadTx' instead of opening its own fresh snapshot — SQLite
+-- refuses a nested @BEGIN@. Taking a 'Db.Tx.ReadTx' makes "already inside a
 -- snapshot" a type-level requirement instead of a caller convention.
 listTransactionsForAccountTx :: ReadTx -> AccountId -> IO [Transaction]
 listTransactionsForAccountTx = Query.listTransactionsForAccountTx
@@ -131,7 +131,7 @@ listTransactionsInMonth conn ym = withReadTx conn (`listTransactionsInMonthTx` y
 
 -- | Like 'listTransactionsForAccountTx', for 'listTransactionsInMonth' —
 -- also used by 'loadTransactionsPage' (MOD2-03), which must run this
--- on the 'ReadTx' it already holds open rather than nesting a second
+-- on the 'Db.Tx.ReadTx' it already holds open rather than nesting a second
 -- @BEGIN@.
 listTransactionsInMonthTx :: ReadTx -> YearMonth -> IO [Transaction]
 listTransactionsInMonthTx = Query.listTransactionsInMonthTx
@@ -142,8 +142,8 @@ listAllTransactions :: DbConn -> IO [Transaction]
 listAllTransactions conn = withReadTx conn listAllTransactionsTx
 
 -- | Like 'listTransactionsForAccountTx', for 'listAllTransactions' —
--- also used by 'loadAccountsSnapshot'\/'loadAccountsStripSnapshot'
--- (MOD2-03), which must run this on the 'ReadTx' they already hold
+-- also used by 'loadAccountsSnapshot'\/'Db.Transaction.loadAccountsStripSnapshot'
+-- (MOD2-03), which must run this on the 'Db.Tx.ReadTx' they already hold
 -- open rather than nesting a second @BEGIN@.
 listAllTransactionsTx :: ReadTx -> IO [Transaction]
 listAllTransactionsTx = Query.listAllTransactionsTx
@@ -196,7 +196,7 @@ deleteTransaction :: DbConn -> TransactionId -> IO (Either DomainError ())
 deleteTransaction = Edit.deleteTransaction
 
 -- | AUDIT-47: returns the replaced transaction's prior state alongside
--- its new one, both read\/written inside 'Edit.withReplaceable''s one
+-- its new one, both read\/written inside 'Edit.withReplaceable'’s one
 -- 'Db.Tx.withImmediateTransactionE' — 'App.LedgerService.editInflow'
 -- used to re-fetch the "old" snapshot itself, via a separate,
 -- unlocked 'getTransaction' call before ever calling this, a real
@@ -206,7 +206,7 @@ updateInflow
   :: DbConn -> TransactionId -> AccountId -> Day -> Text -> Cents -> IO (Either DomainError (Maybe (Transaction, Transaction)))
 updateInflow = Edit.updateInflow
 
--- | Like 'updateInflow' — see its own Haddock.
+-- | Like 'Db.Transaction.updateInflow' — see its own Haddock.
 updateSpending
   :: DbConn
   -> TransactionId
@@ -221,7 +221,7 @@ updateTransfer
   :: DbConn -> TransactionId -> (AccountId, AccountId) -> Day -> Cents -> IO (Either DomainError (Maybe (Transaction, Transaction)))
 updateTransfer = Edit.updateTransfer
 
--- | 'Api.Accounts''s one read-snapshot (DECOUPLE-01): both lists, plus
+-- | 'Api.Accounts'’s one read-snapshot (DECOUPLE-01): both lists, plus
 -- the user's settings (AUDIT-39 -- every caller used to fetch that one
 -- separately via its own unlocked 'Db.Settings.getUserSettings' call),
 -- all on one consistent point-in-time view of the ledger. Lives here,
@@ -243,7 +243,7 @@ loadAccountsSnapshotTx tx = do
   txs <- listAllTransactionsTx tx
   pure (settings, accounts, txs)
 
--- | 'Api.Transactions''s one read-snapshot (DECOUPLE-01): the viewed
+-- | 'Api.Transactions'’s one read-snapshot (DECOUPLE-01): the viewed
 -- month's transactions alongside every account\/category its own
 -- pickers need, all on one consistent point-in-time view.
 loadTransactionsPage :: DbConn -> YearMonth -> IO ([Transaction], [Account], [Category])
@@ -260,7 +260,7 @@ loadTransactionsPage conn ym = withReadTx conn $ \tx -> do
 loadAccountsStripSnapshot :: DbConn -> IO [AccountStripItem]
 loadAccountsStripSnapshot conn = withReadTx conn loadAccountsStripSnapshotTx
 
--- | Like 'loadAccountsStripSnapshot', scoped to an open 'Db.Tx.ReadTx'
+-- | Like 'Db.Transaction.loadAccountsStripSnapshot', scoped to an open 'Db.Tx.ReadTx'
 -- (AUDIT-47) — for a handler ("Api.Import") that must fold this
 -- together with its own further reads into one consistent snapshot.
 loadAccountsStripSnapshotTx :: ReadTx -> IO [AccountStripItem]
@@ -287,11 +287,11 @@ loadCategoriesPageSnapshotTx tx = do
   (groups, categories) <- Category.loadCategoriesSnapshotTx tx
   pure (settings, accounts, txs, groups, categories)
 
--- | 'Db.Transaction.Write.insertInflowRows', gated behind a 'WriteTx'
+-- | 'Db.Transaction.Write.insertInflowRows', gated behind a 'Db.Tx.WriteTx'
 -- instead of a bare 'DbConn' (MOD-2): for
 -- 'Db.Import.commitImportBatch', which has already validated
 -- @targetAccountId@ once for the whole batch and no longer needs
--- 'insertInflowInTx''s own per-row re-validation.
+-- 'Db.Transaction.Write.insertInflowInTx'’s own per-row re-validation.
 insertInflowRowsTx
   :: WriteTx -> AccountId -> Day -> Text -> TransactionStatus -> Cents -> Maybe ImportHash -> IO Transaction
 insertInflowRowsTx = Write.insertInflowRowsTx
@@ -302,7 +302,7 @@ insertSpendingRowsTx
 insertSpendingRowsTx = Write.insertSpendingRowsTx
 
 -- | 'Db.Transaction.Write.requireActiveAccountTx', gated behind a
--- 'WriteTx' (MOD-2) — 'Db.Import.commitImportBatch''s one,
+-- 'Db.Tx.WriteTx' (MOD-2) — 'Db.Import.commitImportBatch'’s one,
 -- whole-batch account check.
 requireActiveAccountTx :: WriteTx -> AccountId -> ExceptT DomainError IO Account
 requireActiveAccountTx = Write.requireActiveAccountTx

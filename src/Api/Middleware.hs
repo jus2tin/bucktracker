@@ -181,11 +181,11 @@ csrfAndBodyLimitMiddleware cfg app req respond
               multipart <- maybe (parseForUpload bodyBytes) (pure . Just) csrfParse
               app (cacheMultipart multipart req') respond
 
-    -- | AUDIT-43: an upload route finds its form in the request's
-    -- 'Vault.Vault' whichever way the CSRF check went. The multipart
+    -- AUDIT-43: an upload route finds its form in the request's
+    -- Vault whichever way the CSRF check went. The multipart
     -- @_csrf@-field path already had to parse the (up to 10 MiB) body
     -- in full (AUDIT-24), and that parse is reused; otherwise it
-    -- happens here — and only for a request that passed CSRF. 'Nothing'
+    -- happens here — and only for a request that passed CSRF. Nothing
     -- (a malformed body, AUDIT-12) becomes the handler's own @400@.
     --
     -- Not limited to @multipart\/form-data@: @\/import\/commit@ carries
@@ -293,7 +293,7 @@ replayBody bodyBytes req = do
 -- into @bodyBytes@ via 'readBodyUpTo', and the real downstream
 -- 'Network.Wai.Application' still needs its own untouched replay of
 -- those same bytes afterward ('replayBody', called once by the caller
--- *after* this function returns). So this builds its own throwaway,
+-- /after/ this function returns). So this builds its own throwaway,
 -- one-shot replay of @bodyBytes@ purely for
 -- 'Network.Wai.Parse.parseRequestBodyEx' to consume — a second,
 -- independent 'replayBody' call, never the one the caller goes on to

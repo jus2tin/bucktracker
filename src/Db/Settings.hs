@@ -70,7 +70,7 @@ getUserSettingsTx tx = do
 -- | Plain row shape of the @user_settings@ table — every column but
 -- the surplus tag\/cap pair already round-trips through its own
 -- 'Db.Field.TextEnum' instance; the cap pair instead goes through
--- 'mkSurplusPolicy' (its tag and payload are coupled, not
+-- 'Domain.Settings.mkSurplusPolicy' (its tag and payload are coupled, not
 -- independently valid), mirroring 'Db.Forecast.assembleAction'.
 type RawUserSettingsRow =
   (ThemeMode, AccentPalette, UiDensity, NumberLocale, DefaultLanding)
@@ -78,10 +78,10 @@ type RawUserSettingsRow =
 
 -- | Re-validates a @(tag, cap)@ pair migration @0009_user_settings.sql@'s
 -- own @CHECK@ should already rule out for a row this application wrote
--- (same reasoning as 'Db.Field.AsTextEnum''s own defense-in-depth
+-- (same reasoning as 'Db.Field.AsTextEnum'’s own defense-in-depth
 -- re-validation on the way back out of storage) — only ever throws
 -- 'Db.Error.CorruptDatabaseRow' (AUDIT-45: this used to silently fall
--- back to 'defaultUserSettings''s own surplus policy instead).
+-- back to 'defaultUserSettings'’s own surplus policy instead).
 assembleUserSettings :: RawUserSettingsRow -> IO UserSettings
 assembleUserSettings ((theme, accent, density, locale, landing) :. (overspend, surplusTag, mCapRaw)) = do
   resolvedSurplus <-
@@ -98,13 +98,13 @@ assembleUserSettings ((theme, accent, density, locale, landing) :. (overspend, s
       , defaultSurplusPolicy = resolvedSurplus
       }
 
--- | Upserts the singleton row — 'Either' 'DomainError' per CLAUDE.md's
+-- | Upserts the singleton row — 'Either' 'Domain.Error.DomainError' per CLAUDE.md's
 -- own write-path convention, even though every field but the surplus
 -- cap is already a type-safe enum by the time this is called
 -- ('Api.Settings.updateSettingsHandler' resolves every other field via
 -- a friendly 'Api.Form.hoistMaybe' first): re-validates the cap
--- defensively, the same stance 'Db.Field.AsTextEnum'\/'Iban''s
--- 'FromField' instance already take on the way back out of storage.
+-- defensively, the same stance 'Db.Field.AsTextEnum'\/'Domain.Iban.Iban'’s
+-- @FromField@ instance already take on the way back out of storage.
 updateUserSettings :: DbConn -> UserSettings -> IO (Either DomainError ())
 updateUserSettings conn settings = withWriteTxE conn $ \tx -> do
   validatedSurplus <-

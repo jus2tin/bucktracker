@@ -214,7 +214,7 @@ postHtmlFormHx path formParams =
     body = LBS.fromStrict (renderSimpleQuery False (map (bimap BS8.pack BS8.pack) formParams))
 
 -- | A plain @GET@ with @Accept: application/json@ (Track 9 Step
--- API-1) — exercises 'Servant.servedMimeRenders''s own content
+-- API-1) — exercises 'Servant.servedMimeRenders'’s own content
 -- negotiation on a @PageResponse a@ route the exact same way a plugin
 -- client would, as opposed to every other GET helper here (a bare
 -- browser tab, implicitly negotiating HTML).

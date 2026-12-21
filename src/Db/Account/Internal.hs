@@ -3,10 +3,10 @@
 -- exported from "Db.Account"'s own public facade, so a caller outside
 -- "Db.*" can only reach the atomic, invariant-checked
 -- 'Db.Account.archiveAccountIfClean' (which uses its own
--- 'WriteTx'-scoped @archiveAccountTx@ sibling, kept in "Db.Account"
+-- 'Db.Tx.WriteTx'-scoped @archiveAccountTx@ sibling, kept in "Db.Account"
 -- itself rather than here — a 'Db.Tx.WriteTx' import is restricted to
 -- single-segment @Db.*@ modules, AUDIT-47-F1). @test\/Db\/*Spec.hs@
--- imports 'archiveAccount' directly too, to set up already-archived
+-- imports 'Db.Account.Internal.archiveAccount' directly too, to set up already-archived
 -- fixture rows without going through the guard it's testing around.
 module Db.Account.Internal
   ( archiveAccount

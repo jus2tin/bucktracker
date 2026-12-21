@@ -48,8 +48,8 @@ inferGroupRoleFromName name
 
 -- | @archivedAt@: soft delete (DECISIONS.md §7), same as
 -- 'Domain.Account.Account'. The constructor and @_cg*@ fields are
--- unexported; read via the 'HasField' instances below
--- ('OverloadedRecordDot').
+-- unexported; read via the @HasField@ instances below
+-- (@OverloadedRecordDot@).
 data CategoryGroup = CategoryGroup
   { _cgId         :: CategoryGroupId
   , _cgName       :: Text
@@ -99,8 +99,8 @@ isArchivedGroup cg = case cg.archivedAt of
 
 -- | A category, always part of exactly one 'CategoryGroup' (two levels,
 -- see DECISIONS.md §3). The constructor and @_cat*@ fields are
--- unexported; read via the 'HasField' instances below
--- ('OverloadedRecordDot').
+-- unexported; read via the @HasField@ instances below
+-- (@OverloadedRecordDot@).
 data Category = Category
   { _catId                :: CategoryId
   , _catGroupId           :: CategoryGroupId
@@ -128,21 +128,21 @@ instance HasField "archivedAt" Category (Maybe UTCTime) where
   getField Category {_catArchivedAt = x} = x
 
 -- | Display order among sibling categories *within the same group*
--- (Track UX Step UX-1) — see 'Domain.Category.CategoryGroup''s own
+-- (Track UX Step UX-1) — see 'Domain.Category.CategoryGroup'’s own
 -- @sortOrder@ field for the same reasoning.
 instance HasField "sortOrder" Category Int where
   {-# INLINE getField #-}
   getField Category {_catSortOrder = x} = x
 
 -- | A category's own override of the user's default overspend policy
--- (Step SET-2) — 'Nothing' means "use 'Domain.Settings.UserSettings''s
+-- (Step SET-2) — 'Nothing' means "use 'Domain.Settings.UserSettings'’s
 -- own 'Domain.Settings.defaultOverspendPolicy'", resolved by
 -- 'Domain.Budget.effectivePolicy'.
 instance HasField "overspendOverride" Category (Maybe OverspendPolicy) where
   {-# INLINE getField #-}
   getField Category {_catOverspendOverride = x} = x
 
--- | Like 'overspendOverride', for the user's default surplus policy.
+-- | Like @overspendOverride@, for the user's default surplus policy.
 instance HasField "surplusOverride" Category (Maybe SurplusPolicy) where
   {-# INLINE getField #-}
   getField Category {_catSurplusOverride = x} = x
@@ -162,7 +162,7 @@ isArchivedCategory cat = case cat.archivedAt of
   Just _  -> True
   Nothing -> False
 
--- | Which neighbor 'Db.Category.reorderCategoryGroup'\/'reorderCategory'
+-- | Which neighbor 'Db.Category.reorderCategoryGroup'\/'Db.Category.reorderCategory'
 -- swaps @sortOrder@ with (Track UX Step UX-1) — a no-op, not an error,
 -- when the target is already first ('MoveUp') or last ('MoveDown').
 data ReorderDirection = MoveUp | MoveDown deriving stock (Eq, Show)

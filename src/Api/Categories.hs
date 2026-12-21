@@ -77,9 +77,9 @@ newtype NewCategoryGroupForm = NewCategoryGroupForm
   deriving stock (Generic)
   deriving anyclass (FromForm)
 
--- | Field names must match the @name@ attributes of 'newCategoryForm'
+-- | Field names must match the @name@ attributes of 'Api.View.Categories.newCategoryForm'
 -- below — 'FromForm' parses by field name. ('name' is already taken by
--- 'NewCategoryGroupForm' in this module — no 'DuplicateRecordFields'.)
+-- 'NewCategoryGroupForm' in this module — no @DuplicateRecordFields@.)
 data NewCategoryForm = NewCategoryForm
   { categoryName :: Text
   , groupId      :: Text

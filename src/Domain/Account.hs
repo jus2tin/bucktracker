@@ -1,5 +1,5 @@
 -- | The 'Account' domain type and its smart constructors: 'mkAccount'
--- validates a new account, 'unsafeReconstructAccount' rebuilds one
+-- validates a new account, 'Domain.Internal.Reconstruct.unsafeReconstructAccount' rebuilds one
 -- already-valid from storage (DECISIONS.md §8, M-10).
 module Domain.Account
   ( Account
@@ -69,7 +69,7 @@ mkAccountKind Tracking   Nothing    = Just TrackingAccount
 mkAccountKind _          (Just _)   = Nothing
 
 -- | The 'AccountType' an 'AccountKind' corresponds to — the read-only
--- half of 'mkAccountKind''s own pairing, kept as a plain total function
+-- half of 'mkAccountKind'’s own pairing, kept as a plain total function
 -- (never the other way around) since every 'AccountKind' always names
 -- exactly one 'AccountType'.
 accountKindType :: AccountKind -> AccountType
@@ -79,7 +79,7 @@ accountKindType CashAccount           = Cash
 accountKindType TrackingAccount       = Tracking
 accountKindType (CreditCardAccount _) = CreditCard
 
--- | An 'AccountKind''s own payment category, if it has one — 'Just'
+-- | An 'AccountKind'’s own payment category, if it has one — 'Just'
 -- for 'CreditCardAccount' and 'Nothing' for every other kind, by
 -- construction (never a separate check against the kind's own tag).
 accountKindPaymentCategoryId :: AccountKind -> Maybe CategoryId
@@ -101,11 +101,11 @@ accountKindPaymentCategoryId _                       = Nothing
 -- 'Nothing' means not linked yet.
 --
 -- The data constructor and its @_acc*@ fields are deliberately
--- unexported (under 'NoFieldSelectors', no top-level selector function
+-- unexported (under @NoFieldSelectors@, no top-level selector function
 -- exists for them anyway): the only public, read-only access is via
--- the 'HasField' instances below, reached through 'OverloadedRecordDot'
+-- the @HasField@ instances below, reached through @OverloadedRecordDot@
 -- (@acc.name@); the only ways to *build* one are 'mkAccount' and
--- 'unsafeReconstructAccount'.
+-- 'Domain.Internal.Reconstruct.unsafeReconstructAccount'.
 data Account = Account
   { _accId               :: AccountId
   , _accName             :: Text
@@ -124,8 +124,8 @@ instance HasField "name" Account Text where
   getField Account {_accName = x} = x
 
 -- | This account's own 'AccountKind' — the one field 'Account' is now
--- sealed on (Post-Track 9 AccountKind refactor): 'accountType' and
--- 'paymentCategoryId' below are both just read-only views onto it.
+-- sealed on (Post-Track 9 AccountKind refactor): @accountType@ and
+-- @paymentCategoryId@ below are both just read-only views onto it.
 instance HasField "kind" Account AccountKind where
   {-# INLINE getField #-}
   getField Account {_accKind = x} = x
@@ -218,7 +218,7 @@ normalizeIban raw =
 -- 251-261): the account itself alongside its live balance\/cleared
 -- balance and how many of its own transactions are still
 -- 'Domain.Types.Uncleared'. A plain DTO, not an invariant-bearing
--- domain type, hence 'DuplicateRecordFields'\/'NoFieldSelectors' at the
+-- domain type, hence @DuplicateRecordFields@\/@NoFieldSelectors@ at the
 -- top of this module (its own @clearedBalance@ field would otherwise
 -- collide with a same-named function elsewhere).
 data AccountStripItem = AccountStripItem
@@ -257,7 +257,7 @@ instance Monoid StripAccumulator where
 -- Order: active on-budget accounts, then active tracking accounts,
 -- then archived accounts but only those that still carry a non-zero
 -- balance (an archived, already-zeroed-out account has nothing left to
--- show here) — matching 'Account''s own account-type grouping.
+-- show here) — matching 'Account'’s own account-type grouping.
 -- 'sortOn' is stable, so within each group accounts keep their
 -- incoming order (the same order 'Db.Account.listAccounts' returns,
 -- when @accounts@ comes straight from there).

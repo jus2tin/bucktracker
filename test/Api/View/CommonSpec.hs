@@ -1,6 +1,6 @@
 -- | UX-P1: proves 'Api.View.Common.runView' actually drives a
 -- 'Api.View.Common.View' off its ambient 'Api.View.Common.RenderCtx' —
--- 'Api.View.Common.askLocale' changes 'Domain.Settings.formatMoney''s
+-- 'Api.View.Common.askLocale' changes 'Domain.Settings.formatMoney'’s
 -- own grouping\/decimal separators (@en-US@ vs @nl-NL@) and
 -- 'Api.View.Common.askCsrf' lands inside a rendered 'Api.Html.csrfForm_'
 -- — with neither ever threaded into the probed 'Api.View.Common.View'

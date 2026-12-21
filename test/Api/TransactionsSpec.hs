@@ -1243,7 +1243,7 @@ countOccurrences :: TL.Text -> SResponse -> Int
 countOccurrences needle = fromIntegral . TL.count needle . TLE.decodeUtf8 . simpleBody
 
 -- | The lowest index at which @needle@ starts in @response@'s decoded
--- body, if it appears at all — see 'Api.BudgetSpec''s own copy (used
+-- body, if it appears at all — see 'Api.BudgetSpec'’s own copy (used
 -- there to check which of two group names renders first after a
 -- reorder; here, which of two account names renders first in a
 -- picker).

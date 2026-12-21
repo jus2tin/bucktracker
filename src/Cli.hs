@@ -115,7 +115,7 @@ cliParser = Cmd <$> actionParser <*> portOption <*> dbPathOption
 -- | Exactly one of these per invocation (optparse-applicative tries
 -- each alternative in order, backtracking on failure) — 'Serve' is
 -- what a bare @bucktracker-exe@, with none of the others given, falls
--- through to; 'serveCommand' (MOD2-04) accepts the same 'Serve' when
+-- through to; @serveCommand@ (MOD2-04) accepts the same 'Serve' when
 -- spelled out explicitly as @bucktracker-exe serve@, for a caller
 -- (a shell script, a systemd unit) that prefers naming the default
 -- action rather than relying on it being implicit.
@@ -202,7 +202,7 @@ actionParser =
 -- 'auto' reader (any 'Int', including @0@ or @99999@, or even a hex or
 -- parenthesized literal via 'Text.Read.readEither') and only fail much
 -- later, obscurely, at Warp's own @bind@ — this rejects it right here
--- instead, with 'Config.parsePort''s own message.
+-- instead, with 'Config.parsePort'’s own message.
 portOption :: Parser (Maybe Int)
 portOption =
   optional (option portReader (long "port" <> metavar "PORT" <> help "Override BUCKTRACKER_PORT for this run (1-65535)"))

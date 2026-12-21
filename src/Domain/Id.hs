@@ -71,27 +71,27 @@ newtype TransactionId = TransactionId Int64
 newtype TransferId = TransferId Int64
   deriving stock (Eq, Ord, Show)
 
--- | A 'Domain.Recurring.RecurringRule''s identity.
+-- | A 'Domain.Recurring.RecurringRule'’s identity.
 newtype RecurringRuleId = RecurringRuleId Int64
   deriving stock (Eq, Ord, Show)
 
--- | A Track F 'Domain.Projection.ForecastScenario''s identity.
+-- | A Track F 'Domain.Projection.ForecastScenario'’s identity.
 newtype ScenarioId = ScenarioId Int64
   deriving stock (Eq, Ord, Show)
 
--- | A Track F 'Domain.Projection.ForecastEvent''s identity.
+-- | A Track F 'Domain.Projection.ForecastEvent'’s identity.
 newtype ForecastEventId = ForecastEventId Int64
   deriving stock (Eq, Ord, Show)
 
--- | A Track G 'Domain.Import.Rules.PayeeRule''s identity.
+-- | A Track G 'Domain.Import.Rules.PayeeRule'’s identity.
 newtype PayeeRuleId = PayeeRuleId Int64
   deriving stock (Eq, Ord, Show)
 
--- | A Track 9 'Domain.ApiToken.ApiToken''s identity.
+-- | A Track 9 'Domain.ApiToken.ApiToken'’s identity.
 newtype ApiTokenId = ApiTokenId Int64
   deriving stock (Eq, Ord, Show)
 
--- | A Track 9 Step API-3 'Domain.Webhook.Webhook''s identity.
+-- | A Track 9 Step API-3 'Domain.Webhook.Webhook'’s identity.
 newtype WebhookId = WebhookId Int64
   deriving stock (Eq, Ord, Show)
 
@@ -182,7 +182,7 @@ mkPositiveId n
 -- "Domain.Projection"'s own negative, strictly-descending *synthetic*
 -- 'Domain.Id.TransactionId's (one per in-memory forecast occurrence,
 -- zipped from @[-1, -2 ..]@): those never reach storage or
--- 'mkPositiveId''s DB-key invariant at all, so there is nothing for a
+-- 'mkPositiveId'’s DB-key invariant at all, so there is nothing for a
 -- positivity check to usefully enforce on them. Every real,
 -- persisted id still only ever comes from 'mkPositiveId', a "Db.Field"
 -- row decode, or "Domain.Internal.Reconstruct" (Architect Handoff Flag
@@ -197,8 +197,8 @@ unsafeSyntheticId = unsafeIdFromInt64
 -- "Domain.Budget"\/"Domain.Report"\/"Domain.Account" (MOD-1) uses this
 -- instead of an @Ord id => Map id v@, since comparing two 'Int's is
 -- cheaper than comparing two wrapped 'Int64's and 'Data.IntMap.Strict'
--- is already strict in its values. @id@ is pinned 'nominal' (AUDIT-36):
--- left at GHC's default-inferred 'phantom' role (since @id@ never
+-- is already strict in its values. @id@ is pinned @nominal@ (AUDIT-36):
+-- left at GHC's default-inferred @phantom@ role (since @id@ never
 -- actually appears in the 'IntMap.IntMap' representation), nothing
 -- would stop 'Data.Coerce.coerce' from transmuting an
 -- @IdMap AccountId v@ straight into an @IdMap CategoryId v@ — two
@@ -262,8 +262,8 @@ idMapElems (IdMap m) = IntMap.elems m
 -- | An 'Data.IntSet.IntSet' keyed by one of the id newtypes above —
 -- the 'IdSet' counterpart to 'IdMap', for a plain membership check
 -- (e.g. "is this category still active") instead of carrying a whole
--- map of units. @id@ is pinned 'nominal' for the same reason as
--- 'IdMap''s own role annotation above.
+-- map of units. @id@ is pinned @nominal@ for the same reason as
+-- 'IdMap'’s own role annotation above.
 type role IdSet nominal
 newtype IdSet id = IdSet IntSet.IntSet
   deriving stock (Eq, Show)

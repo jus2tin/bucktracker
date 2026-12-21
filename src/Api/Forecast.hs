@@ -4,7 +4,7 @@
 -- 'Db.Forecast', and all Lucid rendering in 'Api.View.Forecast'
 -- (AUDIT-28).
 --
--- Every mutating form here follows 'Api.Budget''s own HTMX fragment
+-- Every mutating form here follows 'Api.Budget'’s own HTMX fragment
 -- convention: 'Api.Html.hxPostForm_' against @#forecast-content@
 -- (@morph:outerHTML@), with 'Api.View.Common.pageOrFragmentWithStrip'
 -- deciding full-page-vs-fragment, and every validation failure
@@ -13,7 +13,7 @@
 -- (Track F §1). AUDIT-45: this now returns a real @422@ (via
 -- 'Api.Monad.htmlStatus'), not the plain @200@ TF2-03 originally chose
 -- here out of concern for HTMX's default @innerHTML@ swap skipping the
--- response body on an error status — 'Api.Html.pageShell''s own
+-- response body on an error status — 'Api.Html.pageShell'’s own
 -- @htmx-config@ meta tag now opts every response on this page into
 -- @responseHandling@ for @422@ (@{"code":"422","swap":true}@), so the
 -- fragment still swaps in exactly the same way, with an honest status
@@ -94,8 +94,8 @@ data ForecastRoutes mode = ForecastRoutes
 type ForecastApi = "forecast" :> NamedRoutes ForecastRoutes
 
 -- | Every mutating form's hidden "what the toolbar had selected"
--- fields (MOD-3b: shared via 'DuplicateRecordFields', mirroring
--- 'Api.Budget''s own @returnMonth@) — the scenario being mutated itself
+-- fields (MOD-3b: shared via @DuplicateRecordFields@, mirroring
+-- 'Api.Budget'’s own @returnMonth@) — the scenario being mutated itself
 -- always comes from the route's own 'Capture', not from here (see
 -- 'Api.View.Forecast.ctxHidden'\'s header comment).
 data ForecastContextForm = ForecastContextForm
@@ -262,7 +262,7 @@ trailingMonths today = reverse (take 6 (iterate prevYearMonth (dayToYearMonth to
 
 -- | @3m|6m|12m|24m|5y|10y|20y@, defaulting (and falling back on
 -- anything unparseable) to @6m@ — total, matching
--- 'Api.Monad.resolveViewedMonth''s own "never error on bad input"
+-- 'Api.Monad.resolveViewedMonth'’s own "never error on bad input"
 -- shape (Track F §2). Returns the already-canonical display text
 -- alongside the parsed 'ForecastHorizon' so both the chosen horizon and
 -- every hidden\/link-built @horizon=@ query value come from one place.
@@ -298,7 +298,7 @@ resolveScenario scenarioParam baseId scenarios =
 -- selected.
 -- | 'Right' carries the rendered fragment back at a plain success; AUDIT-45:
 -- 'Left' now also carries it (alongside the real @422@ status to answer
--- with) rather than a handler getting back a bare 'Html' () with no way
+-- with) rather than a handler getting back a bare @Html@ () with no way
 -- to tell the two apart.
 renderOutcome :: Maybe Text -> ScenarioId -> Maybe Text -> Text -> Either AppError () -> ConnM (Either (Int, Html ()) (Html ()))
 renderOutcome hx sid ctxCompareRaw ctxHorizonRaw outcome = do
@@ -383,7 +383,7 @@ parseAndInsertEvent sid form = do
   _ <- dbE (\conn -> Db.insertForecastEvent conn sid aid draft)
   pure ()
 
--- | AUDIT-38: pure extraction of 'parseAndInsertEvent''s whole parse
+-- | AUDIT-38: pure extraction of 'parseAndInsertEvent'’s whole parse
 -- (previously inlined in 'ExceptT Text ConnM') — every field here is
 -- a total parse against plain 'Text', with no 'ConnM' dependency.
 parseNewEventForm :: NewEventForm -> Either Text (AccountId, ForecastEventDraft)
@@ -445,7 +445,7 @@ parseAndUpsertRate sid form = do
       _ <- dbE (\conn -> Db.upsertAccountRate conn sid aid bp)
       pure ()
 
--- | AUDIT-38: pure extraction of 'parseAndUpsertRate''s parse — a
+-- | AUDIT-38: pure extraction of 'parseAndUpsertRate'’s parse — a
 -- blank @ratePercent@ is 'Nothing' (clear), not a parse failure.
 parseRateForm :: RateForm -> Either Text (AccountId, Maybe BasisPoints)
 parseRateForm form = do
@@ -481,7 +481,7 @@ parseAndUpsertOverride sid form = do
       pure ()
 
 -- | AUDIT-38: the three things a 'RuleOverrideForm' can resolve to,
--- replacing 'parseAndUpsertOverride''s old nested 'if'\/'case' with a
+-- replacing 'parseAndUpsertOverride'’s old nested 'if'\/'case' with a
 -- value 'parseRuleOverrideForm' alone decides.
 data RuleOverrideChoice
   = ClearRuleOverride

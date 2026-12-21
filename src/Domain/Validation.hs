@@ -39,7 +39,7 @@ maxPayeeLength :: Int
 maxPayeeLength = 160
 
 -- | Rejects an empty or whitespace-only name, a name containing a
--- control character, or one longer than 'maxNameLength' (AUDIT-08) —
+-- control character, or one longer than @maxNameLength@ (AUDIT-08) —
 -- otherwise returns the trimmed name. @kind@ names the kind of entity
 -- (e.g. "account") for a decent error message.
 nonEmptyName :: Text -> Text -> Either DomainError Text
@@ -52,7 +52,7 @@ nonEmptyName kind name
     stripped = Text.strip name
 
 -- | A transaction's free-form payee (DECISIONS.md §3, "Payee"):
--- trimmed, capped at 'maxPayeeLength', no control characters — but
+-- trimmed, capped at @maxPayeeLength@, no control characters — but
 -- (unlike 'nonEmptyName') an empty payee is allowed, since nothing else
 -- in the domain requires one. Now just 'mkPayeeText' with the sealed
 -- wrapper immediately peeled back off, kept for every existing caller
@@ -60,12 +60,12 @@ nonEmptyName kind name
 validatePayee :: Text -> Either DomainError Text
 validatePayee = fmap payeeTextToText . mkPayeeText
 
--- | A sealed, already-'validatePayee'-checked payee (AUDIT-48): the
+-- | A sealed, already-'Domain.Validation.validatePayee'-checked payee (AUDIT-48): the
 -- constructor is deliberately not exported, same convention as
 -- 'NonEmptyName'. Every transport surface that can set a payee (an
 -- HTML form, @\/api\/v1@, @--mcp@, an import row, 'Domain.Archive.Codec')
--- goes through 'validatePayee' before ever reaching
--- 'Domain.Transaction.mkInflowTransaction'\/'mkSpendingTransaction' —
+-- goes through 'Domain.Validation.validatePayee' before ever reaching
+-- 'Domain.Transaction.mkInflowTransaction'\/'Domain.Transaction.mkSpendingTransaction' —
 -- but (AUDIT-48) those two constructors themselves still take a plain
 -- 'Text', not this sealed wrapper, so that's enforced by convention at
 -- each boundary, not by the type system on the 'Domain.Transaction.Transaction'
@@ -96,9 +96,9 @@ validateDayBounds :: Day -> Either DomainError Day
 validateDayBounds = fmap boundedDayToDay . mkBoundedDay
 
 -- | A sealed, already-'validateDayBounds'-checked 'Day' (AUDIT-48): see
--- 'PayeeText''s own Haddock — the same "checked by convention at each
+-- 'PayeeText'’s own Haddock — the same "checked by convention at each
 -- transport boundary, not yet by the type system on
--- 'Domain.Transaction.mkInflowTransaction'\/'mkSpendingTransaction'
+-- 'Domain.Transaction.mkInflowTransaction'\/'Domain.Transaction.mkSpendingTransaction'
 -- themselves" caveat applies here too.
 -- 'Domain.Transaction.mkTransferPair' is the one 'Domain.Transaction.Transaction'
 -- constructor that does call 'validateDayBounds' directly, since it has
@@ -144,8 +144,8 @@ sha256HexToText (Sha256Hex t) = t
 -- 'nonEmptyName' does. Not yet threaded through any existing domain
 -- type's field (that would ripple into every place currently reading
 -- e.g. @account.name@\/@rule.name@ as plain 'Text') — exists so a
--- *new* name-carrying field can be sealed from the start instead of
--- repeating 'nonEmptyName''s raw-'Text' convention.
+-- /new/ name-carrying field can be sealed from the start instead of
+-- repeating 'nonEmptyName'’s raw-'Text' convention.
 newtype NonEmptyName = NonEmptyName Text
   deriving stock (Eq, Ord, Show)
 

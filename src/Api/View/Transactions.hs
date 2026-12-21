@@ -94,7 +94,7 @@ import Domain.Types
 -- see 'Api.Transactions.viewedContextFromCurrentUrl', which parses this
 -- same shape back out of @HX-Current-URL@. Deliberately excludes
 -- @page@: a month-nav or @[Clear filters]@ link always lands on page 1
--- of whatever it now shows; 'paginationLinks' appends its own @&page=@
+-- of whatever it now shows; @paginationLinks@ appends its own @&page=@
 -- on top of this.
 filterQuerySuffix :: TransactionFilter -> Text
 filterQuerySuffix filters =
@@ -189,7 +189,7 @@ transactionsContent TransactionsPageView {..} = do
       paginationLinks filters resultPage
 
 -- | The global @+Transaction@ dialog's body (@GET \/transactions\/quick-add@,
--- Track UX Step UX-2) — the same three entry forms as 'transactionsContent''s
+-- Track UX Step UX-2) — the same three entry forms as 'transactionsContent'’s
 -- own toolbar, just targeting @#quick-add-panel@ (itself) instead of
 -- @#transactions-content@, which may not even exist in the DOM on
 -- whichever page the dialog was opened from. See
@@ -216,7 +216,7 @@ quickAddPanel err successMsg nudge today accounts categories budgets = do
           newTransferForm csrf QuickAddDialog today accounts
 
 -- | UX-P2 item 2's shared "is there even one usable account" guard,
--- reused by 'transactionsContent''s own toolbar and this panel (both
+-- reused by 'transactionsContent'’s own toolbar and this panel (both
 -- replace all 3 entry drawers with 'emptyGuardBanner' when this is
 -- empty, rather than 'newInflowForm' quietly rendering an unsubmittable
 -- @\<select accountId\>@ with zero real options).
@@ -232,15 +232,15 @@ activeAccounts = filter (not . isArchived)
 -- Deliberately carries no hidden @month@ field (TG1-01, reversing an
 -- earlier draft that did): a hidden @month@ pinned to whichever month
 -- was merely being *displayed* forced every submission from here into
--- 'Api.Transactions.resolveMonthScope''s single-month branch, so
+-- 'Api.Transactions.resolveMonthScope'’s single-month branch, so
 -- submitting a payee\/date\/amount search from the UI could never reach
--- its own global, cross-month search — the one 'hasCrossMonthFacet'
--- exists to allow. 'monthNavWithSuffix''s own Prev\/Next links remain
+-- its own global, cross-month search — the one 'Domain.Transaction.Filter.hasCrossMonthFacet'
+-- exists to allow. 'monthNavWithSuffix'’s own Prev\/Next links remain
 -- the one explicit way to pin a month (an account\/category\/status-only
 -- search submitted while browsing a specific month re-defaults to
 -- today's, same as a bare visit — an accepted trade-off, simpler and
 -- unambiguous). The account\/category pickers reuse
--- 'Api.View.Transactions.Forms.accountChoices'\/'categoryChoices' (same
+-- 'Api.View.Transactions.Forms.accountChoices'\/'Api.View.Transactions.Forms.categoryChoices' (same
 -- "active, Checking-first when nothing's selected, plus the
 -- currently-selected one even if archived" shape the create forms
 -- already use) rather than the raw lists — an archived account\/category
@@ -325,7 +325,7 @@ activeFiltersBanner locale ym accounts categories filters
 -- | "Page X of Y (N matches)" plus Previous\/Next links, each
 -- preserving every active facet via 'filterQuerySuffix' (Track G Step
 -- G-1) — a plain @\<div\>@, never a @\<nav\>@: see
--- 'Api.View.Common.monthNav''s own Haddock for why (fragment-vs-page
+-- 'Api.View.Common.monthNav'’s own Haddock for why (fragment-vs-page
 -- tests tell the two apart by that element's absence).
 --
 -- @month=@ is included only when @filters.monthScope@ actually is
@@ -460,7 +460,7 @@ clearButton csrf tx
              (if tx.status == Uncleared then "Clear" else "Unclear")
 
 -- | True once a transaction can no longer be edited/deleted: either it
--- is itself 'Reconciled', or (AUDIT-02.4) it's one leg of a transfer
+-- is itself 'Domain.Types.Reconciled', or (AUDIT-02.4) it's one leg of a transfer
 -- whose *other* leg already is — 'Db.deleteTransaction'/'Db.updateTransfer'
 -- already enforce that server-side (deleting or replacing one leg
 -- always touches both), so this just keeps the register from offering
@@ -475,7 +475,7 @@ isLockedTransaction reconciled tx =
     TransferLeg transferId _ _ -> transferId `Set.member` reconciled
     _ -> False
 
--- | Every transfer with at least one 'Reconciled' leg — built once, so
+-- | Every transfer with at least one 'Domain.Types.Reconciled' leg — built once, so
 -- 'isLockedTransaction' is a set lookup per row instead of a search
 -- through the ledger for that row's sibling.
 reconciledTransfers :: [Transaction] -> Set TransferId
@@ -500,7 +500,7 @@ editToggle locked tx
 
 -- | No button once 'isLockedTransaction' — the server-side guard in
 -- 'Db.deleteTransaction' is the real enforcement
--- ('CannotModifyReconciledTransaction'), this is just not offering a
+-- ('Domain.Error.CannotModifyReconciledTransaction'), this is just not offering a
 -- control that can only ever fail.
 deleteButton :: CsrfToken -> Bool -> Transaction -> Html ()
 deleteButton csrf locked tx

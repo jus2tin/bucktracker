@@ -83,7 +83,7 @@ readConfigEnv :: IO [(String, String)]
 readConfigEnv = catMaybes <$> traverse (\name -> fmap (name,) <$> lookupEnv name) [portVar, dbPathVar, sqlTraceMsVar]
 
 -- | A usable trace threshold is a positive number of milliseconds, no
--- more than a day (AUDIT-36 bound, mirroring 'Config.parsePort''s own
+-- more than a day (AUDIT-36 bound, mirroring 'Config.parsePort'’s own
 -- range check) — zero or negative would either fire on every single
 -- query or never make sense as "slower than this", so both are
 -- rejected rather than silently clamped.

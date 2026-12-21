@@ -5,7 +5,7 @@
 -- months is one 'Int' comparison instead of two. 'Months' is the
 -- 'Domain.Algebra.Cents'-style delta between two 'YearMonth's, giving
 -- it the same 'Group'\/'Abelian' structure (AUDIT-37: no longer a
--- 'Torsor' onto 'YearMonth' — an unbounded shift could forge a year
+-- @Torsor@ onto 'YearMonth' — an unbounded shift could forge a year
 -- outside @[1900, 2200]@, so every shift now goes through
 -- 'addMonthsChecked'\/'addMonthsClamped' instead).
 module Domain.Calendar
@@ -36,15 +36,15 @@ import GHC.Records (HasField (getField))
 -- 1)@ so the whole value fits in one machine word. The constructor
 -- isn't exported: a 'YearMonth' can only be made via 'mkYearMonth' or
 -- 'dayToYearMonth', so its month always lies in @[1,12]@. The only
--- public, read-only access is via the 'HasField' instances below
--- (@ym.year@, @ym.month@, reached through 'OverloadedRecordDot') or the
+-- public, read-only access is via the @HasField@ instances below
+-- (@ym.year@, @ym.month@, reached through @OverloadedRecordDot@) or the
 -- read-only 'YearMonthV' pattern synonym (for a @case@\/pattern match
 -- that wants both at once).
 newtype YearMonth = YearMonth Int
   deriving stock (Eq, Ord, Show)
 
 -- | @(year, month)@ unpacked from the packed representation — shared by
--- the 'HasField' instances and 'YearMonthV' so there is exactly one
+-- the @HasField@ instances and 'YearMonthV' so there is exactly one
 -- place that decodes the packing.
 yearMonthParts :: Int -> (Int, Int)
 {-# INLINE yearMonthParts #-}

@@ -31,7 +31,7 @@ data CorruptDatabaseRow = CorruptDatabaseRow
 
 instance Exception CorruptDatabaseRow
 
--- | Lifts a pure re-validation's 'Left' into a thrown 'CorruptDatabaseRow'
+-- | Lifts a pure re-validation's 'Left' into a thrown 'Db.Error.CorruptDatabaseRow'
 -- — the @Raw*Row -> IO RealRow@ assemblers across "Db.*" all share this
 -- one shape instead of each hand-rolling @either (\\_ -> throwIO ...) pure@.
 requireRight :: Text -> Maybe Int64 -> Text -> Either e a -> IO a

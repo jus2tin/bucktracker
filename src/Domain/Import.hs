@@ -2,7 +2,7 @@
 -- @ByteString -> Either ImportParseError ParsedStatement@ parsing
 -- pipeline's common vocabulary (no 'Domain.Import.Camt053'-\/
 -- 'Domain.Import.AbnTab'-specific logic lives here), plus the exact
--- window-invariant 'ImportHash' fingerprint formulas (§2.2 of
+-- window-invariant 'Domain.Types.ImportHash' fingerprint formulas (§2.2 of
 -- @docs\/phases\/track-c-abn-amro-import-spec.md@) both format parsers
 -- build their @importHash@ from. Zero 'IO', zero @Db@ — see
 -- CLAUDE.md "Architecture".
@@ -120,7 +120,7 @@ data ParsedStatement = ParsedStatement
 -- | Collapses every run of whitespace (including @\\r@\/@\\n@\/@\\t@) to
 -- a single space and trims the ends — @Text.unwords . Text.words@
 -- (§2.2): loses no token, only the padding between and around them.
--- Used both inside the 'ImportHash' formulas (so two exports that
+-- Used both inside the 'Domain.Types.ImportHash' formulas (so two exports that
 -- differ only in incidental whitespace still hash identically) and for
 -- display text extracted from fixed-width bank fields.
 canonicalWhitespace :: Text -> Text
@@ -263,7 +263,7 @@ csvRowHash accountRef bookingDate amountCents payee remittance ordinal =
 -- | YNAB Register CSV rule (Track G Step G-4, @ynab:v1:...@) — same
 -- shape as 'csvRowHash', just its own hash namespace so a YNAB export
 -- and a Generic CSV export of the very same underlying bank data never
--- collide on 'ImportHash' by coincidence.
+-- collide on 'Domain.Types.ImportHash' by coincidence.
 ynabRowHash :: Text -> Day -> Cents -> Text -> Text -> Int -> ImportHash
 ynabRowHash accountRef bookingDate amountCents payee memo ordinal =
   hashFields
@@ -285,7 +285,7 @@ ynabRowHash accountRef bookingDate amountCents payee memo ordinal =
 -- transactions:
 --
 -- * 'ExactDuplicate' — some existing row on this account already
---   carries exactly this 'ImportHash' (the @UNIQUE (account_id,
+--   carries exactly this 'Domain.Types.ImportHash' (the @UNIQUE (account_id,
 --   import_hash)@ index would reject a second insert of it anyway;
 --   classifying it here lets the Import Preview UI show it
 --   collapsed\/skipped *before* ever attempting that insert).
@@ -297,7 +297,7 @@ ynabRowHash accountRef bookingDate amountCents payee memo ordinal =
 classifyImportedRows :: [Transaction] -> [ImportedRow] -> [(ImportedRow, DuplicateStatus)]
 classifyImportedRows existing = map (classifyOne (buildDupIndex existing))
 
--- | Every existing transaction's 'ImportHash' and @(date, amount)@,
+-- | Every existing transaction's 'Domain.Types.ImportHash' and @(date, amount)@,
 -- indexed once per 'classifyImportedRows' call (MOD-2) instead of the
 -- @O(existing × rows)@ pair of linear scans ('any'\/'listToMaybe' over
 -- the whole @existing@ list, once per imported row) this replaces:
@@ -328,18 +328,18 @@ classifyOne index row
 
 -- | §4.2's internal-transfer dedup rule folds naturally into this
 -- same amount-\/date-based soft match: once Checking's import creates
--- *both* legs of a transfer (hashing only Checking's own leg),
+-- /both/ legs of a transfer (hashing only Checking's own leg),
 -- Savings' still-unhashed @+€300@ leg is already sitting in
 -- @transactions@ — so when Savings' own statement is imported later,
 -- its matching @+€300@ row is classified 'PossibleDuplicate' against
--- that exact leg, carrying its 'TransactionId'. "Api.Import"'s commit
+-- that exact leg, carrying its 'Domain.Id.TransactionId'. "Api.Import"'s commit
 -- step uses that id to attach the new hash to the *existing* leg
 -- ('Db.Transaction.attachImportHash') instead of inserting a second
 -- transfer pair, rather than this module needing a second,
 -- transfer-specific lookup. Probes every day in the +\/- 2 day window
 -- at @row@'s own amount (five 'Map.lookup's, same window the original
 -- per-row scan checked), then — since each day's own bucket is already
--- in ascending-'TransactionId' order ('buildDupIndex''s 'flip (++)')
+-- in ascending-'Domain.Id.TransactionId' order ('buildDupIndex'’s 'flip (++)')
 -- and a 'Data.List.sortOn' is stable — sorts the merged candidates by
 -- date so the earliest-dated match wins, exactly matching what a
 -- single linear scan over the already date\/id-ordered @existing@ list

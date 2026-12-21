@@ -113,7 +113,7 @@ genCentsMagnitude = choose (1, 500000)
 
 -- | A day within roughly six months of 2026-01-01 — wide enough to
 -- exercise several months' worth of rollovers, narrow enough that
--- 'loadBudgetHistorySnapshot''s month fold below stays cheap.
+-- 'loadBudgetHistorySnapshot'’s month fold below stays cheap.
 dayFrom :: Int -> Day
 dayFrom offset = addDays (fromIntegral (abs offset `mod` 180)) (fromGregorian 2026 1 1)
 
@@ -130,7 +130,7 @@ baseMonth :: YearMonth
 baseMonth = fromRight baseMonth (mkYearMonth 2026 1)
 
 -- | Far enough past every 'monthFrom' this fuzzer ever touches that
--- 'Db.Budget.loadBudgetHistorySnapshot''s own month-range fold always
+-- 'Db.Budget.loadBudgetHistorySnapshot'’s own month-range fold always
 -- includes every month with activity, whatever the sequence did.
 viewedMonth :: YearMonth
 viewedMonth = fromRight viewedMonth (mkYearMonth 2026 12)
@@ -221,7 +221,7 @@ exec env cmd st = case cmd of
               void . runExceptT $
                 recordTransfer env (fromAcc, toAcc) (dayFrom dayOffset) Uncleared (cents (fromIntegral amount)) (Nothing, Nothing)
 
-    -- | 'fromCategory' picks whether the source is an existing category
+    -- 'fromCategory' picks whether the source is an existing category
     -- (falling back to Ready to Assign if none exists yet) or Ready to
     -- Assign outright — either way a legitimate 'MoveSource' to fuzz.
     runMoveBudgetMoney fromCategory sourceIdx targetIdx monthOffset amount =
@@ -233,7 +233,7 @@ exec env cmd st = case cmd of
                 | otherwise = MoveFromReadyToAssign
           in void . runExceptT $ moveBudgetMoney env (monthFrom monthOffset) source target pc
 
-    -- | Reconciles against the account's own real 'clearedBalance' (not
+    -- Reconciles against the account's own real 'clearedBalance' (not
     -- an arbitrary generated amount) so a reconcile is actually eligible
     -- to lock rows (AUDIT-48-F2) rather than bouncing off a statement
     -- mismatch every time.

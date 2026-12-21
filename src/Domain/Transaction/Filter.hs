@@ -2,11 +2,11 @@
 -- G-1, @docs\/phases\/track-g-daily-driver-polish-spec.md@ §2) over an
 -- already-loaded transaction list — never a second database read of
 -- its own: 'App.LedgerService.registerPage' runs 'matchesFilter'
--- and 'paginateMatches' purely, in memory, over the one
+-- and 'Domain.Transaction.Filter.paginateMatches' purely, in memory, over the one
 -- 'Db.Budget.loadBudgetHistory' snapshot it already needs, so the
 -- register's search facets can never drift from a parallel SQL
--- implementation of the same predicate. A pure, 'Domain'-only module
--- (no 'IO', no 'Api'\/'Db' import) so both layers can share it, and so
+-- implementation of the same predicate. A pure, @Domain@-only module
+-- (no 'IO', no @Api@\/@Db@ import) so both layers can share it, and so
 -- its own laws are testable without a database.
 module Domain.Transaction.Filter
   ( StatusFilter (..)
@@ -47,7 +47,7 @@ import Domain.Types
   , parseYearMonth
   )
 
--- | The register's status facet, pure 'Domain' sum type (distinct from
+-- | The register's status facet, pure @Domain@ sum type (distinct from
 -- 'Domain.Types.TransactionStatus', which has no "any" case): a filter
 -- is either scoped to one status or isn't scoped at all, rather than
 -- 'Maybe' 'TransactionStatus' leaving "no filter" and "filter to a
@@ -83,7 +83,7 @@ statusFilterFromText = fromMaybe AnyStatus . textEnumFromText
 -- @monthScope@ is deliberately distinct from whichever 'YearMonth' is
 -- merely *displayed* (month-nav, the triage bar): @Just ym@ narrows
 -- 'matchesFilter' to that one month, @Nothing@ searches every
--- transaction ever recorded — see 'hasCrossMonthFacet' and
+-- transaction ever recorded — see 'Domain.Transaction.Filter.hasCrossMonthFacet' and
 -- @docs\/phases\/track-g-daily-driver-polish-spec.md@ §2.1's
 -- month-scope-vs-global-search rule.
 data TransactionFilter = TransactionFilter
@@ -96,8 +96,8 @@ data TransactionFilter = TransactionFilter
   , minCents   :: Maybe Cents       -- ^ Inclusive lower bound on ABS magnitude (never negative — see 'Api.Transactions')
   , maxCents   :: Maybe Cents       -- ^ Inclusive upper bound on ABS magnitude
   , monthScope :: Maybe YearMonth   -- ^ 'Just' to scope to one month, 'Nothing' to search all history
-  , page       :: Int               -- ^ 1-indexed; 'paginateMatches' clamps it into range
-  , pageSize   :: Int               -- ^ Clamped into @[1,200]@ by 'paginateMatches'; this default is 100
+  , page       :: Int               -- ^ 1-indexed; 'Domain.Transaction.Filter.paginateMatches' clamps it into range
+  , pageSize   :: Int               -- ^ Clamped into @[1,200]@ by 'Domain.Transaction.Filter.paginateMatches'; this default is 100
   }
   deriving stock (Eq, Show)
 
@@ -121,7 +121,7 @@ defaultTransactionFilter ym =
     }
 
 -- | True once any of the five facets that make sense searched across
--- *every* month ('queryText', 'dateFrom', 'dateTo', 'minCents',
+-- /every/ month ('queryText', 'dateFrom', 'dateTo', 'minCents',
 -- 'maxCents') is active — 'accountId'\/'categoryId'\/'status' stay
 -- scoped to the viewed month either way, matching the pre-G-1 register's
 -- own behaviour. 'Api.Transactions' uses this to decide whether an
@@ -139,7 +139,7 @@ hasCrossMonthFacet flt =
 -- | The month-scope-vs-global-search rule
 -- (@docs\/phases\/track-g-daily-driver-polish-spec.md@ §2.1): an
 -- explicit, valid @?month=@ always scopes to that month; absent that,
--- any cross-month facet ('hasCrossMonthFacet') switches the search to
+-- any cross-month facet ('Domain.Transaction.Filter.hasCrossMonthFacet') switches the search to
 -- every month instead of defaulting to the viewed one. Lives here
 -- rather than in "Api.Transactions" (AUDIT-42) so @\/transactions@,
 -- @\/api\/v1\/transactions@ and @--mcp@'s @query_transactions@ can't
@@ -151,8 +151,8 @@ resolveMonthScope monthParam ym flt
   | otherwise = Just ym
 
 -- | A blank\/whitespace-only query is the same as none at all — see
--- 'matchesFilter''s own blank handling; this just keeps a pointless
--- blank facet from counting as "active" in 'hasCrossMonthFacet'.
+-- 'matchesFilter'’s own blank handling; this just keeps a pointless
+-- blank facet from counting as "active" in 'Domain.Transaction.Filter.hasCrossMonthFacet'.
 normalizeQueryText :: Text -> Maybe Text
 normalizeQueryText t
   | Text.null (Text.strip t) = Nothing
@@ -177,7 +177,7 @@ validateFilterRanges flt
 
 -- | One page of already-filtered results, plus enough bookkeeping
 -- ('totalMatches', 'totalPages') for a "Page X of Y (N matches)"
--- indicator and Previous\/Next links — see 'paginateMatches'.
+-- indicator and Previous\/Next links — see 'Domain.Transaction.Filter.paginateMatches'.
 data FilteredPage a = FilteredPage
   { items        :: [a]
   , totalMatches :: Int
@@ -216,7 +216,7 @@ matchesFields flt tx =
     -- 'minBound', the same long-documented edge case
     -- 'Domain.Money.centsToEuroText' already carries — never actually
     -- reachable here since every stored amount already passed through
-    -- 'Domain.Money.parseSignedEuros''s own bound.
+    -- 'Domain.Money.parseSignedEuros'’s own bound.
     magnitude = abs (centsValue (transactionAmount tx))
     hasCategoryLine t cid = case t.categorization of
       Categorized ls -> any ((== cid) . (.categoryId)) (toList ls)

@@ -56,7 +56,7 @@ import Domain.Types (CategoryId)
 -- | 'True' iff @cid@ names an existing, unarchived category — a
 -- single indexed row lookup, shared by every "does this category
 -- still exist and isn't archived" check in @Db.*@ (previously
--- duplicated, as either this same 'Bool' shape or an 'ExceptT'-raising
+-- duplicated, as either this same 'Bool' shape or an @ExceptT@-raising
 -- one, across 'Db.Assignment', 'Db.Transaction.Write' and
 -- 'Db.Recurring').
 isActiveCategory :: DbConn -> CategoryId -> IO Bool
@@ -66,12 +66,12 @@ isActiveCategory conn cid =
 -- | Rejects a target category that doesn't exist ('UnknownCategoryId',
 -- AUDIT-45 — previously conflated with "archived" below, the one
 -- @isActiveCategory@-based 'Bool' check can't tell apart), or that
--- exists but is already archived ('ArchivedCategory'). One indexed row
+-- exists but is already archived ('Domain.Error.ArchivedCategory'). One indexed row
 -- lookup, same as 'isActiveCategory', so distinguishing the two costs
 -- nothing extra. Always runs inside the caller's own open write
 -- transaction, so a concurrent archive can never land in the gap
 -- between this check and whatever write follows it. Callers that need
--- a different 'DomainError' on failure (e.g. 'Db.Recurring''s
+-- a different 'Domain.Error.DomainError' on failure (e.g. 'Db.Recurring'’s
 -- @ArchivedTargetCategory@) use 'isActiveCategory' directly instead.
 requireActiveCategory :: DbConn -> CategoryId -> ExceptT DomainError IO ()
 requireActiveCategory conn cid = do
@@ -123,7 +123,7 @@ unarchiveById conn sql rid = sqlExecute conn sql (Only rid)
 queryRead :: (ToRow q, FromRow r) => ReadTx -> Query -> q -> IO [r]
 queryRead tx = sqlQuery (readTxConn tx)
 
--- | Like 'queryRead', for 'sqlQuery_''s no-parameter shape.
+-- | Like 'queryRead', for 'sqlQuery_'’s no-parameter shape.
 queryRead_ :: FromRow r => ReadTx -> Query -> IO [r]
 queryRead_ tx = sqlQuery_ (readTxConn tx)
 
@@ -148,11 +148,11 @@ isActiveCategoryTx tx = isActiveCategory (readTxConn tx)
 executeWrite :: ToRow q => WriteTx -> Query -> q -> IO ()
 executeWrite tx = sqlExecute (writeTxConn tx)
 
--- | Like 'executeWrite', for 'sqlExecute_''s no-parameter shape.
+-- | Like 'executeWrite', for 'sqlExecute_'’s no-parameter shape.
 executeWrite_ :: WriteTx -> Query -> IO ()
 executeWrite_ tx = sqlExecute_ (writeTxConn tx)
 
--- | Like 'executeWrite', for 'sqlExecuteMany''s batched shape.
+-- | Like 'executeWrite', for 'sqlExecuteMany'’s batched shape.
 executeWriteMany :: ToRow q => WriteTx -> Query -> [q] -> IO ()
 executeWriteMany tx = sqlExecuteMany (writeTxConn tx)
 
@@ -172,9 +172,9 @@ archiveByIdWrite tx = archiveById (writeTxConn tx)
 unarchiveByIdWrite :: ToField idType => WriteTx -> Query -> idType -> IO ()
 unarchiveByIdWrite tx = unarchiveById (writeTxConn tx)
 
--- | Like 'requireActiveCategory', scoped to an open 'Db.Tx.WriteTx' —
+-- | Like 'Db.Sql.requireActiveCategory', scoped to an open 'Db.Tx.WriteTx' —
 -- every call site already holds one (it's always this check immediately
--- ahead of the write it guards), so this takes a 'WriteTx' directly
+-- ahead of the write it guards), so this takes a 'Db.Tx.WriteTx' directly
 -- rather than asking the caller to downgrade via 'Db.Tx.writeAsRead'
 -- first.
 requireActiveCategoryTx :: WriteTx -> CategoryId -> ExceptT DomainError IO ()

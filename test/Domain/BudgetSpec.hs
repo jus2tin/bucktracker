@@ -685,7 +685,7 @@ assignedIn w cid = case find ((== cid) . (.categoryId)) (worldBudget w).category
   Nothing -> zeroCents
 
 -- | Replaces (never appends to) @w@'s own this-month assignment row for
--- every category 'planMoveMoney''s @plan@ names, then re-checks
+-- every category 'planMoveMoney'’s @plan@ names, then re-checks
 -- invariant 1 over the result — see 'worldBalances'.
 applyPlan :: World -> [(CategoryId, Cents)] -> World
 applyPlan w plan =
@@ -716,7 +716,7 @@ balancesEveryMonth policyFor w =
 -- | Invariant 1 (the ledger balances), re-derived straight from
 -- whichever 'World' is passed in — the same check the top-level
 -- @budgetBalancesAccounts@ @describe@ block runs, factored out so
--- 'planMoveMoney''s own properties can run it again after applying a
+-- 'planMoveMoney'’s own properties can run it again after applying a
 -- plan.
 worldBalances :: World -> Bool
 worldBalances w =

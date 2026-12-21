@@ -54,7 +54,7 @@ import Domain.Types
 -- to be a raw WAI 'Network.Wai.Application' with no typed @HX-Request@
 -- 'Servant.Header' of its own to hand that helper). @cta@ (Track UX Step
 -- UX-3) is the Payday Allocation CTA banner — empty for every call but
--- 'Api.Import.handleCommit''s own success path, see
+-- 'Api.Import.handleCommit'’s own success path, see
 -- 'Api.View.Common.paydayCtaIfPositive'.
 wrapPage :: Maybe Text -> [AccountStripItem] -> Html () -> Maybe Text -> Maybe Text -> Html () -> View
 wrapPage hx stripItems cta err successMsg content =
@@ -124,7 +124,7 @@ parseErrorMessage err = case err of
   InvalidCsvRow lineNum reason -> "Row " <> Text.pack (show lineNum) <> " of this CSV file is invalid: " <> reason
 
 -- | What one preview row's @\<select\>@ marks @selected=""@ on — see
--- 'previewTable''s own @rowSelection@ for how this is decided.
+-- 'previewTable'’s own @rowSelection@ for how this is decided.
 data RowSelection = SelTransfer Account | SelInflow | SelCategory CategoryId
   deriving stock (Eq)
 
@@ -194,7 +194,7 @@ previewTable locale csrf targetAccount otherAccounts categories payeeDefault cla
       p_ ("Matches existing " <> toHtml payee <> " on " <> toHtml (show day))
     possibleDuplicateNote _ = mempty
 
-    -- | What this row's @\<select\>@ should mark @selected=""@, in
+    -- What this row's @\<select\>@ should mark @selected=""@, in
     -- priority order (Track G Step G-2 §3.2: a matched payee rule is
     -- only ever a *default pre-selection*, and never overrides an
     -- AUDIT-14 IBAN internal-transfer match):
@@ -210,7 +210,7 @@ previewTable locale csrf targetAccount otherAccounts categories payeeDefault cla
     -- 3. The pre-existing fallback: "Inflow" when positive, otherwise
     --    nothing (the disabled placeholder renders instead).
     --
-    -- Always at most one of the three 'Html' branches in 'actionSelect'
+    -- Always at most one of the three @Html@ branches in 'actionSelect'
     -- actually renders a @selected=""@ option (AUDIT-13): 'rowSelection'
     -- is one 'Maybe' value, and every branch checks it, never
     -- independently.
@@ -235,7 +235,7 @@ previewTable locale csrf targetAccount otherAccounts categories payeeDefault cla
         (\acc -> acc.id == aid && acc.id /= targetAccount.id && not (isArchived acc) && sameBudgetStatus acc targetAccount)
         otherAccounts
 
-    -- | AUDIT-13: at most one @\<option\>@ ever carries @selected=""@.
+    -- AUDIT-13: at most one @\<option\>@ ever carries @selected=""@.
     actionSelect :: Int -> ImportedRow -> Html ()
     actionSelect i row = select_ [name_ (fieldName i "action"), dataPayee_ row.suggestedPayee, xOn_ "change" "applyToSamePayee($event)"] $ do
       let selection = rowSelection row
@@ -253,7 +253,7 @@ previewTable locale csrf targetAccount otherAccounts categories payeeDefault cla
     categoryOption selection cat =
       option_ (value_ ("category:" <> idKeyText cat.id) : [selected_ "" | selection == Just (SelCategory cat.id)]) (toHtml cat.name)
 
-    -- | AUDIT-14: a counterparty-IBAN match only pre-selects
+    -- AUDIT-14: a counterparty-IBAN match only pre-selects
     -- "Transfer -> ..." when the other account is genuinely a usable
     -- transfer target — not @targetAccount@ itself, not archived, and
     -- the same on-budget\/tracking status (the same rule
@@ -295,7 +295,7 @@ matchModeText MatchPrefix = "Prefix"
 -- | A short, human-readable summary of what a rule does — "Category:
 -- Groceries", "Inflow (Ready to Assign)", or "Transfer -> Savings" (or
 -- "(unknown)" for a target that's since disappeared entirely, which
--- 'Db.PayeeRule''s own re-validation on the way out of storage should
+-- 'Db.PayeeRule'’s own re-validation on the way out of storage should
 -- already make unreachable for anything but a hand-edited database).
 ruleActionText :: [Category] -> [Account] -> PayeeRuleAction -> Text
 ruleActionText categories _ (ActionCategory cid) =
@@ -306,9 +306,9 @@ ruleActionText _ accounts (ActionTransfer aid) =
 
 -- | Track G Step G-2's rule-management section on @\/import@: every
 -- active rule (lowest priority number first, matching
--- 'Domain.Import.Rules.findMatchingRule''s own precedence order), plus
+-- 'Domain.Import.Rules.findMatchingRule'’s own precedence order), plus
 -- a collapsible archived section — mirrors
--- 'Api.View.Recurring.archivedSection''s own "only shown when
+-- 'Api.View.Recurring.archivedSection'’s own "only shown when
 -- non-empty" convention.
 payeeRulesSection :: CsrfToken -> [Category] -> [Account] -> [PayeeRule] -> Html ()
 payeeRulesSection csrf categories accounts rules =

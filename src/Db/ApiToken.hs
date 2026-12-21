@@ -75,7 +75,7 @@ assembleApiToken raw = do
 -- @tokenHash@ (defense in depth — every caller already computes a
 -- well-formed 64-hex-char @sha256@ via 'Domain.ApiToken.hashToken',
 -- mirroring 'Domain.Webhook.validateWebhookSecretHex') — then inserts,
--- all inside one 'withWriteTxE' (AUDIT-47), rather than letting
+-- all inside one 'Db.Tx.withWriteTxE' (AUDIT-47), rather than letting
 -- migration @0002@'s own @CHECK@ constraints throw an uncaught
 -- 'Database.SQLite.Simple.SQLError' on a caller's programming mistake.
 -- Stores only @sha256(rawToken)@ (this module never sees the raw
@@ -137,7 +137,7 @@ revokeApiToken dbConn =
 -- the raw secret byte-for-byte — so a lookup's own timing can leak at
 -- most "this 256-bit hash happened to collide with a stored one",
 -- never any partial-prefix information about the secret itself (unlike
--- 'Api.Middleware''s @bt_csrf@ cookie check, which compares a raw
+-- 'Api.Middleware'’s @bt_csrf@ cookie check, which compares a raw
 -- secret and therefore needs its own explicit constant-time
 -- comparison). A 'Nothing' result covers both "no such hash" and "that
 -- hash belongs to an already-revoked token" — the caller never needs

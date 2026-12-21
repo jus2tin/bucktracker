@@ -1,5 +1,5 @@
 -- AUDIT-47: no longer re-exports the raw, guard-bypassing
--- 'Db.Category.Internal.archiveCategoryGroup'\/'archiveCategory' — a
+-- 'Db.Category.Internal.archiveCategoryGroup'\/'Db.Category.Internal.archiveCategory' — a
 -- caller outside "Db.*" may now only reach the atomic, invariant-
 -- checked 'archiveCategoryGroupIfEmpty' (and, in "Db.Budget",
 -- 'Db.Budget.archiveCategoryIfClean').
@@ -105,7 +105,7 @@ instance FromRow RawCategoryRow where
 
 -- | Seals a 'RawCategoryRow' into a real 'Category' — only ever throws
 -- 'Db.Error.CorruptDatabaseRow' if @(surplus_policy, surplus_cap_cents)@
--- fails 'mkSurplusPolicy' re-validation (AUDIT-45: this used to
+-- fails 'Domain.Settings.mkSurplusPolicy' re-validation (AUDIT-45: this used to
 -- silently fall back to "no override" instead).
 assembleCategory :: RawCategoryRow -> IO Category
 assembleCategory raw = do
@@ -124,7 +124,7 @@ assembleCategory raw = do
 
 -- | Assembles a category's own 'SurplusPolicy' override from its raw
 -- @(surplus_policy, surplus_cap_cents)@ column pair, re-validating via
--- 'mkSurplusPolicy' on the way back out of storage (same defense-in-
+-- 'Domain.Settings.mkSurplusPolicy' on the way back out of storage (same defense-in-
 -- depth stance as 'Db.Settings.assembleUserSettings'): a @NULL@ tag
 -- with a @NULL@ cap means no override at all; a @NULL@ tag with a
 -- non-@NULL@ cap is itself corrupt (AUDIT-45-F2: this used to silently
@@ -132,7 +132,7 @@ assembleCategory raw = do
 -- throwing — violates migration @0001_initial.sql@'s own coupled
 -- @CHECK (surplus_policy IS NULL) = (surplus_cap_cents IS NULL)@); any
 -- other tag/cap pair that pairing's own @CHECK@ should already rule
--- out instead throws 'Db.Error.CorruptDatabaseRow' via 'mkSurplusPolicy'
+-- out instead throws 'Db.Error.CorruptDatabaseRow' via 'Domain.Settings.mkSurplusPolicy'
 -- re-validation below.
 resolveSurplusOverride :: CategoryId -> Maybe Text -> Maybe Int64 -> IO (Maybe SurplusPolicy)
 resolveSurplusOverride _ Nothing Nothing = pure Nothing
@@ -224,7 +224,7 @@ getCategoryGroupTx tx gid = do
 
 -- | Renames a category group in place, validated the same way
 -- 'insertCategoryGroup' validates a new one — a no-op (not an error) on
--- an unknown id, consistent with 'archiveCategoryGroup'.
+-- an unknown id, consistent with 'Db.Category.Internal.archiveCategoryGroup'.
 renameCategoryGroup :: DbConn -> CategoryGroupId -> Text -> IO (Either DomainError ())
 renameCategoryGroup dbConn gid name = case nonEmptyName "category group" name of
   Left err -> pure (Left err)
@@ -251,18 +251,18 @@ reorderCategoryGroup conn gid dir = withWriteTx conn $ \tx -> do
       :: IO [(CategoryGroupId, Int)]
   swapSortOrder tx "UPDATE category_groups SET sort_order = ? WHERE id = ?" dir gid rows
 
--- | Like 'archiveCategoryGroup', but atomically (AUDIT-22) rejects
+-- | Like 'Db.Category.Internal.archiveCategoryGroup', but atomically (AUDIT-22) rejects
 -- archiving a group that still has active (non-archived) categories in
 -- it (DECISIONS.md §11): otherwise those categories would stay
 -- reachable from the budget/spending pages while their own parent
 -- group vanished from the "add category" picker, with no way back to
 -- it except archiving every category individually first anyway. The
--- read and the write both run inside one 'withImmediateTransactionE'
+-- read and the write both run inside one 'Db.Tx.withImmediateTransactionE'
 -- — 'Api.Categories.archiveCategoryGroupHandler' used to run this same
 -- check and write as two separate, unlocked pool checkouts, leaving a
 -- window for a category inserted/unarchived in between to be silently
 -- orphaned under an archived group. A no-op (not an error) on an
--- unknown id, consistent with 'archiveCategoryGroup'.
+-- unknown id, consistent with 'Db.Category.Internal.archiveCategoryGroup'.
 archiveCategoryGroupIfEmpty :: DbConn -> CategoryGroupId -> IO (Either DomainError ())
 archiveCategoryGroupIfEmpty dbConn gid = withWriteTxE dbConn $ \tx -> do
   categories <- liftIO (listCategoriesInGroupTx (writeAsRead tx) gid)
@@ -270,7 +270,7 @@ archiveCategoryGroupIfEmpty dbConn gid = withWriteTxE dbConn $ \tx -> do
     then throwError CategoryGroupHasActiveCategories
     else liftIO (archiveByIdWrite tx "UPDATE category_groups SET archived_at = ? WHERE id = ? AND archived_at IS NULL" gid)
 
--- | The undo for 'archiveCategoryGroup' — see 'Db.Account.unarchiveAccount'.
+-- | The undo for 'Db.Category.Internal.archiveCategoryGroup' — see 'Db.Account.unarchiveAccount'.
 unarchiveCategoryGroup :: DbConn -> CategoryGroupId -> IO ()
 unarchiveCategoryGroup dbConn =
   unarchiveById dbConn "UPDATE category_groups SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL"
@@ -281,7 +281,7 @@ unarchiveCategoryGroup dbConn =
 -- "unknown" from "archived" for the user-facing message) before it's
 -- ever persisted — an archived group is meant to be a dead end for new
 -- children (Track A Step 6). The existence/archived check and the
--- insert itself both run inside one 'withImmediateTransactionE'
+-- insert itself both run inside one 'Db.Tx.withImmediateTransactionE'
 -- (AUDIT-22): otherwise a concurrent archive of @gid@ could land in
 -- the narrow window between a separate check and this insert.
 insertCategory :: DbConn -> CategoryGroupId -> Text -> IO (Either DomainError Category)
@@ -349,7 +349,7 @@ listCategoriesInGroup dbConn gid = do
   traverse assembleCategory rows
 
 -- | Like 'listCategoriesInGroup', scoped to an open 'Db.Tx.ReadTx'
--- (AUDIT-47-F1) — for 'archiveCategoryGroupIfEmpty''s own check, which
+-- (AUDIT-47-F1) — for 'archiveCategoryGroupIfEmpty'’s own check, which
 -- already holds one (via 'Db.Tx.writeAsRead').
 listCategoriesInGroupTx :: ReadTx -> CategoryGroupId -> IO [Category]
 listCategoriesInGroupTx tx gid = do
@@ -384,12 +384,12 @@ setCategoryRolloverPolicy dbConn cid overspendOverride surplusOverride =
     "UPDATE categories SET overspend_policy = ?, surplus_policy = ?, surplus_cap_cents = ? WHERE id = ?"
     (overspendOverride, surplusPolicyTag <$> surplusOverride, surplusOverride >>= surplusPolicyCap, cid)
 
--- | Swaps @sort_order@ between @cid@ and its nearest *active* sibling
--- *within the same group* in @dir@'s direction — see
+-- | Swaps @sort_order@ between @cid@ and its nearest /active/ sibling
+-- /within the same group/ in @dir@'s direction — see
 -- 'reorderCategoryGroup' for why archived siblings (and an archived
 -- @cid@ itself) are excluded from the search. A no-op on an unknown id
 -- (including one with no group, which can't actually occur given
--- 'insertCategory''s own 'ArchivedCategoryGroup' guard, but 'findIndex'
+-- 'insertCategory'’s own 'ArchivedCategoryGroup' guard, but 'findIndex'
 -- below already handles it as "not found" rather than needing a
 -- separate case).
 reorderCategory :: DbConn -> CategoryId -> ReorderDirection -> IO ()
@@ -415,7 +415,7 @@ categoryGroupIdOf tx cid = do
 -- targets @cid@ — a raw query against @recurring_rules@ rather than a
 -- call into 'Db.Recurring' (which already imports this module for
 -- 'listCategories', so the reverse import would be a cycle); mirrors
--- 'Db.Recurring.isActiveCategory''s own choice to query the other
+-- 'Db.Recurring.isActiveCategory'’s own choice to query the other
 -- module's table directly instead of importing it.
 hasActiveRecurringRules :: DbConn -> CategoryId -> IO Bool
 hasActiveRecurringRules dbConn cid = do
@@ -423,18 +423,18 @@ hasActiveRecurringRules dbConn cid = do
   pure (not (null (rows :: [Only Int])))
 
 -- | Like 'hasActiveRecurringRules', scoped to an open 'Db.Tx.ReadTx'
--- (AUDIT-47-F1) — for 'Db.Budget.archiveCategoryIfClean''s own check,
+-- (AUDIT-47-F1) — for 'Db.Budget.archiveCategoryIfClean'’s own check,
 -- which already holds one (via 'Db.Tx.writeAsRead').
 hasActiveRecurringRulesTx :: ReadTx -> CategoryId -> IO Bool
 hasActiveRecurringRulesTx tx cid =
   queryExistsRead tx "SELECT 1 FROM recurring_rules WHERE target_category_id = ? AND archived_at IS NULL LIMIT 1" (Only cid)
 
--- | The undo for 'archiveCategory' — see 'Db.Account.unarchiveAccount'.
+-- | The undo for 'Db.Category.Internal.archiveCategory' — see 'Db.Account.unarchiveAccount'.
 unarchiveCategory :: DbConn -> CategoryId -> IO ()
 unarchiveCategory dbConn =
   unarchiveById dbConn "UPDATE categories SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL"
 
--- | 'Api.Categories''s one read-snapshot (DECOUPLE-01): both lists on
+-- | 'Api.Categories'’s one read-snapshot (DECOUPLE-01): both lists on
 -- one consistent point-in-time view of the ledger, instead of two
 -- separate, unsynchronized pool checkouts.
 loadCategoriesSnapshot :: DbConn -> IO ([CategoryGroup], [Category])
@@ -476,7 +476,7 @@ insertCategoryWithId tx cat =
            )
     )
 
--- | Shared by 'reorderCategoryGroup'\/'reorderCategory': finds @targetId@
+-- | Shared by 'reorderCategoryGroup'\/'Db.Category.reorderCategory': finds @targetId@
 -- in the already-@sort_order, id@-ordered @rows@ and, if it has a
 -- neighbor in @dir@'s direction, swaps their @sort_order@ values via
 -- @updateSql@ (an @UPDATE ... SET sort_order = ? WHERE id = ?@ for

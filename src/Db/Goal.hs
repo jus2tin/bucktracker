@@ -98,7 +98,7 @@ getCategoryGoal dbConn cid = do
 -- | "Upsert": sets (or overwrites) @cid@'s goal, atomically (AUDIT-22
 -- style) rejecting a target category that doesn't exist or is already
 -- archived — never a raw @FOREIGN KEY@\/@500@, mirrors
--- 'Db.Recurring.insertRecurringRule''s own active-category guard. The
+-- 'Db.Recurring.insertRecurringRule'’s own active-category guard. The
 -- check and the write share one 'Db.Tx.WriteTx' (AUDIT-47-F1), so a
 -- concurrent archive can never land in the gap between them.
 setCategoryGoal :: DbConn -> CategoryId -> CategoryGoal -> IO (Either DomainError ())

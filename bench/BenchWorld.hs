@@ -1,6 +1,6 @@
 -- | Deterministic (profiling-and-benchmarks spec §4.1) synthetic
--- ledger generator for 'Main''s @tasty-bench@ suite: a fixed
--- 'System.Random.mkStdGen' 42 seed (never 'Test.QuickCheck''s own,
+-- ledger generator for 'Main'’s @tasty-bench@ suite: a fixed
+-- 'System.Random.mkStdGen' 42 seed (never 'Test.QuickCheck'’s own,
 -- jittery randomness — not a @bucktracker-bench@ dependency at all),
 -- at three fixed scales, mirroring the shape "test/Domain/Gen.hs"'s
 -- @World@ already uses for property tests, but sized for real stress

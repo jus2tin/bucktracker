@@ -10,10 +10,10 @@
 -- class per field) is all 'askCsrfToken'\/'askCreateBackup'\/
 -- 'askDbPath'\/'askAssetManifest' need — polymorphic over any
 -- 'MonadReader' environment that has an 'AppEnv' inside it ('AppM',
--- 'ConnM', 'ActionM', or a future test environment) — instead of each
+-- 'ConnM', 'Api.Monad.ActionM', or a future test environment) — instead of each
 -- 'Api.*' module hand-rolling its own @runMutation@\/@hoistDb@ and
--- threading every one of 'AppEnv''s fields through separately. 'db'\/
--- 'dbE'\/'askDbConn' stay concrete to 'ConnEnv' (the one environment
+-- threading every one of 'AppEnv'’s fields through separately. 'db'\/
+-- 'Api.Monad.dbE'\/'askDbConn' stay concrete to 'ConnEnv' (the one environment
 -- that actually holds a checked-out 'DbConn'), preserving the
 -- single-pool-checkout firewall exactly as before.
 module Api.Monad
@@ -75,9 +75,9 @@ data AppEnv = AppEnv
   , appDbPath    :: FilePath
     -- ^ Track 7 Step T7-2: the configured SQLite file's own on-disk
     -- path (@Config.configDbPath@) — needed, read-only, by
-    -- 'Api.Export''s @\/export\/snapshot.db@ ('Db.Backup.backupTo''s
+    -- 'Api.Export'’s @\/export\/snapshot.db@ ('Db.Backup.backupTo'’s
     -- own @sourceDbPath@) and @\/export\/restore-json@
-    -- ('Db.Archive.restoreLedgerArchive''s own pre-restore backup).
+    -- ('Db.Archive.restoreLedgerArchive'’s own pre-restore backup).
     -- Never used to open a second, independent connection of its own —
     -- every read\/write still goes through the one 'DbConn' 'withConnEnv'
     -- already checked out of 'appPool'.
@@ -107,7 +107,7 @@ data AppEnv = AppEnv
     -- goes through 'Api.Assets.assetUrl' with this.
   , appWebhookDispatcher :: WebhookDispatcher
     -- ^ Track 9 Step API-3: the non-blocking front end of
-    -- 'Infra.Webhook.withWebhookWorker''s delivery queue, wired up
+    -- 'Infra.Webhook.withWebhookWorker'’s delivery queue, wired up
     -- once in @app\/Main.hs@ (or 'Infra.Webhook.noopWebhookDispatcher'
     -- in test fixtures) — see 'askLedgerEnv'.
   }
@@ -121,7 +121,7 @@ runAppM env (AppM action) = runReaderT action env
 -- | Borrow a connection from the pool for the duration of @action@ —
 -- 'Api.*' never sees a raw 'Database.SQLite.Simple.Connection' at all,
 -- only the opaque 'DbConn' (Storage Decoupling Level 1, DECOUPLE-02).
--- Kept exported for "Api.Import" (a raw WAI 'Application', with no
+-- Kept exported for "Api.Import" (a raw WAI @Application@, with no
 -- 'ConnM' of its own to run in) and for @test\/Api\/@ setups that still
 -- want a bare connection.
 withConn :: (DbConn -> IO a) -> AppM a
@@ -131,9 +131,9 @@ withConn action = do
 
 -- | The one capability every environment below has: a way back to the
 -- boot-time 'AppEnv' — 'AppM' trivially (it already *is* one), 'ConnM'\/
--- 'ActionM' via 'connApp' (AUDIT-39, replacing the former one-class-
--- per-field 'HasCsrfToken'\/'HasCreateBackup'\/'HasAssetManifest'\/
--- 'HasDbPath', none of which any 'Api.*' module ever needed in
+-- 'Api.Monad.ActionM' via 'connApp' (AUDIT-39, replacing the former one-class-
+-- per-field @HasCsrfToken@\/@HasCreateBackup@\/@HasAssetManifest@\/
+-- @HasDbPath@, none of which any 'Api.*' module ever needed in
 -- isolation from the others).
 class HasAppEnv env where
   getAppEnv :: env -> AppEnv
@@ -145,7 +145,7 @@ instance HasAppEnv AppEnv where
 -- 'withConnEnv' (preserving Track B §1.4's one-pool-checkout rule):
 -- the one 'DbConn' borrowed for this request, alongside the whole
 -- 'AppEnv' it was borrowed from (AUDIT-39) — so a handler running in
--- 'ConnM'\/'ActionM' has every boot-time capability 'AppM' does,
+-- 'ConnM'\/'Api.Monad.ActionM' has every boot-time capability 'AppM' does,
 -- without 'ConnEnv' re-declaring one field per capability.
 data ConnEnv = ConnEnv
   { connDb  :: DbConn
@@ -159,18 +159,18 @@ instance HasAppEnv ConnEnv where
 -- in once it has checked out its one 'DbConn' via 'withConnEnv'.
 type ConnM = ReaderT ConnEnv IO
 
--- | 'ConnM' plus linear 'ExceptT' error short-circuiting — a mutating
+-- | 'ConnM' plus linear @ExceptT@ error short-circuiting — a mutating
 -- handler's validation pipeline runs here, so a 'throwError' anywhere
--- in the chain skips straight to 'runConnMutation''s @onOutcome@.
+-- in the chain skips straight to 'runConnMutation'’s @onOutcome@.
 type ActionM = ExceptT AppError ConnM
 
--- | Every error an 'ActionM' pipeline can short-circuit on (AUDIT-40):
+-- | Every error an 'Api.Monad.ActionM' pipeline can short-circuit on (AUDIT-40):
 -- a plain form/parse message at the HTTP edge ('ErrForm', never seen
--- outside 'Api.*'), or a structured 'DomainError' surfaced by 'dbE'
+-- outside 'Api.*'), or a structured 'Domain.Error.DomainError' surfaced by 'Api.Monad.dbE'
 -- from a 'Db.*' write. Kept as a sum rather than flattening both to
--- 'Text' at the 'dbE' call site itself, so a page-specific override
+-- 'Text' at the 'Api.Monad.dbE' call site itself, so a page-specific override
 -- (e.g. 'Api.Transactions.reconciledErrorText') can still pattern-match
--- the original 'DomainError' constructor at its own @onOutcome@
+-- the original 'Domain.Error.DomainError' constructor at its own @onOutcome@
 -- rendering boundary, ahead of Track 9's @200@\/@422@ split.
 data AppError
   = ErrForm Text
@@ -204,7 +204,7 @@ askWebhookDispatcher = asks ((.appWebhookDispatcher) . getAppEnv)
 askLedgerEnv :: MonadReader ConnEnv m => YearMonth -> m LedgerEnv
 askLedgerEnv viewedMonth = LedgerEnv <$> askDbConn <*> askWebhookDispatcher <*> pure viewedMonth
 
--- | 'dbE' for an "App.LedgerService" command.
+-- | 'Api.Monad.dbE' for an "App.LedgerService" command.
 ledger
   :: (MonadIO m, MonadReader ConnEnv m, MonadError AppError m)
   => YearMonth
@@ -228,7 +228,7 @@ db :: (MonadIO m, MonadReader ConnEnv m) => (DbConn -> IO a) -> m a
 db f = askDbConn >>= liftIO . f
 
 -- | Run a fallible @Db.*@ action returning @IO (Either DomainError a)@
--- against the checked-out 'DbConn', wrapping any 'DomainError' as
+-- against the checked-out 'DbConn', wrapping any 'Domain.Error.DomainError' as
 -- 'ErrDomain' in the active @MonadError AppError@ stack (AUDIT-40) —
 -- callers that need a page-specific wording override apply it at their
 -- own @onOutcome@ rendering boundary instead of here (see
@@ -259,10 +259,10 @@ runConnMutation onOutcome action =
   withConnEnv (runExceptT action >>= onOutcome)
 
 -- | Today's date in the system's *local* timezone, not UTC
--- ('getCurrentTime'/'utctDay' alone) — a user west of UTC (anywhere in
+-- (@getCurrentTime@/@utctDay@ alone) — a user west of UTC (anywhere in
 -- the Americas, say) could otherwise see "today" roll over several
 -- hours early or late (Track A Step 5, S-4). Generalized to 'MonadIO'
--- (MTL-01) so callers in 'AppM', 'ConnM', 'ActionM', or plain 'IO' call
+-- (MTL-01) so callers in 'AppM', 'ConnM', 'Api.Monad.ActionM', or plain 'IO' call
 -- it directly without manual 'liftIO'.
 localToday :: MonadIO m => m Day
 localToday = liftIO (localDay . zonedTimeToLocalTime <$> getZonedTime)
