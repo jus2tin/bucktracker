@@ -2,7 +2,7 @@
 
 - **Author:** Carbon (Architect)
 - **Date:** 2026-12-18
-- **Status:** Ready for Implementation (split into 2 sequential PRs: `UX-P1` then `UX-P2`)
+- **Status:** Complete (`UX-P1` merged `3c9b832`, `UX-P2` merged `8b7f0d2`; `1,829` passing tests, `0` HLint hints)
 - **Zero New Dependencies:** Uses existing `lucid` (`HtmlT`), `mtl` (`Reader`, `asks`, `runReader`), and the existing `frontend/` `lightningcss` build (`npm run build`). Zero new JavaScript.
 
 ---

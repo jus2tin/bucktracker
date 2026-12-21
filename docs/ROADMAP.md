@@ -1,6 +1,6 @@
 # Bucktracker — Master Execution Roadmap & Track Queue
 
-- **Last Updated:** 2026-12-18
+- **Last Updated:** 2026-12-21
 - **Governance Index:** [`docs/README.md`](README.md)
 - **Deep-Dive Architecture & Product Vision:** [`reviews/2026-12-02-deep-maintenance-and-vision-audit.md`](reviews/2026-12-02-deep-maintenance-and-vision-audit.md)
 - **Whole-Repo Invariant, Algebra & Ecosystem Audit:** [`reviews/2026-12-09-whole-repo-architecture-and-algebra-audit.md`](reviews/2026-12-09-whole-repo-architecture-and-algebra-audit.md)
@@ -117,15 +117,15 @@ flowchart TD
 
 ---
 
-## Post-Wave-5 Desktop UX & Toolbar Polish Backlog (Spec Ready: [`phases/post-wave5-desktop-ux-polish-spec.md`](phases/post-wave5-desktop-ux-polish-spec.md))
+## Post-Wave-5 Desktop UX & Toolbar Polish Backlog (Complete — `UX-P1` & `UX-P2`: [`phases/post-wave5-desktop-ux-polish-spec.md`](phases/post-wave5-desktop-ux-polish-spec.md))
 
 Keep the calm, minimal, fast semantic-HTML Pico aesthetic while eliminating full-width mobile-style vertical stacking on desktop screens (zero new JS, zero SaaS clutter):
 
 - ~~**Pre-Polish Seam — `HtmlT (Reader RenderCtx) ()` for `Api.View.*` (`UX-P1`):**~~ ✅ *(Completed `3c9b832`, `1,819` tests: lean `RenderCtx { csrf, manifest, settings }` with `askLocale`, `View`, `runView`, and `test/Api/View/CommonSpec.hs`.)*
-- **Compact 1-row `/transactions` filter toolbar:** Arrange `[ Search payee ] [ All accounts ▾ ] [ All categories ▾ ] [ Any status ▾ ] [ Search ]` on one horizontal flex/grid row, tuck `From / To / Min € / Max €` into a compact secondary row or `<details>` *"More filters"* toggle, and add vertical spacing between the filter bar and `+ New Expense / Inflow / Transfer`.
-- **Desktop form ergonomics across pages (`/settings`, `/accounts`, `/categories`, `/recurring`, `/forecast`, `/import`):** Replace 2–5 option full-width `<select>`s on `/settings` with compact segmented `<input type="radio">` pills (with CSS color-swatch dots for accent palettes and format previews for locales), cap form/input widths in clean card sections / `.grid` rows on desktop, and keep submit buttons `width: auto`.
-- **`/reports` opening-balance toggle:** Style `Cash flow: opening-balance inflows included (exclude them)` as a matching outline toggle button (`role="button" class="outline btn-sm"`) consistent with the `[ <- Prev ]` / `[ 6 mo | 12 mo | 24 mo ]` toolbar above it.
-- **Empty-account guard on transaction creation (`/transactions` & `+ Transaction` quick-add):** On a fresh ledger with zero active accounts (or zero active categories for spending), the `+ New Expense / Inflow / Transfer` buttons and `+ Transaction` modal currently let the user open a form with an empty account `<select>` that cannot be submitted; disable or replace the form with a clear inline empty-state callout linking straight to `/accounts` (and `/categories` when no active categories exist).
+- ~~**Compact 1-row `/transactions` filter toolbar (`UX-P2`):**~~ ✅ *(Completed `8b7f0d2`: `.filter-toolbar-primary` + auto-opening `<details class="filter-more">`.)*
+- ~~**Desktop form ergonomics across pages (`/settings`, `/accounts`, `/categories`, `/recurring`, `/forecast`, `/import`) (`UX-P2`):**~~ ✅ *(Completed `8b7f0d2`: zero-JS segmented radio pills with `data-swatch` dots & `formatMoney` locale previews, `.form-card` `46rem` cap, auto-width submit at `>= 640px`.)*
+- ~~**`/reports` opening-balance toggle (`UX-P2`):**~~ ✅ *(Completed `8b7f0d2`: `role="button" class="outline btn-sm" aria-pressed` inside `.reports-toolbar`.)*
+- ~~**Empty-account guard on transaction creation (`/transactions` & `+ Transaction` quick-add) (`UX-P2`):**~~ ✅ *(Completed `8b7f0d2`: `emptyGuardBanner` covering `no-accounts`, `no-on-budget-accounts`, `no-categories`, and `need-two-accounts`.)*
 - **Lighthouse Baseline Follow-Ups ([`audits/2026-12-16-lighthouse-budget-baseline.md`](audits/2026-12-16-lighthouse-budget-baseline.md), Perf `100` / A11y `96` / BP `100`):**
   - ~~`lang="en"` on `<html>` + `#cmd-palette-btn` accessible name alignment (`96 → 100` A11y)~~ ✅ *(Completed in `AUDIT-46`.)*
   - Gzip static `ResponseFile` assets (`GzipCompress` or Caddy `encode zstd gzip`, cutting cold WAN transfer from `244 KiB` → `~75 KiB`) — **queued for Track H Stage 1**.
