@@ -2,6 +2,7 @@ module Main (main) where
 
 import Control.Exception (SomeException, try)
 import Control.Monad.Except (throwError)
+import Control.Monad.IO.Class (liftIO)
 import qualified Data.Text as Text
 import Database.SQLite.Simple (Only (Only), close, execute, execute_, open, query_)
 import Database.SQLite.TxCap.Backup (backupTo, checkIntegrity, onlineStepPages, onlineYieldMicros)
@@ -43,7 +44,14 @@ spec = do
     it "withWriteTxE rolls back and returns Left when the action itself returns Left, never committing the write" $ do
       conn <- wrapDbConn <$> open ":memory:"
       sqlExecute_ conn "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL) STRICT"
-      result <- withWriteTxE conn (\_wtx -> throwError ("boom" :: String)) :: IO (Either String ())
+      result <-
+        withWriteTxE
+          conn
+          ( \wtx -> do
+              liftIO (executeWrite_ wtx "INSERT INTO items (name) VALUES ('rolled-back')")
+              throwError ("boom" :: String)
+          ) ::
+          IO (Either String ())
       result `shouldBe` Left "boom"
       rows <- sqlQuery_ conn "SELECT name FROM items" :: IO [Only Text.Text]
       rows `shouldBe` []
