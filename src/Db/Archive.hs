@@ -19,8 +19,8 @@ import Control.Monad (forM_, unless)
 import Control.Monad.Except (ExceptT, throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.List (sortOn)
-import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map.Strict as Map
+import qualified Data.Text as Text
 import Data.Time (UTCTime)
 import Database.SQLite.Simple (Only (Only), (:.) (..))
 
@@ -43,7 +43,6 @@ import Db.Tx (ReadTx, WriteTx, withReadTx, withWriteTxE, writeAsRead)
 
 import Domain.Archive
   ( ArchiveEnvelope (..)
-  , ArchiveError
   , LedgerArchiveV1 (..)
   , buildArchiveEnvelope
   , validateAndVerifyArchive
@@ -56,6 +55,7 @@ import Domain.Projection (ForecastScenario (..))
 import Domain.Settings (UserSettings (..), surplusPolicyCap, surplusPolicyTag)
 import Domain.Transaction (Transaction, pattern TransferLeg)
 import Domain.Types (CategoryId, TransferId, centsValue, positiveCentsToCents)
+import Store.Ledger (RestoreError (..), RestoreMode (..))
 
 -- | Every table 'Domain.Archive.LedgerArchiveV1' models, read off one
 -- 'Db.Tx.withReadTx' snapshot — same reasoning as "Db.Export"'s own
@@ -110,28 +110,6 @@ exportLedgerArchive conn exportedAt = do
 
 -- * Restore
 
--- | How 'restoreLedgerArchive' is allowed to touch the target database:
--- either it must already be empty of ledger data, or the caller accepts
--- a verified pre-restore backup (via "Db.Backup") followed by a full
--- 'Db.Maintenance.eraseAllLedgerData' wipe before the archive's rows go
--- back in. Never a silent merge with existing data — both modes end
--- with a genuinely empty target, so inserting every id exactly as the
--- archive recorded it can never collide with a row already there.
-data RestoreMode = IntoEmpty | ReplaceWithBackup
-  deriving stock (Eq, Show)
-
--- | Everything 'restoreLedgerArchive' can refuse before it ever writes
--- a row — distinct from 'Domain.Archive.ArchiveError' (a problem with
--- the archive itself) since a hash mismatch, a non-empty target, and a
--- failed pre-restore backup are all Db-layer\/IO concerns the pure
--- 'Domain.Archive' module has no way to see.
-data RestoreError
-  = RestoreHashMismatch
-  | RestoreValidationFailed (NonEmpty ArchiveError)
-  | RestoreTargetNotEmpty
-  | RestoreBackupFailed Backup.BackupError
-  deriving stock (Eq, Show)
-
 -- | Restores @envelope@ into the database @conn@ is connected to
 -- (whose on-disk path is @dbPath@, needed only for 'Db.Backup.createTimestampedBackup').
 -- Checks, strictly in this order, before a single row is written:
@@ -164,7 +142,7 @@ restoreLedgerArchive conn dbPath mode envelope
         backupResult <-
           Backup.createTimestampedBackup conn Backup.offlineStepPages Backup.offlineYieldMicros dbPath "pre-restore" 20
         case backupResult of
-          Left err -> pure (Left (RestoreBackupFailed err))
+          Left err -> pure (Left (RestoreBackupFailed (Text.pack (show err))))
           Right _backupPath -> do
             -- AUDIT-42: a busy WAL checkpoint only means the *old*
             -- ledger's bytes may linger in the -wal file, which is moot

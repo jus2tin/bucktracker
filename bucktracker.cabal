@@ -110,6 +110,7 @@ library
       Db.Recurring
       Db.Settings
       Db.Sql
+      Db.Sqlite.Store
       Db.Transaction
       Db.Transaction.Edit
       Db.Transaction.Query
@@ -155,6 +156,7 @@ library
       Domain.Webhook
       Infra.Trace
       Infra.Webhook
+      Store.Ledger
   other-modules:
       Paths_bucktracker
   hs-source-dirs:
@@ -336,6 +338,7 @@ test-suite bucktracker-test
       Infra.TraceSpec
       Infra.WebhookSpec
       Spec
+      Store.LedgerContractSpec
       Test.Laws
       Paths_bucktracker
   hs-source-dirs:

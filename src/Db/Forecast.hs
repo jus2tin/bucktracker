@@ -43,8 +43,6 @@ import qualified Db.Sql as Sql
 import Db.Sql (queryExists, queryRead_, requireActiveCategory, sqlExecute, sqlLastInsertRowId, sqlQuery, sqlQuery_)
 import Db.Tx (ReadTx, WriteTx, withReadTx, withWriteTx, withWriteTxE)
 import Domain.Account (Account, isArchived)
-import Domain.Budget (Assignment, MonthlyBudget)
-import Domain.Category (Category, CategoryGroup)
 import Domain.Error (DomainError (..))
 import Domain.Id (idKeyInt64, mkPositiveId, unsafeSyntheticId)
 import Domain.Internal.Reconstruct (ForecastEventFields (..), unsafeReconstructForecastEvent)
@@ -59,9 +57,6 @@ import Domain.Projection
   , mkAccountGrowthRate
   , mkForecastEvent
   )
-import Domain.Recurring (RecurringRule)
-import Domain.Settings (UserSettings)
-import Domain.Transaction (Transaction)
 import Domain.Types
   ( AccountId
   , CategoryId
@@ -76,6 +71,7 @@ import Domain.Types
   , positiveCentsToCents
   )
 import Domain.Validation (mkNonEmptyName, nonEmptyName, nonEmptyNameToText)
+import Store.Ledger (ForecastSnapshot (..))
 
 -- | Re-validates a freshly-inserted @forecast_scenarios@ rowid as a
 -- positive 'Domain.Id.ScenarioId' (AUDIT-48) — shared by every insert site below
@@ -525,30 +521,6 @@ foldRatesBySid rows = Map.fromListWith Map.union <$> traverse toEntry rows
     toEntry (sid, aid, bp) = case mkAccountGrowthRate aid (mkRawBasisPoints bp) of
       Right _  -> pure (sid, Map.singleton aid (mkRawBasisPoints bp))
       Left _   -> throwIO (CorruptDatabaseRow "forecast_account_rates" (Just (idKeyInt64 aid)) "annual_rate_bp")
-
--- | 'Api.Forecast'’s one read-snapshot (TF1-02): a plain view record
--- (no cross-field invariant of its own — each piece inside it is
--- already individually sealed), so its fields are plain and
--- unprefixed under @DuplicateRecordFields@\/@NoFieldSelectors@, the
--- same convention as 'Domain.Projection.ForecastScenario'.
--- 'Domain.Projection.projectScenario' needs every field here —
--- including @assignments@, previously missing (TF1-02): without it, a
--- Step F-2 handler would need a *second*, unsnapshotted DB checkout
--- just to fetch assignments, breaking the single-snapshot-per-request
--- invariant (Track B §1.4). @settings@ (AUDIT-39) was previously
--- fetched by 'Api.Forecast' via its own separate, unlocked
--- 'Db.Settings.getUserSettings' call.
-data ForecastSnapshot = ForecastSnapshot
-  { settings       :: UserSettings
-  , accounts       :: [Account]
-  , categoryGroups :: [CategoryGroup]
-  , categories     :: [Category]
-  , budgets        :: [MonthlyBudget]
-  , transactions   :: [Transaction]
-  , rules          :: [RecurringRule]
-  , assignments    :: [Assignment]
-  , scenarios      :: [ForecastScenario]
-  } deriving stock (Eq, Show)
 
 -- | 'Db.Budget.loadBudgetHistorySnapshotTx'’s usual rollover fold plus
 -- settings, Track E's rules, every assignment ever made, and every

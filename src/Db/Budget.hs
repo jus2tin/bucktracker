@@ -49,7 +49,6 @@ import Control.Monad (when)
 import Control.Monad.Except (throwError)
 import Control.Monad.IO.Class (liftIO)
 import Data.List (find)
-import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 
 import Db.Account (listAccountsTx)
@@ -68,8 +67,7 @@ import Db.Transaction (listAllTransactionsTx)
 import Db.Tx (ReadTx, withReadTx, withWriteTxE, writeAsRead)
 import Domain.Account (Account)
 import Domain.Budget
-  ( Assignment
-  , CategoryMonth (..)
+  ( CategoryMonth (..)
   , CopyAssignmentMode
   , CoverOverspentPlan (..)
   , MonthlyBudget (..)
@@ -81,31 +79,12 @@ import Domain.Budget
   )
 import Domain.Category (Category, CategoryGroup)
 import Domain.Error (DomainError (..))
-import Domain.Goal (CategoryGoal, fundUnderfundedGoals)
-import Domain.Recurring (RecurringRule)
+import Domain.Goal (fundUnderfundedGoals)
 import Domain.Settings (UserSettings)
 import Domain.Transaction (Transaction)
 import Domain.Types (CategoryId, YearMonth, zeroCents)
 import Infra.Trace (withSpanIO)
-
--- | Every account, category group and category, plus the full
--- rollover-folded 'MonthlyBudget' history through @ym@ (every month
--- with any assignment\/transaction activity, ascending — see
--- 'Domain.Budget.rolloverMonthsWith', DECISIONS.md §8 H-5), the raw
--- assignments and transactions that fed it (so a caller needing either
--- doesn't read a whole table a second time, AUDIT-43), and the user's
--- rollover-policy defaults —
--- all read off one consistent point-in-time view of the ledger.
-data BudgetHistorySnapshot = BudgetHistorySnapshot
-  { settings     :: UserSettings
-  , accounts     :: [Account]
-  , groups       :: [CategoryGroup]
-  , categories   :: [Category]
-  , budgets      :: [MonthlyBudget]
-  , assignments  :: [Assignment]
-  , transactions :: [Transaction]
-  }
-  deriving stock (Eq, Show)
+import Store.Ledger (BudgetHistorySnapshot (..), BudgetPageSnapshot (..))
 
 loadBudgetHistorySnapshot :: DbConn -> YearMonth -> IO BudgetHistorySnapshot
 loadBudgetHistorySnapshot conn ym =
@@ -136,20 +115,6 @@ loadBudgetHistorySnapshotTx tx ym = do
       , assignments = assignments
       , transactions = txs
       }
-
--- | @\/budget@'s and @\/recurring@'s own further fold on top of
--- 'BudgetHistorySnapshot': every category goal and every recurring
--- rule, read off the exact same snapshot the rollover history came
--- from, so a goal's progress or a rule's funding requirement is never
--- evaluated against a different point in time than the budget history
--- it's paired with (AUDIT-39 — this used to be two or three separate,
--- unlocked pool checkouts per page).
-data BudgetPageSnapshot = BudgetPageSnapshot
-  { history        :: BudgetHistorySnapshot
-  , goals          :: Map CategoryId CategoryGoal
-  , recurringRules :: [RecurringRule]
-  }
-  deriving stock (Eq, Show)
 
 loadBudgetPageSnapshot :: DbConn -> YearMonth -> IO BudgetPageSnapshot
 loadBudgetPageSnapshot conn ym =
