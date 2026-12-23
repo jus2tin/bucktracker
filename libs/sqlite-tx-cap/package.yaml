@@ -1,0 +1,86 @@
+name:                sqlite-tx-cap
+version:             0.1.0.0
+license:             MIT
+author:              "Justin Termaat"
+maintainer:          "justintermaat@gmail.com"
+copyright:           "2026 Justin Termaat"
+
+synopsis:            Domain-agnostic SQLite connection-pool, transaction-capability-token, backup and migration infrastructure
+category:            Database
+
+description:         Please see the README on GitHub at <https://github.com/jus2tin/bucktracker#readme>
+
+dependencies:
+- base >= 4.7 && < 5
+
+language: GHC2024
+
+default-extensions:
+- OverloadedStrings
+- StrictData
+- TypeOperators
+- DerivingVia
+- DeriveAnyClass
+- OverloadedRecordDot
+- BlockArguments
+- MultiWayIf
+- ViewPatterns
+- PatternSynonyms
+- RecordWildCards
+- DuplicateRecordFields
+- NoFieldSelectors
+
+ghc-options:
+- -Wall
+- -Wcompat
+- -Widentities
+- -Wincomplete-record-updates
+- -Wincomplete-uni-patterns
+- -Wmissing-export-lists
+- -Wmissing-home-modules
+- -Wpartial-fields
+- -Wredundant-constraints
+- -Wunused-packages
+- -Wmissing-deriving-strategies
+- -Wderiving-defaults
+- -Wunused-type-patterns
+- -Wincomplete-record-selectors
+- -Wambiguous-fields
+- -Woperator-whitespace
+- -Wredundant-bang-patterns
+- -haddock
+- -Winvalid-haddock
+
+library:
+  source-dirs: src
+  dependencies:
+  - bytestring
+  - containers
+  - direct-sqlite
+  - directory
+  - filepath
+  - mtl
+  - resource-pool
+  - safe-exceptions
+  - sqlite-simple
+  - text
+  - time
+  - uuid
+
+tests:
+  sqlite-tx-cap-test:
+    main:                Spec.hs
+    source-dirs:         test
+    ghc-options:
+    - -threaded
+    - -rtsopts
+    - -with-rtsopts=-N
+    dependencies:
+    - sqlite-tx-cap
+    - directory
+    - filepath
+    - hspec
+    - mtl
+    - sqlite-simple
+    - temporary
+    - text

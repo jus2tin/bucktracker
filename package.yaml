@@ -91,7 +91,6 @@ library:
   - containers
   - cookie            # Web.Cookie.parseCookies: RFC 6265 Cookie header parsing in Api.Middleware
   - cryptohash-sha256 # Domain.Import.ImportHash/Domain.Webhook: pure SHA-256/HMAC-SHA256 (dedup fingerprint, outbound webhook signatures)
-  - direct-sqlite    # for Db.Backup: the online backup API isn't in sqlite-simple itself
   - directory        # XDG data path for the default DB file
   - filepath
   - groups            # Domain.Algebra/Domain.Calendar/Domain.Percentage: Group/Abelian instances (Cents, Months, BasisPoints)
@@ -110,6 +109,7 @@ library:
   - servant-lucid     # MimeRender HTML (Html ()) for Servant handlers
   - servant-server    # also re-exports the bare "Servant" convenience module every Api.* imports
   - sqlite-simple
+  - sqlite-tx-cap     # libs/sqlite-tx-cap: domain-agnostic SQLite pool/transaction-capability-token/backup/migration infra (Db.* are now thin facades over it)
   - stm               # Infra.Webhook: bounded TBQueue WebhookEvent (Track 9 Step API-3)
   - temporary         # Api.Export: GET /export/snapshot.db stages its verified backup copy in withSystemTempDirectory (Track 7 Step T7-2)
   - time
