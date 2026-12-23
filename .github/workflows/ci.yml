@@ -23,7 +23,7 @@ jobs:
       - name: Run HLint
         uses: haskell-actions/hlint-run@v2
         with:
-          path: '["src/", "app/", "test/"]'
+          path: '["src/", "app/", "test/", "libs/sqlite-tx-cap/src/"]'
           fail-on: warning
 
   frontend:
@@ -63,7 +63,7 @@ jobs:
             ${{ env.STACK_ROOT }}
             ~/AppData/Local/Programs/stack
             .stack-work
-          key: stack-${{ runner.os }}-${{ hashFiles('stack.yaml', 'stack.yaml.lock', 'package.yaml') }}
+          key: stack-${{ runner.os }}-${{ hashFiles('stack.yaml', 'stack.yaml.lock', 'package.yaml', 'libs/sqlite-tx-cap/package.yaml') }}
           restore-keys: |
             stack-${{ runner.os }}-
 

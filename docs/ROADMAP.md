@@ -1,6 +1,6 @@
 # Bucktracker — Master Execution Roadmap & Track Queue
 
-- **Last Updated:** 2026-12-21
+- **Last Updated:** 2026-12-23
 - **Governance Index:** [`docs/README.md`](README.md)
 - **Deep-Dive Architecture & Product Vision:** [`reviews/2026-12-02-deep-maintenance-and-vision-audit.md`](reviews/2026-12-02-deep-maintenance-and-vision-audit.md)
 - **Whole-Repo Invariant, Algebra & Ecosystem Audit:** [`reviews/2026-12-09-whole-repo-architecture-and-algebra-audit.md`](reviews/2026-12-09-whole-repo-architecture-and-algebra-audit.md)
@@ -150,5 +150,4 @@ Low-priority observations audited across `docs/reviews/*` and [`audits/post-trac
   - Custom Servant `ErrorFormatters` (`Api.hs`) so `FromForm` `400` errors don't expose raw Haskell record field names.
   - Lazy-load `/transactions` row edit forms via HTMX instead of rendering hidden forms per unlocked row; optional 50k-row SQL search pushdown (`GET /transactions?q=Bench`, ~760 ms full-ledger deserialization).
   - Centralize `allIdProxies` in `test/Test/Laws.hs` instead of listing the 11 ID types across 3 spec modules.
-- **Reusable Local Library Extraction (Horizon, Post-`AUDIT-47` / Track 10):**
-  - Extract Bucktracker's domain-agnostic SQLite infrastructure (`Db.Handle`, `Db.Tx` `ReadTx`/`WriteTx` + `writeAsRead`, `Db.Exec` slow-query tracing, `Db.Pool` WAL/`MaintenanceMode` lifecycle, `Db.Migrations` runner, `Db.Backup` chunked online backups, and `Db.Error.CorruptDatabaseRow`) into a standalone local Cabal package under `libs/sqlite-tx-cap/` (`stack.yaml` `packages:`), enforcing zero `Domain.*`/`Api.*` coupling at compile time and preparing it for reuse across future Haskell projects.
+- ~~**Reusable Local Library Extraction (`libs/sqlite-tx-cap/` — [`phases/lib-sqlite-tx-cap-extraction-spec.md`](phases/lib-sqlite-tx-cap-extraction-spec.md)):**~~ ✅ *(Completed `ab2fbea` + `7f4f611`, `1,829 + 8` tests: standalone `libs/sqlite-tx-cap/` with zero `bucktracker` dependency, thin `src/Db/*` facades, `direct-sqlite` dropped from root `package.yaml`, `.hlint.yaml` + CI updated.)*
