@@ -1,169 +1,58 @@
-# Engineering Specification — Storage Decoupling Level 2 (`LedgerStore` Handle for Postgres & Multi-User)
+# Engineering Specification — Track 10: Storage Decoupling Level 2 (`Store.Ledger.LedgerStore`)
 
-- **Date:** 2026-12-01
+- **Originally Drafted:** 2026-12-01 · **Refreshed for Post-Wave-5 / `libs/sqlite-tx-cap` Codebase:** 2026-12-23
 - **Author:** Carbon / Gemini (Architect), for Justin (Product Owner) & Claude (Developer)
-- **Prerequisite Gate:** Execute **strictly after Track F (`/forecast`) and Track G (Daily-Driver Polish)** and **all prior queued work** (`Wave 2`, `Wave 3`, `AUDIT-34`–`AUDIT-35`, and [`storage-decoupling-level1-spec.md`](storage-decoupling-level1-spec.md)) are merged cleanly on `main` (so `LedgerStore` models `ForecastStore`, `PayeeRuleStore`, search, and export on the first pass).
+- **Prerequisites Met:** Tracks 6–9, Hardening Wave 5 (`AUDIT-41`–`AUDIT-48`), Desktop UX Polish (`UX-P1`–`UX-P2`), Haddock `-Winvalid-haddock` Gate, and `libs/sqlite-tx-cap/` local library extraction (`33bf48d`, `1,837` passing tests).
 - **Follow-Up Tracks:** [`track-h-e2e-a11y-ops-spec.md`](track-h-e2e-a11y-ops-spec.md) → [`track-i-postgres-multiuser-saas-spec.md`](track-i-postgres-multiuser-saas-spec.md).
-- **Related Decisions:** [`DECISIONS.md` §§14–15](../../DECISIONS.md), [`GEMINI.md`](../../GEMINI.md) (`OverloadedRecordDot`, zero TemplateHaskell, no unnecessary ORM bloat)
+- **Related Decisions:** [`DECISIONS.md` §§14–15](../../DECISIONS.md), [`GEMINI.md`](../../GEMINI.md) (`OverloadedRecordDot`, `DuplicateRecordFields`, `NoFieldSelectors`, zero TemplateHaskell, zero new dependencies).
 
 ---
 
-## 1. Strategic Architecture: Why Record-of-Functions (`LedgerStore`) Beats Both Typeclasses and ORMs
+## 1. Strategic Architecture: Record-of-Functions (`LedgerStore`)
 
-To make Bucktracker ready for **PostgreSQL** and **multi-user** isolation without poisoning `Domain.*` or rewriting HTTP handlers:
+To make Bucktracker ready for **PostgreSQL (`hasql`)** and **multi-user** tenant isolation without poisoning `Domain.*` or rewriting HTTP/MCP handlers:
 
-1. **No cross-SQL ORM (`persistent`, `beam`, `selda`):**
-   - SQLite triggers (`0005_schema_check_constraints.sql`), `PRAGMA integrity_check`, SQLite online backup API (`direct-sqlite`), `lastInsertRowId` vs Postgres `RETURNING id`, `BEGIN IMMEDIATE` vs Postgres `SERIALIZABLE`/`READ COMMITTED` + advisory/row locks, and migration DDL differ fundamentally.
-   - Pushing both backends through one shared Haskell EDSL ends up fighting the lowest common denominator. Instead, each backend owns idiomatic hand-written SQL + its own numbered migration directory (`migrations/sqlite/` and future `migrations/postgres/`).
-2. **Plain Record-of-Functions (`LedgerStore`), not `mtl` Repository Typeclasses:**
-   - Avoid a tower of `MonadAccounts`, `MonadTransactions`, `MonadBudget`, `MonadRecurring`, `MonadForecast` classes and `UndecidableInstances`.
-   - Use Haskell's **Handle pattern** (`src/Store/Ledger.hs`) with `{-# LANGUAGE DuplicateRecordFields, NoFieldSelectors #-}` and `OverloadedRecordDot` (consistent with `GEMINI.md`), zero extra dependencies and zero TemplateHaskell.
-3. **One `LedgerStore` = One User/Ledger Scope (Built-In Multi-User Seam):**
-   - `AppEnv` stops holding a global database pool directly; instead it holds a request-scoped resolver:
-     ```haskell
-     appResolveStore :: Request -> IO (Maybe LedgerStore) -- or ReaderT / auth middleware
-     ```
-   - In **local single-user SQLite mode**, `appResolveStore` simply returns the single boot-time `LedgerStore` backed by the local SQLite pool (`const (pure (Just localStore))`).
-   - In **future multi-user Postgres mode**, the auth middleware resolves the authenticated `(UserId, LedgerId)` (e.g. from session cookie / JWT) and constructs a lightweight `LedgerStore` closing over `(pgPool, userId, ledgerId)` — **every `WHERE ledger_id = ?` and tenant isolation check lives cleanly inside `Db.Postgres`, and every `Api.*` handler remains 100% single-ledger and unmodified!**
+1. **No cross-SQL ORM (`persistent`, `beam`, `selda`):** Each backend owns idiomatic hand-written SQL and its own migration set (`migrations/` for SQLite via `libs/sqlite-tx-cap/`, future `migrations/postgres/` for `hasql`).
+2. **Plain Record-of-Functions (`Store.Ledger.LedgerStore`):** Zero `mtl` repository typeclass towers and zero `UndecidableInstances`. Uses GHC 2024's global `DuplicateRecordFields`, `NoFieldSelectors`, and `OverloadedRecordDot`.
+3. **One `LedgerStore` = One Ledger Scope:**
+   - In local single-user SQLite mode, `mkSqliteLedgerStore :: DbPool -> LedgerStore` (and `mkSqliteLedgerStoreConn :: DbConn -> LedgerStore` for single-checkout request/test scoping) backs every method with `libs/sqlite-tx-cap/`'s `ReadTx`/`WriteTx` transactions.
+   - In future multi-user Postgres mode, auth middleware constructs a tenant-scoped `LedgerStore` closing over `(pgPool, userId, ledgerId)` — every `WHERE ledger_id = ?` lives inside `Db.Postgres`, leaving `App.LedgerService` and `Api.*` 100% single-ledger and unmodified.
+4. **Never expose `beginTx`/`commitTx` or `ReadTx`/`WriteTx` to `Api.*`/`App.*`:** Multi-step atomic operations remain single methods on the sub-store (e.g. `archiveIfClean`, `applyCoverOverspent`, `commitBatchWithStatus`, `updateInflow` returning `(old, new)`).
+5. **Keep existing `src/Db/*.hs` and `migrations/*.sql` paths intact:** Do not mass-rename 30+ `Db.*` files and test specs; place the SQLite store adapter cleanly in `src/Db/Sqlite/Store.hs` wrapping the existing `Db.*` repositories directly.
 
 ---
 
-## 2. Target Module Layout
+## 2. Two-PR Execution Plan
 
-```text
-src/
-  Domain/          -- 100% pure, zero IO, zero storage awareness (unchanged)
-  Store/
-    Ledger.hs      -- Pure interface types: LedgerStore + sub-stores + MaintenanceOps
-  Db/
-    Sqlite/        -- Renamed/grouped SQLite implementation constructing LedgerStore
-      Pool.hs
-      Tx.hs
-      Migrations.hs
-      Backup.hs
-      Field.hs
-      ...
-    Postgres/      -- (Future Milestone) Explicit-SQL PostgreSQL backend via hasql (plus optional .sql query data-files)
-migrations/
-  sqlite/          -- Existing 0001..0007 SQLite migrations (incl. Track F & G)
-  postgres/        -- (Future Milestone) Postgres-native DDL (BIGINT GENERATED ALWAYS AS IDENTITY, TIMESTAMPTZ, composite FKs / RLS)
-```
-
----
-
-## 3. `LedgerStore` & Sub-Store Contracts (`src/Store/Ledger.hs`)
-
-Every module in `src/Store/Ledger.hs` imports **only** `Domain.*`, `Data.Text`, `Data.Time`, `Data.List.NonEmpty`, etc. — **never** `Database.SQLite.*` or `Database.PostgreSQL.*`.
-
-```haskell
-{-# LANGUAGE DuplicateRecordFields, NoFieldSelectors #-}
-module Store.Ledger
-  ( LedgerStore (..)
-  , AccountStore (..)
-  , CategoryStore (..)
-  , TransactionStore (..)
-  , BudgetStore (..)
-  , ImportStore (..)
-  , RecurringStore (..)
-  , ForecastStore (..)
-  , MaintenanceOps (..)
-  ) where
-```
-
-### 3.1 Critical Transactional Boundary Rule
-**Never expose `beginTx` / `commitTx` to `Api.*`!**
-Multi-step atomic operations MUST remain single methods on the sub-store so SQLite implements them with `withImmediateTransactionE` (`BEGIN IMMEDIATE`) and Postgres implements them with `SERIALIZABLE` / `SELECT ... FOR UPDATE` inside the backend:
-
-- **Accounts (`AccountStore`):**
-  - `loadSnapshot :: IO ([Account], [Transaction])`
-  - `list :: IO [Account]`
-  - `create :: Text -> AccountType -> Text -> IO (Either DomainError Account)`
-  - `archiveIfClean :: AccountId -> IO (Either DomainError ())`
-  - `unarchive :: AccountId -> IO ()`
-  - `setIban :: AccountId -> Text -> IO (Either DomainError ())`
-  - `reconcileIfMatches :: AccountId -> Cents -> IO (Either Cents Int)`
-- **Categories (`CategoryStore`):**
-  - `loadSnapshot :: YearMonth -> IO ([Account], [CategoryGroup], [Category], [MonthlyBudget])`
-  - `list :: IO [Category]`
-  - `listGroups :: IO [CategoryGroup]`
-  - `createGroup :: Text -> IO (Either DomainError CategoryGroup)`
-  - `archiveGroupIfEmpty :: CategoryGroupId -> IO (Either DomainError ())`
-  - `unarchiveGroup :: CategoryGroupId -> IO ()`
-  - `createCategory :: CategoryGroupId -> Text -> IO (Either DomainError Category)`
-  - `archiveIfZero :: CategoryId -> IO (Either DomainError ())` *(from `AUDIT-34`)*
-  - `unarchiveCategory :: CategoryId -> IO ()`
-- **Transactions (`TransactionStore`):**
-  - `loadPage :: YearMonth -> IO ([Transaction], [Account], [Category])`
-  - `searchPage :: TransactionFilter -> IO ([Transaction], Int, [Account], [Category])` *(Track G)*
-  - `get :: TransactionId -> IO (Maybe Transaction)`
-  - `insertInflow :: AccountId -> Day -> Text -> TransactionStatus -> Cents -> Maybe ImportHash -> IO (Either DomainError Transaction)`
-  - `insertSpending :: AccountId -> Day -> Text -> TransactionStatus -> NonEmpty TransactionLine -> Maybe ImportHash -> IO (Either DomainError Transaction)`
-  - `insertTransfer :: (AccountId, AccountId) -> Day -> TransactionStatus -> Cents -> IO (Either DomainError (Transaction, Transaction))`
-  - `updateInflow :: TransactionId -> AccountId -> Day -> Text -> Cents -> IO (Either DomainError (Maybe Transaction))`
-  - `updateSpending :: TransactionId -> AccountId -> Day -> Text -> NonEmpty TransactionLine -> IO (Either DomainError (Maybe Transaction))`
-  - `updateTransfer :: TransactionId -> (AccountId, AccountId) -> Day -> Cents -> IO (Either DomainError (Maybe (Transaction, Transaction)))`
-  - `toggleCleared :: TransactionId -> IO (Either DomainError ())`
-  - `delete :: TransactionId -> IO (Either DomainError ())`
-- **Budget & Reports (`BudgetStore`):**
-  - `loadBudgetHistory :: YearMonth -> IO ([Account], [CategoryGroup], [Category], [MonthlyBudget], [Transaction])`
-  - `loadReportsSnapshot :: IO ([Account], [CategoryGroup], [Category], [Transaction])`
-  - `setAssignmentIfActive :: CategoryId -> YearMonth -> Cents -> IO (Either DomainError ())`
-  - `setAssignmentsBatchIfActive :: YearMonth -> [(CategoryId, Cents)] -> IO (Either DomainError ())` *(Track G)*
-- **Import & Payee Rules (`ImportStore`):**
-  - `loadContext :: IO ([Account], [Category], [PayeeRule])`
-  - `classifyDuplicates :: AccountId -> [ImportedRow] -> IO [DuplicateMatch]`
-  - `commitBatch :: AccountId -> [CommitRowInput] -> IO (Either DomainError (Int, Int))`
-  - Payee rule CRUD (`listRules`, `createRule`, `archiveRule`, `unarchiveRule`) *(Track G)*
-- **Recurring (`RecurringStore`):**
-  - `loadSnapshot :: YearMonth -> IO ([Account], [CategoryGroup], [Category], [MonthlyBudget], [Transaction], [RecurringRule])`
-  - `get :: RecurringRuleId -> IO (Maybe RecurringRule)`
-  - `create :: RecurringRuleDraft -> IO (Either DomainError RecurringRule)`
-  - `update :: RecurringRuleId -> RecurringRuleDraft -> IO (Either DomainError (Maybe RecurringRule))`
-  - `archive :: RecurringRuleId -> IO ()`
-  - `unarchive :: RecurringRuleId -> IO ()`
-  - `applyFundingPlan :: YearMonth -> FundingMode -> IO (Either DomainError Int)`
-- **Forecast (`ForecastStore`):**
-  - Mirrors Track F (`loadForecastSnapshot`, scenario/event/override/growth CRUD) as cohesive atomic methods.
-
-### 3.2 Separating Local Maintenance Operations (`MaintenanceOps`)
-Local single-user SQLite maintenance does not apply to a hosted multi-user Postgres web request:
-
-```haskell
-data MaintenanceOps = MaintenanceOps
-  { createBackup   :: IO (Either Text FilePath)
-  , checkIntegrity :: IO (Either Text ())
-  }
-```
-
-- `AppEnv` holds `appMaintenance :: Maybe MaintenanceOps` (`Just` for local SQLite, `Nothing` for multi-user/in-memory).
-- CLI maintenance commands (`--init-db`, `--integrity-check`, `--backup [DEST]`) stay in SQLite-specific setup in `app/Main.hs` / `Db.Sqlite.Cli`.
+### PR 1 (`T10-1`: `DECOUPLE-04` + `DECOUPLE-05`) — `Store.Ledger` Interface, `Db.Sqlite.Store` Adapter & Contract Spec
+- **Branch:** `refactor/track-10-step1-ledger-store-interface`
+- **Scope (Zero Churn to `Api.*` / `App.*` Yet):**
+  1. **`src/Store/Ledger.hs`:** Define `LedgerStore`, its cohesive sub-stores (`AccountStore`, `CategoryStore`, `TransactionStore`, `BudgetStore`, `GoalStore`, `ImportStore`, `RecurringStore`, `ForecastStore`, `SettingsStore`, `ApiTokenStore`, `WebhookStore`, `ArchiveStore`, `ExportStore`), and `MaintenanceOps` (with `createBackup`, `checkIntegrity`, `eraseAllLedgerData`, `snapshotToFile`).
+     - **Strict import rule:** `src/Store/Ledger.hs` may import **only** `Domain.*` and `base`/`containers`/`text`/`time` — **never** `Db.*` or `Database.SQLite.*`.
+     - **Snapshot DTOs:** Any pure snapshot DTOs currently defined in `Db.*` (`BudgetHistorySnapshot`, `BudgetPageSnapshot`, `ForecastSnapshot`, `ExportSnapshot`, `AccountStripItem`) either already live in `Domain.*` or are moved to `Store.Ledger` (re-exported from `Db.*` so existing callers don't break in PR 1).
+     - **Method coverage:** Every operation currently called by `App.LedgerService`, `Api.*`, `Api.Mcp`, `Api.V1`, `Api.Auth.Token`, and `Infra.Webhook` must be represented on its corresponding sub-store with exact post-Wave-5 types (e.g. `updateInflow`/`updateSpending` returning `IO (Either DomainError (Maybe (Transaction, Transaction)))`, `commitBatchWithStatus`, `loadCategoriesPageSnapshot`, `loadReportsPageSnapshot`, `loadSettingsPageSnapshot`, `loadPreviewPageSnapshot`, `loadCommitPageSnapshot`, `loadQuickAddSnapshot`, `insertApiToken`, `authenticateToken`, `toggleWebhookEnabled`, `listEnabledWebhooksForEvent`, `exportLedgerArchive`, `restoreLedgerArchive`).
+  2. **`src/Db/Sqlite/Store.hs`:** Implement:
+     - `mkSqliteLedgerStoreConn :: DbConn -> LedgerStore` (delegates each method to the matching `Db.*` function on that checked-out `DbConn`, preserving single-checkout request semantics)
+     - `mkSqliteLedgerStore :: DbPool -> LedgerStore` (checks out a `DbConn` per call via `withDbConn` for `DbPool`-holding callers like `--mcp` and `Infra.Webhook`)
+     - `mkSqliteMaintenance :: DbPool -> FilePath -> IO MaintenanceOps`
+  3. **`test/Store/LedgerContractSpec.hs`:** Write a backend-agnostic `ledgerContractSpec :: IO LedgerStore -> Spec` executed against `mkSqliteLedgerStore` (using a migrated temp SQLite pool per test), verifying through `LedgerStore` alone (zero `Db.*` query calls in the assertions):
+     - Account create / IBAN duplicate rejection / reconcile / archive-if-clean guard;
+     - Category group + category create (`GroupRole`) / archive-if-clean guard;
+     - Inflow, spending (with split lines), transfer, atomic `updateSpending` returning `(old, new)`, and delete;
+     - Budget assignment, `moveAssignment`, `applyCoverOverspent`, and `GoalStore` upsert/delete;
+     - `SettingsStore` update/read, `ApiTokenStore` create/authenticate/revoke, `WebhookStore` create/toggle/list-enabled/delete;
+     - `ArchiveStore` lossless `exportArchive >>= restoreArchive IntoEmpty`.
+- **Gate (`T10-1`):** `stack test --fast --ghc-options="-Werror"` (all `1,829+` Bucktracker + `8` `sqlite-tx-cap` + new `LedgerContractSpec` tests), `stack bench --no-run-benchmarks --fast --ghc-options="-Werror"`, `stack haddock --no-haddock-deps --fast`, and `hlint src/ app/ test/ libs/sqlite-tx-cap/src/` (`0` hints).
 
 ---
 
-## 4. Multi-User & Postgres Readiness Checklist (Future Follow-On After Level 2)
-
-Once `LedgerStore` is in place, adding a PostgreSQL backend and multi-user accounts becomes cleanly modular:
-
-1. **Multi-User Schema (`migrations/postgres/0001_initial.sql`):** Add `users`, `ledgers`, `sessions` (or OAuth/OIDC subject), and `ledger_id NOT NULL REFERENCES ledgers(id)` across `accounts`, `category_groups`, `categories`, `transactions`, `assignments`, `recurring_rules`, and `forecast_scenarios` (with composite foreign keys `(ledger_id, account_id)` so cross-tenant foreign keys are impossible at the database level!).
-2. **Backend Choice:** **`hasql`** (`hasql-pool`, `hasql-transaction`, explicit raw SQL with binary-protocol type/nullability safety — per `DECISIONS.md` §15) inside `src/Db/Postgres/*` constructing a tenant-scoped `LedgerStore` per authenticated request, optionally storing larger PostgreSQL queries in readable `.sql` files loaded via Cabal `data-files` (`Paths_bucktracker`).
-3. **Auth Middleware (`src/Api/Auth.hs`):** Runs inside `Api.Middleware` / Servant auth combinators only when multi-user mode is configured (`appAuthMode`); single-user local mode skips login and injects the default local `LedgerStore`.
-4. **Fast Pure-Memory Test Mode (`test/Store/Memory.hs`):** Implement an optional `TVar LedgerState`-backed `LedgerStore` implementing all sub-stores purely in RAM, enabling sub-second `Api.*Spec` runs *plus* a shared contract spec suite (`storeContractSpec :: IO LedgerStore -> Spec`) executed against both `MemoryStore` and `SqliteStore` (and later `PostgresStore`) to guarantee identical domain semantics across backends.
-
----
-
-## 5. Atomic Ticket Queue (`DECOUPLE-04`–`DECOUPLE-08`)
-
-- **`DECOUPLE-04` (`src/Store/Ledger.hs`):** Define `LedgerStore`, the 7 sub-store records, and `MaintenanceOps` with Haddock contracts documenting atomicity guarantees.
-- **`DECOUPLE-05` (`Db.Sqlite` Store Adapter):** Group/re-export existing SQLite modules under `Db.Sqlite.*` (preserving SQL migrations via `migrations/sqlite/*.sql` or an explicit adapter layer first) and implement `mkSqliteLedgerStore :: DbPool -> LedgerStore` and `mkSqliteMaintenance :: DbPool -> FilePath -> IO MaintenanceOps`.
-- **`DECOUPLE-06` (`Api.Monad` & `Api.*` Migration to `LedgerStore`):** Replace `appPool :: DbPool` and `withConn` on `AppEnv` with `appResolveStore` (`askStore :: AppM LedgerStore`) and `appMaintenance :: Maybe MaintenanceOps`. Update every `Api.*` handler to call `store.accounts.*`, `store.transactions.*`, `store.budget.*`, etc. Zero `Db.*` imports remain anywhere in `src/Api/**`.
-- **`DECOUPLE-07` (`app/Main.hs` Config & Startup Seam):** Move SQLite startup/CLI flags cleanly behind a small `StorageBackend` bootstrap so `Api.application` depends solely on `AppEnv` (`Store.Ledger`), zero `Db.*` types.
-- **`DECOUPLE-08` (Backend Contract Spec + `.hlint.yaml` Hardening):** Restrict `Db.*` imports in `.hlint.yaml` strictly to `Db.*`, `Main`, and `test/**` (`Api.*` cannot import `Db.*` at all), and extract a backend-agnostic `ledgerContractSpec` verifying transaction/rollback/archive/import invariants against the `LedgerStore` interface.
-
----
-
-## 6. Acceptance Criteria
-
-- [ ] Zero `Db.*` imports anywhere inside `src/Api/**` or `src/Domain/**`.
-- [ ] Zero `Database.SQLite.*` imports anywhere outside `src/Db/**` and SQLite-specific test specs/setup.
-- [ ] `LedgerStore` compiles with `-Wall -Wmissing-export-lists -Werror` and zero HLint warnings (`DuplicateRecordFields`, `NoFieldSelectors`, `OverloadedRecordDot`, zero TemplateHaskell).
-- [ ] All existing `hspec` + `QuickCheck` tests pass unchanged against `mkSqliteLedgerStore`.
+### PR 2 (`T10-2`: `DECOUPLE-06` + `DECOUPLE-07` + `DECOUPLE-08`) — Migrate `App.LedgerService`, `Api.*`, `Infra.Webhook` & `Main` onto `LedgerStore` + `.hlint.yaml` Lockdown
+- **Branch:** `refactor/track-10-step2-migrate-api-to-ledger-store`
+- **Depends On:** `T10-1` merged to `main`.
+- **Scope:**
+  1. **`App.LedgerService`:** Replace `conn :: DbConn` on `LedgerEnv` with `store :: LedgerStore` (zero `Db.*` imports in `src/App/**`).
+  2. **`Infra.Webhook`:** Parameterize the webhook worker over `WebhookEventType -> IO [Webhook]` (supplied from `store.webhooks.listEnabledForEvent`) instead of `DbPool` (zero `Db.*` imports in `src/Infra/**`).
+  3. **`Api.Monad` & `Api.*`:** Replace `appPool :: DbPool` / `ConnEnv { connDb :: DbConn }` with `appWithStore :: (LedgerStore -> IO a) -> IO a` (in SQLite mode: `withDbConn pool (action . mkSqliteLedgerStoreConn)` — preserving exact 1-checkout-per-request behavior and `SqlTraceSpec` counts!) + `appMaintenance :: Maybe MaintenanceOps`, and migrate every `src/Api/**/*.hs` module (`Accounts`, `Budget`, `Categories`, `Transactions`, `Reports`, `Recurring`, `Forecast`, `Import`, `Export`, `Settings`, `V1`, `Mcp`, `Auth.Token`) off `Db.*` onto `LedgerStore`.
+  4. **`app/Main.hs`:** Construct SQLite `DbPool` + `mkSqliteLedgerStore` + `mkSqliteMaintenance` at startup and pass only `Store.Ledger` handles into `Api.application`, `Api.Mcp`, and `Infra.Webhook`.
+  5. **Merge-Gate `.hlint.yaml` Lockdown (Carbon):** Restrict all `Db.*` imports in `.hlint.yaml` strictly to `Db.*`, `Main`, `Bench*`, and `test/**` — **zero `Db.*` imports permitted in `src/Api/**`, `src/App/**`, `src/Infra/**`, or `src/Store/**`!**
+- **Gate (`T10-2`):** Full test suite (`1,837+` tests including `SqlTraceSpec` single-snapshot counts and `LedgerStateMachineSpec`), `stack bench --no-run-benchmarks --fast --ghc-options="-Werror"`, `stack haddock --no-haddock-deps --fast`, and `hlint src/ app/ test/ libs/sqlite-tx-cap/src/` (`0` hints).

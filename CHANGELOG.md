@@ -9,6 +9,10 @@ and this project adheres to the
 ## [Unreleased]
 
 ### Changed
+- **Track 10 Step `T10-1` (`DECOUPLE-04` + `DECOUPLE-05`: `Store.Ledger` Interface, `Db.Sqlite.Store` Adapter, Contract Spec & `Tx.hs` `mask`/`restore` Alignment — `Store.Ledger`, `Db.Sqlite.Store`, `Db.{Archive,Budget,Export,Forecast}`, `libs/sqlite-tx-cap/.../Tx.hs`, `test/Store/LedgerContractSpec.hs`, 1,843 tests):**
+  - Added pure, `Db`-free `src/Store/Ledger.hs` (`LedgerStore` with 13 cohesive sub-stores + `MaintenanceOps`), relocating `BudgetHistorySnapshot`, `BudgetPageSnapshot`, `ForecastSnapshot`, `ExportSnapshot`, `RestoreMode`, and `RestoreError` out of `Db.*` (re-exported unchanged).
+  - Implemented `src/Db/Sqlite/Store.hs` (`mkSqliteLedgerStoreConn`, `mkSqliteLedgerStore`, `mkSqliteMaintenance`) and backend-agnostic `test/Store/LedgerContractSpec.hs` (6 contract groups running strictly through `LedgerStore`, mutation-verified on `coverOverspentPlan`).
+  - Aligned `withImmediateTransaction` and `withReadSnapshot` in `libs/sqlite-tx-cap/src/Database/SQLite/TxCap/Tx.hs` so only `action` runs inside `restore`, keeping `COMMIT` and `ROLLBACK` under `mask` (matching `withImmediateTransactionE`, `1,843` total tests passing, `0` HLint hints).
 - **Standalone Local SQLite Capability Library (`libs/sqlite-tx-cap/`, `stack.yaml`, `package.yaml`, `bucktracker.cabal`, `src/Db/{Error,Handle,Exec,Tx,Sql,Backup,Migrations,Pool}.hs`, `.hlint.yaml`, `.github/workflows/ci.yml`, 1,837 tests):**
   - Extracted Bucktracker's domain-agnostic SQLite infrastructure into a standalone local Cabal/Stack package `libs/sqlite-tx-cap/` (`Database.SQLite.TxCap{,.Error,.Handle,.Exec,.Tx,.Sql,.Backup,.Migrations,.Pool}`) with zero dependency on `bucktracker` (compile-time isolation from `Domain.*`/`Api.*`/`App.*`), dropping `direct-sqlite` from root `package.yaml` and consolidating `MigrationError`.
   - Retained `src/Db/{Error,Handle,Exec,Tx,Sql,Backup,Migrations,Pool}.hs` as thin Bucktracker facades (supplying `Paths_bucktracker.getDataDir </> "migrations"`, `logPrefix = "bucktracker"`, and category-specific `Db.Sql` checks) with zero churn across `Db.*`/`Api.*`/`App.*`.
