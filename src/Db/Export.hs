@@ -20,26 +20,7 @@ import qualified Db.Recurring as Recurring
 import qualified Db.Settings as Settings
 import qualified Db.Transaction as Transaction
 import Db.Tx (withReadTx)
-import Domain.Account (Account)
-import Domain.Budget (Assignment)
-import Domain.Category (Category, CategoryGroup)
-import Domain.Import.Rules (PayeeRule)
-import Domain.Projection (ForecastScenario)
-import Domain.Recurring (RecurringRule)
-import Domain.Settings (UserSettings)
-import Domain.Transaction (Transaction)
-
-data ExportSnapshot = ExportSnapshot
-  { settings       :: UserSettings
-  , accounts       :: [Account]
-  , categoryGroups :: [CategoryGroup]
-  , categories     :: [Category]
-  , assignments    :: [Assignment]
-  , transactions   :: [Transaction]
-  , recurringRules :: [RecurringRule]
-  , payeeRules     :: [PayeeRule]
-  , scenarios      :: [ForecastScenario]
-  } deriving stock (Eq, Show)
+import Store.Ledger (ExportSnapshot (..))
 
 -- | "Api.Export"'s own single pool checkout per request (Track B
 -- §1.4): every collection below is read off the exact same 'Db.Tx.ReadTx',

@@ -66,8 +66,9 @@ withSpanIO label =
 withImmediateTransaction :: DbConn -> IO a -> IO a
 withImmediateTransaction conn action = mask $ \restore -> do
   sqlExecute_ conn "BEGIN IMMEDIATE"
-  restore (action >>= \r -> sqlExecute_ conn "COMMIT" >> pure r)
-    `onException` ignoringSync (sqlExecute_ conn "ROLLBACK")
+  r <- restore action `onException` ignoringSync (sqlExecute_ conn "ROLLBACK")
+  sqlExecute_ conn "COMMIT" `onException` ignoringSync (sqlExecute_ conn "ROLLBACK")
+  pure r
 
 -- | Like 'withImmediateTransaction', but for an @action@ that can fail
 -- /without/ throwing — rolls back on 'Left' just as surely as on a
@@ -94,8 +95,9 @@ withImmediateTransactionE conn action = mask $ \restore -> do
 withReadSnapshot :: DbConn -> IO a -> IO a
 withReadSnapshot conn action = mask $ \restore -> do
   sqlExecute_ conn "BEGIN DEFERRED"
-  restore (action >>= \r -> sqlExecute_ conn "COMMIT" >> pure r)
-    `onException` ignoringSync (sqlExecute_ conn "ROLLBACK")
+  r <- restore action `onException` ignoringSync (sqlExecute_ conn "ROLLBACK")
+  sqlExecute_ conn "COMMIT" `onException` ignoringSync (sqlExecute_ conn "ROLLBACK")
+  pure r
 
 -- | Never swallows an asynchronous exception (@ThreadKilled@,
 -- @UserInterrupt@, ...) — only 'Control.Exception.Safe.tryAny'’s
