@@ -10,7 +10,7 @@ import Data.Text.Encoding (encodeUtf8)
 import Data.Time (getCurrentTime)
 import Database.SQLite.Simple (Connection, Only (Only), execute, execute_, open, query_)
 import Db.Handle (wrapDbConn)
-import Db.Migrations (InvalidMigrationEncoding, applyMigration, hasPendingUpgrade, runMigrations)
+import Db.Migrations (MigrationError, applyMigration, hasPendingUpgrade, runMigrations)
 import Db.Setup (withTestDb)
 import Paths_bucktracker (getDataDir)
 import System.Directory (getTemporaryDirectory, listDirectory)
@@ -51,7 +51,7 @@ spec = do
     it "rejects a file that isn't valid UTF-8 with InvalidMigrationEncoding, instead of silently mis-decoding it" $ do
       conn <- openWithMigrationsTable
       (dir, fileName) <- tempMigrationFile (BS.pack [0xFF, 0xFE, 0x00])
-      result <- try (applyMigration (wrapDbConn conn) dir fileName) :: IO (Either InvalidMigrationEncoding ())
+      result <- try (applyMigration (wrapDbConn conn) dir fileName) :: IO (Either MigrationError ())
       result `shouldSatisfy` isLeftEncodingError
 
   describe "applyMigration (AUDIT-46-F3: 0003_category_group_role.sql's own case-insensitive backfill)" $
@@ -487,7 +487,7 @@ openWithMigrationsTable = do
     "CREATE TABLE schema_migrations (filename TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
   pure conn
 
-isLeftEncodingError :: Either InvalidMigrationEncoding () -> Bool
+isLeftEncodingError :: Either MigrationError () -> Bool
 isLeftEncodingError (Left _) = True
 isLeftEncodingError (Right _) = False
 

@@ -1,0 +1,96 @@
+cabal-version: 1.12
+
+-- This file has been generated from package.yaml by hpack version 0.39.6.
+--
+-- see: https://github.com/sol/hpack
+
+name:           sqlite-tx-cap
+version:        0.1.0.0
+synopsis:       Domain-agnostic SQLite connection-pool, transaction-capability-token, backup and migration infrastructure
+description:    Please see the README on GitHub at <https://github.com/jus2tin/bucktracker#readme>
+category:       Database
+author:         Justin Termaat
+maintainer:     justintermaat@gmail.com
+copyright:      2026 Justin Termaat
+license:        MIT
+build-type:     Simple
+
+library
+  exposed-modules:
+      Database.SQLite.TxCap
+      Database.SQLite.TxCap.Backup
+      Database.SQLite.TxCap.Error
+      Database.SQLite.TxCap.Exec
+      Database.SQLite.TxCap.Handle
+      Database.SQLite.TxCap.Migrations
+      Database.SQLite.TxCap.Pool
+      Database.SQLite.TxCap.Sql
+      Database.SQLite.TxCap.Tx
+  other-modules:
+      Paths_sqlite_tx_cap
+  hs-source-dirs:
+      src
+  default-extensions:
+      OverloadedStrings
+      StrictData
+      TypeOperators
+      DerivingVia
+      DeriveAnyClass
+      OverloadedRecordDot
+      BlockArguments
+      MultiWayIf
+      ViewPatterns
+      PatternSynonyms
+      RecordWildCards
+      DuplicateRecordFields
+      NoFieldSelectors
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -Wincomplete-record-selectors -Wambiguous-fields -Woperator-whitespace -Wredundant-bang-patterns -haddock -Winvalid-haddock
+  build-depends:
+      base >=4.7 && <5
+    , bytestring
+    , containers
+    , direct-sqlite
+    , directory
+    , filepath
+    , mtl
+    , resource-pool
+    , safe-exceptions
+    , sqlite-simple
+    , text
+    , time
+    , uuid
+  default-language: GHC2024
+
+test-suite sqlite-tx-cap-test
+  type: exitcode-stdio-1.0
+  main-is: Spec.hs
+  other-modules:
+      Paths_sqlite_tx_cap
+  hs-source-dirs:
+      test
+  default-extensions:
+      OverloadedStrings
+      StrictData
+      TypeOperators
+      DerivingVia
+      DeriveAnyClass
+      OverloadedRecordDot
+      BlockArguments
+      MultiWayIf
+      ViewPatterns
+      PatternSynonyms
+      RecordWildCards
+      DuplicateRecordFields
+      NoFieldSelectors
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -Wmissing-deriving-strategies -Wderiving-defaults -Wunused-type-patterns -Wincomplete-record-selectors -Wambiguous-fields -Woperator-whitespace -Wredundant-bang-patterns -haddock -Winvalid-haddock -threaded -rtsopts -with-rtsopts=-N
+  build-depends:
+      base >=4.7 && <5
+    , directory
+    , filepath
+    , hspec
+    , mtl
+    , sqlite-simple
+    , sqlite-tx-cap
+    , temporary
+    , text
+  default-language: GHC2024

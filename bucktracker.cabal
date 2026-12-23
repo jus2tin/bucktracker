@@ -185,7 +185,6 @@ library
     , containers
     , cookie
     , cryptohash-sha256
-    , direct-sqlite
     , directory
     , filepath
     , groups
@@ -204,6 +203,7 @@ library
     , servant-lucid
     , servant-server
     , sqlite-simple
+    , sqlite-tx-cap
     , stm
     , temporary
     , text

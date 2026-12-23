@@ -30,6 +30,7 @@ snapshot: lts-24.68
 #   - wai
 packages:
 - .
+- libs/sqlite-tx-cap
 
 # AUDIT-36: so `stack build --fast` and `stack test --fast` share one
 # .stack-work flag fingerprint instead of each forcing a rebuild of the

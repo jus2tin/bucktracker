@@ -14,6 +14,9 @@
 -- finally lets a backend swap in something that isn't SQLite at all).
 -- 'tracedDbConn' is for "Db.Pool", which opens the raw connections;
 -- 'wrapDbConn' is its threshold-less form.
+--
+-- A thin re-export: the real, domain-agnostic definition lives in
+-- @libs/sqlite-tx-cap@'s "Database.SQLite.TxCap.Handle".
 module Db.Handle
   ( DbPool
   , DbConn
@@ -25,44 +28,13 @@ module Db.Handle
   , dbConnSqlTraceMs
   ) where
 
-import Data.Pool (Pool, withResource)
-import Database.SQLite.Simple (Connection)
-
--- | Opaque: a 'DbPool' carries no @Connection@-shaped API of its own —
--- the only way to use one is 'withDbConn'. The 'Maybe' 'Int' is the
--- configured @BUCKTRACKER_SQL_TRACE_MS@ threshold (profiling-and-
--- benchmarks spec §2.3), set once at 'wrapDbPool' and handed down to
--- every 'DbConn' this pool borrows out via 'withDbConn' — see
--- 'dbConnSqlTraceMs'.
-data DbPool = DbPool (Maybe Int) (Pool Connection)
-
--- | Opaque: see the module header. Never pattern-matched outside this
--- module; 'unwrapDbConn' is the sole, @Db.*@-internal escape hatch.
-data DbConn = DbConn (Maybe Int) Connection
-
-wrapDbPool :: Maybe Int -> Pool Connection -> DbPool
-wrapDbPool = DbPool
-
--- | A connection whose statements are never traced: test fixtures, and
--- the staging copy a backup opens only to verify it.
-wrapDbConn :: Connection -> DbConn
-wrapDbConn = tracedDbConn Nothing
-
--- | A freshly opened connection plus the @BUCKTRACKER_SQL_TRACE_MS@
--- threshold everything run on it must honour. Takes the threshold
--- explicitly so that a caller that does know it can't forget to pass it.
-tracedDbConn :: Maybe Int -> Connection -> DbConn
-tracedDbConn = DbConn
-
-unwrapDbConn :: DbConn -> Connection
-unwrapDbConn (DbConn _ conn) = conn
-
--- | The @BUCKTRACKER_SQL_TRACE_MS@ threshold this 'DbConn' was borrowed
--- with, read by "Db.Exec" for every statement it runs.
-dbConnSqlTraceMs :: DbConn -> Maybe Int
-dbConnSqlTraceMs (DbConn traceMs _) = traceMs
-
--- | Borrows a pooled connection for the duration of @action@, handing it
--- back wrapped — the 'DbPool' equivalent of 'Db.Pool.withConnection'.
-withDbConn :: DbPool -> (DbConn -> IO a) -> IO a
-withDbConn (DbPool traceMs pool) action = withResource pool (action . DbConn traceMs)
+import Database.SQLite.TxCap.Handle
+  ( DbConn
+  , DbPool
+  , dbConnSqlTraceMs
+  , tracedDbConn
+  , unwrapDbConn
+  , withDbConn
+  , wrapDbConn
+  , wrapDbPool
+  )
